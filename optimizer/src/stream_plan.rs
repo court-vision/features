@@ -26,6 +26,8 @@ pub const UNIT: f64 = 0.01;
 pub const TIME_LIMIT_S: f64 = 10.0;
 /// More active seats than any fantasy lineup has: the bound on a request's `slot_counts`.
 pub const MAX_SEATS: i64 = 64;
+/// No projection comes near this many points; past it a value's UNITs stop being a usable coefficient.
+pub const MAX_VALUE: f64 = 1e6;
 
 /// A player who could hold a spot (the backend's `Streamer`).
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -168,6 +170,11 @@ pub fn plan_streams(req: &PlanRequest) -> Result<Plan, PlanError> {
     let seats: Vec<(i64, i64)> = req.slot_counts.iter().copied().filter(|&(s, n)| is_active(s) && n > 0).collect();
     if seats.iter().fold(0i64, |total, &(_, n)| total.saturating_add(n)) > MAX_SEATS {
         return Err(PlanError(format!("a lineup can have at most {MAX_SEATS} seats")));
+    }
+    let mut values =
+        players.iter().flat_map(|p| p.values.iter()).chain(req.rest_by_day.iter().flatten().map(|r| &r.value));
+    if values.any(|v| v.is_nan() || v.abs() > MAX_VALUE) {
+        return Err(PlanError(format!("a value must be a number of points no bigger than {MAX_VALUE}")));
     }
     // HiGHS refuses a negative limit and would then run without one
     if req.time_limit.is_nan() || req.time_limit < 0.0 {

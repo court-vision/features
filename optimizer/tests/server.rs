@@ -88,6 +88,16 @@ async fn a_bad_request_is_refused_with_the_planners_reason() {
         ("slot_counts", json!([[11, 1], [11, 1]]), "a slot can be listed only once"),
         ("slot_counts", json!([[11, 1_000_000_000_000_i64]]), "a lineup can have at most 64 seats"),
         ("time_limit", json!(-1.0), "time_limit can't be negative"),
+        (
+            "candidates",
+            json!([{"player_id": 2, "values": [1e307, 20.0], "eligible": [11]}]),
+            "a value must be a number of points no bigger than 1000000",
+        ),
+        (
+            "rest_by_day",
+            json!([[{"player_id": 3, "value": -1e9, "eligible": [11]}], []]),
+            "a value must be a number of points no bigger than 1000000",
+        ),
     ] {
         let mut req = plan_request();
         req[field] = value;
