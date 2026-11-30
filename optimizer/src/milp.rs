@@ -31,8 +31,8 @@ impl Rows {
         assert_eq!(cols.len(), coefs.len(), "a row needs one coefficient per column");
         self.row_lower.push(lower);
         self.row_upper.push(upper);
-        self.starts.push(self.index.len() as i32);
-        self.index.extend(cols.iter().map(|&c| c as i32));
+        self.starts.push(i32::try_from(self.index.len()).expect("a model's nonzeros fit an int"));
+        self.index.extend(cols.iter().map(|&c| i32::try_from(c).expect("a column index fits an int")));
         self.value.extend_from_slice(coefs);
     }
 
@@ -159,4 +159,17 @@ unsafe fn set_int(p: *mut c_void, name: &str, value: h::HighsInt) {
 unsafe fn set_double(p: *mut c_void, name: &str, value: f64) {
     let key = CString::new(name).unwrap();
     h::Highs_setDoubleOptionValue(p, key.as_ptr(), value);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Rows;
+
+    #[test]
+    #[should_panic(expected = "a column index fits an int")]
+    fn a_column_index_past_an_int_is_refused_not_wrapped() {
+        let mut m = Rows::default();
+        m.col(1.0);
+        m.row(0.0, 1.0, &[i32::MAX as usize + 1], &[1.0]);
+    }
 }
