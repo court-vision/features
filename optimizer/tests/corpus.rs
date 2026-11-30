@@ -48,6 +48,16 @@ fn runs(p: &Value) -> Vec<Vec<(i64, i64, i64)>> {
         .collect()
 }
 
+/// Every stretch's value, spot by spot.
+fn worth(p: &Value) -> Vec<f64> {
+    p["stretches"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|spot| spot.as_array().unwrap().iter().map(|r| r["value"].as_f64().unwrap()))
+        .collect()
+}
+
 /// `optimizer_client.compare`, on the two plans as JSON.
 fn compare(python: &Value, rust: &Value) -> (&'static str, Vec<&'static str>) {
     let pv = python["value"].as_f64().unwrap();
@@ -89,7 +99,7 @@ fn compare(python: &Value, rust: &Value) -> (&'static str, Vec<&'static str>) {
     if pm.len() != rm.len() || pm.iter().zip(rm).any(|(a, b)| !close(&floats(a), &floats(b))) {
         off.push("marginals");
     }
-    if runs(python) != runs(rust) {
+    if runs(python) != runs(rust) || !close(&worth(python), &worth(rust)) {
         off.push("stretches");
     }
     if python["switches"] != rust["switches"] {
