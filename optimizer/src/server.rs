@@ -93,14 +93,20 @@ fn refusal(config: &Config, headers: &HeaderMap) -> Option<Response> {
 
 async fn stream_plan(State(config): State<Config>, Json(req): Json<PlanRequest>) -> Response {
     let queued = Instant::now();
-    let Ok(_permit) = config.permits.clone().acquire_owned().await else {
+    let Ok(permit) = config.permits.clone().acquire_owned().await else {
         return error(StatusCode::SERVICE_UNAVAILABLE, "shutting down");
     };
     let waited_ms = queued.elapsed().as_secs_f64() * 1000.0;
     let req = Arc::new(req);
     let job = req.clone();
     let started = Instant::now();
-    let result = tokio::task::spawn_blocking(move || plan_streams(&job)).await;
+    // The permit goes with the solve: a caller that hangs up drops this handler, not the solve,
+    // and the CPU stays taken until the solve ends.
+    let result = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        plan_streams(&job)
+    })
+    .await;
     let ms = started.elapsed().as_secs_f64() * 1000.0;
     match result {
         Ok(Ok(plan)) => {
