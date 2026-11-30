@@ -1,5 +1,6 @@
 use std::net::SocketAddr;
 
+use socket2::{Domain, Socket, Type};
 use tokio::sync::watch;
 use tracing_subscriber::EnvFilter;
 
@@ -48,12 +49,26 @@ async fn main() {
     }
 }
 
-/// [::] takes IPv4 and IPv6 (Railway's private network is IPv6); a host without IPv6 gets 0.0.0.0.
+/// [::] with IPV6_V6ONLY off takes IPv4 and IPv6 (Railway's private network is IPv6), whatever the
+/// host's default; a host without IPv6 gets 0.0.0.0.
 async fn bind(port: u16) -> tokio::net::TcpListener {
-    match tokio::net::TcpListener::bind(SocketAddr::from(([0u16; 8], port))).await {
-        Ok(listener) => listener,
-        Err(_) => tokio::net::TcpListener::bind(SocketAddr::from(([0u8; 4], port))).await.expect("bind"),
-    }
+    let dual = || -> std::io::Result<Socket> {
+        let socket = Socket::new(Domain::IPV6, Type::STREAM, None)?;
+        socket.set_only_v6(false)?;
+        socket.set_reuse_address(true)?;
+        socket.bind(&SocketAddr::from(([0u16; 8], port)).into())?;
+        Ok(socket)
+    };
+    let ipv4 = || -> std::io::Result<Socket> {
+        let socket = Socket::new(Domain::IPV4, Type::STREAM, None)?;
+        socket.set_reuse_address(true)?;
+        socket.bind(&SocketAddr::from(([0u8; 4], port)).into())?;
+        Ok(socket)
+    };
+    let socket = dual().or_else(|_| ipv4()).expect("bind");
+    socket.listen(1024).expect("listen");
+    socket.set_nonblocking(true).expect("nonblocking");
+    tokio::net::TcpListener::from_std(socket.into()).expect("listener")
 }
 
 /// Railway stops a deployment with SIGTERM; a terminal with Ctrl-C.

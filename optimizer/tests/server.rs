@@ -83,4 +83,15 @@ async fn a_bad_request_is_refused_with_the_planners_reason() {
     let (status, body) = call(app(Some("t0ken")), "POST", "/v1/stream/plan", Some("t0ken"), req).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(body["error"], "there must be at least one spot");
+    // inputs the backend never sends, refused before any work
+    for (field, value, reason) in [
+        ("slot_counts", json!([[11, 1], [11, 1]]), "a slot can be listed only once"),
+        ("slot_counts", json!([[11, 1_000_000_000_000_i64]]), "a lineup can have at most 64 seats"),
+        ("time_limit", json!(-1.0), "time_limit can't be negative"),
+    ] {
+        let mut req = plan_request();
+        req[field] = value;
+        let (status, body) = call(app(Some("t0ken")), "POST", "/v1/stream/plan", Some("t0ken"), req).await;
+        assert_eq!((status, body["error"].as_str()), (StatusCode::BAD_REQUEST, Some(reason)));
+    }
 }

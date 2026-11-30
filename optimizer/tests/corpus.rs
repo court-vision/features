@@ -2,11 +2,10 @@
 //! one call the Python planner answered (recorded by the backend's
 //! `scripts/dump_optimizer_corpus.py`), and the port must answer it the same way.
 //!
-//! The rules are the backend's (`services/optimizer_client.compare`): the same holders every day
-//! and the same values is "same"; other holders that tie on every level the planner ranks plans by
-//! (points to the nearest UNIT, adds, switches today, proven or not, the pool it considered) is a
-//! "tie", allowed but counted; anything else is a mismatch and fails. A refused input must be
-//! refused with the same message.
+//! Every case must come back "same" as the backend's `services/optimizer_client.compare` reads it:
+//! the same holders every day and the same values. Both sides run the same solver on the same rows,
+//! so a "tie" (other holders, level on what this test can see) fails too, listed apart from the
+//! mismatches. A refused input must be refused with the same message.
 //!
 //! Run it on the release build (HiGHS's debug build is slow): `cargo test --release --test corpus`.
 
@@ -136,6 +135,7 @@ fn the_port_answers_every_recorded_call_as_python_did() {
                 let rust = serde_json::to_value(&plan).unwrap();
                 match compare(&case["expected"], &rust) {
                     ("same", _) => {}
+                    // both sides run the same solver on the same rows, so even a tie is a difference
                     ("tie", _) => ties.push(name),
                     (_, fields) => failures.push(format!(
                         "{name} ({}): {fields:?} differ; python value {} adds {}, rust value {} adds {}",
@@ -158,4 +158,5 @@ fn the_port_answers_every_recorded_call_as_python_did() {
     );
     assert!(cases > 0, "the corpus is empty");
     assert!(failures.is_empty(), "{} of {cases} cases differ:\n{}", failures.len(), failures.join("\n"));
+    assert!(ties.is_empty(), "{} of {cases} cases picked other holders: {ties:?}", ties.len());
 }

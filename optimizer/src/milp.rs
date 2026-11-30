@@ -28,6 +28,7 @@ impl Rows {
     }
 
     pub fn row(&mut self, lower: f64, upper: f64, cols: &[usize], coefs: &[f64]) {
+        assert_eq!(cols.len(), coefs.len(), "a row needs one coefficient per column");
         self.row_lower.push(lower);
         self.row_upper.push(upper);
         self.starts.push(self.index.len() as i32);
@@ -37,6 +38,20 @@ impl Rows {
 
     pub fn num_col(&self) -> usize {
         self.col_lower.len()
+    }
+
+    /// Panics unless every buffer HiGHS reads has the length the model says (the fields are public,
+    /// and HiGHS copies by those lengths before it checks anything), and every size fits its int.
+    fn check(&self) {
+        let (cols, rows, nnz) = (self.col_lower.len(), self.row_lower.len(), self.index.len());
+        assert_eq!(self.col_upper.len(), cols, "column bounds differ in length");
+        assert_eq!(self.row_upper.len(), rows, "row bounds differ in length");
+        assert_eq!(self.starts.len(), rows, "one start per row");
+        assert_eq!(self.value.len(), nnz, "one coefficient per index");
+        assert!(cols <= i32::MAX as usize && rows <= i32::MAX as usize && nnz <= i32::MAX as usize);
+        assert!(self.starts.windows(2).all(|w| w[0] <= w[1]), "row starts must not decrease");
+        assert!(self.starts.iter().all(|&s| s >= 0 && s as usize <= nnz), "a row start past the end");
+        assert!(self.index.iter().all(|&i| i >= 0 && (i as usize) < cols), "a column index out of range");
     }
 }
 
@@ -61,6 +76,7 @@ pub fn maximize(m: &Rows, cost: &[f64], integer: &[bool], start: &[f64], opts: &
     assert_eq!(cost.len(), num_col);
     assert_eq!(integer.len(), num_col);
     assert_eq!(start.len(), num_col);
+    m.check();
     let integrality: Vec<h::HighsInt> =
         integer.iter().map(|&i| if i { h::kHighsVarTypeInteger } else { h::kHighsVarTypeContinuous }).collect();
     unsafe {

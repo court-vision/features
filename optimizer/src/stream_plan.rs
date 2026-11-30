@@ -24,6 +24,8 @@ use crate::milp::{self, Options, Rows, INF};
 pub const UNIT: f64 = 0.01;
 /// A plan HiGHS hasn't proven by then is returned as found (`optimal` false).
 pub const TIME_LIMIT_S: f64 = 10.0;
+/// More active seats than any fantasy lineup has: the bound on a request's `slot_counts`.
+pub const MAX_SEATS: i64 = 64;
 
 /// A player who could hold a spot (the backend's `Streamer`).
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -113,9 +115,10 @@ pub struct Plan {
 #[derive(Debug)]
 pub struct PlanError(pub String);
 
-/// Python's `round()`: halves to even.
-fn units(value: f64) -> i64 {
-    (value / UNIT).round_ties_even() as i64
+/// Python's `round()`: halves to even. Kept as a float: a whole number held exactly, as Python's
+/// int is, however large.
+fn units(value: f64) -> f64 {
+    (value / UNIT).round_ties_even()
 }
 
 fn day_player(id: i64, value: f64, eligible: &[i64]) -> DayPlayer {
@@ -157,8 +160,19 @@ pub fn plan_streams(req: &PlanRequest) -> Result<Plan, PlanError> {
     }
     let room_of: HashMap<i64, &Vec<i64>> = room.iter().map(|(p, d)| (*p, d)).collect();
 
+    // The backend sends a dict, so a slot comes once; and no roster has more than a few dozen seats.
+    if req.slot_counts.iter().map(|&(s, _)| s).collect::<HashSet<_>>().len() != req.slot_counts.len() {
+        return Err(PlanError("a slot can be listed only once".into()));
+    }
     // the seats, in the order the backend's dict holds them (it orders the capacity rows)
     let seats: Vec<(i64, i64)> = req.slot_counts.iter().copied().filter(|&(s, n)| is_active(s) && n > 0).collect();
+    if seats.iter().fold(0i64, |total, &(_, n)| total.saturating_add(n)) > MAX_SEATS {
+        return Err(PlanError(format!("a lineup can have at most {MAX_SEATS} seats")));
+    }
+    // HiGHS refuses a negative limit and would then run without one
+    if req.time_limit.is_nan() || req.time_limit < 0.0 {
+        return Err(PlanError("time_limit can't be negative".into()));
+    }
     let seat_of: HashMap<i64, i64> = seats.iter().copied().collect();
     let lineup_seats = seat_list(&seats);
 
@@ -257,14 +271,14 @@ pub fn plan_streams(req: &PlanRequest) -> Result<Plan, PlanError> {
         })
         .collect();
 
-    let mut points: Vec<(usize, i64)> = Vec::new(); // y column, its player's points that day in UNITs
+    let mut points: Vec<(usize, f64)> = Vec::new(); // y column, its player's points that day in UNITs
     let mut seated: Vec<Vec<usize>> = vec![Vec::new(); seats.len() * horizon]; // [seat order][day]
     let seat_index: HashMap<i64, usize> = seats.iter().enumerate().map(|(i, &(s, _))| (s, i)).collect();
 
     let mut seat = |m: &mut Rows, value: f64, eligible: &[i64], d: usize, holds: Option<usize>| {
         let u = units(value);
         let mut ys = Vec::new();
-        if u > 0 {
+        if u > 0.0 {
             let mut slots: Vec<i64> = eligible.to_vec();
             slots.sort_unstable();
             slots.dedup();
@@ -361,8 +375,11 @@ pub fn plan_streams(req: &PlanRequest) -> Result<Plan, PlanError> {
     // more than everything below it can add up to
     let today = (spots as i64).min(day_caps[0]).min(most_adds) + 1;
     let mut cost = vec![0.0; m.num_col()];
+    // Python multiplies whole numbers exactly and rounds once into the float array; one f64 product
+    // of two exact operands rounds the same way, and never wraps
+    let weight = ((most_adds + 1) * today) as f64;
     for &(y, u) in &points {
-        cost[y] = (u * (most_adds + 1) * today) as f64;
+        cost[y] = u * weight;
     }
     for j in 0..n {
         for d in 0..horizon {
