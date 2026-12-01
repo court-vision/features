@@ -3,9 +3,10 @@
 Compute-heavy work for [Court Vision](https://github.com/court-vision), served to the backend (the `api`
 Railway service) over Railway's private network on **port 8080**.
 
-Since the 2026-27 season this is **`optimizer/`**, Court Vision's optimizers in Rust. The first is the
-**stream planner**: a port of the backend's `services/multi_stream_planner.plan_streams` that gives the
-same plan for the same input. The Go lineup generator further down is a relic of Court Vision's origin:
+Since the 2026-27 season this is **`optimizer/`**, Court Vision's optimizers in Rust: the **stream
+planner**, a port of the backend's `services/multi_stream_planner.plan_streams` that gives the same plan
+for the same input, and the **streaming line**, a port of `services/streaming_line.matchup_line` that
+solves a whole window's plans at once. The Go lineup generator further down is a relic of Court Vision's origin:
 its code stays here, but nothing builds or runs it.
 
 ---
@@ -25,6 +26,7 @@ its code stays here, but nothing builds or runs it.
 |---|---|---|
 | `GET /health` | none | `{"status": "ok", "version": "<commit>"}` |
 | `POST /v1/stream/plan` | `Authorization: Bearer $FEATURES_TOKEN` | `plan_streams`'s arguments in, its plan out. A refused input is a 400 with the planner's reason. |
+| `POST /v1/stream/line` | same | A window's players and free agents (each day's expected points, and a free agent's expected games) and its matchups in; each matchup's `matchup_line` out, every matchup and lane count solved side by side. |
 | `POST /generate-lineup` | none | 410 Gone: the lineup generator is retired |
 
 Every `/v1` route needs the shared token `FEATURES_TOKEN`, set on this service and on the api. Without
@@ -34,28 +36,37 @@ The wire format is the backend's (`services/optimizer_client.py`): mappings (`sl
 `position_room`) travel as lists of pairs in the dicts' own order, because that order sets the order
 of the model's rows, and with it the solver's path among equally good plans.
 
-Solves run on blocking threads, at most one per CPU at a time (a burst queues rather than slowing every
-solve down). Each logs one JSON line: `stream_plan` with `ms`, `waited_ms`, `spots`, `candidates`,
-`days`, `optimal` and `adds`.
+Solves run on blocking threads, at most one per CPU at a time across every request (a burst queues
+rather than slowing every solve down). A plan logs one JSON line, `stream_plan` with `ms`, `waited_ms`,
+`spots`, `candidates`, `days`, `optimal` and `adds`; a window logs `stream_line` with `ms`, `matchups`,
+`solves`, `players`, `free_agents` and `days`.
+
+A window's line runs each matchup in three stages (`src/stream_line.rs`): its players' worth and base,
+then every lane count's plan (independent of each other, so solved at once), then the plan for the bottom
+of its band. Matchups run side by side too, so a four-matchup window takes about as long as its slowest
+matchup's two rounds of solves when the CPUs are free.
 
 ### How the backend uses it
 
-The rollout is the "Rust stream planner and trade finder" plan. In step 1 the backend's Python planner
-still answers every request; `services/optimizer_client.plan_streams` asks this service the same
-question in the background and logs `optimizer_parity` (`same`, `tie` or `mismatch`, with both
-timings) or `optimizer_shadow_failed`. Nothing a user sees depends on this service yet.
+The rollout is the "Rust stream planner and trade finder" plan. For now the backend's Python still
+answers every request and asks this service the same question in the background:
+`services/optimizer_client.plan_streams` for the Week desk's lanes (step 1), and `shadow_line` for the
+streaming line's whole window in one call (step 2). Each logs `optimizer_parity` (endpoint `stream_plan`
+or `stream_line`, the verdict, both timings) or `optimizer_shadow_failed`. Nothing a user sees depends
+on this service yet.
 
 ### Parity
 
 `optimizer/tests/corpus/stream_plan.jsonl.gz` holds calls the Python planner answered: those its own
 tests make, seeded synthetic leagues run through the streaming line, and seeded lane plans with
-position limits, Dime's keeps and blocks, waivers and per-day add limits. `tests/corpus.rs` replays
-every one and fails on any difference. Regenerate it from the backend whenever the Python planner
-changes:
+position limits, Dime's keeps and blocks, waivers and per-day add limits. `stream_line.jsonl.gz` holds
+the calls to `matchup_line` among them, and more with protected and injured players, chances to play
+under 1 and waiver claims. `tests/corpus.rs` and `tests/line_corpus.rs` replay every one and fail on any
+difference. Regenerate both from the backend whenever the Python planner or line changes:
 
 ```bash
 # from backend/
-python scripts/dump_optimizer_corpus.py ../features/optimizer/tests/corpus/stream_plan.jsonl.gz
+python scripts/dump_optimizer_corpus.py ../features/optimizer/tests/corpus/
 ```
 
 ### Run and test

@@ -8,4 +8,5 @@
 pub mod lineup;
 pub mod milp;
 pub mod server;
+pub mod stream_line;
 pub mod stream_plan;

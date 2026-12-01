@@ -1,4 +1,5 @@
-//! The HTTP side: `/health`, `/v1/stream/plan`, and a 410 where the Go lineup generator answered.
+//! The HTTP side: `/health`, `/v1/stream/plan`, `/v1/stream/line`, and a 410 where the Go lineup
+//! generator answered.
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -11,8 +12,10 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde_json::json;
 use tokio::sync::Semaphore;
+use tokio::task::JoinSet;
 
-use crate::stream_plan::{plan_streams, PlanRequest};
+use crate::stream_line::{self, AfterLanes, LineRequest, MatchupLine, Stage};
+use crate::stream_plan::{plan_streams, Plan, PlanRequest};
 
 /// Requests carry every player's values for a window: allow more than axum's 2 MB default.
 const BODY_LIMIT: usize = 32 * 1024 * 1024;
@@ -43,6 +46,7 @@ pub fn router(config: Config) -> Router {
     // the token is checked before a body is read
     let v1 = Router::new()
         .route("/v1/stream/plan", post(stream_plan))
+        .route("/v1/stream/line", post(line))
         .route_layer(middleware::from_fn_with_state(config.clone(), require_token));
     Router::new()
         .route("/health", get(health))
@@ -131,4 +135,112 @@ async fn stream_plan(State(config): State<Config>, Json(req): Json<PlanRequest>)
             error(StatusCode::INTERNAL_SERVER_ERROR, "the planner failed")
         }
     }
+}
+
+/// Why a solve gave no plan.
+enum Failure {
+    Refused(String),
+    Shutdown,
+    Failed(String),
+}
+
+impl Failure {
+    fn respond(self, event: &str) -> Response {
+        match self {
+            Failure::Refused(reason) => {
+                tracing::warn!(event = format!("{event}_refused"), reason = %reason);
+                error(StatusCode::BAD_REQUEST, &reason)
+            }
+            Failure::Shutdown => error(StatusCode::SERVICE_UNAVAILABLE, "shutting down"),
+            Failure::Failed(e) => {
+                tracing::error!(event = format!("{event}_failed"), error = %e);
+                error(StatusCode::INTERNAL_SERVER_ERROR, "the planner failed")
+            }
+        }
+    }
+}
+
+/// One plan, solved once a CPU is free. The permit goes with the solve, as in `stream_plan`.
+async fn solve(config: Config, job: PlanRequest) -> Result<Plan, Failure> {
+    let permit = config.permits.clone().acquire_owned().await.map_err(|_| Failure::Shutdown)?;
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        plan_streams(&job)
+    })
+    .await
+    .map_err(|e| Failure::Failed(e.to_string()))?
+    .map_err(|e| Failure::Refused(e.0))
+}
+
+/// Plans solved side by side, returned in the requests' order.
+async fn solve_all(config: &Config, jobs: Vec<PlanRequest>) -> Result<Vec<Plan>, Failure> {
+    let mut set = JoinSet::new();
+    let n = jobs.len();
+    for (i, job) in jobs.into_iter().enumerate() {
+        let config = config.clone();
+        set.spawn(async move { (i, solve(config, job).await) });
+    }
+    let mut plans: Vec<Option<Plan>> = (0..n).map(|_| None).collect();
+    while let Some(done) = set.join_next().await {
+        let (i, plan) = done.map_err(|e| Failure::Failed(e.to_string()))?;
+        plans[i] = Some(plan?);
+    }
+    Ok(plans.into_iter().map(|p| p.expect("every plan solved")).collect())
+}
+
+/// One matchup's line: its lane counts solved side by side, then the bottom of its band. Returns
+/// the solves it took.
+async fn line_matchup(config: Config, req: Arc<LineRequest>, m: usize) -> Result<(MatchupLine, usize), Failure> {
+    let mut job = match stream_line::start(&req, m) {
+        Stage::Done(line) => return Ok((line, 0)),
+        Stage::Lanes(job) => job,
+    };
+    let requests = std::mem::take(&mut job.requests);
+    let solves = requests.len();
+    let plans = solve_all(&config, requests).await?;
+    match job.after_lanes(&req, plans) {
+        AfterLanes::Done(line) => Ok((line, solves)),
+        AfterLanes::Low(low) => {
+            let plan = solve(config, low.request.clone()).await?;
+            Ok((low.finish(&req, plan), solves + 1))
+        }
+    }
+}
+
+/// The streaming line for a window: every matchup, and every lane count in it, solved at once.
+async fn line(State(config): State<Config>, Json(req): Json<LineRequest>) -> Response {
+    if let Err(e) = stream_line::check(&req) {
+        return Failure::Refused(e.0).respond("stream_line");
+    }
+    let started = Instant::now();
+    let req = Arc::new(req);
+    let mut set = JoinSet::new();
+    for m in 0..req.matchups.len() {
+        let (config, req) = (config.clone(), req.clone());
+        set.spawn(async move { (m, line_matchup(config, req, m).await) });
+    }
+    let mut lines: Vec<Option<MatchupLine>> = (0..req.matchups.len()).map(|_| None).collect();
+    let mut solves = 0;
+    while let Some(done) = set.join_next().await {
+        match done {
+            Ok((m, Ok((line, n)))) => {
+                lines[m] = Some(line);
+                solves += n;
+            }
+            Ok((_, Err(failure))) => return failure.respond("stream_line"),
+            Err(e) => return Failure::Failed(e.to_string()).respond("stream_line"),
+        }
+    }
+    let ms = started.elapsed().as_secs_f64() * 1000.0;
+    tracing::info!(
+        event = "stream_line",
+        ms,
+        matchups = req.matchups.len(),
+        solves,
+        players = req.players.len(),
+        free_agents = req.free_agents.len(),
+        days = req.days.len()
+    );
+    let lines: Vec<MatchupLine> = lines.into_iter().map(|l| l.expect("every matchup answered")).collect();
+    Json(json!({"matchups": lines, "solves": solves, "ms": ms})).into_response()
 }
