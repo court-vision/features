@@ -1,27 +1,29 @@
-FROM golang:1.22.4 AS builder
+# The features service: Court Vision's optimizers in Rust (optimizer/), on HiGHS 1.15 built from
+# source. The Go lineup generator (lineup-generation/) stays in the repo as a relic and is not
+# built; the service answers its old route with 410 Gone.
+FROM rust:1.97-slim-trixie AS builder
+
+# HiGHS is C++ built with cmake; bindgen needs libclang.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends cmake make g++ clang libclang-dev \
+    && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
 
-COPY ./lineup-generation/v2 .
+# Dependencies first (HiGHS takes a couple of minutes), so a change to the source alone reuses them.
+COPY optimizer/Cargo.toml optimizer/Cargo.lock ./
+RUN mkdir src && echo 'fn main() {}' > src/main.rs && touch src/lib.rs \
+    && cargo build --release --locked && rm -rf src
 
-RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o exec
+COPY optimizer/src ./src
+RUN touch src/main.rs src/lib.rs && cargo build --release --locked
 
-FROM alpine:latest AS certs
+FROM debian:trixie-slim
 
-RUN apk --no-cache add ca-certificates
+COPY --from=builder /app/target/release/optimizer /usr/local/bin/optimizer
 
-FROM scratch
+# The api calls port 8080 on the private network (FEATURES_SERVER_ENDPOINT); the service also
+# listens on Railway's PORT when that is another, for the healthcheck.
+EXPOSE 8080
 
-WORKDIR /app
-
-COPY --from=builder /app/exec /app/exec
-
-COPY --from=certs /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
-
-# Bundle every schedule under static/ so a season rollover is a change of SCHEDULE_FILE,
-# not a Dockerfile edit. The server fails at startup if the file is missing.
-COPY ./lineup-generation/v2/static/ /app/static/
-
-ENV SCHEDULE_FILE=/app/static/schedule26-27.json
-
-CMD ["./exec"]
+CMD ["optimizer"]

@@ -1,10 +1,80 @@
 # Court Vision — Features Service
 
-Go services for compute-intensive features in the [Court Vision](https://github.com/court-vision) fantasy basketball analytics platform. The one service in production is **lineup generation**: given a manager's roster and the available free agent pool, it finds the sequence of daily add/drop moves that maximises projected value over a fantasy week.
+Compute-heavy work for [Court Vision](https://github.com/court-vision), served to the backend (the `api`
+Railway service) over Railway's private network on **port 8080**.
 
-The service runs an HTTP server on **port 8080**.
+Since the 2026-27 season this is **`optimizer/`**, Court Vision's optimizers in Rust. The first is the
+**stream planner**: a port of the backend's `services/multi_stream_planner.plan_streams` that gives the
+same plan for the same input. The Go lineup generator further down is a relic of Court Vision's origin:
+its code stays here, but nothing builds or runs it.
 
 ---
+
+## The optimizer (`optimizer/`)
+
+- **Language**: Rust (axum, tokio, serde)
+- **Solver**: [HiGHS](https://highs.dev) 1.15.0 through `highs-sys`, built from source: the release the
+  backend's `highspy` 1.15.1 wraps, so both sides run the same solver, single-threaded, from the same
+  start, on the same rows in the same order.
+- **Container**: the root `Dockerfile` (Rust builder with cmake and libclang, then `debian:trixie-slim`);
+  `railway.json` sets the Dockerfile build, the `/health` healthcheck, and keeps the service awake.
+
+### Routes
+
+| Route | Auth | What it does |
+|---|---|---|
+| `GET /health` | none | `{"status": "ok", "version": "<commit>"}` |
+| `POST /v1/stream/plan` | `Authorization: Bearer $FEATURES_TOKEN` | `plan_streams`'s arguments in, its plan out. A refused input is a 400 with the planner's reason. |
+| `POST /generate-lineup` | none | 410 Gone: the lineup generator is retired |
+
+Every `/v1` route needs the shared token `FEATURES_TOKEN`, set on this service and on the api. Without
+it on this service, `/v1` answers 503: it never runs open. The api sends nothing without it either.
+
+The wire format is the backend's (`services/optimizer_client.py`): mappings (`slot_counts`,
+`position_room`) travel as lists of pairs in the dicts' own order, because that order sets the order
+of the model's rows, and with it the solver's path among equally good plans.
+
+Solves run on blocking threads, at most one per CPU at a time (a burst queues rather than slowing every
+solve down). Each logs one JSON line: `stream_plan` with `ms`, `waited_ms`, `spots`, `candidates`,
+`days`, `optimal` and `adds`.
+
+### How the backend uses it
+
+The rollout is the "Rust stream planner and trade finder" plan. In step 1 the backend's Python planner
+still answers every request; `services/optimizer_client.plan_streams` asks this service the same
+question in the background and logs `optimizer_parity` (`same`, `tie` or `mismatch`, with both
+timings) or `optimizer_shadow_failed`. Nothing a user sees depends on this service yet.
+
+### Parity
+
+`optimizer/tests/corpus/stream_plan.jsonl.gz` holds calls the Python planner answered: those its own
+tests make, seeded synthetic leagues run through the streaming line, and seeded lane plans with
+position limits, Dime's keeps and blocks, waivers and per-day add limits. `tests/corpus.rs` replays
+every one and fails on any difference. Regenerate it from the backend whenever the Python planner
+changes:
+
+```bash
+# from backend/
+python scripts/dump_optimizer_corpus.py ../features/optimizer/tests/corpus/stream_plan.jsonl.gz
+```
+
+### Run and test
+
+```bash
+cd optimizer
+cargo test --release            # HiGHS's debug build is too slow for the corpus
+FEATURES_TOKEN=dev cargo run --release
+curl localhost:8080/health
+```
+
+The first build compiles HiGHS (about two minutes) and needs `cmake`, a C++ compiler and `libclang`.
+
+---
+
+# The Go lineup generator (retired)
+
+Everything below describes the Go service that ran here until 2026-11. It is kept as it was, unbuilt:
+the root `Dockerfile` now builds the optimizer, so its Docker instructions no longer apply.
 
 ## Tech Stack
 
