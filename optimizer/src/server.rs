@@ -191,7 +191,14 @@ async fn solve_all(config: &Config, jobs: Vec<PlanRequest>) -> Result<Vec<Plan>,
 /// One matchup's line: its lane counts solved side by side, then the bottom of its band. Returns
 /// the solves it took.
 async fn line_matchup(config: Config, req: Arc<LineRequest>, m: usize) -> Result<(MatchupLine, usize), Failure> {
-    let mut job = match stream_line::start(&req, m) {
+    // the lineup math before the first solve runs off the async workers too
+    let start = {
+        let req = req.clone();
+        tokio::task::spawn_blocking(move || stream_line::start(&req, m))
+            .await
+            .map_err(|e| Failure::Failed(e.to_string()))?
+    };
+    let mut job = match start {
         Stage::Done(line) => return Ok((line, 0)),
         Stage::Lanes(job) => job,
     };

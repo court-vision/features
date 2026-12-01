@@ -138,6 +138,13 @@ pub fn check(req: &LineRequest) -> Result<(), PlanError> {
     if req.matchups.iter().any(|m| m.start > m.end || m.end > n) {
         return err("a matchup's days must be a run of the window's days");
     }
+    // a free agent's waiver day is counted in days from his matchup's first, as Python counts it
+    if req.matchups.iter().any(|m| req.days[m.start..m.end].windows(2).any(|w| w[1] != w[0].saturating_add(1))) {
+        return err("a matchup's days must be consecutive");
+    }
+    if req.rehold_after < 1 {
+        return Err(PlanError(format!("rehold_after must be at least 1 day, not {}", req.rehold_after)));
+    }
     if req.players.iter().any(|p| p.values.len() != n) || req.free_agents.iter().any(|f| f.values.len() != n) {
         return err("every player needs a value for each day of the window");
     }

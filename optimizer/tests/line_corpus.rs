@@ -12,7 +12,7 @@ use std::time::Instant;
 use flate2::read::GzDecoder;
 use serde_json::Value;
 
-use optimizer::stream_line::{matchup_line, LineRequest};
+use optimizer::stream_line::{check, matchup_line, LineRequest};
 
 const CORPUS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/corpus/stream_line.jsonl.gz");
 const CLOSE: f64 = 1e-6;
@@ -46,6 +46,11 @@ fn the_port_answers_every_recorded_line_as_python_did() {
         let name = case["name"].as_str().unwrap().to_string();
         let req: LineRequest = serde_json::from_value(case["request"].clone()).unwrap();
         cases += 1;
+        // the route refuses nothing Python answered
+        if let (Err(e), None) = (check(&req), case["error"].as_str()) {
+            failures.push(format!("{name}: the route refuses it ({}), Python answered", e.0));
+            continue;
+        }
         match (matchup_line(&req, 0), case["error"].as_str()) {
             (Err(e), Some(expected)) if e.0 == expected => {}
             (Err(e), expected) => failures.push(format!("{name}: refused ({}), Python said {expected:?}", e.0)),
