@@ -157,6 +157,8 @@ async fn a_window_the_backend_never_sends_is_refused() {
             "every player needs a value for each day of the window",
         ),
         ("max_lanes", json!(99), "max_lanes can be at most 16"),
+        ("days", json!([100, 102, 103, 104]), "a matchup's days must be consecutive"),
+        ("rehold_after", json!(0), "rehold_after must be at least 1 day, not 0"),
     ] {
         let mut req = line_request();
         req[field] = value;
