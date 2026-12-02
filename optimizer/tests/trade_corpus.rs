@@ -12,18 +12,32 @@ use std::io::{BufRead, BufReader};
 use std::time::Instant;
 
 use flate2::read::GzDecoder;
-use serde_json::Value;
+use serde_json::{Number, Value};
 
 use optimizer::trade_find::{check, find_trades, TradeRequest};
 
 const CORPUS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/corpus/trade_find.jsonl.gz");
 
-/// The fields that differ: numbers compared as floats (Python writes a whole float as `12.0`, serde
-/// the same; an int and a float of the same value are the same number).
+/// Two numbers are the same when integers are equal, floats are equal bit for bit (so `0.0` is not
+/// `-0.0`), and an integer and a float only when the float is that integer exactly. Python and serde
+/// both write a whole float as `12.0` and a count as `12`.
+fn same(a: &Number, b: &Number) -> bool {
+    let int = |n: &Number| n.as_i64().map(i128::from).or_else(|| n.as_u64().map(i128::from));
+    let float = |n: &Number| n.as_f64().map(f64::to_bits);
+    let exact = |i: i128, f: Option<u64>| f.is_some_and(|f| (i as f64).to_bits() == f && (i as f64) as i128 == i);
+    match (int(a), int(b)) {
+        (Some(x), Some(y)) => x == y,
+        (None, None) => float(a).is_some() && float(a) == float(b),
+        (Some(i), None) => exact(i, float(b)),
+        (None, Some(i)) => exact(i, float(a)),
+    }
+}
+
+/// The fields that differ, every number compared exactly (`same`).
 fn differ(python: &Value, rust: &Value, path: &str, off: &mut Vec<String>) {
     match (python, rust) {
         (Value::Number(a), Value::Number(b)) => {
-            if a.as_f64() != b.as_f64() {
+            if !same(a, b) {
                 off.push(format!("{path}: python {a}, rust {b}"));
             }
         }

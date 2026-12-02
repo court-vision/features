@@ -208,6 +208,7 @@ async fn a_trade_search_answers_with_its_players_by_index() {
 async fn a_trade_search_the_backend_never_sends_is_refused() {
     for (field, value, reason) in [
         ("seats", json!(0), "a lineup needs 1 to 64 seats"),
+        ("seats", json!(1u64 << 63), "a lineup needs 1 to 64 seats"),
         ("partner", json!(1), "That team isn't another team in your league"),
         ("mine", json!(9), "your team must be one of the league's"),
         ("free_agents", json!([0]), "a player can be on one roster or among the free agents, once"),
@@ -219,13 +220,27 @@ async fn a_trade_search_the_backend_never_sends_is_refused() {
         let (status, body) = call(app(Some("t0ken")), "POST", "/v1/trades/find", Some("t0ken"), req).await;
         assert_eq!((status, body["error"].as_str()), (StatusCode::BAD_REQUEST, Some(reason)), "{field}");
     }
-    let mut req = trades_request();
-    req["players"][1]["ev"] = json!([[1, 25.0], [0, 25.0]]);
-    let (status, body) = call(app(Some("t0ken")), "POST", "/v1/trades/find", Some("t0ken"), req).await;
-    assert_eq!(
-        (status, body["error"].as_str()),
-        (StatusCode::BAD_REQUEST, Some("a player's days must be the window's, ascending"))
-    );
+    let mut late = trades_request();
+    late["players"][1]["ev"] = json!([[1, 25.0], [0, 25.0]]);
+    let mut more = trades_request();
+    more["players"][1]["ev"] = json!([[0, 25.5]]);
+    // Ace on both teams: a second copy of him, on the other roster
+    let mut twice = trades_request();
+    let ace = twice["players"][0].clone();
+    twice["players"].as_array_mut().unwrap().push(ace);
+    twice["rosters"][1]["players"] = json!([2, 3, 4]);
+    let mut crowded = trades_request();
+    crowded["rosters"] = json!((0..33).map(|t| json!({"league_team_id": t + 1, "players": []})).collect::<Vec<_>>());
+    crowded["rosters"][0]["players"] = json!([0, 1]);
+    for (req, reason) in [
+        (late, "a player's days must be the window's, ascending"),
+        (more, "a player's points on a day can't be more than his points a game"),
+        (twice, "a player can be on one team's roster only"),
+        (crowded, "a league can have at most 32 teams of 50 players"),
+    ] {
+        let (status, body) = call(app(Some("t0ken")), "POST", "/v1/trades/find", Some("t0ken"), req).await;
+        assert_eq!((status, body["error"].as_str()), (StatusCode::BAD_REQUEST, Some(reason)));
+    }
 }
 
 #[test]

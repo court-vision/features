@@ -25,7 +25,10 @@ use crate::stream_plan::{PlanError, MAX_SEATS, MAX_VALUE};
 /// More days than any window holds, more players than any league holds: the bounds on a request.
 pub const MAX_DAYS: usize = 400;
 pub const MAX_PLAYERS: usize = 5000;
-pub const MAX_ROSTER: i64 = 100;
+/// ESPN leagues hold at most 20 teams of about 15; these caps keep a search's one-for-one and
+/// two-for-one candidates (about teams x roster^3 at worst) to seconds of work under a permit.
+pub const MAX_ROSTER: usize = 50;
+pub const MAX_TEAMS: usize = 32;
 pub const MAX_PICKUPS: usize = 10;
 /// A player's worth over the rest of the season is at most this.
 pub const MAX_WORTH: f64 = 1e9;
@@ -155,7 +158,7 @@ pub fn check(req: &TradeRequest) -> Result<(), PlanError> {
         return Err(PlanError(format!("a window can have at most {MAX_DAYS} days")));
     }
     // Python adds up a day's points when the league has no starting slots; no league has none
-    if req.seats == 0 || req.seats as i64 > MAX_SEATS {
+    if req.seats == 0 || req.seats > MAX_SEATS as usize {
         return Err(PlanError(format!("a lineup needs 1 to {MAX_SEATS} seats")));
     }
     if req.players.len() > MAX_PLAYERS {
@@ -171,6 +174,11 @@ pub fn check(req: &TradeRequest) -> Result<(), PlanError> {
         let points = |x: f64| x.is_finite() && x.abs() <= MAX_VALUE;
         if p.ev.iter().any(|&(_, x)| !points(x) || x <= 0.0) || !points(p.value) {
             return err("every value must be a number of points");
+        }
+        // a day's points are a game's times the chance he plays it, so the search may bound a
+        // free agent's fill by his points a game on each of his days
+        if p.ev.iter().any(|&(_, x)| x > p.value) {
+            return err("a player's points on a day can't be more than his points a game");
         }
         if !p.worth.is_finite() || p.worth.abs() > MAX_WORTH {
             return err("every worth must be a number of points");
@@ -200,6 +208,14 @@ pub fn check(req: &TradeRequest) -> Result<(), PlanError> {
     if req.rosters.iter().map(|r| r.league_team_id).collect::<HashSet<_>>().len() != req.rosters.len() {
         return err("a team can be listed only once");
     }
+    if req.rosters.len() > MAX_TEAMS || req.rosters.iter().any(|r| r.players.len() > MAX_ROSTER) {
+        return Err(PlanError(format!("a league can have at most {MAX_TEAMS} teams of {MAX_ROSTER} players")));
+    }
+    // one player on one team: the search keys a swap by its players' ESPN ids, across partners
+    let mut rostered = HashSet::new();
+    if !req.rosters.iter().flat_map(|r| &r.players).all(|&n| rostered.insert(req.players[n].key)) {
+        return err("a player can be on one team's roster only");
+    }
     if !req.rosters.iter().any(|r| r.league_team_id == req.mine) {
         return err("your team must be one of the league's");
     }
@@ -208,7 +224,7 @@ pub fn check(req: &TradeRequest) -> Result<(), PlanError> {
             return err("That team isn't another team in your league");
         }
     }
-    if !(0..=MAX_ROSTER).contains(&req.limit) {
+    if !(0..=MAX_ROSTER as i64).contains(&req.limit) {
         return Err(PlanError(format!("limit must be 0 to {MAX_ROSTER} players")));
     }
     if let Some(m) = req.min_total {
