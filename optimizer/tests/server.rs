@@ -10,6 +10,7 @@ use tokio::sync::Semaphore;
 use tower::ServiceExt;
 
 use optimizer::server::{router, Config};
+use optimizer::stream_line::{matchup_line, LineRequest};
 
 fn app(token: Option<&str>) -> axum::Router {
     router(Config { token: token.map(String::from), permits: Arc::new(Semaphore::new(2)) })
@@ -102,6 +103,64 @@ async fn a_bad_request_is_refused_with_the_planners_reason() {
         let mut req = plan_request();
         req[field] = value;
         let (status, body) = call(app(Some("t0ken")), "POST", "/v1/stream/plan", Some("t0ken"), req).await;
+        assert_eq!((status, body["error"].as_str()), (StatusCode::BAD_REQUEST, Some(reason)));
+    }
+}
+
+/// Two matchups of two days: a weak player against a free agent who plays every day, and a waiver
+/// claim who clears for the second matchup.
+fn line_request() -> Value {
+    json!({
+        "days": [100, 101, 102, 103],
+        "players": [
+            {"player_id": 1, "per_game": 40.0, "eligible": [0, 11], "values": [40.0, 0.0, 40.0, 40.0]},
+            {"player_id": 2, "per_game": 8.0, "eligible": [11], "values": [8.0, 8.0, 0.0, 8.0]},
+            {"player_id": 3, "per_game": 30.0, "eligible": [11], "protected": true, "values": [30.0, 30.0, 30.0, 0.0]},
+            {"player_id": 4, "per_game": 50.0, "eligible": [11], "on_ir": true, "values": [0.0, 0.0, 0.0, 0.0]}
+        ],
+        "free_agents": [
+            {"player_id": 10, "eligible": [11], "values": [20.0, 20.0, 15.0, 0.0], "games": [1.0, 1.0, 0.75, 0.0]},
+            {"player_id": 11, "eligible": [0, 11], "available_on": 102, "values": [25.0, 25.0, 25.0, 25.0],
+             "games": [1.0, 1.0, 1.0, 1.0]}
+        ],
+        "matchups": [{"start": 0, "end": 2, "adds": 1}, {"start": 2, "end": 4, "adds": 2}],
+        "slot_counts": [[11, 2], [0, 1], [12, 3]],
+        "max_lanes": 6
+    })
+}
+
+#[tokio::test]
+async fn a_window_s_line_is_each_matchup_s_line_solved_at_once() {
+    let body = line_request();
+    let (status, _) = call(app(Some("t0ken")), "POST", "/v1/stream/line", None, body.clone()).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, out) = call(app(Some("t0ken")), "POST", "/v1/stream/line", Some("t0ken"), body.clone()).await;
+    assert_eq!(status, StatusCode::OK);
+    let req: LineRequest = serde_json::from_value(body).unwrap();
+    for m in 0..2 {
+        let one_by_one = serde_json::to_value(matchup_line(&req, m).unwrap()).unwrap();
+        assert_eq!(out["matchups"][m], one_by_one, "matchup {m}");
+    }
+    // the second matchup streams player 2's spot with the claim, who clears on its first day
+    assert_eq!(out["matchups"][1]["streamed"], json!([2]));
+    assert!(out["matchups"][1]["line"].as_f64().unwrap() > 0.0);
+    assert!(out["solves"].as_u64().unwrap() >= 2);
+}
+
+#[tokio::test]
+async fn a_window_the_backend_never_sends_is_refused() {
+    for (field, value, reason) in [
+        ("matchups", json!([{"start": 2, "end": 9, "adds": 1}]), "a matchup's days must be a run of the window's days"),
+        (
+            "free_agents",
+            json!([{"player_id": 10, "eligible": [11], "values": [1.0], "games": [1.0]}]),
+            "every player needs a value for each day of the window",
+        ),
+        ("max_lanes", json!(99), "max_lanes can be at most 16"),
+    ] {
+        let mut req = line_request();
+        req[field] = value;
+        let (status, body) = call(app(Some("t0ken")), "POST", "/v1/stream/line", Some("t0ken"), req).await;
         assert_eq!((status, body["error"].as_str()), (StatusCode::BAD_REQUEST, Some(reason)));
     }
 }
