@@ -108,13 +108,10 @@ pub struct TradeRequest {
     /// your adds.
     #[serde(default)]
     pub plain_partners: bool,
-    /// With `plain_partners`, the free agent must be better per game too, not just as good.
+    /// With `plain_partners`, a drop only for a free agent better over the rest of the season,
+    /// whatever either scores a game (backend#178's rule).
     #[serde(default)]
-    pub plain_strict: bool,
-    /// A side a trade leaves a player over cuts its weakest (fewest points a game, then least
-    /// worth, then name: Python's `_weakest`) instead of its least worth (then name).
-    #[serde(default)]
-    pub cut_weakest: bool,
+    pub plain_worth_only: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
@@ -726,7 +723,7 @@ impl<'a> Search<'a> {
     }
 
     /// The first of `players` a roster cuts first: Python's `min(...)` keyed by least worth over the
-    /// rest of the season, then name, or with `cut_weakest` by `_weakest` (points a game, worth, name).
+    /// rest of the season, then name.
     fn least(&self, players: impl IntoIterator<Item = Held>) -> Option<Held> {
         let p = &self.req.players;
         let mut low: Option<Held> = None;
@@ -736,9 +733,7 @@ impl<'a> Search<'a> {
                 Some(l) => {
                     let (a, b) = (&p[h.n], &p[l.n]);
                     // a tuple compares at its first unequal place
-                    if self.req.cut_weakest && a.value != b.value {
-                        a.value < b.value
-                    } else if a.worth != b.worth {
+                    if a.worth != b.worth {
                         a.worth < b.worth
                     } else {
                         a.name < b.name
@@ -805,8 +800,7 @@ impl<'a> Search<'a> {
                     let kd = self.k[d];
                     if plain {
                         let (pd, pf) = (&self.req.players[d], &self.req.players[f]);
-                        let better = if self.req.plain_strict { pd.value >= pf.value } else { pd.value > pf.value };
-                        if better || pd.worth >= pf.worth {
+                        if pd.worth >= pf.worth || (!self.req.plain_worth_only && pd.value > pf.value) {
                             continue;
                         }
                     }

@@ -227,3 +227,24 @@ async fn a_trade_search_the_backend_never_sends_is_refused() {
         (StatusCode::BAD_REQUEST, Some("a player's days must be the window's, ascending"))
     );
 }
+
+#[test]
+fn a_partners_plain_drop_can_go_on_worth_alone() {
+    // Quad scores more a game than the free agent but is worth less over the rest of the season,
+    // and sits behind Trey: the old plain rule keeps him, backend#178's drops him
+    let mut body = trades_request();
+    body["players"].as_array_mut().unwrap().push(
+        json!({"key": 5, "espn_id": 5, "name": "Fiver", "value": 8.0, "worth": 300.0, "seats": [0], "ev": [[0, 8.0]]}),
+    );
+    body["free_agents"] = json!([4]);
+    body["plain_partners"] = json!(true);
+    let moves = |worth_only: bool| {
+        let mut b = body.clone();
+        b["plain_worth_only"] = json!(worth_only);
+        let req: TradeRequest = serde_json::from_value(b).unwrap();
+        serde_json::to_value(find_trades(&req).unwrap()).unwrap()["partner_free_agent_moves"].clone()
+    };
+    assert_eq!(moves(false), json!([]));
+    let moved = moves(true);
+    assert_eq!((&moved[0]["league_team_id"], &moved[0]["add"], &moved[0]["drop"]), (&json!(2), &json!(4), &json!(3)));
+}
