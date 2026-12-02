@@ -5,8 +5,9 @@ Railway service) over Railway's private network on **port 8080**.
 
 Since the 2026-27 season this is **`optimizer/`**, Court Vision's optimizers in Rust: the **stream
 planner**, a port of the backend's `services/multi_stream_planner.plan_streams` that gives the same plan
-for the same input, and the **streaming line**, a port of `services/streaming_line.matchup_line` that
-solves a whole window's plans at once. The Go lineup generator further down is a relic of Court Vision's origin:
+for the same input, the **streaming line**, a port of `services/streaming_line.matchup_line` that
+solves a whole window's plans at once, and the **trade finder**, a port of the search in
+`services/league_moves.find_trades` that finds the same trades to the last bit. The Go lineup generator further down is a relic of Court Vision's origin:
 its code stays here, but nothing builds or runs it.
 
 ---
@@ -27,6 +28,7 @@ its code stays here, but nothing builds or runs it.
 | `GET /health` | none | `{"status": "ok", "version": "<commit>"}` |
 | `POST /v1/stream/plan` | `Authorization: Bearer $FEATURES_TOKEN` | `plan_streams`'s arguments in, its plan out. A refused input is a 400 with the planner's reason. |
 | `POST /v1/stream/line` | same | A window's players and free agents (each day's expected points, and a free agent's expected games) and its matchups in; each matchup's `matchup_line` out, every matchup and lane count solved side by side. |
+| `POST /v1/trades/find` | same | A league's rosters and free agents (each player's expected points on each window day he plays, and the seats he can fill) in; the trades both sides gain from, each side's own free-agent moves and the search's counts out, players named by their index in the request. |
 | `POST /generate-lineup` | none | 410 Gone: the lineup generator is retired |
 
 Every `/v1` route needs the shared token `FEATURES_TOKEN`, set on this service and on the api. Without
@@ -39,21 +41,28 @@ of the model's rows, and with it the solver's path among equally good plans.
 Solves run on blocking threads, at most one per CPU at a time across every request (a burst queues
 rather than slowing every solve down). A plan logs one JSON line, `stream_plan` with `ms`, `waited_ms`,
 `spots`, `candidates`, `days`, `optimal` and `adds`; a window logs `stream_line` with `ms`, `matchups`,
-`solves`, `players`, `free_agents` and `days`.
+`solves`, `players`, `free_agents` and `days`; a trade search logs `trades_find` with `ms`, `waited_ms`,
+`rosters`, `players`, `free_agents`, `days`, `tried`, `valued`, `lineups`, `kept` and `complete`.
 
 A window's line runs each matchup in three stages (`src/stream_line.rs`): its players' worth and base,
 then every lane count's plan (independent of each other, so solved at once), then the plan for the bottom
 of its band. Matchups run side by side too, so a four-matchup window takes about as long as its slowest
 matchup's two rounds of solves when the CPUs are free.
 
+The trade finder (`src/trade_find.rs`) solves nothing: it seats lineups by the same matroid greedy as
+the backend and adds up the same floats in the same order. Two things make that exact: Python's `sum()`
+of floats is compensated (Neumaier's, since 3.12), so the port's `py_sum` is too; and Python adds up a
+trade's days in the order it iterates a set of day indices, which the port rebuilds from CPython's
+hash table (`PySet`). A search runs on one CPU, as a solve does.
+
 ### How the backend uses it
 
 The rollout is the "Rust stream planner and trade finder" plan. For now the backend's Python still
 answers every request and asks this service the same question in the background:
-`services/optimizer_client.plan_streams` for the Week desk's lanes (step 1), and `shadow_line` for the
-streaming line's whole window in one call (step 2). Each logs `optimizer_parity` (endpoint `stream_plan`
-or `stream_line`, the verdict, both timings) or `optimizer_shadow_failed`. Nothing a user sees depends
-on this service yet.
+`services/optimizer_client.plan_streams` for the Week desk's lanes (step 1), `shadow_line` for the
+streaming line's whole window in one call (step 2), and `shadow_trades` for the Team desk's trade
+finder (step 3). Each logs `optimizer_parity` (endpoint `stream_plan`, `stream_line` or `trades_find`,
+the verdict, both timings) or `optimizer_shadow_failed`. Nothing a user sees depends on this service yet.
 
 ### Parity
 
@@ -61,8 +70,12 @@ on this service yet.
 tests make, seeded synthetic leagues run through the streaming line, and seeded lane plans with
 position limits, Dime's keeps and blocks, waivers and per-day add limits. `stream_line.jsonl.gz` holds
 the calls to `matchup_line` among them, and more with protected and injured players, chances to play
-under 1 and waiver claims. `tests/corpus.rs` and `tests/line_corpus.rs` replay every one and fail on any
-difference. Regenerate both from the backend whenever the Python planner or line changes:
+under 1 and waiver claims. `trade_find.jsonl.gz` holds every call to `find_trades` in its own tests and
+48 seeded leagues of 4 to 12 teams, with the search's raw floats as Python added them up.
+`tests/corpus.rs`, `tests/line_corpus.rs` and `tests/trade_corpus.rs` replay every one and fail on any
+difference (`cargo run --release --example trade_bench` times the trade searches against Python's
+recorded times). Regenerate them from the backend whenever the Python planner, line or trade finder
+changes:
 
 ```bash
 # from backend/
