@@ -11,6 +11,7 @@ use tower::ServiceExt;
 
 use optimizer::server::{router, Config};
 use optimizer::stream_line::{matchup_line, LineRequest};
+use optimizer::trade_find::{find_trades, TradeRequest};
 
 fn app(token: Option<&str>) -> axum::Router {
     router(Config { token: token.map(String::from), permits: Arc::new(Semaphore::new(2)) })
@@ -165,4 +166,100 @@ async fn a_window_the_backend_never_sends_is_refused() {
         let (status, body) = call(app(Some("t0ken")), "POST", "/v1/stream/line", Some("t0ken"), req).await;
         assert_eq!((status, body["error"].as_str()), (StatusCode::BAD_REQUEST, Some(reason)));
     }
+}
+
+/// Two teams of two over two days and one seat: 4 one-for-ones, and 2 one-for-twos (each of yours
+/// is worth more than both of theirs).
+fn trades_request() -> Value {
+    let p = |key: i64, name: &str, value: f64, worth: f64, ev: Value| json!({"key": key, "espn_id": key, "name": name, "value": value, "worth": worth, "seats": [0], "ev": ev});
+    json!({
+        "days": 2,
+        "seats": 1,
+        "players": [
+            p(1, "Ace", 30.0, 600.0, json!([[0, 30.0], [1, 30.0]])),
+            p(2, "Deuce", 25.0, 500.0, json!([[0, 25.0]])),
+            p(3, "Trey", 20.0, 400.0, json!([[1, 20.0]])),
+            p(4, "Quad", 10.0, 200.0, json!([[1, 10.0]])),
+        ],
+        "rosters": [{"league_team_id": 1, "players": [0, 1]}, {"league_team_id": 2, "players": [2, 3]}],
+        "free_agents": [],
+        "mine": 1,
+        "limit": 2,
+        "min_total": 1.0
+    })
+}
+
+#[tokio::test]
+async fn a_trade_search_answers_with_its_players_by_index() {
+    let body = trades_request();
+    let (status, _) = call(app(Some("t0ken")), "POST", "/v1/trades/find", None, body.clone()).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, out) = call(app(Some("t0ken")), "POST", "/v1/trades/find", Some("t0ken"), body.clone()).await;
+    assert_eq!(status, StatusCode::OK);
+    let req: TradeRequest = serde_json::from_value(body).unwrap();
+    let mut direct = serde_json::to_value(find_trades(&req).unwrap()).unwrap();
+    direct["ms"] = out["ms"].clone();
+    assert_eq!(out, direct);
+    assert!(out["ms"].as_f64().unwrap() >= 0.0);
+    assert_eq!(out["tried"], json!(6));
+}
+
+#[tokio::test]
+async fn a_trade_search_the_backend_never_sends_is_refused() {
+    for (field, value, reason) in [
+        ("seats", json!(0), "a lineup needs 1 to 64 seats"),
+        ("seats", json!(1u64 << 63), "a lineup needs 1 to 64 seats"),
+        ("partner", json!(1), "That team isn't another team in your league"),
+        ("mine", json!(9), "your team must be one of the league's"),
+        ("free_agents", json!([0]), "a player can be on one roster or among the free agents, once"),
+        ("min_total", json!(-1.0), "min_total must be a positive number"),
+        ("kept", json!(0), "kept and per_player must be at least 1"),
+    ] {
+        let mut req = trades_request();
+        req[field] = value;
+        let (status, body) = call(app(Some("t0ken")), "POST", "/v1/trades/find", Some("t0ken"), req).await;
+        assert_eq!((status, body["error"].as_str()), (StatusCode::BAD_REQUEST, Some(reason)), "{field}");
+    }
+    let mut late = trades_request();
+    late["players"][1]["ev"] = json!([[1, 25.0], [0, 25.0]]);
+    let mut more = trades_request();
+    more["players"][1]["ev"] = json!([[0, 25.5]]);
+    // Ace on both teams: a second copy of him, on the other roster
+    let mut twice = trades_request();
+    let ace = twice["players"][0].clone();
+    twice["players"].as_array_mut().unwrap().push(ace);
+    twice["rosters"][1]["players"] = json!([2, 3, 4]);
+    let mut crowded = trades_request();
+    crowded["rosters"] = json!((0..33).map(|t| json!({"league_team_id": t + 1, "players": []})).collect::<Vec<_>>());
+    crowded["rosters"][0]["players"] = json!([0, 1]);
+    for (req, reason) in [
+        (late, "a player's days must be the window's, ascending"),
+        (more, "a player's points on a day can't be more than his points a game"),
+        (twice, "a player can be on one team's roster only"),
+        (crowded, "a league can have at most 32 teams of 50 players"),
+    ] {
+        let (status, body) = call(app(Some("t0ken")), "POST", "/v1/trades/find", Some("t0ken"), req).await;
+        assert_eq!((status, body["error"].as_str()), (StatusCode::BAD_REQUEST, Some(reason)));
+    }
+}
+
+#[test]
+fn a_partners_plain_drop_can_go_on_worth_alone() {
+    // Quad scores more a game than the free agent but is worth less over the rest of the season,
+    // and sits behind Trey: the old plain rule keeps him, backend#178's drops him
+    let mut body = trades_request();
+    body["players"].as_array_mut().unwrap().push(
+        json!({"key": 5, "espn_id": 5, "name": "Fiver", "value": 8.0, "worth": 300.0, "seats": [0], "ev": [[0, 8.0]]}),
+    );
+    body["free_agents"] = json!([4]);
+    body["plain_partners"] = json!(true);
+    let moves = |worth_only: bool| {
+        let mut b = body.clone();
+        b["plain_worth_only"] = json!(worth_only);
+        let req: TradeRequest = serde_json::from_value(b).unwrap();
+        serde_json::to_value(find_trades(&req).unwrap()).unwrap()["partner_free_agent_moves"].clone()
+    };
+    assert_eq!(moves(false), json!([]));
+    let moved = moves(true);
+    assert_eq!((&moved[0]["league_team_id"], &moved[0]["add"], &moved[0]["drop"]), (&json!(2), &json!(4), &json!(3)));
 }

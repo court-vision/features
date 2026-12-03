@@ -2,7 +2,7 @@
 name = "optimizer"
 version = "0.1.0"
 edition = "2021"
-description = "Court Vision's optimizers: the stream planner (and, in later steps, the streaming line and the trade finder), served over HTTP to the backend."
+description = "Court Vision's optimizers: the stream planner, the streaming line and the trade finder, served over HTTP to the backend."
 publish = false
 
 [dependencies]

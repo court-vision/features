@@ -1,5 +1,5 @@
-//! The HTTP side: `/health`, `/v1/stream/plan`, `/v1/stream/line`, and a 410 where the Go lineup
-//! generator answered.
+//! The HTTP side: `/health`, `/v1/stream/plan`, `/v1/stream/line`, `/v1/trades/find`, and a 410
+//! where the Go lineup generator answered.
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -16,6 +16,7 @@ use tokio::task::JoinSet;
 
 use crate::stream_line::{self, AfterLanes, LineRequest, MatchupLine, Stage};
 use crate::stream_plan::{plan_streams, Plan, PlanRequest};
+use crate::trade_find::{self, TradeRequest};
 
 /// Requests carry every player's values for a window: allow more than axum's 2 MB default.
 const BODY_LIMIT: usize = 32 * 1024 * 1024;
@@ -47,6 +48,7 @@ pub fn router(config: Config) -> Router {
     let v1 = Router::new()
         .route("/v1/stream/plan", post(stream_plan))
         .route("/v1/stream/line", post(line))
+        .route("/v1/trades/find", post(trades))
         .route_layer(middleware::from_fn_with_state(config.clone(), require_token));
     Router::new()
         .route("/health", get(health))
@@ -191,12 +193,18 @@ async fn solve_all(config: &Config, jobs: Vec<PlanRequest>) -> Result<Vec<Plan>,
 /// One matchup's line: its lane counts solved side by side, then the bottom of its band. Returns
 /// the solves it took.
 async fn line_matchup(config: Config, req: Arc<LineRequest>, m: usize) -> Result<(MatchupLine, usize), Failure> {
-    // the lineup math before the first solve runs off the async workers too
+    // the lineup math before the first solve runs off the async workers too, under a permit like
+    // a solve, so a window of many matchups can't start more of them than there are CPUs; the
+    // permit is let go before the solves, which take their own
     let start = {
         let req = req.clone();
-        tokio::task::spawn_blocking(move || stream_line::start(&req, m))
-            .await
-            .map_err(|e| Failure::Failed(e.to_string()))?
+        let permit = config.permits.clone().acquire_owned().await.map_err(|_| Failure::Shutdown)?;
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            stream_line::start(&req, m)
+        })
+        .await
+        .map_err(|e| Failure::Failed(e.to_string()))?
     };
     let mut job = match start {
         Stage::Done(line) => return Ok((line, 0)),
@@ -250,4 +258,48 @@ async fn line(State(config): State<Config>, Json(req): Json<LineRequest>) -> Res
     );
     let lines: Vec<MatchupLine> = lines.into_iter().map(|l| l.expect("every matchup answered")).collect();
     Json(json!({"matchups": lines, "solves": solves, "ms": ms})).into_response()
+}
+
+/// The trades both sides gain from: one search, on a CPU of its own as a solve is.
+async fn trades(State(config): State<Config>, Json(req): Json<TradeRequest>) -> Response {
+    if let Err(e) = trade_find::check(&req) {
+        return Failure::Refused(e.0).respond("trades_find");
+    }
+    let queued = Instant::now();
+    let Ok(permit) = config.permits.clone().acquire_owned().await else {
+        return error(StatusCode::SERVICE_UNAVAILABLE, "shutting down");
+    };
+    let waited_ms = queued.elapsed().as_secs_f64() * 1000.0;
+    let req = Arc::new(req);
+    let job = req.clone();
+    let started = Instant::now();
+    let result = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        trade_find::find_trades(&job)
+    })
+    .await;
+    let ms = started.elapsed().as_secs_f64() * 1000.0;
+    match result {
+        Ok(Ok(found)) => {
+            tracing::info!(
+                event = "trades_find",
+                ms,
+                waited_ms,
+                rosters = req.rosters.len(),
+                players = req.players.len(),
+                free_agents = req.free_agents.len(),
+                days = req.days,
+                tried = found.tried,
+                valued = found.valued,
+                lineups = found.lineups_valued,
+                kept = found.trades.len(),
+                complete = found.complete
+            );
+            let mut body = serde_json::to_value(&found).expect("an answer serializes");
+            body["ms"] = json!(ms);
+            Json(body).into_response()
+        }
+        Ok(Err(e)) => Failure::Refused(e.0).respond("trades_find"),
+        Err(e) => Failure::Failed(e.to_string()).respond("trades_find"),
+    }
 }
