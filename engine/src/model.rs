@@ -1,0 +1,1077 @@
+//! The live projection: every player's line for each game his team has left, as of a morning.
+//!
+//! A port of the data platform's `services/live_projection_model.py`, which documents the model
+//! (skill per minute, role by who is missing, games from the return curves). The port keeps the
+//! Python's order of operations everywhere, including the order players and teams are visited in,
+//! so it gives the same numbers to the last bit; `pyfloat` holds the few places Python's float
+//! arithmetic is not plain IEEE.
+//!
+//! Pure: no database, no clock, no network. Nothing in here knows about fantasy scoring.
+
+use std::collections::{HashMap, HashSet};
+
+use chrono::NaiveDate;
+use indexmap::IndexMap;
+use serde::Serialize;
+
+use crate::coefficients::{Coefficients, FG2, FG3, FT};
+use crate::notes::{holds, RoleNote};
+use crate::pyfloat::{self, clamp};
+
+/// The stats a line carries, per game (nba.player_projections' columns, less `min`), in order.
+pub const LINE_KEYS: [&str; 12] =
+    ["pts", "reb", "ast", "stl", "blk", "tov", "fgm", "fga", "fg3m", "fg3a", "ftm", "fta"];
+pub const PTS: usize = 0;
+pub const REB: usize = 1;
+pub const AST: usize = 2;
+pub const STL: usize = 3;
+pub const BLK: usize = 4;
+pub const TOV: usize = 5;
+pub const FGM: usize = 6;
+pub const FGA: usize = 7;
+pub const FG3M: usize = 8;
+pub const FG3A: usize = 9;
+pub const FTM: usize = 10;
+pub const FTA: usize = 11;
+
+/// A stat line, indexed as `LINE_KEYS`.
+pub type Line = [f64; 12];
+
+/// The per-minute volumes, each with its own prior weight (in minutes).
+pub const VOLUME_KEYS: [usize; 8] = [REB, AST, STL, BLK, TOV, FGA, FG3A, FTA];
+/// The line's stats that a change in his share of the offense scales.
+const USAGE_LINE: [bool; 12] = [true, false, true, false, false, true, true, true, true, true, true, true];
+
+/// A percentage from very few attempts starts at the league's (`PCT_PAD` attempts of it).
+const LEAGUE_PCT: [f64; 3] = [0.52, 0.355, 0.77];
+const PCT_PAD: f64 = 50.0;
+
+/// How many team games a player has just missed, as buckets; one more holds players who have not
+/// played this season.
+pub const STREAK_BUCKETS: [i64; 8] = [0, 1, 2, 3, 5, 8, 13, 21];
+pub const PRE_DEBUT: usize = STREAK_BUCKETS.len();
+pub const BUCKETS: usize = PRE_DEBUT + 1;
+/// Team games ahead the curves are measured over.
+pub const HORIZON: usize = 70;
+
+const REGULAR_MINUTES: f64 = 20.0;
+const ESTABLISHED_GAMES: f64 = 5.0;
+const MAX_MINUTES: f64 = 42.0;
+const SEASON_GAMES: f64 = 82.0;
+const MIN_PLAY_SHARE: f64 = 0.2;
+const MAX_PLAY_SHARE: f64 = 0.98;
+const MAX_PLAY_CHANCE: f64 = 0.99;
+
+/// The return-curve bucket for a player who has missed `streak` straight team games.
+pub fn bucket(streak: i64) -> usize {
+    (0..STREAK_BUCKETS.len()).rev().find(|&i| streak >= STREAK_BUCKETS[i]).unwrap_or(0)
+}
+
+/// Possessions a line uses: shots, trips to the line and turnovers.
+pub fn usage_of(line: &Line) -> f64 {
+    line[FGA] + 0.44 * line[FTA] + line[TOV]
+}
+
+// ---- inputs ---------------------------------------------------------------------------------------
+
+/// One player's regular-season game (nba.player_game_stats).
+#[derive(Clone, Debug)]
+pub struct BoxLine {
+    pub player_id: i64,
+    pub team: String,
+    pub game_id: String,
+    pub game_date: NaiveDate,
+    pub minutes: f64,
+    pub stats: Line,
+}
+
+/// What was expected of him before the season: the preseason projection, per game.
+#[derive(Clone, Debug)]
+pub struct Prior {
+    pub minutes: f64,
+    /// Of a full season; `None` when the projection gave none.
+    pub games: Option<f64>,
+    pub per_game: Line,
+}
+
+impl Prior {
+    /// The share of a full season he was projected to play; `None` when unknown.
+    pub fn share(&self) -> Option<f64> {
+        self.games.map(|g| pyfloat::min(pyfloat::max(g, 0.0) / SEASON_GAMES, 1.0))
+    }
+
+    pub fn usage(&self) -> f64 {
+        usage_of(&self.per_game)
+    }
+}
+
+/// What is known about an absence beyond the box scores.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Availability {
+    /// Ruled out of his team's next game.
+    pub out_next: bool,
+    /// Expected back on this day.
+    pub return_date: Option<NaiveDate>,
+    pub out_for_season: bool,
+    /// Out as of this morning, whatever the box scores say (a note).
+    pub out_now: bool,
+}
+
+/// A team's regular on the morning's roster.
+#[derive(Clone, Debug)]
+pub struct Member {
+    pub player_id: i64,
+    /// Minutes a game.
+    pub established: f64,
+    /// Possessions a game.
+    pub usage: f64,
+    /// Team games missed in a row (0: played the last one).
+    pub streak: i64,
+    /// Has not played this season.
+    pub pre: bool,
+}
+
+/// One player as the model sees him this morning.
+#[derive(Clone, Debug)]
+pub struct PlayerState {
+    pub player_id: i64,
+    pub team: Option<String>,
+    /// Each game this season, oldest first.
+    pub minutes: Vec<f64>,
+    /// Regulars' minutes missing from his team that game.
+    pub vacated: Vec<f64>,
+    pub vacated_usage: Vec<f64>,
+    /// Whether the game was for his current team.
+    pub current: Vec<bool>,
+    /// This season's totals.
+    pub totals: Line,
+    pub total_minutes: f64,
+    pub streak: i64,
+    pub pre: bool,
+    pub team_played: i64,
+    pub prior: Option<Prior>,
+    pub age: Option<f64>,
+}
+
+impl PlayerState {
+    fn new(player_id: i64, team: &str, prior: Option<&Prior>, age: Option<f64>, streak: i64, team_played: i64) -> Self {
+        PlayerState {
+            player_id,
+            team: Some(team.to_string()),
+            minutes: Vec::new(),
+            vacated: Vec::new(),
+            vacated_usage: Vec::new(),
+            current: Vec::new(),
+            totals: [0.0; 12],
+            total_minutes: 0.0,
+            streak,
+            pre: false,
+            team_played,
+            prior: prior.cloned(),
+            age,
+        }
+    }
+
+    /// Games played this season.
+    pub fn n(&self) -> usize {
+        self.minutes.len()
+    }
+}
+
+/// A season as known on the morning of `as_of`: games before it are played.
+#[derive(Clone, Debug)]
+pub struct Morning {
+    pub as_of: NaiveDate,
+    /// In the order the Python model holds them: first appearance in the box scores, then the
+    /// projected players still waiting for a first game.
+    pub players: IndexMap<i64, PlayerState>,
+    /// Each team's regulars.
+    pub rosters: IndexMap<String, Vec<Member>>,
+    /// Each team's remaining game dates, `as_of` included.
+    pub ahead: HashMap<String, Vec<NaiveDate>>,
+}
+
+/// A per-game level from this season's games, with the projection worth five more.
+fn established(total: f64, games: usize, prior: Option<f64>) -> f64 {
+    match prior {
+        Some(p) => (total + ESTABLISHED_GAMES * p) / (games as f64 + ESTABLISHED_GAMES),
+        None if games > 0 => total / games as f64,
+        None => 0.0,
+    }
+}
+
+/// The absences `build_morning` files, in the order it files them: the sums below are float
+/// sums, so the order is part of the answer.
+struct Absences {
+    latest: HashMap<String, usize>,
+    vacated: HashMap<(String, usize), f64>,
+    vacated_usage: HashMap<(String, usize), f64>,
+    sitting: IndexMap<String, Vec<Member>>,
+}
+
+impl Absences {
+    #[allow(clippy::too_many_arguments)]
+    fn absent(&mut self, team: &str, game: usize, pid: i64, minutes: f64, usage: f64, streak: i64, pre: bool) {
+        if minutes >= REGULAR_MINUTES {
+            let key = (team.to_string(), game);
+            let v = self.vacated.get(&key).copied().unwrap_or(0.0) + minutes;
+            self.vacated.insert(key.clone(), v);
+            let u = self.vacated_usage.get(&key).copied().unwrap_or(0.0) + usage;
+            self.vacated_usage.insert(key, u);
+        }
+        if self.latest.get(team) == Some(&game) {
+            self.sitting.entry(team.to_string()).or_default().push(Member {
+                player_id: pid,
+                established: minutes,
+                usage,
+                streak,
+                pre,
+            });
+        }
+    }
+}
+
+/// The season so far, with every game filed under who was missing from it.
+///
+/// A player is on a team's roster on a night when his nearest games around it are for that team.
+/// `teams` says where a player is now when the box scores cannot (a projected player who has not
+/// played yet, or one traded since his last game), in the order the profiles were read; without it
+/// a player belongs to the team he last played for.
+pub fn build_morning(
+    lines: &[BoxLine],
+    priors: &HashMap<i64, Prior>,
+    ahead: &HashMap<String, Vec<NaiveDate>>,
+    as_of: NaiveDate,
+    teams: &IndexMap<i64, String>,
+    ages: &HashMap<i64, f64>,
+) -> Morning {
+    let mut played: Vec<&BoxLine> = lines.iter().filter(|l| l.game_date < as_of).collect();
+    played.sort_by(|a, b| (a.game_date, &a.game_id, a.player_id).cmp(&(b.game_date, &b.game_id, b.player_id)));
+
+    // each team's games in order, and each player's games in order
+    let mut team_games: IndexMap<String, Vec<(NaiveDate, String)>> = IndexMap::new();
+    for l in &played {
+        team_games.entry(l.team.clone()).or_default();
+    }
+    let mut seen: HashSet<(&str, &str)> = HashSet::new();
+    for l in &played {
+        if seen.insert((&l.team, &l.game_id)) {
+            team_games[l.team.as_str()].push((l.game_date, l.game_id.clone()));
+        }
+    }
+    let mut number: HashMap<(&str, &str), usize> = HashMap::new();
+    for (team, games) in &team_games {
+        for (i, (_d, game_id)) in games.iter().enumerate() {
+            number.insert((team.as_str(), game_id.as_str()), i);
+        }
+    }
+    let mut by_player: IndexMap<i64, Vec<&BoxLine>> = IndexMap::new();
+    for l in &played {
+        by_player.entry(l.player_id).or_default().push(l);
+    }
+    let num = |l: &BoxLine| number[&(l.team.as_str(), l.game_id.as_str())];
+
+    let mut abs = Absences {
+        latest: team_games.iter().map(|(t, g)| (t.clone(), g.len() - 1)).collect(),
+        vacated: HashMap::new(),
+        vacated_usage: HashMap::new(),
+        sitting: IndexMap::new(),
+    };
+
+    let mut finals: HashMap<i64, (f64, f64)> = HashMap::new(); // established minutes and usage now
+    let mut home: IndexMap<i64, String> = IndexMap::new(); // the team he is on this morning
+    let mut since: HashMap<i64, i64> = HashMap::new(); // that team's games since he last played
+    for (&pid, games) in &by_player {
+        let prior = priors.get(&pid);
+        let pm = prior.map(|p| p.minutes);
+        let pu = prior.map(|p| p.usage());
+        let mut n = 0usize;
+        let (mut msum, mut usum) = (0.0f64, 0.0f64);
+        let mut before: Vec<(f64, f64)> = Vec::with_capacity(games.len());
+        for l in games {
+            before.push((established(msum, n, pm), established(usum, n, pu)));
+            n += 1;
+            msum += l.minutes;
+            usum += usage_of(&l.stats);
+        }
+        let fin = (established(msum, n, pm), established(usum, n, pu));
+        finals.insert(pid, fin);
+
+        let first = games[0];
+        let g0 = num(first);
+        if let (Some(pm), Some(pu)) = (pm, pu) {
+            // before his first game: out for his team from its opener
+            for game in 0..g0 {
+                abs.absent(&first.team, game, pid, pm, pu, game as i64 + 1, true);
+            }
+        }
+        for i in 1..games.len() {
+            let (a, b) = (games[i - 1], games[i]);
+            let (ga, gb) = (num(a), num(b));
+            let (est, use_) = before[i];
+            if a.team == b.team {
+                for game in ga + 1..gb {
+                    abs.absent(&b.team, game, pid, est, use_, (game - ga) as i64, false);
+                }
+            } else {
+                // traded between the two: out for the old team until he plays for the new one
+                let old = &team_games[a.team.as_str()];
+                for (game, (day, _)) in old.iter().enumerate().skip(ga + 1) {
+                    if *day >= b.game_date {
+                        break;
+                    }
+                    abs.absent(&a.team, game, pid, est, use_, (game - ga) as i64, false);
+                }
+            }
+        }
+
+        let last = games[games.len() - 1];
+        let gl = num(last);
+        let (est, use_) = fin;
+        let now = match teams.get(&pid) {
+            Some(t) if !t.is_empty() => t.clone(),
+            _ => last.team.clone(),
+        };
+        if now == last.team {
+            for game in gl + 1..team_games[last.team.as_str()].len() {
+                abs.absent(&last.team, game, pid, est, use_, (game - gl) as i64, false);
+            }
+            since.insert(pid, (abs.latest[last.team.as_str()] - gl) as i64);
+        } else {
+            // moved since his last game: out for the new team's games since then
+            let mut missed = 0i64;
+            if let Some(games_now) = team_games.get(now.as_str()) {
+                for (game, (day, _)) in games_now.iter().enumerate() {
+                    if *day > last.game_date {
+                        missed += 1;
+                        abs.absent(&now, game, pid, est, use_, missed, false);
+                    }
+                }
+            }
+            since.insert(pid, missed);
+        }
+        home.insert(pid, now);
+    }
+
+    // projected players who have not played yet: out for every game of the team they are on
+    let mut waiting: IndexMap<i64, String> = IndexMap::new();
+    for (&pid, team) in teams {
+        let Some(prior) = priors.get(&pid) else { continue };
+        if by_player.contains_key(&pid) || !team_games.contains_key(team.as_str()) {
+            continue;
+        }
+        waiting.insert(pid, team.clone());
+        for game in 0..team_games[team.as_str()].len() {
+            abs.absent(team, game, pid, prior.minutes, prior.usage(), game as i64 + 1, true);
+        }
+    }
+
+    let mut rosters: IndexMap<String, Vec<Member>> = team_games.keys().map(|t| (t.clone(), Vec::new())).collect();
+    for (pid, team) in &home {
+        let fin = finals[pid];
+        if since[pid] == 0 && fin.0 >= REGULAR_MINUTES {
+            if let Some(members) = rosters.get_mut(team.as_str()) {
+                members.push(Member { player_id: *pid, established: fin.0, usage: fin.1, streak: 0, pre: false });
+            }
+        }
+    }
+    for (team, members) in &abs.sitting {
+        let keep: Vec<Member> = members
+            .iter()
+            .filter(|m| {
+                m.established >= REGULAR_MINUTES
+                    && home.get(&m.player_id).or_else(|| waiting.get(&m.player_id)).map(|t| t.as_str())
+                        == Some(team.as_str())
+            })
+            .cloned()
+            .collect();
+        rosters[team.as_str()].extend(keep);
+    }
+
+    let mut players: IndexMap<i64, PlayerState> = IndexMap::new();
+    for (&pid, games) in &by_player {
+        let team = &home[&pid];
+        let team_played = team_games.get(team.as_str()).map_or(0, |g| g.len()) as i64;
+        let mut state =
+            PlayerState::new(pid, team, priors.get(&pid), ages.get(&pid).copied(), since[&pid], team_played);
+        for l in games {
+            let key = (l.team.clone(), num(l));
+            state.minutes.push(l.minutes);
+            state.vacated.push(abs.vacated.get(&key).copied().unwrap_or(0.0));
+            state.vacated_usage.push(abs.vacated_usage.get(&key).copied().unwrap_or(0.0));
+            state.current.push(&l.team == team);
+            for k in 0..12 {
+                state.totals[k] += l.stats[k];
+            }
+            state.total_minutes += l.minutes;
+        }
+        players.insert(pid, state);
+    }
+    for (&pid, team) in &waiting {
+        let played_games = team_games[team.as_str()].len() as i64;
+        let mut state =
+            PlayerState::new(pid, team, priors.get(&pid), ages.get(&pid).copied(), played_games, played_games);
+        state.pre = true;
+        players.insert(pid, state);
+    }
+
+    let ahead = ahead
+        .iter()
+        .map(|(team, days)| {
+            let mut days: Vec<NaiveDate> = days.iter().copied().filter(|d| *d >= as_of).collect();
+            days.sort();
+            (team.clone(), days)
+        })
+        .collect();
+    Morning { as_of, players, rosters, ahead }
+}
+
+// ---- games ----------------------------------------------------------------------------------------
+
+/// How far his chances sit from his bucket's, as a factor: the share of games players like him
+/// play once back, leaned on his projected games and on how many of this season's he has played.
+pub fn play_lean(state: &PlayerState, coeffs: &Coefficients) -> f64 {
+    let b = if state.pre { PRE_DEBUT } else { bucket(state.streak) };
+    let q = coeffs.played_once_back[b];
+    let Some(prior) = &state.prior else { return 1.0 };
+    if q <= 0.0 {
+        return 1.0;
+    }
+    let attended = if state.n() >= 5 && b == 0 {
+        state.n() as f64 / state.team_played.max(1) as f64
+    } else {
+        coeffs.mean_attendance
+    };
+    // Projected games unknown (an ESPN projection can carry none): no lean either way
+    let share = prior.share().unwrap_or(coeffs.mean_prior_share);
+    let lean = coeffs.lean_prior_share * (share - coeffs.mean_prior_share)
+        + coeffs.lean_attendance * (attended - coeffs.mean_attendance);
+    clamp(q + lean, MIN_PLAY_SHARE, MAX_PLAY_SHARE) / q
+}
+
+/// The chance he plays each of his team's remaining games (see the Python for the rules).
+pub fn play_chances(
+    streak: i64,
+    pre: bool,
+    days: &[NaiveDate],
+    lean: f64,
+    coeffs: &Coefficients,
+    known: Option<&Availability>,
+    as_of: Option<NaiveDate>,
+) -> Vec<f64> {
+    if known.is_some_and(|k| k.out_for_season) {
+        return vec![0.0; days.len()];
+    }
+    let mut b = if pre { PRE_DEBUT } else { bucket(streak) };
+    let mut out_now = pre || streak > 0;
+    if known.is_some_and(|k| k.out_now) && !out_now {
+        out_now = true;
+        b = bucket(1);
+    }
+    let mut shift = 0usize;
+    if known.is_some_and(|k| k.out_next) && !days.is_empty() {
+        shift = 1;
+        out_now = true;
+        if !pre {
+            b = bucket(streak + 1);
+        }
+    }
+    let mut back_on = if out_now { known.and_then(|k| k.return_date) } else { None };
+    if let (Some(back), Some(as_of)) = (back_on, as_of) {
+        if back < as_of {
+            back_on = None;
+        }
+    }
+    let curve = &coeffs.plays[b];
+    let once_back = pyfloat::min(coeffs.played_once_back[b] * lean, MAX_PLAY_CHANCE);
+    days.iter()
+        .enumerate()
+        .map(|(i, day)| {
+            let k = i + 1;
+            if shift == 1 && k == 1 {
+                0.0
+            } else if let Some(back) = back_on {
+                if *day < back {
+                    0.0
+                } else {
+                    once_back
+                }
+            } else {
+                pyfloat::min(curve[(k - shift).min(HORIZON)] * lean, MAX_PLAY_CHANCE)
+            }
+        })
+        .collect()
+}
+
+// ---- role and skill -----------------------------------------------------------------------------------
+
+/// Minutes gained per vacated minute: full for a bench player, nearly none at 34 a night.
+fn situation_slope(minutes: f64, slope: f64) -> f64 {
+    slope * clamp((34.0 - minutes) / 16.0, 0.15, 1.0)
+}
+
+/// His minutes this season, as the role part reads them.
+#[derive(Clone, Debug)]
+pub struct Role {
+    /// Recent minutes a game.
+    pub base: f64,
+    /// How many games that is worth.
+    pub weight: f64,
+    /// Vacated minutes in the games it came from, weighted the same.
+    pub seen: f64,
+    /// Minutes gained per vacated minute.
+    pub slope: f64,
+    /// The projection's minutes.
+    pub prior: f64,
+}
+
+/// `None` for a player with no game this season.
+pub fn role_of(state: &PlayerState, coeffs: &Coefficients) -> Option<Role> {
+    let n = state.n();
+    if n == 0 {
+        return None;
+    }
+    let half = coeffs.minutes_half_life;
+    let weights: Vec<f64> =
+        if half != 0.0 { (0..n).map(|j| pyfloat::pow(0.5, (n - 1 - j) as f64 / half)).collect() } else { vec![1.0; n] };
+    let weight = pyfloat::sum(weights.iter().copied());
+    let base = pyfloat::sum(weights.iter().zip(&state.minutes).map(|(w, m)| w * m)) / weight;
+    let prior = state.prior.as_ref().map_or(base, |p| p.minutes);
+    let here: Vec<(f64, f64)> = weights
+        .iter()
+        .zip(&state.vacated)
+        .zip(&state.current)
+        .filter(|(_, &c)| c)
+        .map(|((&w, &v), _)| (w, v))
+        .collect();
+    if here.is_empty() || coeffs.situation_slope == 0.0 {
+        return Some(Role { base, weight, seen: 0.0, slope: 0.0, prior });
+    }
+    let seen = pyfloat::sum(here.iter().map(|(w, v)| w * v)) / pyfloat::sum(here.iter().map(|(w, _)| *w));
+    let mut slope = situation_slope(
+        (base * weight + ESTABLISHED_GAMES * prior) / (weight + ESTABLISHED_GAMES),
+        coeffs.situation_slope,
+    );
+    if coeffs.own_slope_ridge != 0.0 && here.len() >= 6 {
+        let vs: Vec<f64> = state.vacated.iter().zip(&state.current).filter(|(_, &c)| c).map(|(&v, _)| v).collect();
+        let ms: Vec<f64> = state.minutes.iter().zip(&state.current).filter(|(_, &c)| c).map(|(&m, _)| m).collect();
+        let v_mean = pyfloat::sum(vs.iter().copied()) / vs.len() as f64;
+        let m_mean = pyfloat::sum(ms.iter().copied()) / ms.len() as f64;
+        let cov = pyfloat::sum(vs.iter().zip(&ms).map(|(v, m)| (v - v_mean) * (m - m_mean)));
+        let var = pyfloat::sum(vs.iter().map(|v| pyfloat::pow(v - v_mean, 2.0)));
+        slope = (cov + coeffs.own_slope_ridge * slope) / (var + coeffs.own_slope_ridge);
+    }
+    Some(Role { base, weight, seen, slope, prior })
+}
+
+/// His minutes in a game where `missing` minutes of the team's other regulars are expected to be
+/// out (net of the league-wide drift; `None` for "as in his games so far").
+pub fn minutes_for(role: Option<&Role>, state: &PlayerState, missing: Option<f64>, coeffs: &Coefficients) -> f64 {
+    let Some(role) = role else {
+        return state.prior.as_ref().map_or(0.0, |p| p.minutes);
+    };
+    let moved = match missing {
+        Some(m) if role.slope != 0.0 => role.slope * (m - role.seen),
+        _ => 0.0,
+    };
+    let k = coeffs.minutes_prior_games;
+    clamp(((role.base + moved) * role.weight + k * role.prior) / (role.weight + k), 0.0, MAX_MINUTES)
+}
+
+/// The in-season development bucket for a player of `age`; `None` past 24.
+pub fn development_bucket(age: Option<f64>) -> Option<&'static str> {
+    let age = age?;
+    [("u22", 22.0), ("u24", 24.0)].into_iter().find(|(_, limit)| age <= *limit).map(|(name, _)| name)
+}
+
+fn development_of(age: Option<f64>, coeffs: &Coefficients) -> f64 {
+    match development_bucket(age) {
+        Some(name) => 1.0 + coeffs.development.get(name).copied().unwrap_or(0.0),
+        None => 1.0,
+    }
+}
+
+/// Season totals with the twos split out: what the prior weights are counted against.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Totals {
+    pub line: Line,
+    pub min: f64,
+    pub fg2m: f64,
+    pub fg2a: f64,
+}
+
+impl Totals {
+    fn with_twos(line: Line, min: f64) -> Self {
+        Totals { line, min, fg2m: line[FGM] - line[FG3M], fg2a: line[FGA] - line[FG3A] }
+    }
+
+    /// Makes and attempts of the three shooting percentages, as `SHOOTING` orders them.
+    fn shooting(&self, which: usize) -> (f64, f64) {
+        match which {
+            FG2 => (self.fg2m, self.fg2a),
+            FG3 => (self.line[FG3M], self.line[FG3A]),
+            _ => (self.line[FTM], self.line[FTA]),
+        }
+    }
+}
+
+/// The projection as season totals. A projection that gave no games is counted over a full season.
+pub fn prior_totals(prior: &Prior) -> Totals {
+    let games = pyfloat::max(prior.games.unwrap_or(SEASON_GAMES), 1.0);
+    let mut line = [0.0; 12];
+    for (k, v) in line.iter_mut().enumerate() {
+        *v = prior.per_game[k] * games;
+    }
+    Totals::with_twos(line, prior.minutes * games)
+}
+
+/// His per-minute line at his usual share of the offense: this season's games against the
+/// projection, a weight per stat. `generic` is the pool's projection totals, the prior of a player
+/// nothing projects.
+pub fn rates_of(state: &PlayerState, coeffs: &Coefficients, generic: Option<&Totals>) -> Line {
+    let season = Totals::with_twos(state.totals, state.total_minutes);
+    let prior = match (&state.prior, generic) {
+        (Some(p), _) => prior_totals(p),
+        (None, Some(g)) => *g,
+        (None, None) => season,
+    };
+    let prior_minutes = pyfloat::max(prior.min, 1.0);
+    let grow = development_of(state.age, coeffs);
+    let mut rate = [0.0; 12];
+    for &k in &VOLUME_KEYS {
+        let w = coeffs.volume_weights[k];
+        rate[k] = (season.line[k] + w * prior.line[k] / prior_minutes) / (season.min + w);
+        if k != TOV {
+            rate[k] *= grow;
+        }
+    }
+    let fg2a = pyfloat::max(rate[FGA] - rate[FG3A], 0.0);
+    let mut pct = [0.0; 3];
+    for (which, p) in pct.iter_mut().enumerate() {
+        let w = coeffs.shooting_weights[which];
+        let (made, tried) = prior.shooting(which);
+        let before = (made + PCT_PAD * LEAGUE_PCT[which]) / (tried + PCT_PAD);
+        let (s_made, s_tried) = season.shooting(which);
+        *p = (s_made + w * before) / (s_tried + w);
+    }
+    let (fg2m, fg3m, ftm) = (fg2a * pct[FG2], rate[FG3A] * pct[FG3], rate[FTA] * pct[FT]);
+    let mut out = [0.0; 12];
+    out[PTS] = 2.0 * fg2m + 3.0 * fg3m + ftm;
+    out[REB] = rate[REB];
+    out[AST] = rate[AST];
+    out[STL] = rate[STL];
+    out[BLK] = rate[BLK];
+    out[TOV] = rate[TOV];
+    out[FGM] = fg2m + fg3m;
+    out[FGA] = rate[FGA];
+    out[FG3M] = fg3m;
+    out[FG3A] = rate[FG3A];
+    out[FTM] = ftm;
+    out[FTA] = rate[FTA];
+    out
+}
+
+fn mean_current(values: &[f64], current: &[bool]) -> Option<f64> {
+    let here: Vec<f64> = values.iter().zip(current).filter(|(_, &c)| c).map(|(&v, _)| v).collect();
+    if here.is_empty() {
+        None
+    } else {
+        Some(pyfloat::sum(here.iter().copied()) / here.len() as f64)
+    }
+}
+
+/// Possessions of the team's regulars missing from his games for his current team, a game.
+pub fn usage_seen(state: &PlayerState) -> Option<f64> {
+    mean_current(&state.vacated_usage, &state.current)
+}
+
+/// Minutes of the team's regulars missing from his games for his current team, a game.
+pub fn vacated_seen(state: &PlayerState) -> Option<f64> {
+    mean_current(&state.vacated, &state.current)
+}
+
+// ---- the projection ------------------------------------------------------------------------------------
+
+/// One remaining game of his team's.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GameAhead {
+    pub day: NaiveDate,
+    /// That he plays it.
+    pub chance: f64,
+    /// If he does.
+    pub minutes: f64,
+    /// His share of the offense against his usual one (1.0: as usual).
+    pub usage: f64,
+}
+
+/// What each part of the model read, kept on the stored row for the reasons shown later.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Parts {
+    pub games_played: usize,
+    pub season_minutes: Option<f64>,
+    pub recent_minutes: Option<f64>,
+    pub prior_minutes: Option<f64>,
+    pub prior_games: Option<f64>,
+    pub missing_so_far: Option<f64>,
+    pub missing_ahead: Option<f64>,
+    pub slope: Option<f64>,
+    pub streak: i64,
+    pub not_yet_played: bool,
+    pub team_games_left: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<NotePart>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub known: Option<KnownPart>,
+}
+
+/// The season note whose role part was priced.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct NotePart {
+    pub id: i64,
+    pub kind: String,
+    pub minutes: Option<f64>,
+    pub usage: Option<f64>,
+    pub until: Option<NaiveDate>,
+    pub depends_on: Option<i64>,
+    /// His team's games it covers.
+    pub games: f64,
+    /// The last day it is more likely than not still holding.
+    pub through: Option<NaiveDate>,
+}
+
+/// What was known about his absence, and the note it was read from.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct KnownPart {
+    pub out_next: bool,
+    pub out_for_season: bool,
+    pub return_date: Option<NaiveDate>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<i64>,
+}
+
+/// One player's live projection.
+#[derive(Clone, Debug)]
+pub struct Projection {
+    pub player_id: i64,
+    pub team: Option<String>,
+    /// Games he is expected to play from here.
+    pub games: f64,
+    /// A game, when he plays.
+    pub minutes: f64,
+    /// When he plays.
+    pub per_game: Line,
+    /// Per minute, at his usual share of the offense.
+    pub rates: Line,
+    pub games_ahead: Vec<GameAhead>,
+    pub parts: Parts,
+}
+
+impl Projection {
+    /// His line in one remaining game, if he plays it.
+    pub fn game_line(&self, game: &GameAhead) -> Line {
+        let mut out = [0.0; 12];
+        for (k, v) in out.iter_mut().enumerate() {
+            *v = self.rates[k] * game.minutes * if USAGE_LINE[k] { game.usage } else { 1.0 };
+        }
+        out
+    }
+
+    /// Expected games and stat totals from `start` to `end`, both included.
+    pub fn window(&self, start: NaiveDate, end: NaiveDate) -> (f64, Line) {
+        let mut games = 0.0;
+        let mut totals = [0.0; 12];
+        for game in self.games_ahead.iter().filter(|g| start <= g.day && g.day <= end) {
+            games += game.chance;
+            let line = self.game_line(game);
+            for k in 0..12 {
+                totals[k] += game.chance * line[k];
+            }
+        }
+        (games, totals)
+    }
+}
+
+/// What a player's remaining games look like before any minutes are priced: the chance he plays
+/// each, and the regulars' minutes and possessions expected to be missing around him, net of the
+/// league-wide drift.
+#[derive(Clone, Debug)]
+pub struct Outlook {
+    pub chances: Vec<f64>,
+    pub missing: Vec<f64>,
+    pub missing_usage: Vec<f64>,
+}
+
+impl Outlook {
+    pub fn games(&self) -> f64 {
+        pyfloat::sum(self.chances.iter().copied())
+    }
+
+    /// `values` averaged over the games he is expected to play.
+    pub fn average(&self, values: &[f64]) -> Option<f64> {
+        let total = pyfloat::sum(self.chances.iter().copied());
+        if total > 0.0 {
+            Some(pyfloat::sum(self.chances.iter().zip(values).map(|(c, v)| c * v)) / total)
+        } else if values.is_empty() {
+            None
+        } else {
+            Some(pyfloat::sum(values.iter().copied()) / values.len() as f64)
+        }
+    }
+}
+
+fn days_of<'a>(morning: &'a Morning, state: &PlayerState) -> &'a [NaiveDate] {
+    state.team.as_ref().and_then(|t| morning.ahead.get(t)).map_or(&[], |d| d.as_slice())
+}
+
+/// Every player's `Outlook`, with the league-wide drift between the minutes expected to be missing
+/// ahead and the minutes missing so far taken out.
+pub fn outlooks(
+    morning: &Morning,
+    coeffs: &Coefficients,
+    known: &HashMap<i64, Availability>,
+) -> IndexMap<i64, Outlook> {
+    // each team's regulars: the chance each misses each remaining game
+    let mut team_missing: HashMap<&str, Vec<f64>> = HashMap::new();
+    let mut team_usage: HashMap<&str, Vec<f64>> = HashMap::new();
+    let mut own: HashMap<i64, (Vec<f64>, f64, f64)> = HashMap::new();
+    for (team, members) in &morning.rosters {
+        let days = morning.ahead.get(team).map_or(&[][..], |d| d.as_slice());
+        let mut total = vec![0.0; days.len()];
+        let mut usage = vec![0.0; days.len()];
+        for m in members {
+            let chances =
+                play_chances(m.streak, m.pre, days, 1.0, coeffs, known.get(&m.player_id), Some(morning.as_of));
+            let misses: Vec<f64> = chances.iter().map(|c| 1.0 - c).collect();
+            for (i, miss) in misses.iter().enumerate() {
+                total[i] += miss * m.established;
+                usage[i] += miss * m.usage;
+            }
+            own.insert(m.player_id, (misses, m.established, m.usage));
+        }
+        team_missing.insert(team, total);
+        team_usage.insert(team, usage);
+    }
+
+    // before the drift is taken out
+    let mut raw: IndexMap<i64, Outlook> = IndexMap::new();
+    for (&pid, state) in &morning.players {
+        let days = days_of(morning, state);
+        let chances = play_chances(
+            state.streak,
+            state.pre,
+            days,
+            play_lean(state, coeffs),
+            coeffs,
+            known.get(&pid),
+            Some(morning.as_of),
+        );
+        let team = state.team.as_deref().unwrap_or("");
+        let mut missing = team_missing.get(team).cloned().unwrap_or_else(|| vec![0.0; days.len()]);
+        let mut usage = team_usage.get(team).cloned().unwrap_or_else(|| vec![0.0; days.len()]);
+        if let Some((misses, est, use_)) = own.get(&pid) {
+            if misses.len() == days.len() {
+                missing = missing.iter().zip(misses).map(|(v, miss)| v - miss * est).collect();
+                usage = usage.iter().zip(misses).map(|(u, miss)| u - miss * use_).collect();
+            }
+        }
+        raw.insert(pid, Outlook { chances, missing, missing_usage: usage });
+    }
+
+    // the league-wide drift, over players with a projection and a game for their team
+    let mut gaps: Vec<f64> = Vec::new();
+    let mut usage_gaps: Vec<f64> = Vec::new();
+    for (pid, look) in &raw {
+        let (missing, usage) = (&look.missing, &look.missing_usage);
+        let state = &morning.players[pid];
+        let (Some(seen), Some(seen_usage)) = (vacated_seen(state), usage_seen(state)) else { continue };
+        if state.prior.is_none() || missing.is_empty() {
+            continue;
+        }
+        let reach = missing.len().min(HORIZON);
+        gaps.push(pyfloat::sum(missing[..reach].iter().copied()) / reach as f64 - seen);
+        usage_gaps.push(pyfloat::sum(usage[..reach].iter().copied()) / reach as f64 - seen_usage);
+    }
+    let drift = if gaps.is_empty() { 0.0 } else { pyfloat::sum(gaps.iter().copied()) / gaps.len() as f64 };
+    let drift_usage =
+        if usage_gaps.is_empty() { 0.0 } else { pyfloat::sum(usage_gaps.iter().copied()) / usage_gaps.len() as f64 };
+
+    for look in raw.values_mut() {
+        look.missing.iter_mut().for_each(|v| *v -= drift);
+        look.missing_usage.iter_mut().for_each(|u| *u -= drift_usage);
+    }
+    raw
+}
+
+/// The pool's projections summed: the per-minute prior of a player nothing projects.
+pub fn generic_prior(morning: &Morning) -> Option<Totals> {
+    let mut total: Option<Totals> = None;
+    for state in morning.players.values() {
+        let Some(prior) = &state.prior else { continue };
+        let t = prior_totals(prior);
+        let sum = total.get_or_insert_with(Totals::default);
+        for k in 0..12 {
+            sum.line[k] += t.line[k];
+        }
+        sum.min += t.min;
+        sum.fg2m += t.fg2m;
+        sum.fg2a += t.fg2a;
+    }
+    total
+}
+
+/// His share of the offense in a game, against his usual one.
+fn usage_factor(state: &PlayerState, missing_usage: Option<f64>, coeffs: &Coefficients) -> f64 {
+    match (usage_seen(state), missing_usage) {
+        (Some(seen), Some(missing)) if coeffs.usage_slope != 0.0 => 1.0 + coeffs.usage_slope * (missing - seen),
+        _ => 1.0,
+    }
+}
+
+/// A remaining game with a note's role part applied as far as it holds in it.
+fn noted(game: &GameAhead, note: &RoleNote, hold: f64) -> GameAhead {
+    let mut out = game.clone();
+    if let Some(m) = note.minutes {
+        out.minutes = hold * m + (1.0 - hold) * game.minutes;
+    }
+    if let Some(u) = note.usage {
+        out.usage = hold * u + (1.0 - hold) * game.usage;
+    }
+    out
+}
+
+/// One player's projection. `note` is the role part of his season note in force, and
+/// `teammate_chances` the chance the teammate it depends on plays each of `days`.
+pub fn project_player(
+    state: &PlayerState,
+    outlook: &Outlook,
+    days: &[NaiveDate],
+    coeffs: &Coefficients,
+    generic: Option<&Totals>,
+    note: Option<&RoleNote>,
+    teammate_chances: Option<&[f64]>,
+) -> Projection {
+    let role = role_of(state, coeffs);
+    let rates = rates_of(state, coeffs, generic);
+    let n = days.len().min(outlook.chances.len()).min(outlook.missing.len()).min(outlook.missing_usage.len());
+    let mut ahead: Vec<GameAhead> = (0..n)
+        .map(|i| GameAhead {
+            day: days[i],
+            chance: outlook.chances[i],
+            minutes: minutes_for(role.as_ref(), state, Some(outlook.missing[i]), coeffs),
+            usage: usage_factor(state, Some(outlook.missing_usage[i]), coeffs),
+        })
+        .collect();
+    let mut held: Vec<f64> = Vec::new();
+    if let Some(note) = note {
+        let game_days: Vec<NaiveDate> = ahead.iter().map(|g| g.day).collect();
+        held = holds(note, &game_days, teammate_chances);
+        ahead = ahead.iter().zip(&held).map(|(g, &h)| noted(g, note, h)).collect();
+    }
+    let games = outlook.games();
+    let weights: Vec<f64> = if games > 0.0 { outlook.chances.clone() } else { vec![1.0; ahead.len()] };
+    let total = pyfloat::sum(weights.iter().copied());
+    let mut out = Projection {
+        player_id: state.player_id,
+        team: state.team.clone(),
+        games,
+        minutes: 0.0,
+        per_game: [0.0; 12],
+        rates,
+        games_ahead: ahead,
+        parts: Parts {
+            games_played: 0,
+            season_minutes: None,
+            recent_minutes: None,
+            prior_minutes: None,
+            prior_games: None,
+            missing_so_far: None,
+            missing_ahead: None,
+            slope: None,
+            streak: 0,
+            not_yet_played: false,
+            team_games_left: 0,
+            note: None,
+            known: None,
+        },
+    };
+    if !out.games_ahead.is_empty() && total > 0.0 {
+        out.minutes = pyfloat::sum(weights.iter().zip(&out.games_ahead).map(|(w, g)| w * g.minutes)) / total;
+        let lines: Vec<Line> = out.games_ahead.iter().map(|g| out.game_line(g)).collect();
+        for k in 0..12 {
+            out.per_game[k] = pyfloat::sum(weights.iter().zip(&lines).map(|(w, v)| w * v[k])) / total;
+        }
+    } else {
+        // no game left on the calendar: his line as it stands
+        out.minutes = minutes_for(role.as_ref(), state, None, coeffs);
+        out.per_game = rates.map(|r| r * out.minutes);
+    }
+    let seen = vacated_seen(state);
+    let n = state.n();
+    out.parts = Parts {
+        games_played: n,
+        season_minutes: (n > 0).then(|| pyfloat::round(state.total_minutes / n as f64, 1)),
+        recent_minutes: role.as_ref().map(|r| pyfloat::round(r.base, 1)),
+        prior_minutes: state.prior.as_ref().map(|p| pyfloat::round(p.minutes, 1)),
+        prior_games: state.prior.as_ref().and_then(|p| p.games).map(|g| pyfloat::round(g, 1)),
+        missing_so_far: seen.map(|s| pyfloat::round(s, 1)),
+        missing_ahead: (!outlook.missing.is_empty()).then(|| {
+            // `average(...) or 0.0`: a zero of either sign reads as 0.0
+            let avg = outlook.average(&outlook.missing).unwrap_or(0.0);
+            pyfloat::round(if avg == 0.0 { 0.0 } else { avg }, 1)
+        }),
+        slope: role.as_ref().map(|r| pyfloat::round(r.slope, 3)),
+        streak: state.streak,
+        not_yet_played: state.pre,
+        team_games_left: days.len(),
+        note: None,
+        known: None,
+    };
+    if let Some(note) = note {
+        let through = out.games_ahead.iter().zip(&held).filter(|(_, &h)| h >= 0.5).map(|(g, _)| g.day).max();
+        out.parts.note = Some(NotePart {
+            id: note.note_id,
+            kind: note.kind.clone(),
+            minutes: note.minutes,
+            usage: note.usage,
+            until: note.until_date,
+            depends_on: note.depends_on,
+            games: pyfloat::round(pyfloat::sum(held.iter().copied()), 1),
+            through,
+        });
+    }
+    out
+}
+
+/// Every player's live projection for the morning, in the morning's player order.
+///
+/// `known` is what is known about absences (the availability feed, and the games part of the
+/// season's notes); `notes` the role part of each player's season note in force. A note that
+/// depends on a teammate reads that teammate's own chances, so it ends when he is expected back.
+/// One that names a player on another team depends on nothing.
+pub fn project(
+    morning: &Morning,
+    coeffs: &Coefficients,
+    known: &HashMap<i64, Availability>,
+    notes: &HashMap<i64, RoleNote>,
+) -> IndexMap<i64, Projection> {
+    let looks = outlooks(morning, coeffs, known);
+    let generic = generic_prior(morning);
+    let mut out = IndexMap::new();
+    for (&pid, state) in &morning.players {
+        let days = days_of(morning, state);
+        let note = notes.get(&pid);
+        let teammate = note.and_then(|n| n.depends_on).and_then(|d| morning.players.get(&d));
+        let waits_on = teammate.filter(|t| t.team == state.team).map(|t| looks[&t.player_id].chances.as_slice());
+        let mut p = project_player(state, &looks[&pid], days, coeffs, generic.as_ref(), note, waits_on);
+        if let Some(info) = known.get(&pid) {
+            p.parts.known = Some(KnownPart {
+                out_next: info.out_next,
+                out_for_season: info.out_for_season,
+                return_date: info.return_date,
+                note: None,
+            });
+        }
+        out.insert(pid, p);
+    }
+    out
+}

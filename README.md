@@ -10,6 +10,10 @@ solves a whole window's plans at once, and the **trade finder**, a port of the s
 `services/league_moves.find_trades` that finds the same trades to the last bit. The Go lineup generator further down is a relic of Court Vision's origin:
 its code stays here, but nothing builds or runs it.
 
+Beside it is **`engine/`**, the pricing engine: one place that estimates what an NBA player will do, and
+knows nothing about fantasy. It is being built in steps (the "Pricing engine service" plan); today it is
+a library with its parity tests, and nothing serves it yet.
+
 ---
 
 ## The optimizer (`optimizer/`)
@@ -92,6 +96,50 @@ curl localhost:8080/health
 ```
 
 The first build compiles HiGHS (about two minutes) and needs `cmake`, a C++ compiler and `libclang`.
+
+---
+
+## The pricing engine (`engine/`)
+
+Every estimate of what a player will do (his line each night, the chance he plays it, his minutes given
+who is missing) comes from one crate, so no two screens price the same player differently. The engine
+knows basketball and never fantasy: a league's scoring reaches it only as weights on a request, and
+rosters, seats, replacement level and every rule about what a decision costs stay with the caller. The
+optimizer may depend on the engine, never the reverse.
+
+**Step 1 (this crate as it stands):** the data platform's morning projection (`services/live_projection_model.py`,
+the notes in `services/live_notes.py` and `services/live_projection_inputs.py`, and the rows
+`pipelines/live_projection.py` stores) ported to Rust, and the contract's types settled. No route is
+served, and nothing reads a database yet.
+
+| Module | What it holds |
+|---|---|
+| `model` | Skill per minute, role by who is missing, the chance he plays each game left |
+| `notes` | What a season note means on a morning; the analyst's notes under the ones written by hand |
+| `snapshot` | A morning's build, and each player's row as `nba.player_projections` stores it (`cv_live`) |
+| `contract` | `lines`, `explain`, `state` and `changes`: what a caller asks and what comes back |
+| `coefficients` | The fitted coefficients, loaded from the file the data platform fits in Python |
+| `pyfloat` | Python's float sum (compensated in 3.12), `round` and `min`/`max`, so the numbers match to the bit |
+
+**Parity.** `tests/corpus.rs` replays every morning in `tests/corpus/`, priced by the data platform's
+own code (`scripts/dump_engine_corpus.py` there): seeded seasons on the NBA's real schedules, with
+injuries, trades, late signings, verdicts and notes of every kind, from the second day of a season to
+the day after its last game, under the fitted coefficients and with their switches off. Every player's
+stored row must be the same, and his unrounded expected games, minutes and line the same float to the
+last bit. Real mornings are compared in the shadow deploy (step 2).
+
+```bash
+cd engine
+cargo test --release -- --nocapture     # prints each morning's players and build time
+```
+
+To refresh the corpus after a change to the Python model, run the dump from the data platform under
+Python 3.12 and commit the new files with the matching Rust change:
+
+```bash
+cd data-platform
+python scripts/dump_engine_corpus.py ../features/engine/tests/corpus/
+```
 
 ---
 

@@ -1,0 +1,128 @@
+//! The fitted coefficients: `static/live_projection_coefficients.json` in the data platform, fitted
+//! in Python (`scripts/fit_live_projection.py`) and only ever loaded here. Retuning a number is a
+//! new file, never a Rust change.
+
+use std::collections::HashMap;
+
+use serde::Deserialize;
+
+use crate::model::{AST, BLK, BUCKETS, FG3A, FGA, FTA, HORIZON, REB, STL, TOV, VOLUME_KEYS};
+
+/// The three shooting percentages, in the model's order.
+pub const FG2: usize = 0;
+pub const FG3: usize = 1;
+pub const FT: usize = 2;
+const SHOOTING_KEYS: [&str; 3] = ["fg2", "fg3", "ft"];
+
+/// Everything fitted, with the version it was fitted as.
+#[derive(Clone, Debug)]
+pub struct Coefficients {
+    /// `[bucket][k]`: the share who play the k-th team game from now.
+    pub plays: Vec<Vec<f64>>,
+    /// `[bucket]`: the share of games played once back, the curve's level.
+    pub played_once_back: Vec<f64>,
+    pub lean_prior_share: f64,
+    pub lean_attendance: f64,
+    pub mean_prior_share: f64,
+    pub mean_attendance: f64,
+    /// The projection's weight on minutes, in games.
+    pub minutes_prior_games: f64,
+    /// Games after which a game's minutes count half (0: every game the same).
+    pub minutes_half_life: f64,
+    /// Minutes gained per vacated minute, at the bench end.
+    pub situation_slope: f64,
+    /// How long the pooled slope outweighs his own games.
+    pub own_slope_ridge: f64,
+    /// Share of the offense gained per vacated possession.
+    pub usage_slope: f64,
+    /// Development bucket (`u22`, `u24`) -> per-minute growth during the season.
+    pub development: HashMap<String, f64>,
+    /// Prior weight of each per-minute volume, in minutes, indexed as the line.
+    pub volume_weights: [f64; 12],
+    /// Prior weight of each shooting percentage, in attempts (`FG2`, `FG3`, `FT`).
+    pub shooting_weights: [f64; 3],
+    pub version: String,
+}
+
+#[derive(Deserialize)]
+struct GamesDoc {
+    plays: Vec<Vec<f64>>,
+    played_once_back: Vec<f64>,
+    lean_prior_share: f64,
+    lean_attendance: f64,
+    mean_prior_share: f64,
+    mean_attendance: f64,
+}
+
+#[derive(Deserialize)]
+struct MinutesDoc {
+    prior_games: f64,
+    half_life: f64,
+    situation_slope: f64,
+    own_slope_ridge: f64,
+}
+
+#[derive(Deserialize)]
+struct Doc {
+    games: GamesDoc,
+    minutes: MinutesDoc,
+    usage_slope: f64,
+    #[serde(default)]
+    development: Option<HashMap<String, f64>>,
+    prior_weights: HashMap<String, f64>,
+    #[serde(default)]
+    version: Option<String>,
+}
+
+impl Coefficients {
+    /// Read the coefficients document, refusing one the model cannot run on.
+    pub fn from_json(doc: &serde_json::Value) -> Result<Self, String> {
+        let doc: Doc = serde_json::from_value(doc.clone()).map_err(|e| format!("coefficients: {e}"))?;
+        let g = doc.games;
+        if g.plays.len() != BUCKETS || g.played_once_back.len() != BUCKETS {
+            return Err(format!("coefficients: {BUCKETS} return curves expected, got {}", g.plays.len()));
+        }
+        if g.plays.iter().any(|row| row.len() <= HORIZON) {
+            return Err(format!("coefficients: each return curve needs {} games", HORIZON + 1));
+        }
+        let weight = |key: &str| {
+            doc.prior_weights.get(key).copied().ok_or_else(|| format!("coefficients: no prior weight for {key}"))
+        };
+        let names = [
+            (REB, "reb"),
+            (AST, "ast"),
+            (STL, "stl"),
+            (BLK, "blk"),
+            (TOV, "tov"),
+            (FGA, "fga"),
+            (FG3A, "fg3a"),
+            (FTA, "fta"),
+        ];
+        debug_assert_eq!(names.map(|(k, _)| k), VOLUME_KEYS);
+        let mut volume_weights = [0.0; 12];
+        for (k, name) in names {
+            volume_weights[k] = weight(name)?;
+        }
+        let mut shooting_weights = [0.0; 3];
+        for (i, name) in SHOOTING_KEYS.iter().enumerate() {
+            shooting_weights[i] = weight(name)?;
+        }
+        Ok(Coefficients {
+            plays: g.plays,
+            played_once_back: g.played_once_back,
+            lean_prior_share: g.lean_prior_share,
+            lean_attendance: g.lean_attendance,
+            mean_prior_share: g.mean_prior_share,
+            mean_attendance: g.mean_attendance,
+            minutes_prior_games: doc.minutes.prior_games,
+            minutes_half_life: doc.minutes.half_life,
+            situation_slope: doc.minutes.situation_slope,
+            own_slope_ridge: doc.minutes.own_slope_ridge,
+            usage_slope: doc.usage_slope,
+            development: doc.development.unwrap_or_default(),
+            volume_weights,
+            shooting_weights,
+            version: doc.version.unwrap_or_else(|| "unversioned".to_string()),
+        })
+    }
+}

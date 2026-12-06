@@ -1,0 +1,19 @@
+[package]
+name = "engine"
+version = "0.1.0"
+edition = "2021"
+description = "Court Vision's pricing engine: every estimate of what an NBA player will do, and nothing about fantasy."
+publish = false
+
+[dependencies]
+chrono = { version = "0.4", default-features = false, features = ["std", "serde"] }
+indexmap = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+
+[dev-dependencies]
+flate2 = "1"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

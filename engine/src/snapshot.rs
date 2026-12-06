@@ -1,0 +1,208 @@
+//! The morning build: every player's projection for a morning, as the row `nba.player_projections`
+//! stores under source `cv_live`. A port of what the data platform's `pipelines/live_projection.py`
+//! does once its inputs are loaded (`build_rows`, `row_of`), with the notes laid on as
+//! `services/live_projection_inputs.py` lays them.
+//!
+//! The reads themselves (box scores, schedule, projections, profiles, ages, verdicts, notes) come
+//! from Postgres in step 2; here `Inputs` is what they load.
+
+use std::collections::HashMap;
+
+use chrono::{NaiveDate, NaiveDateTime};
+use indexmap::IndexMap;
+use serde::Serialize;
+
+use crate::coefficients::Coefficients;
+use crate::model::{build_morning, project, Availability, BoxLine, GameAhead, Line, Morning, Parts, Prior, Projection};
+use crate::notes::{noted_inputs, with_analyst_notes, Note, Noted};
+use crate::pyfloat;
+
+/// The source the morning's rows are stored under.
+pub const SOURCE: &str = "cv_live";
+const RATE_DECIMALS: usize = 5;
+const TIMELINE_CHANCE_STEP: f64 = 0.04;
+const TIMELINE_MINUTES_STEP: f64 = 0.6;
+const TIMELINE_USAGE_STEP: f64 = 0.01;
+
+/// Everything one morning's build reads.
+#[derive(Clone, Debug)]
+pub struct Inputs {
+    pub season: String,
+    pub as_of: NaiveDate,
+    /// This season's regular-season lines before the morning.
+    pub lines: Vec<BoxLine>,
+    /// Each team's regular-season game days from the morning on.
+    pub ahead: HashMap<String, Vec<NaiveDate>>,
+    /// The preseason projection, and which source it came from.
+    pub priors: HashMap<i64, Prior>,
+    pub prior_source: Option<String>,
+    /// Where each player is now, in the order the profiles were read.
+    pub teams: IndexMap<i64, String>,
+    pub ages: HashMap<i64, f64>,
+    /// The availability feed and curated return dates, before the notes are laid over them.
+    pub known: HashMap<i64, Availability>,
+    /// Each player's live season note written by hand.
+    pub notes: HashMap<i64, Note>,
+    /// The analyst's live notes, when the analyst is live; `None` when it is not.
+    pub analyst_notes: Option<Vec<Note>>,
+    /// Each player's most recent game before the morning, as the Eastern time it tipped.
+    pub last_played: HashMap<i64, NaiveDateTime>,
+}
+
+/// One morning built: the notes as they stand, the season as the model reads it, and every
+/// player's projection.
+#[derive(Clone, Debug)]
+pub struct Build {
+    pub noted: Noted,
+    pub analyst_notes: usize,
+    pub morning: Morning,
+    pub projections: IndexMap<i64, Projection>,
+}
+
+/// Build the morning: what `LiveProjectionPipeline.execute` does after its reads.
+pub fn build(inputs: &Inputs, coeffs: &Coefficients) -> Build {
+    let mut noted = noted_inputs(&inputs.known, inputs.notes.clone(), inputs.as_of, &inputs.last_played);
+    let mut analyst_notes = 0;
+    if let Some(analyst) = &inputs.analyst_notes {
+        (noted, analyst_notes) = with_analyst_notes(&noted, analyst, &inputs.known, inputs.as_of, &inputs.last_played);
+    }
+    let morning =
+        build_morning(&inputs.lines, &inputs.priors, &inputs.ahead, inputs.as_of, &inputs.teams, &inputs.ages);
+    let mut projections = project(&morning, coeffs, &noted.known, &noted.role_notes);
+    for (pid, note) in &noted.notes {
+        // Which note an absence was read from, for the reasons shown later
+        if noted.standings[pid].games {
+            if let Some(known) = projections.get_mut(pid).and_then(|p| p.parts.known.as_mut()) {
+                known.note = Some(note.id);
+            }
+        }
+    }
+    Build { noted, analyst_notes, morning, projections }
+}
+
+/// A line by stat name, as stored and as served.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
+pub struct StatLine {
+    pub pts: f64,
+    pub reb: f64,
+    pub ast: f64,
+    pub stl: f64,
+    pub blk: f64,
+    pub tov: f64,
+    pub fgm: f64,
+    pub fga: f64,
+    pub fg3m: f64,
+    pub fg3a: f64,
+    pub ftm: f64,
+    pub fta: f64,
+}
+
+impl StatLine {
+    pub fn from_line(line: &Line) -> Self {
+        let [pts, reb, ast, stl, blk, tov, fgm, fga, fg3m, fg3a, ftm, fta] = *line;
+        StatLine { pts, reb, ast, stl, blk, tov, fgm, fga, fg3m, fg3a, ftm, fta }
+    }
+
+    /// Each stat rounded as Python's `round(x, digits)`.
+    pub fn rounded(line: &Line, digits: usize) -> Self {
+        Self::from_line(&line.map(|v| pyfloat::round(v, digits)))
+    }
+}
+
+/// The stored line: per game when he plays, minutes included.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct StoredLine {
+    #[serde(flatten)]
+    pub stats: StatLine,
+    pub min: f64,
+}
+
+/// One run of alike games: first day, last day, games, chance, minutes, usage.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Run(pub NaiveDate, pub NaiveDate, pub usize, pub f64, pub f64, pub f64);
+
+/// What the row keeps in `raw`.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Raw {
+    pub version: String,
+    pub games: f64,
+    pub team: Option<String>,
+    pub rates: StatLine,
+    pub timeline: Vec<Run>,
+    pub parts: Parts,
+    pub prior: Option<String>,
+}
+
+/// One player's projection as his `nba.player_projections` row (less `pipeline_run_id`).
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Row {
+    pub player: i64,
+    pub season: String,
+    pub source: String,
+    pub as_of_date: NaiveDate,
+    #[serde(flatten)]
+    pub line: StoredLine,
+    pub projected_gp: i64,
+    pub raw: Raw,
+}
+
+/// `games_ahead` as runs of alike games: a healthy player on a healthy team is one run.
+pub fn compress(games: &[GameAhead]) -> Vec<Run> {
+    let mut runs: Vec<Vec<&GameAhead>> = Vec::new();
+    for game in games {
+        let fits = runs.last().is_some_and(|run| {
+            let head = run[0];
+            (game.chance - head.chance).abs() <= TIMELINE_CHANCE_STEP
+                && (game.minutes - head.minutes).abs() <= TIMELINE_MINUTES_STEP
+                && (game.usage - head.usage).abs() <= TIMELINE_USAGE_STEP
+        });
+        if fits {
+            runs.last_mut().unwrap().push(game);
+        } else {
+            runs.push(vec![game]);
+        }
+    }
+    runs.iter()
+        .map(|run| {
+            let n = run.len() as f64;
+            Run(
+                run[0].day,
+                run[run.len() - 1].day,
+                run.len(),
+                pyfloat::round(pyfloat::sum(run.iter().map(|g| g.chance)) / n, 3),
+                pyfloat::round(pyfloat::sum(run.iter().map(|g| g.minutes)) / n, 1),
+                pyfloat::round(pyfloat::sum(run.iter().map(|g| g.usage)) / n, 3),
+            )
+        })
+        .collect()
+}
+
+/// One player's projection as his row.
+pub fn row_of(p: &Projection, season: &str, as_of: NaiveDate, prior_source: Option<&str>, version: &str) -> Row {
+    Row {
+        player: p.player_id,
+        season: season.to_string(),
+        source: SOURCE.to_string(),
+        as_of_date: as_of,
+        line: StoredLine { stats: StatLine::rounded(&p.per_game, 2), min: pyfloat::round(p.minutes, 2) },
+        projected_gp: pyfloat::round_int(p.games),
+        raw: Raw {
+            version: version.to_string(),
+            games: pyfloat::round(p.games, 2),
+            team: p.team.clone(),
+            rates: StatLine::rounded(&p.rates, RATE_DECIMALS),
+            timeline: compress(&p.games_ahead),
+            parts: p.parts.clone(),
+            prior: prior_source.map(str::to_string),
+        },
+    }
+}
+
+/// The morning's rows, in the order the model holds its players.
+pub fn build_rows(inputs: &Inputs, built: &Build, coeffs: &Coefficients) -> Vec<Row> {
+    built
+        .projections
+        .values()
+        .map(|p| row_of(p, &inputs.season, inputs.as_of, inputs.prior_source.as_deref(), &coeffs.version))
+        .collect()
+}
