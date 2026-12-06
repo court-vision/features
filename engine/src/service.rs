@@ -119,10 +119,13 @@ impl Engine {
     }
 
     /// One more than the state answering now. A process's first state is numbered from the clock
-    /// (seconds since 1970), so the numbers keep rising across a restart: a `since` kept from
-    /// before one names no state here and is answered 410, never with another state's changes.
+    /// in milliseconds, so the numbers keep rising across a restart: an earlier process would need
+    /// more rebuilds than milliseconds it ran (a few a day, against a build that reads Postgres) to
+    /// reach it. A `since` kept from before a restart names no state here and is answered 410,
+    /// never with another process's changes. Below 2^53, so a JSON reader keeps it exact.
     fn next_version(&self) -> u64 {
-        self.current().map_or_else(|| u64::try_from(Utc::now().timestamp()).unwrap_or(1).max(1), |s| s.version + 1)
+        let first = || u64::try_from(Utc::now().timestamp_millis()).unwrap_or(1).max(1);
+        self.current().map_or_else(first, |s| s.version + 1)
     }
 }
 
