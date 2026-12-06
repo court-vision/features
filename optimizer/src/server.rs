@@ -1,5 +1,5 @@
-//! The HTTP side: `/health`, `/v1/stream/plan`, `/v1/stream/line`, `/v1/trades/find`, and a 410
-//! where the Go lineup generator answered.
+//! The HTTP side: `/health`, `/v1/stream/plan`, `/v1/stream/line`, `/v1/trades/find`, the pricing
+//! engine's contract (`engine_routes`), and a 410 where the Go lineup generator answered.
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -14,6 +14,9 @@ use serde_json::json;
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 
+use engine::service::Engine;
+
+use crate::engine_routes;
 use crate::stream_line::{self, AfterLanes, LineRequest, MatchupLine, Stage};
 use crate::stream_plan::{plan_streams, Plan, PlanRequest};
 use crate::trade_find::{self, TradeRequest};
@@ -28,13 +31,15 @@ pub struct Config {
     pub token: Option<String>,
     /// Solves run at once: one per CPU, so a burst queues instead of slowing every solve down.
     pub permits: Arc<Semaphore>,
+    /// The pricing engine, when the service has a database to read (`DATABASE_URL`).
+    pub engine: Option<Arc<Engine>>,
 }
 
 impl Config {
     pub fn from_env() -> Self {
         let token = std::env::var("FEATURES_TOKEN").ok().filter(|t| !t.is_empty());
         let cpus = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2);
-        Config { token, permits: Arc::new(Semaphore::new(cpus)) }
+        Config { token, permits: Arc::new(Semaphore::new(cpus)), engine: None }
     }
 }
 
@@ -49,6 +54,10 @@ pub fn router(config: Config) -> Router {
         .route("/v1/stream/plan", post(stream_plan))
         .route("/v1/stream/line", post(line))
         .route("/v1/trades/find", post(trades))
+        .route("/v1/lines", post(engine_routes::lines))
+        .route("/v1/players/{id}/explain", get(engine_routes::explain))
+        .route("/v1/state", get(engine_routes::state))
+        .route("/v1/changes", get(engine_routes::changes))
         .route_layer(middleware::from_fn_with_state(config.clone(), require_token));
     Router::new()
         .route("/health", get(health))

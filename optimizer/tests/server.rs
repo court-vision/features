@@ -14,7 +14,7 @@ use optimizer::stream_line::{matchup_line, LineRequest};
 use optimizer::trade_find::{find_trades, TradeRequest};
 
 fn app(token: Option<&str>) -> axum::Router {
-    router(Config { token: token.map(String::from), permits: Arc::new(Semaphore::new(2)) })
+    router(Config { token: token.map(String::from), permits: Arc::new(Semaphore::new(2)), engine: None })
 }
 
 async fn call(app: axum::Router, method: &str, path: &str, token: Option<&str>, body: Value) -> (StatusCode, Value) {
@@ -262,4 +262,31 @@ fn a_partners_plain_drop_can_go_on_worth_alone() {
     assert_eq!(moves(false), json!([]));
     let moved = moves(true);
     assert_eq!((&moved[0]["league_team_id"], &moved[0]["add"], &moved[0]["drop"]), (&json!(2), &json!(4), &json!(3)));
+}
+
+/// The engine's routes need the token too, and without a database the engine is off: 503.
+#[tokio::test]
+async fn the_engine_is_off_without_a_database() {
+    let (status, _) = call(app(Some("t")), "GET", "/v1/state", None, Value::Null).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    for (method, path, body) in [
+        ("GET", "/v1/state", Value::Null),
+        ("GET", "/v1/players/1641705/explain", Value::Null),
+        ("GET", "/v1/changes?since=1", Value::Null),
+        ("POST", "/v1/lines", json!({"players": [1641705], "start": "2026-12-06", "end": "2026-12-08"})),
+    ] {
+        let (status, answer) = call(app(Some("t")), method, path, Some("t"), body).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{path}");
+        assert!(answer["error"].as_str().unwrap().contains("DATABASE_URL"), "{path}");
+    }
+}
+
+/// With an engine that has built nothing yet, the answer says why.
+#[tokio::test]
+async fn an_engine_without_a_state_says_why() {
+    let engine = Arc::new(engine::service::Engine::new(engine::coefficients::bundled().unwrap()));
+    let app = router(Config { token: Some("t".into()), permits: Arc::new(Semaphore::new(2)), engine: Some(engine) });
+    let (status, answer) = call(app, "GET", "/v1/state", Some("t"), Value::Null).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(answer["error"].as_str().unwrap().contains("no state built yet"));
 }

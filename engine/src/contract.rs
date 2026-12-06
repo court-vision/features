@@ -20,8 +20,9 @@ use chrono::{NaiveDate, NaiveDateTime};
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
-use crate::model::{Availability, GameAhead, KnownPart, Line, NotePart, Projection, LINE_KEYS};
-use crate::snapshot::{Build, Inputs, StatLine};
+use crate::coefficients::Coefficients;
+use crate::model::{Availability, GameAhead, KnownPart, Line, NotePart, Projection, LINE_KEYS, USAGE_LINE};
+use crate::snapshot::{build_rows, Build, Inputs, Row, Run, StatLine};
 
 /// One built state: every projection for a morning, immutable once built. A call reads one state
 /// from start to finish; a rebuild makes a new one.
@@ -40,6 +41,15 @@ pub struct State {
     pub known: HashMap<i64, Availability>,
     /// Each team's opponent on each remaining game day.
     pub opponents: HashMap<(String, NaiveDate), String>,
+    /// Each team's game days from the morning on, sorted: every game fantasy counts, so the Cup
+    /// final too, which the projection's own games (`Projection::games_ahead`) leave out.
+    pub nights: HashMap<String, Vec<NaiveDate>>,
+    /// Each player's row as `nba.player_projections` stores it. Nights are priced from it, as the
+    /// backend prices a stored snapshot, so the engine and that fallback give the same numbers.
+    pub rows: HashMap<i64, Row>,
+    /// The data platform's stored snapshot this state was built beside (its `pipeline_run_id`), so
+    /// a caller comparing with that snapshot knows it reads the same morning. Step 2's shadow.
+    pub stored_run: Option<String>,
 }
 
 impl State {
@@ -49,38 +59,59 @@ impl State {
         built_at: NaiveDateTime,
         inputs: &Inputs,
         built: Build,
-        coefficients: &str,
+        coefficients: &Coefficients,
         games: &[(NaiveDate, String, String)],
     ) -> Self {
+        let rows = build_rows(inputs, &built, coefficients).into_iter().map(|r| (r.player, r)).collect();
         let mut opponents = HashMap::new();
+        let mut nights: HashMap<String, Vec<NaiveDate>> = HashMap::new();
         for (day, home, away) in games.iter().filter(|(day, _, _)| *day >= inputs.as_of) {
             opponents.insert((home.clone(), *day), away.clone());
             opponents.insert((away.clone(), *day), home.clone());
+            for team in [home, away] {
+                if !team.is_empty() {
+                    nights.entry(team.clone()).or_default().push(*day);
+                }
+            }
+        }
+        for days in nights.values_mut() {
+            days.sort();
+            days.dedup();
         }
         State {
             version,
             built_at,
             as_of: inputs.as_of,
             season: inputs.season.clone(),
-            coefficients: coefficients.to_string(),
+            coefficients: coefficients.version.clone(),
             newest_box_score: inputs.lines.iter().map(|l| l.game_date).max(),
             projections: built.projections,
             known: built.noted.known,
             opponents,
+            nights,
+            rows,
+            stored_run: None,
         }
     }
 
     fn reference(&self) -> StateRef {
-        StateRef { version: self.version, as_of: self.as_of, built_at: self.built_at }
+        StateRef {
+            version: self.version,
+            as_of: self.as_of,
+            built_at: self.built_at,
+            stored_run: self.stored_run.clone(),
+        }
     }
 }
 
 /// The state an answer was priced against.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StateRef {
     pub version: u64,
     pub as_of: NaiveDate,
     pub built_at: NaiveDateTime,
+    /// The stored snapshot it was built beside (`State::stored_run`).
+    pub stored_run: Option<String>,
 }
 
 /// A call the engine will not answer, and why.
@@ -197,13 +228,48 @@ fn weigh(line: &Line, weights: &Line) -> f64 {
     line.iter().zip(weights).map(|(v, w)| v * w).sum()
 }
 
-/// The injury status standing on his `index`-th remaining game, from what is known. Only on a
+/// The injury status standing on his `index`-th remaining game (none for a game the projection does
+/// not count), from what is known. Only on a
 /// night the model gives no chance: a return date counts in the model only for a player who is out
 /// (one who is playing is not held to it), and the status says the same.
-fn status_on(known: Option<&Availability>, index: usize, day: NaiveDate, chance: f64) -> Option<String> {
+fn status_on(known: Option<&Availability>, index: Option<usize>, day: NaiveDate, chance: f64) -> Option<String> {
     let k = known?;
-    let out = k.out_for_season || (index == 0 && k.out_next) || k.return_date.is_some_and(|back| day < back);
+    let out = k.out_for_season || (index == Some(0) && k.out_next) || k.return_date.is_some_and(|back| day < back);
     (out && chance == 0.0).then(|| "out".to_string())
+}
+
+/// One night as the stored row prices it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Priced {
+    pub chance: f64,
+    pub minutes: f64,
+    pub line: Line,
+}
+
+/// The run of a stored timeline a game on `day` falls in: the last that starts on or before it, the
+/// first for a day before any (the backend's `live_projection.run_on`).
+pub fn run_on(timeline: &[Run], day: NaiveDate) -> Option<&Run> {
+    timeline.iter().take_while(|run| run.0 <= day).last().or_else(|| timeline.first())
+}
+
+/// His chance and line on `day` from his stored row, exactly as the backend's snapshot reader
+/// (`live_projection.chance_on`, `run_line`) prices them: the run's chance, and his stored
+/// per-minute rates over the run's minutes, the stats that follow the ball scaled by its usage.
+pub fn priced_on(row: &Row, day: NaiveDate) -> Priced {
+    let Some(run) = run_on(&row.raw.timeline, day) else {
+        return Priced { chance: 0.0, minutes: row.line.min, line: row.line.stats.to_line() };
+    };
+    let chance = run.3.clamp(0.0, 1.0);
+    if run.4 < 0.0 {
+        return Priced { chance, minutes: row.line.min, line: row.line.stats.to_line() };
+    }
+    let (minutes, usage) = (run.4, if run.5 > 0.0 { run.5 } else { 1.0 });
+    let rates = row.raw.rates.to_line();
+    let mut line = [0.0; 12];
+    for (k, v) in line.iter_mut().enumerate() {
+        *v = rates[k] * minutes * if USAGE_LINE[k] { usage } else { 1.0 };
+    }
+    Priced { chance, minutes, line }
 }
 
 /// Answer a `lines` call from one state.
@@ -228,22 +294,26 @@ pub fn lines(state: &State, request: &LinesRequest) -> Result<LinesResponse, Ref
             continue;
         };
         let known = state.known.get(&pid);
+        let row = &state.rows[&pid];
         let mut nights = Vec::new();
         let (mut games, mut sum_line, mut sum_value) = (0.0, [0.0; 12], 0.0);
-        for (i, game) in p.games_ahead.iter().enumerate() {
-            if game.day < request.start || game.day > request.end {
+        let team_nights = p.team.as_ref().and_then(|t| state.nights.get(t)).map_or(&[][..], Vec::as_slice);
+        for &day in team_nights {
+            if day < request.start || day > request.end {
                 continue;
             }
-            let line = p.game_line(game);
-            let expected = line.map(|v| v * game.chance);
-            games += game.chance;
-            let opponent = p.team.as_ref().and_then(|t| state.opponents.get(&(t.clone(), game.day))).cloned();
+            let priced = priced_on(row, day);
+            let line = priced.line;
+            let expected = line.map(|v| v * priced.chance);
+            games += priced.chance;
+            let opponent = p.team.as_ref().and_then(|t| state.opponents.get(&(t.clone(), day))).cloned();
+            let index = p.games_ahead.iter().position(|g| g.day == day);
             let mut night = Night {
-                date: game.day,
+                date: day,
                 opponent,
-                status: status_on(known, i, game.day, game.chance),
-                chance: game.chance,
-                minutes: game.minutes,
+                status: status_on(known, index, day, priced.chance),
+                chance: priced.chance,
+                minutes: priced.minutes,
                 line: None,
                 value: None,
                 expected_line: None,
@@ -253,8 +323,8 @@ pub fn lines(state: &State, request: &LinesRequest) -> Result<LinesResponse, Ref
                 Some(w) => {
                     let value = weigh(&line, w);
                     night.value = Some(value);
-                    night.expected_value = Some(value * game.chance);
-                    sum_value += value * game.chance;
+                    night.expected_value = Some(value * priced.chance);
+                    sum_value += value * priced.chance;
                 }
                 None => {
                     night.line = Some(StatLine::from_line(&line));

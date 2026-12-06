@@ -1,5 +1,5 @@
 # The features service: Court Vision's optimizers in Rust (optimizer/), on HiGHS 1.15 built from
-# source. The Go lineup generator (lineup-generation/) stays in the repo as a relic and is not
+# source, with the pricing engine (engine/) linked in as a library. The Go lineup generator (lineup-generation/) stays in the repo as a relic and is not
 # built; the service answers its old route with 410 Gone.
 FROM rust:1.97-slim-trixie AS builder
 
@@ -8,19 +8,23 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends cmake make g++ clang libclang-dev \
     && rm -rf /var/lib/apt/lists/*
 
-WORKDIR /app
+WORKDIR /app/optimizer
 
 # Dependencies first (HiGHS takes a couple of minutes), so a change to the source alone reuses them.
+# The engine is a path dependency (../engine), so its manifest comes in with a stub library too.
 COPY optimizer/Cargo.toml optimizer/Cargo.lock ./
-RUN mkdir src && echo 'fn main() {}' > src/main.rs && touch src/lib.rs \
-    && cargo build --release --locked && rm -rf src
+COPY engine/Cargo.toml ../engine/
+RUN mkdir src ../engine/src && echo 'fn main() {}' > src/main.rs && touch src/lib.rs ../engine/src/lib.rs \
+    && cargo build --release --locked && rm -rf src ../engine/src
 
+COPY engine/src ../engine/src
+COPY engine/coefficients ../engine/coefficients
 COPY optimizer/src ./src
-RUN touch src/main.rs src/lib.rs && cargo build --release --locked
+RUN touch src/main.rs src/lib.rs ../engine/src/lib.rs && cargo build --release --locked
 
 FROM debian:trixie-slim
 
-COPY --from=builder /app/target/release/optimizer /usr/local/bin/optimizer
+COPY --from=builder /app/optimizer/target/release/optimizer /usr/local/bin/optimizer
 
 # The api calls port 8080 on the private network (FEATURES_SERVER_ENDPOINT); the service also
 # listens on Railway's PORT when that is another, for the healthcheck.

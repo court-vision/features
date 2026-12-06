@@ -18,6 +18,7 @@ use indexmap::IndexMap;
 use serde_json::Value;
 
 use engine::coefficients::Coefficients;
+use engine::compare::{first_difference, same};
 use engine::model::{Availability, BoxLine, Line, Prior};
 use engine::notes::Note;
 use engine::snapshot::{build, build_rows, Inputs};
@@ -151,38 +152,6 @@ fn inputs(case: &Value, s: &Season) -> Inputs {
         last_played: pairs("last_played")
             .map(|(pid, t)| (pid, t.as_str().unwrap().parse::<NaiveDateTime>().unwrap()))
             .collect(),
-    }
-}
-
-/// The same JSON, numbers compared as numbers.
-fn same(a: &Value, b: &Value) -> bool {
-    match (a, b) {
-        (Value::Number(x), Value::Number(y)) => x.as_f64() == y.as_f64(),
-        (Value::Array(x), Value::Array(y)) => x.len() == y.len() && x.iter().zip(y).all(|(p, q)| same(p, q)),
-        (Value::Object(x), Value::Object(y)) => {
-            x.len() == y.len() && x.iter().all(|(k, v)| y.get(k).is_some_and(|w| same(v, w)))
-        }
-        _ => a == b,
-    }
-}
-
-/// The first place two rows differ, for the report.
-fn first_difference(path: &str, a: &Value, b: &Value) -> Option<String> {
-    match (a, b) {
-        (Value::Object(x), Value::Object(y)) => {
-            for k in x.keys().chain(y.keys()) {
-                let (p, q) = (x.get(k).unwrap_or(&Value::Null), y.get(k).unwrap_or(&Value::Null));
-                if let Some(d) = first_difference(&format!("{path}.{k}"), p, q) {
-                    return Some(d);
-                }
-            }
-            None
-        }
-        (Value::Array(x), Value::Array(y)) if x.len() == y.len() => {
-            x.iter().zip(y).enumerate().find_map(|(i, (p, q))| first_difference(&format!("{path}[{i}]"), p, q))
-        }
-        _ if same(a, b) => None,
-        _ => Some(format!("{path}: python {a} rust {b}")),
     }
 }
 

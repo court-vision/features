@@ -6,13 +6,18 @@
 //! seats, replacement level and every rule about what a decision costs stay with the caller. The
 //! optimizer crate may depend on this one, never the reverse.
 //!
-//! Step 1 of the "Pricing engine service" plan: the data platform's morning projection ported to
-//! Rust and checked offline against mornings priced by the Python (`tests/corpus.rs`), with the
-//! contract's types settled (`contract`). Nothing is served yet.
+//! Step 1 of the "Pricing engine service" plan ported the data platform's morning projection to
+//! Rust and checked it offline against mornings priced by the Python (`tests/corpus.rs`), with the
+//! contract's types settled (`contract`). Step 2 runs it in shadow: it reads its inputs from
+//! Postgres (`load`), builds beside every snapshot the data platform stores and compares the rows
+//! (`service`), and the features server answers the contract from the state it built.
 
 pub mod coefficients;
+pub mod compare;
 pub mod contract;
+pub mod load;
 pub mod model;
 pub mod notes;
 pub mod pyfloat;
+pub mod service;
 pub mod snapshot;
