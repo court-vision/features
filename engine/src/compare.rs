@@ -20,9 +20,14 @@ pub fn first_difference(path: &str, python: &Value, rust: &Value) -> Option<Stri
     match (python, rust) {
         (Value::Object(x), Value::Object(y)) => {
             for k in x.keys().chain(y.keys()) {
-                let (p, q) = (x.get(k).unwrap_or(&Value::Null), y.get(k).unwrap_or(&Value::Null));
-                if let Some(d) = first_difference(&format!("{path}.{k}"), p, q) {
-                    return Some(d);
+                let d = match (x.get(k), y.get(k)) {
+                    (Some(p), Some(q)) => first_difference(&format!("{path}.{k}"), p, q),
+                    (Some(p), None) => Some(format!("{path}.{k}: python {p} rust (missing)")),
+                    (None, Some(q)) => Some(format!("{path}.{k}: python (missing) rust {q}")),
+                    (None, None) => None,
+                };
+                if d.is_some() {
+                    return d;
                 }
             }
             None
@@ -32,5 +37,25 @@ pub fn first_difference(path: &str, python: &Value, rust: &Value) -> Option<Stri
         }
         _ if same(python, rust) => None,
         _ => Some(format!("{path}: python {python} rust {rust}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn numbers_agree_as_numbers_and_a_missing_key_is_named() {
+        assert!(same(&json!({"a": 0, "b": null}), &json!({"b": null, "a": 0.0})));
+        assert!(!same(&json!({"a": 1, "team": null}), &json!({"a": 1})));
+        assert_eq!(
+            first_difference("row", &json!({"a": 1, "team": null}), &json!({"a": 1})).as_deref(),
+            Some("row.team: python null rust (missing)")
+        );
+        assert_eq!(
+            first_difference("row", &json!({"t": [1, 2.5]}), &json!({"t": [1, 2.25]})).as_deref(),
+            Some("row.t[1]: python 2.5 rust 2.25")
+        );
     }
 }

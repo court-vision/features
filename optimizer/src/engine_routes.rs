@@ -92,11 +92,14 @@ pub async fn changes(State(config): State<Config>, Query(q): Query<Since>) -> Re
         Ok(e) => e,
         Err(u) => return unanswered(u),
     };
+    // `since` first: states are published in rising order, so the current one read after it is
+    // never older than it, even when a new state lands between the two reads
+    let from = engine.state(q.since);
     let state = match current(&config) {
         Ok(s) => s,
         Err(u) => return unanswered(u),
     };
-    match engine.state(q.since) {
+    match from {
         Some(from) => Json(contract::changes(&from, &state)).into_response(),
         None => error(StatusCode::GONE, "that state is no longer kept: ask for the current one's lines"),
     }

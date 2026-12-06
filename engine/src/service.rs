@@ -118,8 +118,11 @@ impl Engine {
         states.drain(..extra);
     }
 
+    /// One more than the state answering now. A process's first state is numbered from the clock
+    /// (seconds since 1970), so the numbers keep rising across a restart: a `since` kept from
+    /// before one names no state here and is answered 410, never with another state's changes.
     fn next_version(&self) -> u64 {
-        self.current().map_or(1, |s| s.version + 1)
+        self.current().map_or_else(|| u64::try_from(Utc::now().timestamp()).unwrap_or(1).max(1), |s| s.version + 1)
     }
 }
 
@@ -174,6 +177,8 @@ pub async fn check(
         return Ok(false);
     };
     if seen.as_ref() == Some(&stored) {
+        // read fine and nothing new: whatever failed before has recovered
+        engine.set_problem(None);
         return Ok(false);
     }
     let started = Instant::now();

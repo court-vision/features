@@ -272,10 +272,17 @@ pub fn priced_on(row: &Row, day: NaiveDate) -> Priced {
     Priced { chance, minutes, line }
 }
 
+/// The most players one `lines` call may ask for: every rostered player in the league twice over,
+/// so a call's work stays bounded (each player has at most a season of nights).
+pub const MAX_PLAYERS: usize = 2_000;
+
 /// Answer a `lines` call from one state.
 pub fn lines(state: &State, request: &LinesRequest) -> Result<LinesResponse, Refused> {
     if request.end < request.start {
         return refuse("the range ends before it starts");
+    }
+    if request.players.len() > MAX_PLAYERS {
+        return refuse(format!("at most {MAX_PLAYERS} players a call"));
     }
     if request.view == View::RecentForm {
         return refuse("the recent_form view is not built yet");
@@ -489,14 +496,21 @@ pub struct Changes {
     pub players: Vec<Change>,
 }
 
-/// Whose estimates differ between two states: any change counts, and a caller sets its own bar.
-/// Expected games are counted from the later state's morning, so a night that has passed between the
-/// two is not a move.
 /// His remaining nights from `day` on.
 fn nights_from(p: &Projection, day: NaiveDate) -> impl Iterator<Item = &GameAhead> {
     p.games_ahead.iter().filter(move |g| g.day >= day)
 }
 
+/// The nights `lines` serves him from `day` on: his team's in `state` (`State::nights`, the Cup final
+/// included, which `games_ahead` leaves out).
+fn served_from<'a>(state: &'a State, p: &Projection, day: NaiveDate) -> impl Iterator<Item = &'a NaiveDate> {
+    let nights = p.team.as_ref().and_then(|t| state.nights.get(t)).map_or(&[][..], Vec::as_slice);
+    nights.iter().filter(move |d| **d >= day)
+}
+
+/// Whose estimates differ between two states: any change counts, and a caller sets its own bar.
+/// Expected games are counted from the later state's morning, so a night that has passed between the
+/// two is not a move.
 pub fn changes(from: &State, to: &State) -> Changes {
     let left = |p: &Projection| p.games_ahead.iter().filter(|g| g.day >= to.as_of).map(|g| g.chance).sum::<f64>();
     let mut players = Vec::new();
@@ -513,7 +527,10 @@ pub fn changes(from: &State, to: &State) -> Changes {
                 // between nights, counts even when the totals come out the same. Not his average
                 // minutes or line: those run over each state's own nights, so a night that has
                 // since been played would move them with nothing ahead changed.
+                // A night served but not projected (the Cup final) is priced off the runs either
+                // side of it, so the served dates are the only thing about it that can move alone.
                 let moved = !nights_from(then, to.as_of).eq(nights_from(now, to.as_of))
+                    || !served_from(from, then, to.as_of).eq(served_from(to, now, to.as_of))
                     || then.rates != now.rates
                     || then.team != now.team;
                 if moved {

@@ -144,6 +144,12 @@ fn a_cup_final_night_is_priced_though_the_projection_leaves_it_out() {
     // priced on the run it falls in, as the backend prices a stored timeline
     assert_eq!((cup.chance, cup.minutes, cup.line), (before.chance, before.minutes, before.line));
     assert_eq!(wemby.window.as_ref().unwrap().team_games, 4);
+
+    // the same morning without that night: his projection is the same, his served nights are not
+    let plain = state(2, HashMap::new());
+    let moved = changes(&plain, &s);
+    assert!(moved.players.iter().any(|c| c.player_id == 1 && c.kind == ChangeKind::Moved));
+    assert!(!moved.players.iter().any(|c| c.player_id == 3), "OKC plays no Cup night");
 }
 
 #[test]
@@ -206,6 +212,9 @@ fn refuses_what_it_cannot_answer() {
     let mut recent = request(vec![1], None);
     recent.view = View::RecentForm;
     assert!(lines(&s, &recent).is_err());
+    let too_many = request(vec![1; engine::contract::MAX_PLAYERS + 1], None);
+    assert!(lines(&s, &too_many).unwrap_err().reason.contains("at most"));
+    assert!(lines(&s, &request(vec![1; engine::contract::MAX_PLAYERS], None)).is_ok());
 }
 
 #[test]
