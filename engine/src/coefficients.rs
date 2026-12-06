@@ -85,8 +85,12 @@ impl Coefficients {
         if g.plays.iter().any(|row| row.len() <= HORIZON) {
             return Err(format!("coefficients: each return curve needs {} games", HORIZON + 1));
         }
-        let weight = |key: &str| {
-            doc.prior_weights.get(key).copied().ok_or_else(|| format!("coefficients: no prior weight for {key}"))
+        // a weight of 0 would divide 0 by 0 for a player with no minutes or no attempts yet (the
+        // Python raises there), so it is refused when the coefficients load
+        let weight = |key: &str| match doc.prior_weights.get(key).copied() {
+            None => Err(format!("coefficients: no prior weight for {key}")),
+            Some(w) if !(w.is_finite() && w > 0.0) => Err(format!("coefficients: prior weight for {key} is {w}")),
+            Some(w) => Ok(w),
         };
         let names = [
             (REB, "reb"),

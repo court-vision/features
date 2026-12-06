@@ -222,9 +222,11 @@ fn every_player_matches_on_every_morning() {
             let ours = serde_json::to_value(row).unwrap();
             let p = &built.projections[&row.player];
             let exact = &e["exact"];
-            let bits = exact["games"].as_f64() == Some(p.games)
-                && exact["minutes"].as_f64() == Some(p.minutes)
-                && exact["per_game"].as_array().unwrap().iter().zip(p.per_game).all(|(v, x)| v.as_f64() == Some(x));
+            // to the bit, so a -0.0 against a 0.0 counts
+            let bit = |v: &serde_json::Value, x: f64| v.as_f64().map(f64::to_bits) == Some(x.to_bits());
+            let bits = bit(&exact["games"], p.games)
+                && bit(&exact["minutes"], p.minutes)
+                && exact["per_game"].as_array().unwrap().iter().zip(p.per_game).all(|(v, x)| bit(v, x));
             if !same(&e["row"], &ours) || !bits {
                 here += 1;
                 if report.len() < 20 {

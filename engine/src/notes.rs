@@ -4,7 +4,7 @@
 //! availability feed, and the analyst's under the ones written by hand).
 //!
 //! A note has two parts, each with its own end. The games part (a return date, or a season written
-//! off) holds until he plays. The role part (minutes, a share of the offense, or both) holds through
+//! off) holds until he plays, and a return date also ends when it passes with him still out. The role part (minutes, a share of the offense, or both) holds through
 //! its last date, or until the teammate it depends on has played since it was written. All of it
 //! holds only until the note's review date.
 

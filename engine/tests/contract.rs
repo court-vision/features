@@ -124,6 +124,39 @@ fn a_line_each_night_in_the_range_with_the_chance_apart() {
 }
 
 #[test]
+fn a_return_date_holds_only_a_player_who_is_out() {
+    let back = Some(d("2026-12-10"));
+    let s = state(
+        1,
+        HashMap::from([
+            // playing: the model does not hold him to the date, and neither does the status
+            (1, Availability { return_date: back, ..Default::default() }),
+            // out: nothing before the date, and the status says so
+            (3, Availability { return_date: back, out_now: true, ..Default::default() }),
+        ]),
+    );
+    let answer = lines(&s, &request(vec![1, 3], None)).unwrap();
+    for night in &answer.players[0].nights {
+        assert!(night.chance > 0.0 && night.status.is_none(), "{night:?}");
+    }
+    let out = &answer.players[1].nights;
+    for night in &out[..2] {
+        assert_eq!((night.chance, night.status.as_deref()), (0.0, Some("out")));
+    }
+    assert!(out[2].date == d("2026-12-10") && out[2].chance > 0.0 && out[2].status.is_none());
+}
+
+#[test]
+fn a_prior_weight_of_zero_is_refused() {
+    let mut docs: Value = serde_json::from_str(
+        &std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/corpus/coefficients.json")).unwrap(),
+    )
+    .unwrap();
+    docs["live"]["prior_weights"]["fg3"] = json!(0.0);
+    assert!(Coefficients::from_json(&docs["live"]).unwrap_err().contains("fg3"));
+}
+
+#[test]
 fn weights_give_a_value_in_place_of_the_line() {
     let s = state(1, HashMap::new());
     let weights = BTreeMap::from([("pts".to_string(), 1.0), ("reb".to_string(), 1.2)]);

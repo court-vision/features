@@ -197,11 +197,13 @@ fn weigh(line: &Line, weights: &Line) -> f64 {
     line.iter().zip(weights).map(|(v, w)| v * w).sum()
 }
 
-/// The injury status standing on his `index`-th remaining game, from what is known.
-fn status_on(known: Option<&Availability>, index: usize, day: NaiveDate) -> Option<String> {
+/// The injury status standing on his `index`-th remaining game, from what is known. Only on a
+/// night the model gives no chance: a return date counts in the model only for a player who is out
+/// (one who is playing is not held to it), and the status says the same.
+fn status_on(known: Option<&Availability>, index: usize, day: NaiveDate, chance: f64) -> Option<String> {
     let k = known?;
     let out = k.out_for_season || (index == 0 && k.out_next) || k.return_date.is_some_and(|back| day < back);
-    out.then(|| "out".to_string())
+    (out && chance == 0.0).then(|| "out".to_string())
 }
 
 /// Answer a `lines` call from one state.
@@ -239,7 +241,7 @@ pub fn lines(state: &State, request: &LinesRequest) -> Result<LinesResponse, Ref
             let mut night = Night {
                 date: game.day,
                 opponent,
-                status: status_on(known, i, game.day),
+                status: status_on(known, i, game.day, game.chance),
                 chance: game.chance,
                 minutes: game.minutes,
                 line: None,
