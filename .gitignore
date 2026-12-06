@@ -4,3 +4,6 @@ lineup-generation/v2/v2
 
 # the optimizer crate's build output
 optimizer/target/
+
+# the engine crate's build output
+engine/target/

@@ -1,0 +1,274 @@
+//! The contract's answers on a small hand-made morning: two teams, four nights played, four ahead.
+
+use std::collections::{BTreeMap, HashMap};
+
+use chrono::{NaiveDate, NaiveDateTime};
+use indexmap::IndexMap;
+use serde_json::{json, Value};
+
+use engine::coefficients::Coefficients;
+use engine::contract::{changes, explain, lines, state_info, ChangeKind, LinesRequest, State, View};
+use engine::model::{Availability, BoxLine, Prior};
+use engine::snapshot::{build, Inputs};
+
+fn d(s: &str) -> NaiveDate {
+    s.parse().unwrap()
+}
+
+fn coefficients() -> Coefficients {
+    let docs: Value = serde_json::from_str(
+        &std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/corpus/coefficients.json")).unwrap(),
+    )
+    .unwrap();
+    Coefficients::from_json(&docs["live"]).unwrap()
+}
+
+/// (day, home, away): four nights played, four ahead from Dec 6.
+fn schedule() -> Vec<(NaiveDate, String, String)> {
+    ["2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04", "2026-12-06", "2026-12-08", "2026-12-10", "2026-12-12"]
+        .iter()
+        .enumerate()
+        .map(|(i, day)| {
+            let (h, a) = if i % 2 == 0 { ("SAS", "OKC") } else { ("OKC", "SAS") };
+            (d(day), h.to_string(), a.to_string())
+        })
+        .collect()
+}
+
+fn line(player_id: i64, team: &str, n: usize, day: NaiveDate, minutes: f64, pts: f64) -> BoxLine {
+    // pts, reb, ast, stl, blk, tov, fgm, fga, fg3m, fg3a, ftm, fta
+    let stats = [pts, 10.0, 3.0, 1.0, 3.0, 3.0, pts / 2.5, pts / 1.25, 2.0, 6.0, 4.0, 5.0];
+    BoxLine { player_id, team: team.to_string(), game_id: format!("00226{n:05}"), game_date: day, minutes, stats }
+}
+
+fn prior(minutes: f64, pts: f64) -> Prior {
+    Prior { minutes, games: Some(70.0), per_game: [pts, 9.0, 3.0, 1.0, 2.5, 3.0, 9.0, 19.0, 2.0, 6.0, 4.0, 5.0] }
+}
+
+fn inputs(known: HashMap<i64, Availability>) -> Inputs {
+    let as_of = d("2026-12-06");
+    let mut lines = Vec::new();
+    for (n, (day, _, _)) in schedule().iter().take(4).enumerate() {
+        lines.push(line(1, "SAS", n, *day, 34.0, 26.0)); // the example player
+        lines.push(line(2, "SAS", n, *day, 22.0, 9.0));
+        lines.push(line(3, "OKC", n, *day, 33.0, 30.0));
+        lines.push(line(4, "OKC", n, *day, 24.0, 11.0));
+    }
+    let mut ahead: HashMap<String, Vec<NaiveDate>> = HashMap::new();
+    for (day, home, away) in schedule().into_iter().filter(|(day, _, _)| *day >= as_of) {
+        ahead.entry(home).or_default().push(day);
+        ahead.entry(away).or_default().push(day);
+    }
+    Inputs {
+        season: "2026-27".to_string(),
+        as_of,
+        lines,
+        ahead,
+        priors: [(1, prior(33.0, 25.0)), (3, prior(34.0, 31.0)), (5, prior(18.0, 7.0))].into_iter().collect(),
+        prior_source: Some("cv".to_string()),
+        teams: [(5, "SAS".to_string())].into_iter().collect::<IndexMap<_, _>>(),
+        ages: HashMap::from([(1, 22.9)]),
+        known,
+        notes: HashMap::new(),
+        analyst_notes: None,
+        last_played: HashMap::new(),
+    }
+}
+
+fn state(version: u64, known: HashMap<i64, Availability>) -> State {
+    let coeffs = coefficients();
+    let inputs = inputs(known);
+    let built = build(&inputs, &coeffs);
+    let at = NaiveDateTime::new(d("2026-12-06"), chrono::NaiveTime::from_hms_opt(8, 0, 0).unwrap());
+    State::new(version, at, &inputs, built, &coeffs.version, &schedule())
+}
+
+fn request(players: Vec<i64>, weights: Option<BTreeMap<String, f64>>) -> LinesRequest {
+    LinesRequest { players, start: d("2026-12-06"), end: d("2026-12-10"), weights, view: View::Projection }
+}
+
+#[test]
+fn a_line_each_night_in_the_range_with_the_chance_apart() {
+    let s = state(1, HashMap::from([(3, Availability { out_next: true, ..Default::default() })]));
+    let answer = lines(&s, &request(vec![1, 3, 99], None)).unwrap();
+    assert_eq!(answer.state.version, 1);
+
+    let wemby = &answer.players[0];
+    assert_eq!(wemby.team.as_deref(), Some("SAS"));
+    assert_eq!(
+        wemby.nights.iter().map(|n| n.date).collect::<Vec<_>>(),
+        [d("2026-12-06"), d("2026-12-08"), d("2026-12-10")]
+    );
+    assert_eq!(wemby.nights[0].opponent.as_deref(), Some("OKC"));
+    let window = wemby.window.as_ref().unwrap();
+    assert_eq!(window.team_games, 3);
+    let games: f64 = wemby.nights.iter().map(|n| n.chance).sum();
+    assert!((window.games - games).abs() < 1e-12);
+    for night in &wemby.nights {
+        let (line, expected) = (night.line.unwrap(), night.expected_line.unwrap());
+        assert!((expected.pts - line.pts * night.chance).abs() < 1e-12);
+        assert!(night.value.is_none() && night.status.is_none());
+    }
+    let summed: f64 = wemby.nights.iter().map(|n| n.expected_line.unwrap().reb).sum();
+    assert!((window.line.unwrap().reb - summed).abs() < 1e-9);
+
+    // ruled out of the next game: no chance that night, and the status says why
+    let out = &answer.players[1];
+    assert_eq!(out.nights[0].chance, 0.0);
+    assert_eq!(out.nights[0].status.as_deref(), Some("out"));
+    assert!(out.nights[1].chance > 0.3 && out.nights[1].status.is_none());
+
+    // never guessed
+    assert_eq!(answer.players[2].player_id, 99);
+    assert!(answer.players[2].absent.is_some() && answer.players[2].window.is_none());
+}
+
+#[test]
+fn a_return_date_holds_only_a_player_who_is_out() {
+    let back = Some(d("2026-12-10"));
+    let s = state(
+        1,
+        HashMap::from([
+            // playing: the model does not hold him to the date, and neither does the status
+            (1, Availability { return_date: back, ..Default::default() }),
+            // out: nothing before the date, and the status says so
+            (3, Availability { return_date: back, out_now: true, ..Default::default() }),
+        ]),
+    );
+    let answer = lines(&s, &request(vec![1, 3], None)).unwrap();
+    for night in &answer.players[0].nights {
+        assert!(night.chance > 0.0 && night.status.is_none(), "{night:?}");
+    }
+    let out = &answer.players[1].nights;
+    for night in &out[..2] {
+        assert_eq!((night.chance, night.status.as_deref()), (0.0, Some("out")));
+    }
+    assert!(out[2].date == d("2026-12-10") && out[2].chance > 0.0 && out[2].status.is_none());
+}
+
+#[test]
+fn a_prior_weight_of_zero_is_refused() {
+    let mut docs: Value = serde_json::from_str(
+        &std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/corpus/coefficients.json")).unwrap(),
+    )
+    .unwrap();
+    docs["live"]["prior_weights"]["fg3"] = json!(0.0);
+    assert!(Coefficients::from_json(&docs["live"]).unwrap_err().contains("fg3"));
+}
+
+#[test]
+fn weights_give_a_value_in_place_of_the_line() {
+    let s = state(1, HashMap::new());
+    let weights = BTreeMap::from([("pts".to_string(), 1.0), ("reb".to_string(), 1.2)]);
+    let plain = lines(&s, &request(vec![1], None)).unwrap();
+    let weighted = lines(&s, &request(vec![1], Some(weights))).unwrap();
+    for (p, w) in plain.players[0].nights.iter().zip(&weighted.players[0].nights) {
+        let line = p.line.unwrap();
+        assert!((w.value.unwrap() - (line.pts + 1.2 * line.reb)).abs() < 1e-9);
+        assert!((w.expected_value.unwrap() - w.value.unwrap() * w.chance).abs() < 1e-12);
+        assert!(w.line.is_none() && w.expected_line.is_none());
+    }
+    let window = weighted.players[0].window.as_ref().unwrap();
+    assert!(window.line.is_none() && window.value.is_some());
+}
+
+#[test]
+fn refuses_what_it_cannot_answer() {
+    let s = state(1, HashMap::new());
+    let bad = BTreeMap::from([("fpts".to_string(), 1.0)]);
+    assert!(lines(&s, &request(vec![1], Some(bad))).unwrap_err().reason.contains("no stat named fpts"));
+    let mut backwards = request(vec![1], None);
+    backwards.end = d("2026-12-01");
+    assert!(lines(&s, &backwards).is_err());
+    let mut recent = request(vec![1], None);
+    recent.view = View::RecentForm;
+    assert!(lines(&s, &recent).is_err());
+}
+
+#[test]
+fn field_names_on_the_wire() {
+    let s = state(7, HashMap::new());
+    let request: LinesRequest = serde_json::from_value(json!({
+        "players": [1], "start": "2026-12-06", "end": "2026-12-06", "weights": {"pts": 1.0}
+    }))
+    .unwrap();
+    assert_eq!(request.view, View::Projection);
+    let answer = serde_json::to_value(lines(&s, &request).unwrap()).unwrap();
+    assert_eq!(answer["state"]["version"], 7);
+    let night = &answer["players"][0]["nights"][0];
+    for key in ["date", "opponent", "status", "chance", "minutes", "value", "expected_value"] {
+        assert!(night.get(key).is_some(), "{key} missing from {night}");
+    }
+    assert!(night.get("line").is_none());
+    assert_eq!(answer["players"][0]["window"]["team_games"], 1);
+}
+
+#[test]
+fn explain_reads_the_parts() {
+    let s = state(1, HashMap::new());
+    let e = explain(&s, 1).unwrap();
+    let p = &s.projections[&1];
+    assert_eq!(e.skill.games_played, 4);
+    assert_eq!(e.skill.season_minutes, Some(34.0));
+    assert_eq!(e.role.minutes, p.minutes);
+    assert_eq!(e.games.expected, p.games);
+    assert_eq!(e.games.team_games_left, 4);
+    assert!(explain(&s, 99).is_none());
+
+    // a projected player still waiting for his first game
+    let waiting = explain(&s, 5).unwrap();
+    assert!(waiting.games.not_yet_played);
+    assert_eq!(waiting.skill.prior_minutes, Some(18.0));
+}
+
+#[test]
+fn state_and_changes() {
+    let before = state(1, HashMap::new());
+    let after = state(2, HashMap::from([(1, Availability { out_next: true, ..Default::default() })]));
+    let info = state_info(&after);
+    assert_eq!((info.version, info.players, info.absences), (2, 5, 1));
+    assert_eq!(info.newest_box_score, Some(d("2026-12-04")));
+
+    let moved = changes(&before, &after);
+    assert_eq!((moved.from.version, moved.to.version), (1, 2));
+    let wemby = moved.players.iter().find(|c| c.player_id == 1).unwrap();
+    assert_eq!(wemby.kind, ChangeKind::Moved);
+    assert!(wemby.games[1].unwrap() < wemby.games[0].unwrap());
+    // his minutes go to a teammate
+    assert!(moved.players.iter().any(|c| c.player_id == 2 && c.kind == ChangeKind::Moved));
+    // nothing moved for the other team's players unless their team's regulars did
+    assert!(changes(&before, &before).players.is_empty());
+}
+
+#[test]
+fn changes_see_a_rescheduled_night_with_the_same_totals() {
+    let before = state(1, HashMap::new());
+    let mut after = before.clone();
+    after.version = 2;
+    let wemby = after.projections.get_mut(&1).unwrap();
+    // a game moved a day later: same chance, same minutes, same totals
+    let last = wemby.games_ahead.last_mut().unwrap();
+    last.day = last.day.succ_opt().unwrap();
+    let moved = changes(&before, &after);
+    let change = moved.players.iter().find(|c| c.player_id == 1).unwrap();
+    assert_eq!(change.kind, ChangeKind::Moved);
+    assert_eq!(change.games[0], change.games[1]);
+    assert_eq!(change.minutes[0], change.minutes[1]);
+    assert_eq!(moved.players.len(), 1);
+
+    // chance passed from one night to another
+    let mut after = before.clone();
+    let wemby = after.projections.get_mut(&1).unwrap();
+    wemby.games_ahead[0].chance -= 0.25;
+    wemby.games_ahead[1].chance += 0.25;
+    assert!(changes(&before, &after).players.iter().any(|c| c.player_id == 1 && c.kind == ChangeKind::Moved));
+
+    // a night since played moves his average minutes, but nothing ahead changed
+    let mut after = before.clone();
+    after.as_of = before.as_of.succ_opt().unwrap();
+    let wemby = after.projections.get_mut(&1).unwrap();
+    wemby.games_ahead.remove(0);
+    wemby.minutes += 3.0;
+    wemby.per_game = wemby.per_game.map(|v| v * 1.1);
+    assert!(changes(&before, &after).players.is_empty());
+}

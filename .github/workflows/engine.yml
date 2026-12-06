@@ -1,0 +1,28 @@
+name: Engine
+
+# The pricing engine (engine/): unit tests, the contract's answers, and parity with the data
+# platform's live projection on every recorded morning (tests/corpus.rs).
+on:
+  push:
+    branches: [main]
+    paths: ["engine/**", ".github/workflows/engine.yml"]
+  pull_request:
+    paths: ["engine/**", ".github/workflows/engine.yml"]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: engine
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: engine
+      - name: Format
+        run: cargo fmt --check
+      - name: Lints
+        run: cargo clippy --release --locked --all-targets -- -D warnings
+      - name: Tests and parity with the Python projection
+        run: cargo test --release --locked -- --nocapture
