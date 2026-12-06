@@ -262,4 +262,13 @@ fn changes_see_a_rescheduled_night_with_the_same_totals() {
     wemby.games_ahead[0].chance -= 0.25;
     wemby.games_ahead[1].chance += 0.25;
     assert!(changes(&before, &after).players.iter().any(|c| c.player_id == 1 && c.kind == ChangeKind::Moved));
+
+    // a night since played moves his average minutes, but nothing ahead changed
+    let mut after = before.clone();
+    after.as_of = before.as_of.succ_opt().unwrap();
+    let wemby = after.projections.get_mut(&1).unwrap();
+    wemby.games_ahead.remove(0);
+    wemby.minutes += 3.0;
+    wemby.per_game = wemby.per_game.map(|v| v * 1.1);
+    assert!(changes(&before, &after).players.is_empty());
 }

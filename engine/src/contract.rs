@@ -398,7 +398,7 @@ pub enum ChangeKind {
     Added,
     /// Estimated before, not now.
     Removed,
-    /// A remaining night (its date, chance, minutes or usage), his minutes, rates or line, or his team moved.
+    /// A remaining night (its date, chance, minutes or usage), his rates or his team moved.
     Moved,
 }
 
@@ -440,10 +440,10 @@ pub fn changes(from: &State, to: &State) -> Changes {
             }),
             Some(then) => {
                 // Night by night, so a game moved to another date, or chance and minutes passed
-                // between nights, counts even when the totals come out the same.
+                // between nights, counts even when the totals come out the same. Not his average
+                // minutes or line: those run over each state's own nights, so a night that has
+                // since been played would move them with nothing ahead changed.
                 let moved = !nights_from(then, to.as_of).eq(nights_from(now, to.as_of))
-                    || then.minutes != now.minutes
-                    || then.per_game != now.per_game
                     || then.rates != now.rates
                     || then.team != now.team;
                 if moved {
