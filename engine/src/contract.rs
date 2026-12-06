@@ -20,7 +20,7 @@ use chrono::{NaiveDate, NaiveDateTime};
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
-use crate::model::{Availability, KnownPart, Line, NotePart, Projection, LINE_KEYS};
+use crate::model::{Availability, GameAhead, KnownPart, Line, NotePart, Projection, LINE_KEYS};
 use crate::snapshot::{Build, Inputs, StatLine};
 
 /// One built state: every projection for a morning, immutable once built. A call reads one state
@@ -396,7 +396,7 @@ pub enum ChangeKind {
     Added,
     /// Estimated before, not now.
     Removed,
-    /// Expected games, minutes or line moved.
+    /// A remaining night (its date, chance, minutes or usage), his minutes, rates or line, or his team moved.
     Moved,
 }
 
@@ -420,6 +420,11 @@ pub struct Changes {
 /// Whose estimates differ between two states: any change counts, and a caller sets its own bar.
 /// Expected games are counted from the later state's morning, so a night that has passed between the
 /// two is not a move.
+/// His remaining nights from `day` on.
+fn nights_from(p: &Projection, day: NaiveDate) -> impl Iterator<Item = &GameAhead> {
+    p.games_ahead.iter().filter(move |g| g.day >= day)
+}
+
 pub fn changes(from: &State, to: &State) -> Changes {
     let left = |p: &Projection| p.games_ahead.iter().filter(|g| g.day >= to.as_of).map(|g| g.chance).sum::<f64>();
     let mut players = Vec::new();
@@ -432,9 +437,12 @@ pub fn changes(from: &State, to: &State) -> Changes {
                 minutes: [None, Some(now.minutes)],
             }),
             Some(then) => {
-                let moved = left(then) != left(now)
+                // Night by night, so a game moved to another date, or chance and minutes passed
+                // between nights, counts even when the totals come out the same.
+                let moved = !nights_from(then, to.as_of).eq(nights_from(now, to.as_of))
                     || then.minutes != now.minutes
                     || then.per_game != now.per_game
+                    || then.rates != now.rates
                     || then.team != now.team;
                 if moved {
                     players.push(Change {

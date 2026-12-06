@@ -206,3 +206,27 @@ fn state_and_changes() {
     // nothing moved for the other team's players unless their team's regulars did
     assert!(changes(&before, &before).players.is_empty());
 }
+
+#[test]
+fn changes_see_a_rescheduled_night_with_the_same_totals() {
+    let before = state(1, HashMap::new());
+    let mut after = before.clone();
+    after.version = 2;
+    let wemby = after.projections.get_mut(&1).unwrap();
+    // a game moved a day later: same chance, same minutes, same totals
+    let last = wemby.games_ahead.last_mut().unwrap();
+    last.day = last.day.succ_opt().unwrap();
+    let moved = changes(&before, &after);
+    let change = moved.players.iter().find(|c| c.player_id == 1).unwrap();
+    assert_eq!(change.kind, ChangeKind::Moved);
+    assert_eq!(change.games[0], change.games[1]);
+    assert_eq!(change.minutes[0], change.minutes[1]);
+    assert_eq!(moved.players.len(), 1);
+
+    // chance passed from one night to another
+    let mut after = before.clone();
+    let wemby = after.projections.get_mut(&1).unwrap();
+    wemby.games_ahead[0].chance -= 0.25;
+    wemby.games_ahead[1].chance += 0.25;
+    assert!(changes(&before, &after).players.iter().any(|c| c.player_id == 1 && c.kind == ChangeKind::Moved));
+}
