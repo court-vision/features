@@ -527,10 +527,18 @@ pub fn changes(from: &State, to: &State) -> Changes {
                 // between nights, counts even when the totals come out the same. Not his average
                 // minutes or line: those run over each state's own nights, so a night that has
                 // since been played would move them with nothing ahead changed.
-                // A night served but not projected (the Cup final) is priced off the runs either
-                // side of it, so the served dates are the only thing about it that can move alone.
+                // The nights `lines` serves, as each state prices them from its row: that covers a
+                // night served but not projected (the Cup final), whose price follows whichever run
+                // it falls in, and that run can change when an earlier night passes.
+                let served_then: Vec<&NaiveDate> = served_from(from, then, to.as_of).collect();
+                let served_now: Vec<&NaiveDate> = served_from(to, now, to.as_of).collect();
+                let priced_moved = served_then != served_now
+                    || match (from.rows.get(pid), to.rows.get(pid)) {
+                        (Some(a), Some(b)) => served_now.iter().any(|d| priced_on(a, **d) != priced_on(b, **d)),
+                        (a, b) => a.is_some() != b.is_some(),
+                    };
                 let moved = !nights_from(then, to.as_of).eq(nights_from(now, to.as_of))
-                    || !served_from(from, then, to.as_of).eq(served_from(to, now, to.as_of))
+                    || priced_moved
                     || then.rates != now.rates
                     || then.team != now.team;
                 if moved {

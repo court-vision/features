@@ -150,6 +150,16 @@ fn a_cup_final_night_is_priced_though_the_projection_leaves_it_out() {
     let moved = changes(&plain, &s);
     assert!(moved.players.iter().any(|c| c.player_id == 1 && c.kind == ChangeKind::Moved));
     assert!(!moved.players.iter().any(|c| c.player_id == 3), "OKC plays no Cup night");
+
+    // the same nights and projection, but the Cup night priced off another run: still a move
+    let mut repriced = s.clone();
+    repriced.version = 3;
+    for run in &mut repriced.rows.get_mut(&1).unwrap().raw.timeline {
+        run.3 = 0.5;
+    }
+    let moved = changes(&s, &repriced);
+    assert!(moved.players.iter().any(|c| c.player_id == 1 && c.kind == ChangeKind::Moved));
+    assert!(changes(&s, &s).players.is_empty());
 }
 
 #[test]
