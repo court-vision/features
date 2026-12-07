@@ -14,10 +14,11 @@ async fn main() {
         .json()
         .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")))
         .init();
-    let config = optimizer::server::Config::from_env();
+    let mut config = optimizer::server::Config::from_env();
     if config.token.is_none() {
         tracing::warn!(event = "token_missing", "FEATURES_TOKEN is not set: every /v1 request is refused");
     }
+    config.engine = start_engine();
     let app = optimizer::server::router(config);
     // The api's port, and Railway's PORT too when it injects another: its healthcheck calls that one.
     let mut ports = vec![API_PORT];
@@ -47,6 +48,30 @@ async fn main() {
     for server in servers {
         let _ = server.await;
     }
+}
+
+/// The pricing engine in shadow, when the service has a database to read. It polls the data
+/// platform's stored snapshot (`ENGINE_POLL_SECONDS`, 30 by default) and reads the analyst's notes
+/// unless `ENGINE_ANALYST_LIVE` is `false`, as the data platform does while its analyst is live.
+fn start_engine() -> Option<std::sync::Arc<engine::service::Engine>> {
+    let Some(database_url) = std::env::var("DATABASE_URL").ok().filter(|u| !u.is_empty()) else {
+        tracing::warn!(event = "engine_off", "DATABASE_URL is not set: the pricing engine does not run");
+        return None;
+    };
+    let coefficients = match engine::coefficients::bundled() {
+        Ok(c) => c,
+        Err(e) => {
+            tracing::error!(event = "engine_off", error = %e, "the bundled coefficients do not load");
+            return None;
+        }
+    };
+    let poll = std::env::var("ENGINE_POLL_SECONDS").ok().and_then(|s| s.parse::<u64>().ok()).unwrap_or(30).max(5);
+    let analyst_live = std::env::var("ENGINE_ANALYST_LIVE").map(|v| v != "false").unwrap_or(true);
+    let engine = std::sync::Arc::new(engine::service::Engine::new(coefficients));
+    let settings = engine::service::Settings { database_url, analyst_live, poll: std::time::Duration::from_secs(poll) };
+    tracing::info!(event = "engine_on", poll_seconds = poll, analyst_live, coefficients = %engine.coefficients.version);
+    tokio::spawn(engine::service::run(engine.clone(), settings));
+    Some(engine)
 }
 
 /// [::] with IPV6_V6ONLY off takes IPv4 and IPv6 (Railway's private network is IPv6), whatever the

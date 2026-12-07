@@ -6,6 +6,8 @@ description = "Court Vision's optimizers: the stream planner, the streaming line
 publish = false
 
 [dependencies]
+# The pricing engine (step 2 of its plan: in shadow). It never depends on this crate.
+engine = { path = "../engine" }
 axum = "0.8"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "sync"] }
 serde = { version = "1", features = ["derive"] }

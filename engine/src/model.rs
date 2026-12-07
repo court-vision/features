@@ -40,7 +40,7 @@ pub type Line = [f64; 12];
 /// The per-minute volumes, each with its own prior weight (in minutes).
 pub const VOLUME_KEYS: [usize; 8] = [REB, AST, STL, BLK, TOV, FGA, FG3A, FTA];
 /// The line's stats that a change in his share of the offense scales.
-const USAGE_LINE: [bool; 12] = [true, false, true, false, false, true, true, true, true, true, true, true];
+pub const USAGE_LINE: [bool; 12] = [true, false, true, false, false, true, true, true, true, true, true, true];
 
 /// A percentage from very few attempts starts at the league's (`PCT_PAD` attempts of it).
 const LEAGUE_PCT: [f64; 3] = [0.52, 0.355, 0.77];

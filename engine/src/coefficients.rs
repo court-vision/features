@@ -8,6 +8,17 @@ use serde::Deserialize;
 
 use crate::model::{AST, BLK, BUCKETS, FG3A, FGA, FTA, HORIZON, REB, STL, TOV, VOLUME_KEYS};
 
+/// The data platform's fitted file as this build carries it. A refit lands here as a copy of the new
+/// file; until it does, the shadow reports the version the stored snapshot was built with instead
+/// of comparing numbers fitted differently.
+pub const BUNDLED: &str = include_str!("../coefficients/live_projection_coefficients.json");
+
+/// The bundled coefficients.
+pub fn bundled() -> Result<Coefficients, String> {
+    let doc: serde_json::Value = serde_json::from_str(BUNDLED).map_err(|e| format!("coefficients: {e}"))?;
+    Coefficients::from_json(&doc)
+}
+
 /// The three shooting percentages, in the model's order.
 pub const FG2: usize = 0;
 pub const FG3: usize = 1;

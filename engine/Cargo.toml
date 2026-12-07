@@ -6,13 +6,19 @@ description = "Court Vision's pricing engine: every estimate of what an NBA play
 publish = false
 
 [dependencies]
-chrono = { version = "0.4", default-features = false, features = ["std", "serde"] }
+chrono = { version = "0.4", default-features = false, features = ["std", "serde", "clock"] }
+chrono-tz = "0.10"
 indexmap = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
+# The morning's reads (step 2): Postgres only, over Railway's private network
+tokio = { version = "1", features = ["rt", "time", "sync", "macros"] }
+tokio-postgres = { version = "0.7", features = ["with-chrono-0_4", "with-serde_json-1"] }
+tracing = "0.1"
 
 [dev-dependencies]
 flate2 = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
 
 [profile.release]
 lto = "thin"

@@ -11,8 +11,9 @@ solves a whole window's plans at once, and the **trade finder**, a port of the s
 its code stays here, but nothing builds or runs it.
 
 Beside it is **`engine/`**, the pricing engine: one place that estimates what an NBA player will do, and
-knows nothing about fantasy. It is being built in steps (the "Pricing engine service" plan); today it is
-a library with its parity tests, and nothing serves it yet.
+knows nothing about fantasy. It is being built in steps (the "Pricing engine service" plan); today it
+runs in shadow inside the same binary: it builds each morning beside the data platform from Postgres,
+checks every row against the one stored, and answers `/v1/lines` for the backend's shadow.
 
 ---
 
@@ -107,10 +108,32 @@ knows basketball and never fantasy: a league's scoring reaches it only as weight
 rosters, seats, replacement level and every rule about what a decision costs stay with the caller. The
 optimizer may depend on the engine, never the reverse.
 
-**Step 1 (this crate as it stands):** the data platform's morning projection (`services/live_projection_model.py`,
-the notes in `services/live_notes.py` and `services/live_projection_inputs.py`, and the rows
-`pipelines/live_projection.py` stores) ported to Rust, and the contract's types settled. No route is
-served, and nothing reads a database yet.
+**Step 1:** the data platform's morning projection (`services/live_projection_model.py`, the notes in
+`services/live_notes.py` and `services/live_projection_inputs.py`, and the rows
+`pipelines/live_projection.py` stores) ported to Rust, and the contract's types settled.
+
+**Step 2 (in shadow):** the engine reads Postgres and is served. Every `ENGINE_POLL_SECONDS` it looks
+for the newest `cv_live` snapshot the data platform stored (a morning's build, or a rebuild after a note
+or the analyst's run). When there is a new one it reads that morning's inputs with the same queries as
+`live_projection_inputs.load_inputs`, builds, compares each of its rows with the stored one, logs
+`engine_shadow` (outcome `same` or `mismatch`, with up to ten examples) and keeps the state (the last
+eight). It writes nothing. A night in `lines` is priced from the engine's own row the way the backend
+prices the stored snapshot (`live_projection.run_on` and `run_line`), on every game fantasy counts (the
+Cup final too), so the backend's shadow (`services/engine_client.py`, endpoint `engine_lines` on the
+Latency tab) can call any difference a bug. Nothing it answers reaches a price yet.
+
+| Setting | |
+|---|---|
+| `DATABASE_URL` | Postgres, read only, over the private network. Unset: the engine is off and its routes answer 503 |
+| `ENGINE_POLL_SECONDS` | How often it looks for a new snapshot (default 30, at least 5) |
+| `ENGINE_ANALYST_LIVE` | Whether the analyst's notes are read, as the data platform's `ANALYST_LIVE` (default true) |
+
+| Route (Bearer `FEATURES_TOKEN`) | |
+|---|---|
+| `POST /v1/lines` | Each player's nights in a range: chance, minutes, line (or a value with `weights`) |
+| `GET /v1/players/{id}/explain` | The parts of his estimate: skill, role, games, the note in force |
+| `GET /v1/state` | The state answering now, and the last shadow check (`shadow`, `problem`) |
+| `GET /v1/changes?since=N` | Who moved between two kept states |
 
 | Module | What it holds |
 |---|---|
@@ -118,7 +141,10 @@ served, and nothing reads a database yet.
 | `notes` | What a season note means on a morning; the analyst's notes under the ones written by hand |
 | `snapshot` | A morning's build, and each player's row as `nba.player_projections` stores it (`cv_live`) |
 | `contract` | `lines`, `explain`, `state` and `changes`: what a caller asks and what comes back |
-| `coefficients` | The fitted coefficients, loaded from the file the data platform fits in Python |
+| `coefficients` | The fitted coefficients: the data platform's file, bundled (`coefficients/`) |
+| `load` | A morning's inputs and the stored rows, read from Postgres as the data platform reads them |
+| `service` | The shadow loop: watch for a new snapshot, build, compare, keep the state |
+| `compare` | Two stored rows compared as their JSON numbers |
 | `pyfloat` | Python's float sum (compensated in 3.12), `round` and `min`/`max`, so the numbers match to the bit |
 
 **Parity.** `tests/corpus.rs` replays every morning in `tests/corpus/`, priced by the data platform's
@@ -132,6 +158,21 @@ last bit. Real mornings are compared in the shadow deploy (step 2).
 cd engine
 cargo test --release -- --nocapture     # prints each morning's players and build time
 ```
+
+The Postgres reads have their own check, against a local database the data platform seeded and stored
+a morning in (`scripts/engine_db_check.py` there; it refuses any database that is not on localhost):
+
+```bash
+cd data-platform
+DATABASE_URL=postgresql://postgres@localhost:5432/cv python scripts/engine_db_check.py 45   # a day of the season
+cd ../features/engine
+ENGINE_TEST_DATABASE_URL="host=localhost user=postgres dbname=cv" \
+  cargo test --release --test postgres -- --ignored --nocapture
+```
+
+When the data platform refits the coefficients, copy its `static/live_projection_coefficients.json` to
+`engine/coefficients/` in the same change; until then the shadow names the stored version as
+`coefficients_differ`.
 
 To refresh the corpus after a change to the Python model, run the dump from the data platform under
 Python 3.12 and commit the new files with the matching Rust change:

@@ -10,7 +10,7 @@ use std::collections::HashMap;
 
 use chrono::{NaiveDate, NaiveDateTime};
 use indexmap::IndexMap;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::coefficients::Coefficients;
 use crate::model::{build_morning, project, Availability, BoxLine, GameAhead, Line, Morning, Parts, Prior, Projection};
@@ -81,7 +81,7 @@ pub fn build(inputs: &Inputs, coeffs: &Coefficients) -> Build {
 }
 
 /// A line by stat name, as stored and as served.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct StatLine {
     pub pts: f64,
     pub reb: f64,
@@ -101,6 +101,13 @@ impl StatLine {
     pub fn from_line(line: &Line) -> Self {
         let [pts, reb, ast, stl, blk, tov, fgm, fga, fg3m, fg3a, ftm, fta] = *line;
         StatLine { pts, reb, ast, stl, blk, tov, fgm, fga, fg3m, fg3a, ftm, fta }
+    }
+
+    pub fn to_line(&self) -> Line {
+        [
+            self.pts, self.reb, self.ast, self.stl, self.blk, self.tov, self.fgm, self.fga, self.fg3m, self.fg3a,
+            self.ftm, self.fta,
+        ]
     }
 
     /// Each stat rounded as Python's `round(x, digits)`.

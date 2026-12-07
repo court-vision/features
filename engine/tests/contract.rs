@@ -80,7 +80,7 @@ fn state(version: u64, known: HashMap<i64, Availability>) -> State {
     let inputs = inputs(known);
     let built = build(&inputs, &coeffs);
     let at = NaiveDateTime::new(d("2026-12-06"), chrono::NaiveTime::from_hms_opt(8, 0, 0).unwrap());
-    State::new(version, at, &inputs, built, &coeffs.version, &schedule())
+    State::new(version, at, &inputs, built, &coeffs, &schedule())
 }
 
 fn request(players: Vec<i64>, weights: Option<BTreeMap<String, f64>>) -> LinesRequest {
@@ -121,6 +121,45 @@ fn a_line_each_night_in_the_range_with_the_chance_apart() {
     // never guessed
     assert_eq!(answer.players[2].player_id, 99);
     assert!(answer.players[2].absent.is_some() && answer.players[2].window.is_none());
+}
+
+#[test]
+fn a_cup_final_night_is_priced_though_the_projection_leaves_it_out() {
+    let coeffs = coefficients();
+    let inputs = inputs(HashMap::new());
+    let built = build(&inputs, &coeffs);
+    let at = NaiveDateTime::new(d("2026-12-06"), chrono::NaiveTime::from_hms_opt(8, 0, 0).unwrap());
+    // the schedule the nights are priced on carries a game the model's `ahead` does not
+    let mut games = schedule();
+    games.push((d("2026-12-09"), "SAS".to_string(), "NYK".to_string()));
+    let s = State::new(1, at, &inputs, built, &coeffs, &games);
+    let answer = lines(&s, &request(vec![1], None)).unwrap();
+    let wemby = &answer.players[0];
+    assert_eq!(
+        wemby.nights.iter().map(|n| n.date).collect::<Vec<_>>(),
+        [d("2026-12-06"), d("2026-12-08"), d("2026-12-09"), d("2026-12-10")]
+    );
+    let (cup, before) = (&wemby.nights[2], &wemby.nights[1]);
+    assert_eq!(cup.opponent.as_deref(), Some("NYK"));
+    // priced on the run it falls in, as the backend prices a stored timeline
+    assert_eq!((cup.chance, cup.minutes, cup.line), (before.chance, before.minutes, before.line));
+    assert_eq!(wemby.window.as_ref().unwrap().team_games, 4);
+
+    // the same morning without that night: his projection is the same, his served nights are not
+    let plain = state(2, HashMap::new());
+    let moved = changes(&plain, &s);
+    assert!(moved.players.iter().any(|c| c.player_id == 1 && c.kind == ChangeKind::Moved));
+    assert!(!moved.players.iter().any(|c| c.player_id == 3), "OKC plays no Cup night");
+
+    // the same nights and projection, but the Cup night priced off another run: still a move
+    let mut repriced = s.clone();
+    repriced.version = 3;
+    for run in &mut repriced.rows.get_mut(&1).unwrap().raw.timeline {
+        run.3 = 0.5;
+    }
+    let moved = changes(&s, &repriced);
+    assert!(moved.players.iter().any(|c| c.player_id == 1 && c.kind == ChangeKind::Moved));
+    assert!(changes(&s, &s).players.is_empty());
 }
 
 #[test]
@@ -183,6 +222,9 @@ fn refuses_what_it_cannot_answer() {
     let mut recent = request(vec![1], None);
     recent.view = View::RecentForm;
     assert!(lines(&s, &recent).is_err());
+    let too_many = request(vec![1; engine::contract::MAX_PLAYERS + 1], None);
+    assert!(lines(&s, &too_many).unwrap_err().reason.contains("at most"));
+    assert!(lines(&s, &request(vec![1; engine::contract::MAX_PLAYERS], None)).is_ok());
 }
 
 #[test]
