@@ -347,6 +347,29 @@ fn a_game_added_after_the_build_is_served_on_the_morning_rows() {
     assert!(moved.players.iter().any(|c| c.player_id == 1 && c.kind == ChangeKind::Moved));
     assert!(!moved.players.iter().any(|c| c.player_id == 3), "OKC's nights are the same");
 
+    // the same nights against another opponent: SAS plays NYK on Dec 8 in place of OKC
+    let swapped: Vec<_> = schedule()
+        .into_iter()
+        .map(
+            |(day, h, a)| {
+                if day == d("2026-12-08") {
+                    (day, "SAS".to_string(), "NYK".to_string())
+                } else {
+                    (day, h, a)
+                }
+            },
+        )
+        .collect();
+    assert_eq!(morning.schedule_changes(&swapped), ["NYK", "OKC", "SAS"]);
+    let faced = morning.with_schedule(3, at, &swapped);
+    assert_eq!(faced.nights["SAS"], morning.nights["SAS"]);
+    let moved = changes(&morning, &faced);
+    assert!(
+        moved.players.iter().any(|c| c.player_id == 1 && c.kind == ChangeKind::Moved),
+        "his Dec 8 opponent changed"
+    );
+    assert!(moved.players.iter().any(|c| c.player_id == 3 && c.kind == ChangeKind::Moved), "OKC lost a night");
+
     // a game dropped: the night goes, and OKC is named too
     let dropped: Vec<_> = schedule().into_iter().filter(|(day, _, _)| *day != d("2026-12-08")).collect();
     assert_eq!(morning.schedule_changes(&dropped), ["OKC", "SAS"]);

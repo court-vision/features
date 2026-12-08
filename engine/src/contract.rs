@@ -581,8 +581,15 @@ pub fn changes(from: &State, to: &State) -> Changes {
                         (Some(a), Some(b)) => served_now.iter().any(|d| priced_on(a, **d) != priced_on(b, **d)),
                         (a, b) => a.is_some() != b.is_some(),
                     };
+                // and whom each of those nights is against: a game rewritten with another opponent
+                // keeps its date, and `lines` serves the opponent
+                let opponent = |s: &State, p: &Projection, day: &NaiveDate| {
+                    p.team.as_ref().and_then(|t| s.opponents.get(&(t.clone(), *day))).cloned()
+                };
+                let faced_moved = served_now.iter().any(|d| opponent(from, then, d) != opponent(to, now, d));
                 let moved = !nights_from(then, to.as_of).eq(nights_from(now, to.as_of))
                     || priced_moved
+                    || faced_moved
                     || then.rates != now.rates
                     || then.team != now.team;
                 if moved {
