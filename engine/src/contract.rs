@@ -24,6 +24,13 @@ use crate::coefficients::Coefficients;
 use crate::model::{Availability, GameAhead, KnownPart, Line, NotePart, Projection, LINE_KEYS, USAGE_LINE};
 use crate::snapshot::{build_rows, Build, Inputs, Row, Run, StatLine};
 
+/// One game of the schedule: (day, home, away).
+pub type Game = (NaiveDate, String, String);
+/// Each team's opponent on each game day.
+type Opponents = HashMap<(String, NaiveDate), String>;
+/// Each team's game days, sorted.
+type Nights = HashMap<String, Vec<NaiveDate>>;
+
 /// One built state: every projection for a morning, immutable once built. A call reads one state
 /// from start to finish; a rebuild makes a new one.
 #[derive(Clone, Debug)]
@@ -60,24 +67,10 @@ impl State {
         inputs: &Inputs,
         built: Build,
         coefficients: &Coefficients,
-        games: &[(NaiveDate, String, String)],
+        games: &[Game],
     ) -> Self {
         let rows = build_rows(inputs, &built, coefficients).into_iter().map(|r| (r.player, r)).collect();
-        let mut opponents = HashMap::new();
-        let mut nights: HashMap<String, Vec<NaiveDate>> = HashMap::new();
-        for (day, home, away) in games.iter().filter(|(day, _, _)| *day >= inputs.as_of) {
-            opponents.insert((home.clone(), *day), away.clone());
-            opponents.insert((away.clone(), *day), home.clone());
-            for team in [home, away] {
-                if !team.is_empty() {
-                    nights.entry(team.clone()).or_default().push(*day);
-                }
-            }
-        }
-        for days in nights.values_mut() {
-            days.sort();
-            days.dedup();
-        }
+        let (opponents, nights) = schedule_of(games, inputs.as_of);
         State {
             version,
             built_at,
@@ -92,6 +85,37 @@ impl State {
             rows,
             stored_run: None,
         }
+    }
+
+    /// The same morning on the schedule as it stands now: a game added, moved or dropped after the
+    /// build (a Cup knockout game, a postponement). The projections and stored-form rows stay the
+    /// morning's, as the stored snapshot does; only the nights served and each night's opponent
+    /// follow the schedule, as the backend reads it on every price.
+    pub fn with_schedule(&self, version: u64, built_at: NaiveDateTime, games: &[Game]) -> State {
+        let (opponents, nights) = schedule_of(games, self.as_of);
+        State { version, built_at, opponents, nights, ..self.clone() }
+    }
+
+    /// The teams whose nights or opponents differ on `games` from this state's, sorted; none when
+    /// the schedule is the one it serves.
+    pub fn schedule_changes(&self, games: &[Game]) -> Vec<String> {
+        let (opponents, nights) = schedule_of(games, self.as_of);
+        let mut teams: Vec<String> = nights
+            .keys()
+            .chain(self.nights.keys())
+            .filter(|t| nights.get(*t) != self.nights.get(*t))
+            .chain(
+                opponents
+                    .keys()
+                    .chain(self.opponents.keys())
+                    .filter(|k| opponents.get(*k) != self.opponents.get(*k))
+                    .map(|(team, _)| team),
+            )
+            .cloned()
+            .collect();
+        teams.sort();
+        teams.dedup();
+        teams
     }
 
     fn reference(&self) -> StateRef {
@@ -112,6 +136,26 @@ pub struct StateRef {
     pub built_at: NaiveDateTime,
     /// The stored snapshot it was built beside (`State::stored_run`).
     pub stored_run: Option<String>,
+}
+
+/// Each team's opponent on each game day from `as_of` on, and each team's game days, sorted.
+fn schedule_of(games: &[Game], as_of: NaiveDate) -> (Opponents, Nights) {
+    let mut opponents = Opponents::new();
+    let mut nights = Nights::new();
+    for (day, home, away) in games.iter().filter(|(day, _, _)| *day >= as_of) {
+        opponents.insert((home.clone(), *day), away.clone());
+        opponents.insert((away.clone(), *day), home.clone());
+        for team in [home, away] {
+            if !team.is_empty() {
+                nights.entry(team.clone()).or_default().push(*day);
+            }
+        }
+    }
+    for days in nights.values_mut() {
+        days.sort();
+        days.dedup();
+    }
+    (opponents, nights)
 }
 
 /// A call the engine will not answer, and why.

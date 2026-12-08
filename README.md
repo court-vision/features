@@ -120,7 +120,10 @@ or the analyst's run). When there is a new one it reads that morning's inputs wi
 eight). It writes nothing. A night in `lines` is priced from the engine's own row the way the backend
 prices the stored snapshot (`live_projection.run_on` and `run_line`), on every game fantasy counts (the
 Cup final too), so the backend's shadow (`services/engine_client.py`, endpoint `engine_lines` on the
-Latency tab) can call any difference a bug. Nothing it answers reaches a price yet.
+Latency tab) can call any difference a bug. Between snapshots it rereads the schedule on every poll:
+a game added, moved or dropped after the build (a Cup knockout game, a postponement) becomes a new
+state with the morning's rows and the nights as they stand (`engine_schedule`, naming the teams), as
+the backend reads the schedule on every price. Nothing it answers reaches a price yet.
 
 | Setting | |
 |---|---|
@@ -143,7 +146,7 @@ Latency tab) can call any difference a bug. Nothing it answers reaches a price y
 | `contract` | `lines`, `explain`, `state` and `changes`: what a caller asks and what comes back |
 | `coefficients` | The fitted coefficients: the data platform's file, bundled (`coefficients/`) |
 | `load` | A morning's inputs and the stored rows, read from Postgres as the data platform reads them |
-| `service` | The shadow loop: watch for a new snapshot, build, compare, keep the state |
+| `service` | The shadow loop: watch for a new snapshot, build, compare, keep the state; follow the schedule between |
 | `compare` | Two stored rows compared as their JSON numbers |
 | `pyfloat` | Python's float sum (compensated in 3.12), `round` and `min`/`max`, so the numbers match to the bit |
 

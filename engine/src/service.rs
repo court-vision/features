@@ -6,7 +6,9 @@
 //! A snapshot is stored once a morning, and again when a note is saved or the analyst's run lands
 //! (each under a new pipeline run). The engine polls for that every `poll` and rebuilds within one
 //! poll of it, from what the tables hold then: a verdict written between the two reads can make a
-//! player differ, which the comparison names. It writes nothing and calls nothing but Postgres.
+//! player differ, which the comparison names. Between snapshots it rereads the schedule each poll,
+//! so a game added after the build is served as the backend prices it. It writes nothing and calls
+//! nothing but Postgres.
 
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
@@ -20,7 +22,7 @@ use tokio_postgres::{Client, NoTls};
 use crate::coefficients::Coefficients;
 use crate::compare::{first_difference, same};
 use crate::contract::State;
-use crate::load::{eastern, load_inputs, newest_stored, stored_rows, LoadError, Stored};
+use crate::load::{eastern, load_inputs, newest_stored, schedule_from, stored_rows, LoadError, Stored};
 use crate::snapshot::build;
 
 /// States kept for `changes`, newest last.
@@ -180,6 +182,7 @@ pub async fn check(
         return Ok(false);
     };
     if seen.as_ref() == Some(&stored) {
+        follow_schedule(engine, client).await?;
         // read fine and nothing new: whatever failed before has recovered
         engine.set_problem(None);
         return Ok(false);
@@ -242,6 +245,24 @@ pub async fn check(
     engine.set_problem(None);
     *seen = Some(stored);
     Ok(true)
+}
+
+/// Between snapshots, keep the nights served on the schedule as it stands: a game added, moved or
+/// dropped after the morning's build (a Cup knockout game, a postponement) reaches the backend's
+/// prices at once, so it reaches `lines` within a poll, as a new state with the morning's rows.
+async fn follow_schedule(engine: &Engine, client: &Client) -> Result<(), LoadError> {
+    let Some(current) = engine.current() else {
+        return Ok(());
+    };
+    let games = schedule_from(client, &current.season, current.as_of).await?;
+    let teams = current.schedule_changes(&games);
+    if teams.is_empty() {
+        return Ok(());
+    }
+    let state = current.with_schedule(engine.next_version(), eastern(Utc::now().naive_utc()), &games);
+    tracing::info!(event = "engine_schedule", as_of = %state.as_of, version = state.version, teams = ?teams);
+    engine.publish(state);
+    Ok(())
 }
 
 /// Watch the stored snapshot for good: connect, check every `poll`, reconnect after a lost

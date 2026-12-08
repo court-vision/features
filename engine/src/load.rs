@@ -123,8 +123,7 @@ pub async fn stored_rows(client: &Client, stored: &Stored) -> Result<IndexMap<i6
     Ok(out)
 }
 
-/// One game of the schedule: (day, home, away).
-pub type Game = (NaiveDate, String, String);
+pub use crate::contract::Game;
 
 /// The season's games fantasy counts from `from` on, the regular season's apart from the rest (the
 /// Cup final): the projection reads the first as `games_ahead` does, a night is priced on both.
@@ -149,6 +148,13 @@ pub async fn games_from(client: &Client, season: &str, from: NaiveDate) -> Resul
         }
     }
     Ok((regular, other))
+}
+
+/// Every game fantasy counts from `from` on, the Cup final with the rest: the nights a state serves.
+pub async fn schedule_from(client: &Client, season: &str, from: NaiveDate) -> Result<Vec<Game>, LoadError> {
+    let (mut games, cup_final) = games_from(client, season, from).await?;
+    games.extend(cup_final);
+    Ok(games)
 }
 
 /// Each team's game days from the morning on, sorted.
