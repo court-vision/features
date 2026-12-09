@@ -314,3 +314,63 @@ fn changes_see_a_rescheduled_night_with_the_same_totals() {
     wemby.per_game = wemby.per_game.map(|v| v * 1.1);
     assert!(changes(&before, &after).players.is_empty());
 }
+
+#[test]
+fn a_game_added_after_the_build_is_served_on_the_morning_rows() {
+    let morning = state(1, HashMap::new());
+    assert!(morning.schedule_changes(&schedule()).is_empty());
+
+    // a Cup game written to the schedule after the build: SAS plays NYK on Dec 9
+    let mut games = schedule();
+    games.push((d("2026-12-09"), "SAS".to_string(), "NYK".to_string()));
+    assert_eq!(morning.schedule_changes(&games), ["NYK", "SAS"]);
+    let at = NaiveDateTime::new(d("2026-12-06"), chrono::NaiveTime::from_hms_opt(14, 0, 0).unwrap());
+    let later = morning.with_schedule(2, at, &games);
+    assert!(later.schedule_changes(&games).is_empty());
+    // the morning's projections and rows, untouched
+    assert_eq!(format!("{:?}", later.projections), format!("{:?}", morning.projections));
+    assert_eq!(later.rows, morning.rows);
+    assert_eq!((later.as_of, later.version, later.built_at), (morning.as_of, 2, at));
+
+    let wemby = &lines(&later, &request(vec![1], None)).unwrap().players[0];
+    assert_eq!(
+        wemby.nights.iter().map(|n| n.date).collect::<Vec<_>>(),
+        [d("2026-12-06"), d("2026-12-08"), d("2026-12-09"), d("2026-12-10")]
+    );
+    // priced on the run it falls in, as the backend prices the stored timeline on its live schedule
+    let (added, before) = (&wemby.nights[2], &wemby.nights[1]);
+    assert_eq!(added.opponent.as_deref(), Some("NYK"));
+    assert_eq!((added.chance, added.minutes, added.line), (before.chance, before.minutes, before.line));
+
+    // a caller asking what moved hears about SAS's players only
+    let moved = changes(&morning, &later);
+    assert!(moved.players.iter().any(|c| c.player_id == 1 && c.kind == ChangeKind::Moved));
+    assert!(!moved.players.iter().any(|c| c.player_id == 3), "OKC's nights are the same");
+
+    // the same nights against another opponent: SAS plays NYK on Dec 8 in place of OKC
+    let swapped: Vec<_> = schedule()
+        .into_iter()
+        .map(
+            |(day, h, a)| {
+                if day == d("2026-12-08") {
+                    (day, "SAS".to_string(), "NYK".to_string())
+                } else {
+                    (day, h, a)
+                }
+            },
+        )
+        .collect();
+    assert_eq!(morning.schedule_changes(&swapped), ["NYK", "OKC", "SAS"]);
+    let faced = morning.with_schedule(3, at, &swapped);
+    assert_eq!(faced.nights["SAS"], morning.nights["SAS"]);
+    let moved = changes(&morning, &faced);
+    assert!(
+        moved.players.iter().any(|c| c.player_id == 1 && c.kind == ChangeKind::Moved),
+        "his Dec 8 opponent changed"
+    );
+    assert!(moved.players.iter().any(|c| c.player_id == 3 && c.kind == ChangeKind::Moved), "OKC lost a night");
+
+    // a game dropped: the night goes, and OKC is named too
+    let dropped: Vec<_> = schedule().into_iter().filter(|(day, _, _)| *day != d("2026-12-08")).collect();
+    assert_eq!(morning.schedule_changes(&dropped), ["OKC", "SAS"]);
+}
