@@ -113,8 +113,10 @@ fn compare(py: &Value, rs: &Value, path: &str, key: &str, d: &mut Diff) {
             if gap <= tol {
                 return;
             }
-            // a flip is one step in the first decimal of a one-decimal field, nothing between
-            if tol < 1e-3 && !TWO_DECIMALS.contains(&key) && (gap - 0.1).abs() <= 1e-9 {
+            // a flip is one step in the first decimal of a one-decimal field, nothing between: never
+            // on a count (an integer on either side) or a two-decimal field
+            let one_decimal = a.is_f64() && b.is_f64() && !TWO_DECIMALS.contains(&key);
+            if tol < 1e-3 && one_decimal && (gap - 0.1).abs() <= 1e-9 {
                 d.flips.push(format!("{path}: python {x}, rust {y}"));
             } else {
                 d.failures.push(format!("{path}: python {x}, rust {y}"));
