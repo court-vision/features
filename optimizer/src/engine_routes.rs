@@ -1,7 +1,9 @@
-//! The pricing engine's contract, served beside the optimizers (the "Pricing engine service" plan,
-//! step 2): `POST /v1/lines`, `GET /v1/players/{id}/explain`, `GET /v1/state` and
-//! `GET /v1/changes?since=<version>`. Every call is answered from one state, the newest the engine
-//! built. Without a database URL the engine never runs and each of these answers 503.
+//! The pricing engine's contract, served beside the optimizers (the "Pricing engine service" plan):
+//! `POST /v1/lines`, `GET /v1/players/{id}/explain`, `GET /v1/state`,
+//! `GET /v1/changes?since=<version>` and `GET /v1/rows`, each answered from one state, the newest the
+//! engine built; and `POST /v1/rerun`, which cron-runner calls with the events it routes to the
+//! engine. Without a database URL the engine never runs: the reads answer 503, and a rerun answers
+//! 200 with nothing done, so its events do not pile up.
 
 use std::sync::Arc;
 
@@ -102,5 +104,58 @@ pub async fn changes(State(config): State<Config>, Query(q): Query<Since>) -> Re
     match from {
         Some(from) => Json(contract::changes(&from, &state)).into_response(),
         None => error(StatusCode::GONE, "that state is no longer kept: ask for the current one's lines"),
+    }
+}
+
+/// Every player's row as `nba.player_projections` stores it, from the state answering, with that
+/// state: what the backend prices a board from on a matched morning.
+pub async fn rows(State(config): State<Config>) -> Response {
+    let state = match current(&config) {
+        Ok(s) => s,
+        Err(u) => return unanswered(u),
+    };
+    Json(json!({
+        "state": state.reference(),
+        "rows": state.sorted_rows(),
+    }))
+    .into_response()
+}
+
+/// A batch of events from cron-runner: `{"trigger": "event", "events": [{"id", "kind", "keys", "at"}]}`.
+/// Every kind is answered alike (a new stored morning is built and compared, anything else reruns the
+/// current one), so the events are only counted and named in the log.
+#[derive(Deserialize)]
+pub struct Rerun {
+    #[serde(default)]
+    trigger: Option<String>,
+    #[serde(default)]
+    events: Vec<serde_json::Value>,
+}
+
+/// Rebuild from what the tables hold now, and answer once the new state is published: 200 with what
+/// was done, 503 when the database could not be read (cron-runner keeps the events and asks again).
+pub async fn rerun(State(config): State<Config>, Json(req): Json<Rerun>) -> Response {
+    let mut kinds: Vec<&str> = req.events.iter().filter_map(|e| e.get("kind").and_then(|k| k.as_str())).collect();
+    kinds.sort_unstable();
+    kinds.dedup();
+    let Some(engine) = config.engine.as_ref() else {
+        return Json(json!({"skipped": "engine off", "events": req.events.len()})).into_response();
+    };
+    let started = std::time::Instant::now();
+    match engine.refresh().await {
+        Ok(done) => {
+            let ms = started.elapsed().as_secs_f64() * 1000.0;
+            tracing::info!(
+                event = "engine_rerun_request",
+                trigger = req.trigger.as_deref().unwrap_or(""),
+                events = req.events.len(),
+                kinds = ?kinds,
+                refreshed = ?done,
+                ms,
+            );
+            let state = engine.current().map(|s| s.reference());
+            Json(json!({"refreshed": done, "state": state, "events": req.events.len(), "ms": ms})).into_response()
+        }
+        Err(why) => error(StatusCode::SERVICE_UNAVAILABLE, &why),
     }
 }

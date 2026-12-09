@@ -274,11 +274,19 @@ async fn the_engine_is_off_without_a_database() {
         ("GET", "/v1/players/1641705/explain", Value::Null),
         ("GET", "/v1/changes?since=1", Value::Null),
         ("POST", "/v1/lines", json!({"players": [1641705], "start": "2026-12-06", "end": "2026-12-08"})),
+        ("GET", "/v1/rows", Value::Null),
     ] {
         let (status, answer) = call(app(Some("t")), method, path, Some("t"), body).await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{path}");
         assert!(answer["error"].as_str().unwrap().contains("DATABASE_URL"), "{path}");
     }
+    // cron-runner's events are taken and dropped, so they do not pile up while the engine is off
+    let events = json!({"trigger": "event", "events": [{"id": 1, "kind": "verdict.changed", "keys": {}, "at": "x"}]});
+    let (status, _) = call(app(Some("t")), "POST", "/v1/rerun", None, events.clone()).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, answer) = call(app(Some("t")), "POST", "/v1/rerun", Some("t"), events).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(answer, json!({"skipped": "engine off", "events": 1}));
 }
 
 /// With an engine that has built nothing yet, the answer says why.
@@ -289,4 +297,14 @@ async fn an_engine_without_a_state_says_why() {
     let (status, answer) = call(app, "GET", "/v1/state", Some("t"), Value::Null).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     assert!(answer["error"].as_str().unwrap().contains("no state built yet"));
+}
+
+/// An engine that reads no database cannot rerun: cron-runner is told so (503) and asks again.
+#[tokio::test]
+async fn a_rerun_that_cannot_read_is_refused_for_a_retry() {
+    let engine = Arc::new(engine::service::Engine::new(engine::coefficients::bundled().unwrap()));
+    let app = router(Config { token: Some("t".into()), permits: Arc::new(Semaphore::new(2)), engine: Some(engine) });
+    let (status, answer) = call(app, "POST", "/v1/rerun", Some("t"), json!({"trigger": "event", "events": []})).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(answer["error"].as_str().unwrap().contains("reads no database"));
 }

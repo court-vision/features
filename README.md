@@ -11,9 +11,10 @@ solves a whole window's plans at once, and the **trade finder**, a port of the s
 its code stays here, but nothing builds or runs it.
 
 Beside it is **`engine/`**, the pricing engine: one place that estimates what an NBA player will do, and
-knows nothing about fantasy. It is being built in steps (the "Pricing engine service" plan); today it
-runs in shadow inside the same binary: it builds each morning beside the data platform from Postgres,
-checks every row against the one stored, and answers `/v1/lines` for the backend's shadow.
+knows nothing about fantasy. It is being built in steps (the "Pricing engine service" plan) and runs
+inside the same binary: it builds each morning beside the data platform from Postgres, checks every row
+against the one stored, reruns during the day when cron-runner tells it something changed, and serves
+the backend's prices on a morning that matched in full.
 
 ---
 
@@ -112,31 +113,47 @@ optimizer may depend on the engine, never the reverse.
 `services/live_notes.py` and `services/live_projection_inputs.py`, and the rows
 `pipelines/live_projection.py` stores) ported to Rust, and the contract's types settled.
 
-**Step 2 (in shadow):** the engine reads Postgres and is served. Every `ENGINE_POLL_SECONDS` it looks
-for the newest `cv_live` snapshot the data platform stored (a morning's build, or a rebuild after a note
-or the analyst's run). When there is a new one it reads that morning's inputs with the same queries as
-`live_projection_inputs.load_inputs`, builds, compares each of its rows with the stored one, logs
-`engine_shadow` (outcome `same` or `mismatch`, with up to ten examples) and keeps the state (the last
-eight). It writes nothing. A night in `lines` is priced from the engine's own row the way the backend
-prices the stored snapshot (`live_projection.run_on` and `run_line`), on every game fantasy counts (the
-Cup final too), so the backend's shadow (`services/engine_client.py`, endpoint `engine_lines` on the
-Latency tab) can call any difference a bug. Between snapshots it rereads the schedule on every poll:
-a game added, moved or dropped after the build (a Cup knockout game, a postponement) becomes a new
-state with the morning's rows and the nights as they stand (`engine_schedule`, naming the teams), as
-the backend reads the schedule on every price. Nothing it answers reaches a price yet.
+**Step 2 (in shadow):** the engine reads Postgres and is served. For the newest `cv_live` snapshot the
+data platform stored (a morning's build, or a rebuild after a note or the analyst's run) it reads that
+morning's inputs with the same queries as `live_projection_inputs.load_inputs`, builds, compares each of
+its rows with the stored one and logs `engine_shadow` (outcome `same` or `mismatch`, with up to ten
+examples). A night in `lines` is priced from the engine's own row the way the backend prices the stored
+snapshot (`live_projection.run_on` and `run_line`), on every game fantasy counts (the Cup final too), so
+the backend's comparison (`services/engine_client.py`, endpoint `engine_lines` on the Latency tab) can
+call any difference a bug.
+
+**Steps 3 and 4 (prices read it; reruns on events):** nothing polls. cron-runner listens to the events
+written to `ops.events` (a verdict, a note, a schedule change, a player's team, a stored snapshot, last
+night's box scores) and calls `POST /v1/rerun` with them. A newly stored morning is built beside the
+stored snapshot and compared; anything else rebuilds the current morning from what the tables hold now
+(a few hundred milliseconds for the league) and publishes a new state only when a row or a night moved
+(`engine_rerun`). Each state says whether it is the morning or a rerun (`basis`) and carries the morning
+it stands on, with whether that matched the stored snapshot in full (`morning.matched`). The backend
+prices from the engine's rows (`GET /v1/rows`) only on a matched morning, reruns included, and from the
+stored snapshot otherwise; so a morning that does not match, or a restart in the middle of the day
+(which rebuilds from what the tables hold then), keeps prices on the stored snapshot until the next
+morning matches. On start the engine builds the newest stored morning by itself, trying again every
+30 s until there is one.
+
+With `"owed": true` a `lines` night also names, teammate by teammate, the minutes each regular's expected
+absence adds to the player's (`owed`), and his minutes with every regular available
+(`available_minutes`): the role part is linear in the missing minutes before its clamp, so the shares
+sum to the difference. A note that holds only while a teammate is out does not hold with every regular
+available, so what it adds is owed to that teammate. The Breakouts list reads them.
 
 | Setting | |
 |---|---|
-| `DATABASE_URL` | Postgres, read only, over the private network. Unset: the engine is off and its routes answer 503 |
-| `ENGINE_POLL_SECONDS` | How often it looks for a new snapshot (default 30, at least 5) |
+| `DATABASE_URL` | Postgres, read only, over the private network. Unset: the engine is off, its reads answer 503 and `/v1/rerun` answers 200 with nothing done |
 | `ENGINE_ANALYST_LIVE` | Whether the analyst's notes are read, as the data platform's `ANALYST_LIVE` (default true) |
 
 | Route (Bearer `FEATURES_TOKEN`) | |
 |---|---|
-| `POST /v1/lines` | Each player's nights in a range: chance, minutes, line (or a value with `weights`) |
+| `POST /v1/lines` | Each player's nights in a range: chance, minutes, line (or a value with `weights`); `owed` on request |
 | `GET /v1/players/{id}/explain` | The parts of his estimate: skill, role, games, the note in force |
-| `GET /v1/state` | The state answering now, and the last shadow check (`shadow`, `problem`) |
+| `GET /v1/state` | The state answering now (`basis`, `morning`), and the last morning's comparison (`shadow`, `problem`) |
 | `GET /v1/changes?since=N` | Who moved between two kept states |
+| `GET /v1/rows` | Every player's row as `nba.player_projections` stores it, from the state answering, with that state |
+| `POST /v1/rerun` | cron-runner's events: rebuild, and answer once the new state is published (503 when Postgres can't be read) |
 
 | Module | What it holds |
 |---|---|
@@ -146,7 +163,7 @@ the backend reads the schedule on every price. Nothing it answers reaches a pric
 | `contract` | `lines`, `explain`, `state` and `changes`: what a caller asks and what comes back |
 | `coefficients` | The fitted coefficients: the data platform's file, bundled (`coefficients/`) |
 | `load` | A morning's inputs and the stored rows, read from Postgres as the data platform reads them |
-| `service` | The shadow loop: watch for a new snapshot, build, compare, keep the state; follow the schedule between |
+| `service` | Refresh on request: a new stored morning is built and compared, anything else reruns the current one; keep the states |
 | `compare` | Two stored rows compared as their JSON numbers |
 | `pyfloat` | Python's float sum (compensated in 3.12), `round` and `min`/`max`, so the numbers match to the bit |
 
