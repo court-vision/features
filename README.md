@@ -138,7 +138,8 @@ morning matches. On start the engine builds the newest stored morning by itself,
 With `"owed": true` a `lines` night also names, teammate by teammate, the minutes each regular's expected
 absence adds to the player's (`owed`), and his minutes with every regular available
 (`available_minutes`): the role part is linear in the missing minutes before its clamp, so the shares
-sum to the difference. The Breakouts list reads them.
+sum to the difference. A note that holds only while a teammate is out does not hold with every regular
+available, so what it adds is owed to that teammate. The Breakouts list reads them.
 
 | Setting | |
 |---|---|

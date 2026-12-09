@@ -9,6 +9,7 @@ use serde_json::{json, Value};
 use engine::coefficients::Coefficients;
 use engine::contract::{changes, explain, lines, state_info, ChangeKind, LinesRequest, State, View};
 use engine::model::{Availability, BoxLine, Prior};
+use engine::notes::Note;
 use engine::snapshot::{build, Inputs};
 
 fn d(s: &str) -> NaiveDate {
@@ -401,6 +402,44 @@ fn a_teammate_out_owes_his_minutes_and_the_shares_add_up() {
     let plain = lines(&s, &request(vec![2], None)).unwrap();
     let night = serde_json::to_value(&plain.players[0].nights[0]).unwrap();
     assert!(night.get("owed").is_none() && night.get("available_minutes").is_none());
+}
+
+#[test]
+fn a_note_that_holds_while_a_teammate_is_out_is_owed_to_that_teammate() {
+    // the example player is out next game, and his teammate's note gives him 36 minutes until he is back
+    let coeffs = coefficients();
+    let mut inputs = inputs(HashMap::from([(1, Availability { out_next: true, ..Default::default() })]));
+    inputs.notes = HashMap::from([(
+        2,
+        Note {
+            id: 9,
+            player_id: 2,
+            kind: "role".to_string(),
+            written: NaiveDateTime::new(d("2026-12-05"), chrono::NaiveTime::from_hms_opt(12, 0, 0).unwrap()),
+            review_date: d("2026-12-31"),
+            minutes: Some(36.0),
+            usage: None,
+            games: None,
+            return_date: None,
+            until_date: None,
+            depends_on: Some(1),
+        },
+    )]);
+    let built = build(&inputs, &coeffs);
+    let at = NaiveDateTime::new(d("2026-12-06"), chrono::NaiveTime::from_hms_opt(8, 0, 0).unwrap());
+    let s = State::new(1, at, &inputs, built, &coeffs, &schedule());
+    let mut asked = request(vec![2], None);
+    asked.owed = true;
+    let answer = lines(&s, &asked).unwrap();
+    let first = &answer.players[0].nights[0];
+    let owed = first.owed.as_ref().expect("owed asked for");
+    let available = first.available_minutes.expect("available asked for");
+    // with every regular available the note would not hold: his own role's minutes, well under 36
+    assert!(available < 30.0, "the note left out of his minutes with everyone back: {available}");
+    assert_eq!(owed.first().map(|o| o.player_id), Some(1), "the note's minutes are the example player's: {owed:?}");
+    let shared: f64 = owed.iter().map(|o| o.minutes).sum();
+    assert!((shared + available - first.minutes).abs() < 1e-9);
+    assert!((first.minutes - 36.0).abs() < 1e-9, "the note holds while he is out: {}", first.minutes);
 }
 
 #[test]

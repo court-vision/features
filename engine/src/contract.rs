@@ -327,7 +327,8 @@ const OWED_FLOOR: f64 = 0.005;
 /// The minutes each absent teammate adds to `p` on his `index`-th game ahead, given that night's
 /// `minutes`: the role part's gain over his minutes with every regular available, shared out in
 /// proportion to each regular's expected missing minutes (the role part is linear in them before
-/// its clamp, so the shares sum to the gain). Returns the shares and his minutes without them.
+/// its clamp, so the shares sum to the gain), and what a note that holds while one teammate is out
+/// adds, all that teammate's. Returns the shares and his minutes without them.
 fn owed_on(state: &State, p: &Projection, index: Option<usize>, minutes: f64) -> (Vec<Owed>, f64) {
     let Some(i) = index else {
         return (Vec::new(), minutes);
@@ -335,7 +336,8 @@ fn owed_on(state: &State, p: &Projection, index: Option<usize>, minutes: f64) ->
     let (Some(game), Some(&available)) = (p.games_ahead.get(i), p.available_minutes.get(i)) else {
         return (Vec::new(), minutes);
     };
-    let gain = game.minutes - available;
+    let noted = p.noted_gain.as_ref().and_then(|(teammate, by)| by.get(i).map(|&m| (*teammate, m)));
+    let role_gain = game.minutes - available - noted.map_or(0.0, |(_, m)| m);
     let around: Vec<(i64, f64)> = p
         .team
         .as_ref()
@@ -344,14 +346,18 @@ fn owed_on(state: &State, p: &Projection, index: Option<usize>, minutes: f64) ->
         .map(|game| game.iter().filter(|(pid, _)| *pid != p.player_id).copied().collect())
         .unwrap_or_default();
     let total: f64 = around.iter().map(|(_, v)| v).sum();
-    if gain == 0.0 || total <= 0.0 {
-        return (Vec::new(), minutes);
+    let mut shares: Vec<Owed> = if role_gain != 0.0 && total > 0.0 {
+        around.into_iter().map(|(player_id, v)| Owed { player_id, minutes: role_gain * v / total }).collect()
+    } else {
+        Vec::new()
+    };
+    if let Some((teammate, m)) = noted.filter(|(_, m)| *m != 0.0) {
+        match shares.iter_mut().find(|o| o.player_id == teammate) {
+            Some(share) => share.minutes += m,
+            None => shares.push(Owed { player_id: teammate, minutes: m }),
+        }
     }
-    let mut owed: Vec<Owed> = around
-        .into_iter()
-        .map(|(player_id, v)| Owed { player_id, minutes: gain * v / total })
-        .filter(|o| o.minutes.abs() >= OWED_FLOOR)
-        .collect();
+    let mut owed: Vec<Owed> = shares.into_iter().filter(|o| o.minutes.abs() >= OWED_FLOOR).collect();
     owed.sort_by(|a, b| b.minutes.total_cmp(&a.minutes).then(a.player_id.cmp(&b.player_id)));
     let shared: f64 = owed.iter().map(|o| o.minutes).sum();
     (owed, minutes - shared)

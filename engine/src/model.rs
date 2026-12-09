@@ -765,7 +765,11 @@ pub struct Projection {
     pub games_ahead: Vec<GameAhead>,
     /// His minutes in each of `games_ahead` were every regular of his team available, as the role
     /// part and any note in force price them: what the absences around him add is the difference.
+    /// A note that holds only while a teammate is out does not hold with every regular available.
     pub available_minutes: Vec<f64>,
+    /// Such a note's teammate, and the minutes the note adds over the role part in each of
+    /// `games_ahead`: that teammate's absence alone leaves them.
+    pub noted_gain: Option<(i64, Vec<f64>)>,
     pub parts: Parts,
 }
 
@@ -1022,14 +1026,24 @@ pub fn project_player(
     // with every regular of his team available, `missing` reads minus the drift
     let full = minutes_for(role.as_ref(), state, Some(-outlook.drift), coeffs);
     let mut available_minutes = vec![full; n];
+    let mut noted_gain = None;
     let mut held: Vec<f64> = Vec::new();
     if let Some(note) = note {
         let game_days: Vec<NaiveDate> = ahead.iter().map(|g| g.day).collect();
         held = holds(note, &game_days, teammate_chances);
-        ahead = ahead.iter().zip(&held).map(|(g, &h)| noted(g, note, h)).collect();
+        let with_note: Vec<GameAhead> = ahead.iter().zip(&held).map(|(g, &h)| noted(g, note, h)).collect();
         if let Some(m) = note.minutes {
-            available_minutes = held.iter().map(|&h| h * m + (1.0 - h) * full).collect();
+            match (note.depends_on, teammate_chances) {
+                // it holds while that teammate is out, so not with every regular available: what it
+                // adds over the role part is his absence's
+                (Some(teammate), Some(_)) => {
+                    let gain = with_note.iter().zip(&ahead).map(|(w, g)| w.minutes - g.minutes).collect();
+                    noted_gain = Some((teammate, gain));
+                }
+                _ => available_minutes = held.iter().map(|&h| h * m + (1.0 - h) * full).collect(),
+            }
         }
+        ahead = with_note;
     }
     let games = outlook.games();
     let weights: Vec<f64> = if games > 0.0 { outlook.chances.clone() } else { vec![1.0; ahead.len()] };
@@ -1043,6 +1057,7 @@ pub fn project_player(
         rates,
         games_ahead: ahead,
         available_minutes,
+        noted_gain,
         parts: Parts {
             games_played: 0,
             season_minutes: None,
