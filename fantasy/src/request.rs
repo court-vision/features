@@ -191,7 +191,7 @@ pub fn check(req: &LeagueRequest) -> Result<(), Refused> {
     if req.rosters.len() > MAX_TEAMS {
         return bad(format!("at most {MAX_TEAMS} league teams"));
     }
-    if req.roster_slots.values().map(|&c| c.max(0)).sum::<i64>() > MAX_SLOTS {
+    if req.roster_slots.values().fold(0i64, |total, &c| total.saturating_add(c.max(0))) > MAX_SLOTS {
         return bad(format!("at most {MAX_SLOTS} roster slots"));
     }
     let players = req.players().count();

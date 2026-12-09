@@ -138,6 +138,10 @@ fn check_refuses_what_the_backend_never_sends() {
         (0..41).map(|i| serde_json::json!({"league_team_id": i, "team_name": "T", "players": []})).collect();
     assert_eq!(code(req(serde_json::json!({"rosters": teams}))), "LEAGUE_BAD_REQUEST");
     assert_eq!(code(req(serde_json::json!({"roster_slots": {"UT": 100_000}}))), "LEAGUE_BAD_REQUEST");
+    let wraps = serde_json::json!({"UT": i64::MAX, "C": i64::MAX});
+    assert_eq!(code(req(serde_json::json!({"roster_slots": wraps}))), "LEAGUE_BAD_REQUEST");
+    let league_size = serde_json::json!({"PG": 1, "SG": 1, "G": 1, "F": 1, "C": 1, "UT": 3, "BE": 3, "IR": 3});
+    assert!(check(&req(serde_json::json!({"roster_slots": league_size}))).is_ok());
     assert_eq!(code(req(serde_json::json!({"regular_season_matchups": 1_000_000_000}))), "LEAGUE_BAD_REQUEST");
     let late = serde_json::json!([{"number": 1, "start": "+262142-12-31", "days": 2}]);
     assert_eq!(code(req(serde_json::json!({"weeks": late}))), "LEAGUE_BAD_REQUEST");
