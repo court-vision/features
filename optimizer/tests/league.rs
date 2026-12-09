@@ -213,6 +213,12 @@ async fn a_request_the_backend_never_sends_is_refused() {
     let (status, answer) = call(app(Some(engine())), "/v1/league/projection", bad).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(answer["code"], json!("LEAGUE_BAD_REQUEST"));
+
+    // a body that isn't the request at all: the same 400, in JSON, never axum's plain-text 422
+    let (status, answer) = call(app(Some(engine())), "/v1/league/values", json!({})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(answer["code"], json!("LEAGUE_BAD_REQUEST"));
+    assert!(answer["error"].as_str().unwrap().contains("league"), "{answer}");
 }
 
 /// Without an engine state the backend answers from its Python: 503.

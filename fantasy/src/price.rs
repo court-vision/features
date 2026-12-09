@@ -197,7 +197,11 @@ fn player(p: &PlayerIn, source: &dyn Source, weights: &Weights, first: NaiveDate
             let night = match &projected {
                 Some(x) => (x.on)(day),
                 None => match &p.fallback {
-                    Some(f) => Night { value: f.value.max(0.0), chance: f.chance.clamp(0.0, 1.0) },
+                    // one who hasn't played this season plays no games (the backend sends chance 0)
+                    Some(f) => Night {
+                        value: f.value.max(0.0),
+                        chance: if f.unplayed { 0.0 } else { f.chance.clamp(0.0, 1.0) },
+                    },
                     None => Night { value: 0.0, chance: 0.0 },
                 },
             };

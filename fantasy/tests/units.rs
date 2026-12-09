@@ -132,4 +132,22 @@ fn check_refuses_what_the_backend_never_sends() {
         {"league_team_id": 1, "team_name": "B", "players": []}
     ]);
     assert_eq!(code(req(serde_json::json!({"rosters": twice}))), "LEAGUE_BAD_REQUEST");
+    assert_eq!(code(req(serde_json::json!({"runs": 0}))), "LEAGUE_BAD_REQUEST");
+    let teams: Vec<_> =
+        (0..41).map(|i| serde_json::json!({"league_team_id": i, "team_name": "T", "players": []})).collect();
+    assert_eq!(code(req(serde_json::json!({"rosters": teams}))), "LEAGUE_BAD_REQUEST");
+    assert_eq!(code(req(serde_json::json!({"roster_slots": {"UT": 100_000}}))), "LEAGUE_BAD_REQUEST");
+    assert_eq!(code(req(serde_json::json!({"regular_season_matchups": 1_000_000_000}))), "LEAGUE_BAD_REQUEST");
+    let late = serde_json::json!([{"number": 1, "start": "+262142-12-31", "days": 2}]);
+    assert_eq!(code(req(serde_json::json!({"weeks": late}))), "LEAGUE_BAD_REQUEST");
+    let repeated = serde_json::json!([
+        {"matchup": 1, "home": 1, "away": 2},
+        {"matchup": 1, "home": 1, "away": 2}
+    ]);
+    assert_eq!(code(req(serde_json::json!({"schedule": repeated}))), "LEAGUE_BAD_REQUEST");
+    let rematch = serde_json::json!([
+        {"matchup": 1, "home": 1, "away": 2},
+        {"matchup": 2, "home": 2, "away": 1}
+    ]);
+    assert!(check(&req(serde_json::json!({"schedule": rematch, "regular_season_matchups": 2}))).is_ok());
 }

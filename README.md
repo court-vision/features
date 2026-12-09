@@ -201,7 +201,7 @@ The crate prices every player in process from the engine's newest state (`price.
 team's nights from the schedule the engine reads (`nba.games`), at the engine's line under the
 league's weights (floored at 0) and its chance he plays. Then it seats every roster day by day
 (`seat.rs`, greedy with augmenting paths), projects the league and plays the rest of the season
-10,000 times (`projection.rs`, `odds.rs`: xoshiro256** seeded from the request, so the same league
+`runs` times (10,000 unless the request says otherwise, at most 50,000; `projection.rs`, `odds.rs`: xoshiro256** seeded from the request, so the same league
 on the same day plays the same runs and a move tested with the same seed changes only what it
 changes), prices players over a window (`values.rs`) and tests a move (`moves.rs`). It reads no
 database, ESPN or clock, and depends on the engine, never the reverse.
@@ -213,7 +213,8 @@ database, ESPN or clock, and depends on the engine, never the reverse.
 | `POST /v1/league/move` | `{"league": ..., "move": {"give", "get", "add", "drop", "partner", "from_day"}}` | `league_moves.move_test`'s fields: both teams and every matchup ahead, with and without the move |
 
 Each answer adds `engine` (the state it was priced from: `version`, `as_of`, `built_at`,
-`stored_run`) and `ms`. A request the backend never sends is a 400 `LEAGUE_BAD_REQUEST`; a window or
+`stored_run`) and `ms`. A request the backend never sends is a 400 `LEAGUE_BAD_REQUEST`, a body that
+doesn't parse as the request included (JSON `{"error", "code"}`, never axum's plain-text 422); a window or
 move the league can't take is a 422 with the backend's own code (`LEAGUE_VALUES_*`, `LEAGUE_MOVE_*`);
 without an engine state, 503, and the backend answers from its Python. Logs: `league_projection`,
 `league_values`, `league_move` (with `ms`, `waited_ms`, teams, players, runs, the state's version).

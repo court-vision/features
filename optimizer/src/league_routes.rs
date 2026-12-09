@@ -18,6 +18,7 @@
 use std::sync::Arc;
 use std::time::Instant;
 
+use axum::extract::rejection::JsonRejection;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -156,14 +157,29 @@ async fn respond(config: Config, ask: Ask) -> Response {
     }
 }
 
-pub async fn projection(State(config): State<Config>, Json(req): Json<LeagueRequest>) -> Response {
-    respond(config, Ask::Projection(req)).await
+/// A body that isn't the request answers 400 `LEAGUE_BAD_REQUEST` like any other request the backend
+/// never sends (axum's own rejection would be a plain-text 422, which reads as a refused move).
+fn unreadable(rejection: JsonRejection) -> Response {
+    error(StatusCode::BAD_REQUEST, &rejection.body_text(), Some("LEAGUE_BAD_REQUEST"))
 }
 
-pub async fn values(State(config): State<Config>, Json(req): Json<ValuesRequest>) -> Response {
-    respond(config, Ask::Values(req)).await
+pub async fn projection(State(config): State<Config>, req: Result<Json<LeagueRequest>, JsonRejection>) -> Response {
+    match req {
+        Ok(Json(req)) => respond(config, Ask::Projection(req)).await,
+        Err(e) => unreadable(e),
+    }
 }
 
-pub async fn move_tested(State(config): State<Config>, Json(req): Json<MoveRequest>) -> Response {
-    respond(config, Ask::Move(req)).await
+pub async fn values(State(config): State<Config>, req: Result<Json<ValuesRequest>, JsonRejection>) -> Response {
+    match req {
+        Ok(Json(req)) => respond(config, Ask::Values(req)).await,
+        Err(e) => unreadable(e),
+    }
+}
+
+pub async fn move_tested(State(config): State<Config>, req: Result<Json<MoveRequest>, JsonRejection>) -> Response {
+    match req {
+        Ok(Json(req)) => respond(config, Ask::Move(req)).await,
+        Err(e) => unreadable(e),
+    }
 }

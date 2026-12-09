@@ -21,6 +21,12 @@ pub const SIMULATIONS: usize = 10_000;
 pub const MAX_RUNS: usize = 50_000;
 /// The most players one request may carry: every roster of a big league and its free agents.
 pub const MAX_PLAYERS: usize = 2_000;
+/// The most league teams one request may carry (ESPN and Yahoo leagues stop at 20).
+pub const MAX_TEAMS: usize = 40;
+/// The most roster slots a league may have, bench and IR included (each starting seat is priced).
+pub const MAX_SLOTS: i64 = 64;
+/// The highest matchup number a league may name, playoff rounds included (a season has about 25).
+pub const MAX_MATCHUPS: i64 = 60;
 /// The stats a league's weights may name: the engine's line, and minutes.
 pub const MINUTES: &str = "min";
 
@@ -176,8 +182,17 @@ pub fn check(req: &LeagueRequest) -> Result<(), Refused> {
     if req.weeks.iter().any(|w| w.days == 0 || w.days > 31) {
         return bad("a calendar week must have 1 to 31 days".into());
     }
-    if req.runs > MAX_RUNS {
-        return bad(format!("at most {MAX_RUNS} runs"));
+    if req.weeks.iter().any(|w| w.start.checked_add_days(chrono::Days::new(w.days as u64 - 1)).is_none()) {
+        return bad("a calendar week ends past the last date there is".into());
+    }
+    if req.runs < 1 || req.runs > MAX_RUNS {
+        return bad(format!("1 to {MAX_RUNS} runs"));
+    }
+    if req.rosters.len() > MAX_TEAMS {
+        return bad(format!("at most {MAX_TEAMS} league teams"));
+    }
+    if req.roster_slots.values().map(|&c| c.max(0)).sum::<i64>() > MAX_SLOTS {
+        return bad(format!("at most {MAX_SLOTS} roster slots"));
     }
     let players = req.players().count();
     if players > MAX_PLAYERS {
@@ -218,6 +233,24 @@ pub fn check(req: &LeagueRequest) -> Result<(), Refused> {
     }
     if req.regular_season_matchups < 1 || req.current_matchup < 1 {
         return bad("matchups are numbered from 1".into());
+    }
+    let numbered = [req.regular_season_matchups, req.current_matchup]
+        .into_iter()
+        .chain(req.periods.keys().copied())
+        .chain(req.schedule.iter().map(|p| p.matchup));
+    for m in numbered {
+        if m > MAX_MATCHUPS {
+            return bad(format!("matchups are numbered up to {MAX_MATCHUPS}"));
+        }
+    }
+    // each league team plays once a matchup, so a game can't be counted twice
+    let mut seen = std::collections::HashSet::new();
+    for p in &req.schedule {
+        for team in std::iter::once(p.home).chain(p.away) {
+            if !seen.insert((p.matchup, team)) {
+                return bad(format!("league team {team} plays twice in matchup {}", p.matchup));
+            }
+        }
     }
     Ok(())
 }

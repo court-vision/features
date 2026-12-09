@@ -71,7 +71,9 @@ pub fn median(sorted_any: &[f64]) -> f64 {
     let mut v = sorted_any.to_vec();
     v.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
     let n = v.len();
-    if n % 2 == 1 {
+    if n == 0 {
+        0.0
+    } else if n % 2 == 1 {
         v[n / 2]
     } else {
         (v[n / 2 - 1] + v[n / 2]) / 2.0
@@ -253,7 +255,9 @@ pub fn project(req: &LeagueRequest, priced: &Priced, moved: Option<&Moved>) -> V
         .schedule
         .iter()
         .filter_map(|p| p.away.map(|a| (p.matchup, p.home, a)))
-        .filter(|&(m, h, a)| current <= m && m <= regular && standings.contains_key(&h) && standings.contains_key(&a))
+        // every game left between two league teams; one ESPN hasn't given a record starts from 0-0
+        // in the runs, as `simulate` plays it
+        .filter(|&(m, _, _)| current <= m && m <= regular)
         .collect();
     let in_playoffs = current > regular;
     let odds = (!in_playoffs && !team_ids.is_empty()).then(|| {
