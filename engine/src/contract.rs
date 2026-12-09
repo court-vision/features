@@ -7,6 +7,8 @@
 //! | `GET /v1/players/{id}/explain` | Why is this number what it is: skill, role, games, and the note or verdict behind it |
 //! | `GET /v1/state` | Which build is this, and how fresh is what it was built from |
 //! | `GET /v1/changes?since={version}` | Whose estimates moved since a given state |
+//! | `GET /v1/rows` | Every player's row as `nba.player_projections` stores it, from the state answering |
+//! | `POST /v1/rerun` | Rebuild from what the tables hold now (cron-runner calls it on each event) |
 //!
 //! Rules every call keeps: NBA ids and calendar dates only (the caller translates fantasy weeks and
 //! ESPN ids); the chance and the line come back separately as well as multiplied, so a caller can
@@ -21,7 +23,9 @@ use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
 use crate::coefficients::Coefficients;
-use crate::model::{Availability, GameAhead, KnownPart, Line, NotePart, Projection, LINE_KEYS, USAGE_LINE};
+use crate::model::{
+    vacancies, Availability, GameAhead, KnownPart, Line, NotePart, Projection, Vacancies, LINE_KEYS, USAGE_LINE,
+};
 use crate::snapshot::{build_rows, Build, Inputs, Row, Run, StatLine};
 
 /// One game of the schedule: (day, home, away).
@@ -57,6 +61,40 @@ pub struct State {
     /// The data platform's stored snapshot this state was built beside (its `pipeline_run_id`), so
     /// a caller comparing with that snapshot knows it reads the same morning. Step 2's shadow.
     pub stored_run: Option<String>,
+    /// A morning built beside a stored snapshot, or a rerun during the day.
+    pub basis: Basis,
+    /// The morning this state stands on, and whether it matched the stored snapshot: set once the
+    /// morning is compared, and carried by every rerun after it.
+    pub morning: Option<MorningRef>,
+    /// Each team's regulars' minutes expected to be missing from each of its games ahead (the
+    /// morning's game days, `Projection::games_ahead` order), regular by regular: what a night's
+    /// `owed` is shared out by.
+    pub vacancies: Vacancies,
+}
+
+/// How a state came to be.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Basis {
+    /// The morning, built beside the data platform's stored snapshot and compared with it.
+    #[default]
+    Morning,
+    /// Rebuilt during the day from what the tables hold then: a verdict, a note, the schedule, a
+    /// player's team.
+    Rerun,
+}
+
+/// The morning a state stands on.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MorningRef {
+    /// The morning's own state.
+    pub version: u64,
+    pub as_of: NaiveDate,
+    /// The stored snapshot it was built beside.
+    pub stored_run: Option<String>,
+    /// Every player's row the same as the stored one: the engine's morning is the data platform's,
+    /// so a caller may read the engine's numbers that day, reruns included.
+    pub matched: bool,
 }
 
 impl State {
@@ -71,6 +109,7 @@ impl State {
     ) -> Self {
         let rows = build_rows(inputs, &built, coefficients).into_iter().map(|r| (r.player, r)).collect();
         let (opponents, nights) = schedule_of(games, inputs.as_of);
+        let vacancies = vacancies(&built.morning, coefficients, &built.noted.known);
         State {
             version,
             built_at,
@@ -84,6 +123,9 @@ impl State {
             nights,
             rows,
             stored_run: None,
+            basis: Basis::Morning,
+            morning: None,
+            vacancies,
         }
     }
 
@@ -93,7 +135,7 @@ impl State {
     /// follow the schedule, as the backend reads it on every price.
     pub fn with_schedule(&self, version: u64, built_at: NaiveDateTime, games: &[Game]) -> State {
         let (opponents, nights) = schedule_of(games, self.as_of);
-        State { version, built_at, opponents, nights, ..self.clone() }
+        State { version, built_at, opponents, nights, basis: Basis::Rerun, ..self.clone() }
     }
 
     /// The teams whose nights or opponents differ on `games` from this state's, sorted; none when
@@ -118,13 +160,28 @@ impl State {
         teams
     }
 
-    fn reference(&self) -> StateRef {
+    pub fn reference(&self) -> StateRef {
         StateRef {
             version: self.version,
             as_of: self.as_of,
             built_at: self.built_at,
             stored_run: self.stored_run.clone(),
+            basis: self.basis,
+            morning: self.morning.clone(),
         }
+    }
+
+    /// Players whose stored-form row differs from `other`'s, or that only one of them has.
+    pub fn rows_moved(&self, other: &State) -> usize {
+        let changed = self.rows.iter().filter(|(pid, row)| other.rows.get(pid) != Some(row)).count();
+        changed + other.rows.keys().filter(|pid| !self.rows.contains_key(pid)).count()
+    }
+
+    /// Every row, by player id.
+    pub fn sorted_rows(&self) -> Vec<&Row> {
+        let mut rows: Vec<&Row> = self.rows.values().collect();
+        rows.sort_by_key(|r| r.player);
+        rows
     }
 }
 
@@ -136,6 +193,11 @@ pub struct StateRef {
     pub built_at: NaiveDateTime,
     /// The stored snapshot it was built beside (`State::stored_run`).
     pub stored_run: Option<String>,
+    #[serde(default)]
+    pub basis: Basis,
+    /// The morning it stands on, and whether that matched the stored snapshot (`State::morning`).
+    #[serde(default)]
+    pub morning: Option<MorningRef>,
 }
 
 /// Each team's opponent on each game day from `as_of` on, and each team's game days, sorted.
@@ -194,6 +256,10 @@ pub struct LinesRequest {
     pub weights: Option<BTreeMap<String, f64>>,
     #[serde(default)]
     pub view: View,
+    /// Each night also names the minutes each absent teammate's expected absence adds to his
+    /// (`Night::owed`) and his minutes with every regular available.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub owed: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -238,6 +304,57 @@ pub struct Night {
     pub expected_line: Option<StatLine>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub expected_value: Option<f64>,
+    /// With `owed` on the request: the minutes each teammate's expected absence adds to his that
+    /// night, largest first. They sum to `minutes` less `available_minutes`. A night the morning's
+    /// projection does not hold (one added since) owes nothing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub owed: Option<Vec<Owed>>,
+    /// With `owed` on the request: his minutes that night were every regular of his team available.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub available_minutes: Option<f64>,
+}
+
+/// One teammate's share of the minutes his absence leaves to a player.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Owed {
+    pub player_id: i64,
+    pub minutes: f64,
+}
+
+/// A share smaller than this is left out of `owed` (and stays in `available_minutes`).
+const OWED_FLOOR: f64 = 0.005;
+
+/// The minutes each absent teammate adds to `p` on his `index`-th game ahead, given that night's
+/// `minutes`: the role part's gain over his minutes with every regular available, shared out in
+/// proportion to each regular's expected missing minutes (the role part is linear in them before
+/// its clamp, so the shares sum to the gain). Returns the shares and his minutes without them.
+fn owed_on(state: &State, p: &Projection, index: Option<usize>, minutes: f64) -> (Vec<Owed>, f64) {
+    let Some(i) = index else {
+        return (Vec::new(), minutes);
+    };
+    let (Some(game), Some(&available)) = (p.games_ahead.get(i), p.available_minutes.get(i)) else {
+        return (Vec::new(), minutes);
+    };
+    let gain = game.minutes - available;
+    let around: Vec<(i64, f64)> = p
+        .team
+        .as_ref()
+        .and_then(|t| state.vacancies.get(t))
+        .and_then(|games| games.get(i))
+        .map(|game| game.iter().filter(|(pid, _)| *pid != p.player_id).copied().collect())
+        .unwrap_or_default();
+    let total: f64 = around.iter().map(|(_, v)| v).sum();
+    if gain == 0.0 || total <= 0.0 {
+        return (Vec::new(), minutes);
+    }
+    let mut owed: Vec<Owed> = around
+        .into_iter()
+        .map(|(player_id, v)| Owed { player_id, minutes: gain * v / total })
+        .filter(|o| o.minutes.abs() >= OWED_FLOOR)
+        .collect();
+    owed.sort_by(|a, b| b.minutes.total_cmp(&a.minutes).then(a.player_id.cmp(&b.player_id)));
+    let shared: f64 = owed.iter().map(|o| o.minutes).sum();
+    (owed, minutes - shared)
 }
 
 /// The range's totals.
@@ -369,7 +486,14 @@ pub fn lines(state: &State, request: &LinesRequest) -> Result<LinesResponse, Ref
                 value: None,
                 expected_line: None,
                 expected_value: None,
+                owed: None,
+                available_minutes: None,
             };
+            if request.owed {
+                let (owed, available) = owed_on(state, p, index, priced.minutes);
+                night.owed = Some(owed);
+                night.available_minutes = Some(available);
+            }
             match &weights {
                 Some(w) => {
                     let value = weigh(&line, w);
@@ -495,6 +619,10 @@ pub struct StateInfo {
     pub players: usize,
     /// Players with something known about an absence.
     pub absences: usize,
+    pub basis: Basis,
+    pub morning: Option<MorningRef>,
+    /// The stored snapshot it was built beside.
+    pub stored_run: Option<String>,
 }
 
 pub fn state_info(state: &State) -> StateInfo {
@@ -507,6 +635,9 @@ pub fn state_info(state: &State) -> StateInfo {
         newest_box_score: state.newest_box_score,
         players: state.projections.len(),
         absences: state.known.len(),
+        basis: state.basis,
+        morning: state.morning.clone(),
+        stored_run: state.stored_run.clone(),
     }
 }
 

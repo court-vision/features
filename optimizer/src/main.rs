@@ -50,9 +50,10 @@ async fn main() {
     }
 }
 
-/// The pricing engine in shadow, when the service has a database to read. It polls the data
-/// platform's stored snapshot (`ENGINE_POLL_SECONDS`, 30 by default) and reads the analyst's notes
-/// unless `ENGINE_ANALYST_LIVE` is `false`, as the data platform does while its analyst is live.
+/// The pricing engine, when the service has a database to read. It builds the newest stored
+/// morning on start, then rebuilds when cron-runner calls `POST /v1/rerun`; it reads the analyst's
+/// notes unless `ENGINE_ANALYST_LIVE` is `false`, as the data platform does while its analyst is
+/// live.
 fn start_engine() -> Option<std::sync::Arc<engine::service::Engine>> {
     let Some(database_url) = std::env::var("DATABASE_URL").ok().filter(|u| !u.is_empty()) else {
         tracing::warn!(event = "engine_off", "DATABASE_URL is not set: the pricing engine does not run");
@@ -65,12 +66,11 @@ fn start_engine() -> Option<std::sync::Arc<engine::service::Engine>> {
             return None;
         }
     };
-    let poll = std::env::var("ENGINE_POLL_SECONDS").ok().and_then(|s| s.parse::<u64>().ok()).unwrap_or(30).max(5);
     let analyst_live = std::env::var("ENGINE_ANALYST_LIVE").map(|v| v != "false").unwrap_or(true);
-    let engine = std::sync::Arc::new(engine::service::Engine::new(coefficients));
-    let settings = engine::service::Settings { database_url, analyst_live, poll: std::time::Duration::from_secs(poll) };
-    tracing::info!(event = "engine_on", poll_seconds = poll, analyst_live, coefficients = %engine.coefficients.version);
-    tokio::spawn(engine::service::run(engine.clone(), settings));
+    let settings = engine::service::Settings { database_url, analyst_live, retry: std::time::Duration::from_secs(30) };
+    let engine = std::sync::Arc::new(engine::service::Engine::reading(coefficients, settings));
+    tracing::info!(event = "engine_on", analyst_live, coefficients = %engine.coefficients.version);
+    tokio::spawn(engine::service::run(engine.clone()));
     Some(engine)
 }
 

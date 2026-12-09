@@ -1,14 +1,20 @@
-//! The engine as a service (step 2, in shadow): it watches the data platform's stored snapshot,
-//! builds the same morning itself from the same tables each time a new one is stored, compares
-//! every player's row with the stored one, and keeps the state it built for `lines`, `explain`,
-//! `state` and `changes`.
+//! The engine as a service: it builds the data platform's stored morning itself from the same
+//! tables, compares every player's row with the stored one, and keeps the state it built for
+//! `lines`, `rows`, `explain`, `state` and `changes`. During the day it rebuilds when told to.
 //!
-//! A snapshot is stored once a morning, and again when a note is saved or the analyst's run lands
-//! (each under a new pipeline run). The engine polls for that every `poll` and rebuilds within one
-//! poll of it, from what the tables hold then: a verdict written between the two reads can make a
-//! player differ, which the comparison names. Between snapshots it rereads the schedule each poll,
-//! so a game added after the build is served as the backend prices it. It writes nothing and calls
-//! nothing but Postgres.
+//! Nothing here polls. cron-runner calls `POST /v1/rerun` with the events written to `ops.events`
+//! (a verdict, a note, a schedule change, a player's team, a stored snapshot, last night's box
+//! scores), and each call is one `Engine::refresh`: a newly stored morning is built beside the
+//! stored snapshot and compared (`check`); anything else rebuilds the current morning from what the
+//! tables hold now (`rerun`), and publishes a new state only when a row or a night moved. A rebuild
+//! reads Postgres and takes a few hundred milliseconds for the league, so every event rebuilds the
+//! whole state: the role part's league-wide drift ties every player to every absence anyway.
+//!
+//! The morning a state stands on says whether it matched the stored snapshot in full
+//! (`MorningRef::matched`): the backend reads the engine's numbers only on such a day. A rerun
+//! differs from the stored snapshot by design, and a restart rebuilds from what the tables hold at
+//! the time, so a morning first built after a verdict has moved anything reads as not matched until
+//! the next one. It writes nothing and calls nothing but Postgres.
 
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
@@ -21,8 +27,8 @@ use tokio_postgres::{Client, NoTls};
 
 use crate::coefficients::Coefficients;
 use crate::compare::{first_difference, same};
-use crate::contract::State;
-use crate::load::{eastern, load_inputs, newest_stored, schedule_from, stored_rows, LoadError, Stored};
+use crate::contract::{Basis, MorningRef, State};
+use crate::load::{eastern, load_inputs, newest_stored, stored_rows, LoadError, Stored};
 use crate::snapshot::build;
 
 /// States kept for `changes`, newest last.
@@ -38,7 +44,9 @@ pub struct Settings {
     /// Whether the analyst's notes are read under the notes written by hand, as the data platform
     /// reads them once the analyst is live (`ANALYST_LIVE` there).
     pub analyst_live: bool,
-    pub poll: Duration,
+    /// How long to wait before trying again while the first state cannot be built (no database,
+    /// no stored snapshot yet). Once there is a state, nothing runs on a clock.
+    pub retry: Duration,
 }
 
 /// One comparison of the engine's morning with the stored one.
@@ -71,6 +79,30 @@ impl Shadow {
     }
 }
 
+/// What one refresh did.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum Refreshed {
+    /// A newly stored morning, built beside it and compared.
+    Morning { matched: bool },
+    /// Rebuilt from what the tables hold now: `players` rows moved, `teams` had nights or
+    /// opponents change.
+    Rerun { players: usize, teams: Vec<String> },
+    /// Rebuilt, and nothing moved: no new state.
+    Unchanged,
+    /// The stored snapshot was being replaced while it was read: nothing built (ask again).
+    Replaced,
+    /// No snapshot stored yet, so nothing to build on.
+    NoSnapshot,
+}
+
+/// The connection a refresh reads through, and the stored snapshot last built beside.
+#[derive(Default)]
+struct Link {
+    client: Option<Client>,
+    seen: Option<Stored>,
+}
+
 /// The engine's states and its last comparison, shared with the HTTP side.
 pub struct Engine {
     pub coefficients: Coefficients,
@@ -78,6 +110,10 @@ pub struct Engine {
     shadow: RwLock<Option<Shadow>>,
     /// Why there is no state yet, or what the last check failed on.
     problem: RwLock<Option<String>>,
+    /// Where it reads, for `refresh`; none for an engine fed by hand (tests).
+    settings: Option<Settings>,
+    /// One refresh at a time.
+    link: tokio::sync::Mutex<Link>,
 }
 
 impl Engine {
@@ -87,6 +123,51 @@ impl Engine {
             states: RwLock::new(Vec::new()),
             shadow: RwLock::new(None),
             problem: RwLock::new(Some("starting: no state built yet".to_string())),
+            settings: None,
+            link: tokio::sync::Mutex::new(Link::default()),
+        }
+    }
+
+    /// An engine that reads Postgres on `refresh`.
+    pub fn reading(coefficients: Coefficients, settings: Settings) -> Self {
+        Engine { settings: Some(settings), ..Engine::new(coefficients) }
+    }
+
+    /// Bring the state up to what the tables hold now: one call per batch of events. Connects (or
+    /// reconnects) first. One at a time; a failure keeps the state already built.
+    pub async fn refresh(&self) -> Result<Refreshed, String> {
+        let Some(settings) = &self.settings else {
+            return Err("this engine reads no database".into());
+        };
+        let mut link = self.link.lock().await;
+        if link.client.as_ref().is_none_or(Client::is_closed) {
+            match tokio_postgres::connect(&settings.database_url, NoTls).await {
+                Ok((client, connection)) => {
+                    tokio::spawn(async move {
+                        if let Err(e) = connection.await {
+                            tracing::warn!(event = "engine_db_connection_lost", error = %e);
+                        }
+                    });
+                    link.client = Some(client);
+                }
+                Err(e) => {
+                    tracing::warn!(event = "engine_db_unreachable", error = %e);
+                    let why = format!("database unreachable: {e}");
+                    self.set_problem(Some(why.clone()));
+                    return Err(why);
+                }
+            }
+        }
+        let Link { client, seen } = &mut *link;
+        let client = client.as_ref().expect("connected above");
+        match refresh_with(self, client, settings, seen).await {
+            Ok(done) => Ok(done),
+            Err(e) => {
+                tracing::warn!(event = "engine_check_failed", error = %e);
+                let why = format!("last check failed: {e}");
+                self.set_problem(Some(why.clone()));
+                Err(why)
+            }
         }
     }
 
@@ -167,25 +248,36 @@ pub fn compare(state: &State, python: &IndexMap<i64, Value>) -> (usize, usize, u
     (same_rows, differ, only_python, only_rust, examples)
 }
 
-/// One look at the stored snapshot: when it is new, build beside it and compare. Returns whether
-/// it was new and fully compared (a snapshot replaced while it was read is tried again next poll).
+/// One look at the stored snapshot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Checked {
+    /// New, built beside and compared: whether every row matched.
+    New { matched: bool },
+    /// The one already built beside.
+    Same,
+    /// Being replaced while it was read: nothing built.
+    Replaced,
+    /// None stored yet.
+    Nothing,
+}
+
+/// One look at the stored snapshot: when it is new, build beside it and compare.
 pub async fn check(
     engine: &Engine,
     client: &Client,
     settings: &Settings,
     seen: &mut Option<Stored>,
-) -> Result<bool, LoadError> {
+) -> Result<Checked, LoadError> {
     let Some(stored) = newest_stored(client).await? else {
         if engine.current().is_none() {
             engine.set_problem(Some("no cv_live snapshot stored yet".into()));
         }
-        return Ok(false);
+        return Ok(Checked::Nothing);
     };
     if seen.as_ref() == Some(&stored) {
-        follow_schedule(engine, client).await?;
         // read fine and nothing new: whatever failed before has recovered
         engine.set_problem(None);
-        return Ok(false);
+        return Ok(Checked::Same);
     }
     let started = Instant::now();
     let (inputs, games) = load_inputs(client, &stored.season, stored.as_of, settings.analyst_live).await?;
@@ -193,7 +285,7 @@ pub async fn check(
     let load_ms = started.elapsed().as_secs_f64() * 1000.0;
     if python.len() as i64 != stored.players {
         tracing::info!(event = "engine_snapshot_replaced", as_of = %stored.as_of, run_id = ?stored.run_id);
-        return Ok(false);
+        return Ok(Checked::Replaced);
     }
     let started = Instant::now();
     let built = build(&inputs, &engine.coefficients);
@@ -240,56 +332,87 @@ pub async fn check(
         load_ms = shadow.load_ms,
         build_ms = shadow.build_ms,
     );
+    let matched = shadow.clean();
+    state.basis = Basis::Morning;
+    state.morning =
+        Some(MorningRef { version: state.version, as_of: state.as_of, stored_run: stored.run_id.clone(), matched });
     engine.publish(state);
     *engine.shadow.write().unwrap() = Some(shadow);
     engine.set_problem(None);
     *seen = Some(stored);
-    Ok(true)
+    Ok(Checked::New { matched })
 }
 
-/// Between snapshots, keep the nights served on the schedule as it stands: a game added, moved or
-/// dropped after the morning's build (a Cup knockout game, a postponement) reaches the backend's
-/// prices at once, so it reaches `lines` within a poll, as a new state with the morning's rows.
-async fn follow_schedule(engine: &Engine, client: &Client) -> Result<(), LoadError> {
+/// Rebuild the current morning from what the tables hold now (a verdict, a note, the schedule, a
+/// player's team since the build), beside the same stored snapshot. A new state is published only
+/// when a row or a night moved; it carries the morning it stands on.
+pub async fn rerun(engine: &Engine, client: &Client, settings: &Settings) -> Result<Refreshed, LoadError> {
     let Some(current) = engine.current() else {
-        return Ok(());
+        return Ok(Refreshed::NoSnapshot);
     };
-    let games = schedule_from(client, &current.season, current.as_of).await?;
+    let started = Instant::now();
+    let (inputs, games) = load_inputs(client, &current.season, current.as_of, settings.analyst_live).await?;
+    let built = build(&inputs, &engine.coefficients);
+    let mut state = State::new(
+        engine.next_version(),
+        eastern(Utc::now().naive_utc()),
+        &inputs,
+        built,
+        &engine.coefficients,
+        &games,
+    );
+    state.stored_run = current.stored_run.clone();
+    state.basis = Basis::Rerun;
+    state.morning = current.morning.clone();
+    let players = state.rows_moved(&current);
     let teams = current.schedule_changes(&games);
-    if teams.is_empty() {
-        return Ok(());
+    let ms = started.elapsed().as_secs_f64() * 1000.0;
+    engine.set_problem(None);
+    if players == 0 && teams.is_empty() {
+        tracing::info!(event = "engine_rerun", outcome = "unchanged", as_of = %current.as_of, ms);
+        return Ok(Refreshed::Unchanged);
     }
-    let state = current.with_schedule(engine.next_version(), eastern(Utc::now().naive_utc()), &games);
-    tracing::info!(event = "engine_schedule", as_of = %state.as_of, version = state.version, teams = ?teams);
+    tracing::info!(
+        event = "engine_rerun",
+        outcome = "published",
+        as_of = %state.as_of,
+        version = state.version,
+        players,
+        teams = ?teams,
+        ms,
+    );
     engine.publish(state);
-    Ok(())
+    Ok(Refreshed::Rerun { players, teams })
 }
 
-/// Watch the stored snapshot for good: connect, check every `poll`, reconnect after a lost
-/// connection. A failed check keeps the state already built.
-pub async fn run(engine: Arc<Engine>, settings: Settings) {
-    let mut seen: Option<Stored> = None;
+/// A newly stored morning is built and compared; otherwise the current one is rerun.
+pub async fn refresh_with(
+    engine: &Engine,
+    client: &Client,
+    settings: &Settings,
+    seen: &mut Option<Stored>,
+) -> Result<Refreshed, LoadError> {
+    match check(engine, client, settings, seen).await? {
+        Checked::New { matched } => Ok(Refreshed::Morning { matched }),
+        Checked::Replaced => Ok(Refreshed::Replaced),
+        Checked::Nothing => Ok(Refreshed::NoSnapshot),
+        Checked::Same => rerun(engine, client, settings).await,
+    }
+}
+
+/// Build the first state: refresh until there is one, waiting `retry` between tries (no database
+/// yet, no stored snapshot yet). After that the engine waits to be told (`Engine::refresh`).
+pub async fn run(engine: Arc<Engine>) {
+    let retry = engine.settings.as_ref().map_or(Duration::from_secs(30), |s| s.retry);
     loop {
-        match tokio_postgres::connect(&settings.database_url, NoTls).await {
-            Err(e) => {
-                tracing::warn!(event = "engine_db_unreachable", error = %e);
-                engine.set_problem(Some(format!("database unreachable: {e}")));
+        match engine.refresh().await {
+            Ok(done) if engine.current().is_some() => {
+                tracing::info!(event = "engine_started", refreshed = ?done);
+                return;
             }
-            Ok((client, connection)) => {
-                tokio::spawn(async move {
-                    if let Err(e) = connection.await {
-                        tracing::warn!(event = "engine_db_connection_lost", error = %e);
-                    }
-                });
-                while !client.is_closed() {
-                    if let Err(e) = check(&engine, &client, &settings, &mut seen).await {
-                        tracing::warn!(event = "engine_check_failed", error = %e);
-                        engine.set_problem(Some(format!("last check failed: {e}")));
-                    }
-                    tokio::time::sleep(settings.poll).await;
-                }
-            }
+            Ok(done) => tracing::info!(event = "engine_waiting", refreshed = ?done),
+            Err(_) => {} // logged by refresh
         }
-        tokio::time::sleep(settings.poll).await;
+        tokio::time::sleep(retry).await;
     }
 }

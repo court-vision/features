@@ -58,6 +58,8 @@ pub fn router(config: Config) -> Router {
         .route("/v1/players/{id}/explain", get(engine_routes::explain))
         .route("/v1/state", get(engine_routes::state))
         .route("/v1/changes", get(engine_routes::changes))
+        .route("/v1/rows", get(engine_routes::rows))
+        .route("/v1/rerun", post(engine_routes::rerun))
         .route_layer(middleware::from_fn_with_state(config.clone(), require_token));
     Router::new()
         .route("/health", get(health))

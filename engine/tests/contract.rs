@@ -84,7 +84,7 @@ fn state(version: u64, known: HashMap<i64, Availability>) -> State {
 }
 
 fn request(players: Vec<i64>, weights: Option<BTreeMap<String, f64>>) -> LinesRequest {
-    LinesRequest { players, start: d("2026-12-06"), end: d("2026-12-10"), weights, view: View::Projection }
+    LinesRequest { players, start: d("2026-12-06"), end: d("2026-12-10"), weights, view: View::Projection, owed: false }
 }
 
 #[test]
@@ -373,4 +373,43 @@ fn a_game_added_after_the_build_is_served_on_the_morning_rows() {
     // a game dropped: the night goes, and OKC is named too
     let dropped: Vec<_> = schedule().into_iter().filter(|(day, _, _)| *day != d("2026-12-08")).collect();
     assert_eq!(morning.schedule_changes(&dropped), ["OKC", "SAS"]);
+}
+
+#[test]
+fn a_teammate_out_owes_his_minutes_and_the_shares_add_up() {
+    // the example player is out for the next game: his teammate's minutes that night carry his share
+    let s = state(1, HashMap::from([(1, Availability { out_next: true, ..Default::default() })]));
+    let mut asked = request(vec![2, 4], None);
+    asked.owed = true;
+    let answer = lines(&s, &asked).unwrap();
+    let first = &answer.players[0].nights[0];
+    let owed = first.owed.as_ref().expect("owed asked for");
+    let from_out = owed.iter().find(|o| o.player_id == 1).expect("the out regular is owed");
+    // four games played against a prior worth more: the role part moves little on this morning
+    assert!(from_out.minutes > 0.1, "an out regular leaves minutes: {owed:?}");
+    assert!(owed.iter().all(|o| o.player_id != 2), "never owed to himself");
+    let shared: f64 = owed.iter().map(|o| o.minutes).sum();
+    let available = first.available_minutes.expect("available asked for");
+    assert!((shared + available - first.minutes).abs() < 1e-9);
+    assert!(available < first.minutes);
+
+    // the other team's player is owed nothing from him
+    let other = &answer.players[1].nights[0];
+    assert!(other.owed.as_ref().unwrap().iter().all(|o| o.player_id != 1));
+
+    // without the flag, neither field is sent
+    let plain = lines(&s, &request(vec![2], None)).unwrap();
+    let night = serde_json::to_value(&plain.players[0].nights[0]).unwrap();
+    assert!(night.get("owed").is_none() && night.get("available_minutes").is_none());
+}
+
+#[test]
+fn a_state_says_whether_it_is_a_morning_or_a_rerun() {
+    let s = state(1, HashMap::new());
+    assert_eq!(s.basis, engine::contract::Basis::Morning);
+    let answer = serde_json::to_value(lines(&s, &request(vec![1], None)).unwrap()).unwrap();
+    assert_eq!(answer["state"]["basis"], json!("morning"));
+    let later = s.with_schedule(2, s.built_at, &schedule());
+    assert_eq!(later.basis, engine::contract::Basis::Rerun);
+    assert_eq!(later.rows_moved(&s), 0);
 }

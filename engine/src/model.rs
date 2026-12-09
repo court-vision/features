@@ -763,6 +763,9 @@ pub struct Projection {
     /// Per minute, at his usual share of the offense.
     pub rates: Line,
     pub games_ahead: Vec<GameAhead>,
+    /// His minutes in each of `games_ahead` were every regular of his team available, as the role
+    /// part and any note in force price them: what the absences around him add is the difference.
+    pub available_minutes: Vec<f64>,
     pub parts: Parts,
 }
 
@@ -799,6 +802,9 @@ pub struct Outlook {
     pub chances: Vec<f64>,
     pub missing: Vec<f64>,
     pub missing_usage: Vec<f64>,
+    /// The league-wide drift taken out of `missing`: with every regular of his team available,
+    /// `missing` would read minus this.
+    pub drift: f64,
 }
 
 impl Outlook {
@@ -834,14 +840,11 @@ pub fn outlooks(
     let mut team_missing: HashMap<&str, Vec<f64>> = HashMap::new();
     let mut team_usage: HashMap<&str, Vec<f64>> = HashMap::new();
     let mut own: HashMap<i64, (Vec<f64>, f64, f64)> = HashMap::new();
-    for (team, members) in &morning.rosters {
-        let days = morning.ahead.get(team).map_or(&[][..], |d| d.as_slice());
-        let mut total = vec![0.0; days.len()];
-        let mut usage = vec![0.0; days.len()];
-        for m in members {
-            let chances =
-                play_chances(m.streak, m.pre, days, 1.0, coeffs, known.get(&m.player_id), Some(morning.as_of));
-            let misses: Vec<f64> = chances.iter().map(|c| 1.0 - c).collect();
+    for (team, absences) in regulars_absent(morning, coeffs, known) {
+        let days = morning.ahead.get(team).map_or(0, Vec::len);
+        let mut total = vec![0.0; days];
+        let mut usage = vec![0.0; days];
+        for (m, misses) in absences {
             for (i, miss) in misses.iter().enumerate() {
                 total[i] += miss * m.established;
                 usage[i] += miss * m.usage;
@@ -874,7 +877,7 @@ pub fn outlooks(
                 usage = usage.iter().zip(misses).map(|(u, miss)| u - miss * use_).collect();
             }
         }
-        raw.insert(pid, Outlook { chances, missing, missing_usage: usage });
+        raw.insert(pid, Outlook { chances, missing, missing_usage: usage, drift: 0.0 });
     }
 
     // the league-wide drift, over players with a projection and a game for their team
@@ -898,8 +901,63 @@ pub fn outlooks(
     for look in raw.values_mut() {
         look.missing.iter_mut().for_each(|v| *v -= drift);
         look.missing_usage.iter_mut().for_each(|u| *u -= drift_usage);
+        look.drift = drift;
     }
     raw
+}
+
+/// A team, and each of its regulars with the chance he misses each of its remaining games.
+type TeamAbsences<'a> = (&'a str, Vec<(&'a Member, Vec<f64>)>);
+
+/// Each team's regular minutes expected to be missing from each of its remaining games, regular by
+/// regular (`vacancies`).
+pub type Vacancies = HashMap<String, Vec<Vec<(i64, f64)>>>;
+
+/// Each team's regulars, in roster order, with the chance each misses each of the team's remaining
+/// games (`Morning::ahead`).
+fn regulars_absent<'a>(
+    morning: &'a Morning,
+    coeffs: &Coefficients,
+    known: &HashMap<i64, Availability>,
+) -> Vec<TeamAbsences<'a>> {
+    morning
+        .rosters
+        .iter()
+        .map(|(team, members)| {
+            let days = morning.ahead.get(team).map_or(&[][..], |d| d.as_slice());
+            let absences = members
+                .iter()
+                .map(|m| {
+                    let chances =
+                        play_chances(m.streak, m.pre, days, 1.0, coeffs, known.get(&m.player_id), Some(morning.as_of));
+                    (m, chances.iter().map(|c| 1.0 - c).collect())
+                })
+                .collect();
+            (team.as_str(), absences)
+        })
+        .collect()
+}
+
+/// Each team's regulars' minutes expected to be missing from each of its remaining games, regular
+/// by regular: `(player, chance he misses it times his established minutes)`, the terms the role
+/// part sums into `Outlook::missing`. Only the regulars with something missing are listed.
+pub fn vacancies(morning: &Morning, coeffs: &Coefficients, known: &HashMap<i64, Availability>) -> Vacancies {
+    regulars_absent(morning, coeffs, known)
+        .into_iter()
+        .map(|(team, absences)| {
+            let days = morning.ahead.get(team).map_or(0, Vec::len);
+            let mut games: Vec<Vec<(i64, f64)>> = vec![Vec::new(); days];
+            for (m, misses) in absences {
+                for (i, miss) in misses.iter().enumerate() {
+                    let minutes = miss * m.established;
+                    if minutes > 0.0 {
+                        games[i].push((m.player_id, minutes));
+                    }
+                }
+            }
+            (team.to_string(), games)
+        })
+        .collect()
 }
 
 /// The pool's projections summed: the per-minute prior of a player nothing projects.
@@ -961,11 +1019,17 @@ pub fn project_player(
             usage: usage_factor(state, Some(outlook.missing_usage[i]), coeffs),
         })
         .collect();
+    // with every regular of his team available, `missing` reads minus the drift
+    let full = minutes_for(role.as_ref(), state, Some(-outlook.drift), coeffs);
+    let mut available_minutes = vec![full; n];
     let mut held: Vec<f64> = Vec::new();
     if let Some(note) = note {
         let game_days: Vec<NaiveDate> = ahead.iter().map(|g| g.day).collect();
         held = holds(note, &game_days, teammate_chances);
         ahead = ahead.iter().zip(&held).map(|(g, &h)| noted(g, note, h)).collect();
+        if let Some(m) = note.minutes {
+            available_minutes = held.iter().map(|&h| h * m + (1.0 - h) * full).collect();
+        }
     }
     let games = outlook.games();
     let weights: Vec<f64> = if games > 0.0 { outlook.chances.clone() } else { vec![1.0; ahead.len()] };
@@ -978,6 +1042,7 @@ pub fn project_player(
         per_game: [0.0; 12],
         rates,
         games_ahead: ahead,
+        available_minutes,
         parts: Parts {
             games_played: 0,
             season_minutes: None,
