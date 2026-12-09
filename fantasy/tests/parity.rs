@@ -75,16 +75,8 @@ fn tolerance(path: &str, key: &str) -> f64 {
     }
 }
 
-/// The fields rounded to two decimals (`values.rs`); every other rounded number has one.
+/// The fields rounded to two decimals (`values.rs`): compared strictly, with no rounding flips.
 const TWO_DECIMALS: [&str; 2] = ["games", "season_games"];
-
-fn rounding_step(key: &str) -> f64 {
-    if TWO_DECIMALS.contains(&key) {
-        0.01
-    } else {
-        0.1
-    }
-}
 
 #[derive(Default)]
 struct Diff {
@@ -121,8 +113,8 @@ fn compare(py: &Value, rs: &Value, path: &str, key: &str, d: &mut Diff) {
             if gap <= tol {
                 return;
             }
-            // a flip is one step in the last digit the field is rounded to, nothing between
-            if tol < 1e-3 && (gap - rounding_step(key)).abs() <= 1e-9 {
+            // a flip is one step in the first decimal of a one-decimal field, nothing between
+            if tol < 1e-3 && !TWO_DECIMALS.contains(&key) && (gap - 0.1).abs() <= 1e-9 {
                 d.flips.push(format!("{path}: python {x}, rust {y}"));
             } else {
                 d.failures.push(format!("{path}: python {x}, rust {y}"));
