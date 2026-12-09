@@ -13,11 +13,12 @@ fn slots(names: &[&str]) -> BTreeSet<String> {
 
 #[test]
 fn lineup_moves_a_flexible_player_to_seat_a_better_one() {
-    // the best player only fits C; the second fits C or UT and must move to UT
+    // the best player fits C or UT and is seated first, at C; the centre only fits C, so the best
+    // player must move to UT to make room (a first fit would leave the centre out)
     let seats: Vec<String> = ["C", "UT"].iter().map(|s| s.to_string()).collect();
     let flex = slots(&["C", "UT"]);
     let centre = slots(&["C"]);
-    let players = [(30.0, &flex), (40.0, &centre), (10.0, &flex)];
+    let players = [(40.0, &flex), (30.0, &centre), (10.0, &flex)];
     assert_eq!(lineup(&players, &seats), vec![Some(1), Some(0)]);
 }
 
