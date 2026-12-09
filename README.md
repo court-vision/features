@@ -187,6 +187,50 @@ python scripts/dump_engine_corpus.py ../features/engine/tests/corpus/
 
 ---
 
+## The league math (`fantasy/`)
+
+Every rule that needs a league, over the pricing engine: step 2 of the "Facts in Python, processing in
+Rust" plan. The backend sends one **league request** (`fantasy/src/request.rs`), what only it can
+read: the league's scoring as weights on the engine's stat keys (and `min`), its lineup slots, the
+season calendar's week boundaries, the matchups (periods, schedule, the live score of the current one),
+standings, rosters with their ESPN slots, free agents, today's games under way, and the seed of the
+season's runs. Players are named by NBA id; one the engine doesn't project comes with the backend's
+stored-stats value as a `fallback`.
+
+The crate prices every player in process from the engine's newest state (`price.rs`): each of his
+team's nights from the schedule the engine reads (`nba.games`), at the engine's line under the
+league's weights (floored at 0) and its chance he plays. Then it seats every roster day by day
+(`seat.rs`, greedy with augmenting paths), projects the league and plays the rest of the season
+10,000 times (`projection.rs`, `odds.rs`: xoshiro256** seeded from the request, so the same league
+on the same day plays the same runs and a move tested with the same seed changes only what it
+changes), prices players over a window (`values.rs`) and tests a move (`moves.rs`). It reads no
+database, ESPN or clock, and depends on the engine, never the reverse.
+
+| Route | Body | Answer |
+|---|---|---|
+| `POST /v1/league/projection` | a league request | `services/league_projection.project`'s fields: every team's weeks, ranks, projected wins, playoff, title and seed odds; every matchup of mine with its win chance; the league's benchmarks |
+| `POST /v1/league/values` | `{"league": ..., "window": {"key", "first", "last"}}` | `league_values.price_league`'s fields: every rostered player and free agent over the window and the rest of the season, and the tiers |
+| `POST /v1/league/move` | `{"league": ..., "move": {"give", "get", "add", "drop", "partner", "from_day"}}` | `league_moves.move_test`'s fields: both teams and every matchup ahead, with and without the move |
+
+Each answer adds `engine` (the state it was priced from: `version`, `as_of`, `built_at`,
+`stored_run`) and `ms`. A request the backend never sends is a 400 `LEAGUE_BAD_REQUEST`; a window or
+move the league can't take is a 422 with the backend's own code (`LEAGUE_VALUES_*`, `LEAGUE_MOVE_*`);
+without an engine state, 503, and the backend answers from its Python. Logs: `league_projection`,
+`league_values`, `league_move` (with `ms`, `waited_ms`, teams, players, runs, the state's version).
+
+**Parity** (`fantasy/tests/parity.rs`): four made-up leagues (no real players), each run through the
+backend's Python by `fantasy/tests/fixtures/gen_parity.py` with the request and the per-night prices
+the Python read. Every number matches to the rounding the desks show, except what the runs draw
+(odds within 0.03, projected wins within 0.2 of numpy's draws). To refresh after a change to the
+Python, from `fantasy/`:
+
+```bash
+BACKEND=../../backend python tests/fixtures/gen_parity.py   # the backend's virtualenv
+cargo test --release
+```
+
+---
+
 # The Go lineup generator (retired)
 
 Everything below describes the Go service that ran here until 2026-11. It is kept as it was, unbuilt:

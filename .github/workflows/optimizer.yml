@@ -5,9 +5,9 @@ name: Optimizer
 on:
   push:
     branches: [main]
-    paths: ["optimizer/**", "engine/**", "Dockerfile", ".github/workflows/optimizer.yml"]
+    paths: ["optimizer/**", "engine/**", "fantasy/**", "Dockerfile", ".github/workflows/optimizer.yml"]
   pull_request:
-    paths: ["optimizer/**", "engine/**", "Dockerfile", ".github/workflows/optimizer.yml"]
+    paths: ["optimizer/**", "engine/**", "fantasy/**", "Dockerfile", ".github/workflows/optimizer.yml"]
 
 jobs:
   test:
