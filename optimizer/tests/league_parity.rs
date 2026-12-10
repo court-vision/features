@@ -73,6 +73,12 @@ fn load(name: &str) -> Value {
     serde_json::from_str(&s).unwrap()
 }
 
+/// A number rounded to one decimal, as `round1` leaves it.
+fn on_a_tenth(x: f64) -> bool {
+    let tenths = x * 10.0;
+    (tenths - tenths.round()).abs() <= 1e-6
+}
+
 #[derive(Default)]
 struct Diff {
     numbers: usize,
@@ -81,9 +87,9 @@ struct Diff {
     failures: Vec<String>,
 }
 
-/// Every field of Python's answer in Rust's, numbers within `tol`. With `rounded` (an answer whose
-/// numbers are rounded to one decimal) a number may be one rounding step off; a request's numbers
-/// are never rounded, so there a 0.1 gap is a failure.
+/// Every field of Python's answer in Rust's, numbers within `tol`. With `rounded` (an answer with
+/// fields rounded to one decimal) such a field may be one rounding step off: both numbers on a
+/// tenth, 0.1 apart. An unrounded field (a request's numbers, a line's `games`) has no such leeway.
 fn compare(py: &Value, rs: &Value, path: &str, tol: f64, rounded: bool, d: &mut Diff) {
     match (py, rs) {
         (Value::Object(a), Value::Object(b)) => {
@@ -110,7 +116,8 @@ fn compare(py: &Value, rs: &Value, path: &str, tol: f64, rounded: bool, d: &mut 
             if gap <= tol * x.abs().max(1.0) {
                 return;
             }
-            if rounded && a.is_f64() && b.is_f64() && (gap - 0.1).abs() <= 1e-9 {
+            let tenths = a.is_f64() && b.is_f64() && on_a_tenth(x) && on_a_tenth(y);
+            if rounded && tenths && (gap - 0.1).abs() <= 1e-9 {
                 d.flips.push(format!("{path}: python {x}, rust {y}"));
             } else {
                 d.failures.push(format!("{path}: python {x}, rust {y}"));
