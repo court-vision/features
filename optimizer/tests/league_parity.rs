@@ -81,14 +81,15 @@ struct Diff {
     failures: Vec<String>,
 }
 
-/// Every field of Python's answer in Rust's, numbers within `tol` (a one-decimal number may be one
-/// rounding step off).
-fn compare(py: &Value, rs: &Value, path: &str, tol: f64, d: &mut Diff) {
+/// Every field of Python's answer in Rust's, numbers within `tol`. With `rounded` (an answer whose
+/// numbers are rounded to one decimal) a number may be one rounding step off; a request's numbers
+/// are never rounded, so there a 0.1 gap is a failure.
+fn compare(py: &Value, rs: &Value, path: &str, tol: f64, rounded: bool, d: &mut Diff) {
     match (py, rs) {
         (Value::Object(a), Value::Object(b)) => {
             for (k, v) in a {
                 match b.get(k) {
-                    Some(w) => compare(v, w, &format!("{path}.{k}"), tol, d),
+                    Some(w) => compare(v, w, &format!("{path}.{k}"), tol, rounded, d),
                     None => d.failures.push(format!("{path}.{k}: missing in Rust")),
                 }
             }
@@ -99,7 +100,7 @@ fn compare(py: &Value, rs: &Value, path: &str, tol: f64, d: &mut Diff) {
                 return;
             }
             for (i, (v, w)) in a.iter().zip(b).enumerate() {
-                compare(v, w, &format!("{path}[{i}]"), tol, d);
+                compare(v, w, &format!("{path}[{i}]"), tol, rounded, d);
             }
         }
         (Value::Number(a), Value::Number(b)) => {
@@ -109,7 +110,7 @@ fn compare(py: &Value, rs: &Value, path: &str, tol: f64, d: &mut Diff) {
             if gap <= tol * x.abs().max(1.0) {
                 return;
             }
-            if a.is_f64() && b.is_f64() && (gap - 0.1).abs() <= 1e-9 {
+            if rounded && a.is_f64() && b.is_f64() && (gap - 0.1).abs() <= 1e-9 {
                 d.flips.push(format!("{path}: python {x}, rust {y}"));
             } else {
                 d.failures.push(format!("{path}: python {x}, rust {y}"));
@@ -152,7 +153,7 @@ fn league(name: &str) {
             started.elapsed().as_secs_f64() * 1000.0
         );
         let mut d = Diff::default();
-        compare(&case["result"], &got, &format!("trades[{i}]"), 1e-9, &mut d);
+        compare(&case["result"], &got, &format!("trades[{i}]"), 1e-9, true, &mut d);
         verdict(&format!("{name} trades {i}"), d);
     }
 
@@ -161,12 +162,12 @@ fn league(name: &str) {
     check(&built).unwrap();
     assert_eq!(shown.len(), built.players.len());
     let mut d = Diff::default();
-    compare(&fx["line"]["request"], &serde_json::to_value(&built).unwrap(), "line.request", 1e-12, &mut d);
+    compare(&fx["line"]["request"], &serde_json::to_value(&built).unwrap(), "line.request", 1e-12, false, &mut d);
     verdict(&format!("{name} line request"), d);
     for (m, python) in fx["line"]["matchups"].as_array().unwrap().iter().enumerate() {
         let answer = serde_json::to_value(matchup_line(&built, m).unwrap()).unwrap();
         let mut d = Diff::default();
-        compare(python, &answer, &format!("line.matchups[{m}]"), 1e-6, &mut d);
+        compare(python, &answer, &format!("line.matchups[{m}]"), 1e-6, true, &mut d);
         verdict(&format!("{name} line matchup {m}"), d);
     }
 }
