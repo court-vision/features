@@ -225,6 +225,8 @@ fn only_a_rounded_field_may_be_one_rounding_step_off() {
         (vec!["m.line: python 5.6, rust 5.7".to_string()], vec!["m.games: python 5.6, rust 5.7".to_string()])
     );
     let mut d = Diff::default();
-    compare(&json!({"low_games": 5.64}), &json!({"low_games": 5.74}), "m", 1e-6, LINE_ROUNDED, &mut d);
-    assert_eq!(d.failures.len(), 1);
+    let (py, rs) = (json!({"low_games": 5.6, "w": 5.64}), json!({"low_games": 5.7, "w": 5.74}));
+    compare(&py, &rs, "m", 1e-6, LINE_ROUNDED, &mut d);
+    assert!(d.flips.is_empty());
+    assert_eq!(d.failures.len(), 2);
 }
