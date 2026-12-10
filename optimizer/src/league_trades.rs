@@ -53,8 +53,9 @@ fn default_valued() -> usize {
 }
 
 /// The search: your protected players by ESPN id (never offered or dropped), one partner to search
-/// alone, the day the trade counts from, how many to keep and value in full.
-#[derive(Clone, Debug, Default, Deserialize)]
+/// alone, the day the trade counts from, how many to keep and value in full. Left out of the body,
+/// it is the same as `{}`.
+#[derive(Clone, Debug, Deserialize)]
 pub struct SearchIn {
     #[serde(default)]
     pub protected: Vec<i64>,
@@ -66,6 +67,18 @@ pub struct SearchIn {
     pub kept: usize,
     #[serde(default = "default_valued")]
     pub valued: usize,
+}
+
+impl Default for SearchIn {
+    fn default() -> Self {
+        SearchIn {
+            protected: Vec::new(),
+            partner: None,
+            from_day: None,
+            kept: default_kept(),
+            valued: default_valued(),
+        }
+    }
 }
 
 fn refuse<T>(code: &str, message: impl Into<String>) -> Result<T, Refused> {

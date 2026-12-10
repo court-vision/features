@@ -247,6 +247,15 @@ async fn trades_are_found_on_the_engine_s_prices() {
     }
     assert!(answer["tried"].as_u64().unwrap() > 0);
 
+    // a body without a search searches as `"search": {}` does
+    let bare = json!({"league": league(), "window": {"key": "rest_of_season"}});
+    let (status, answer) = call(app(Some(engine())), "/v1/league/trades", bare.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let mut empty = bare;
+    empty["search"] = json!({});
+    let (_, same) = call(app(Some(engine())), "/v1/league/trades", empty).await;
+    assert_eq!((answer["trades"].clone(), answer["valued"].clone()), (same["trades"].clone(), same["valued"].clone()));
+
     let partner = json!({"league": league(), "window": {"key": "rest_of_season"}, "search": {"partner": 1}});
     let (status, answer) = call(app(Some(engine())), "/v1/league/trades", partner).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
