@@ -292,6 +292,17 @@ async fn player_ages(client: &Client, season: &str) -> Result<HashMap<i64, f64>,
     Ok(ages)
 }
 
+/// Player -> his position letters (`nba.players.position`), for those that have one.
+async fn player_positions(client: &Client) -> Result<HashMap<i64, String>, LoadError> {
+    let rows =
+        client.query("SELECT id::int8, position FROM nba.players WHERE position IS NOT NULL", &[]).await.map_err(db)?;
+    Ok(rows
+        .iter()
+        .map(|r| (r.get::<_, i64>(0), r.get::<_, String>(1)))
+        .filter(|(_, position)| !position.trim().is_empty())
+        .collect())
+}
+
 /// One stored note, as the model reads it.
 #[derive(Debug)]
 struct Adjustment {
@@ -457,6 +468,7 @@ pub async fn load_inputs(
     let (games, cup_final) = games_from(client, season, as_of).await?;
     let teams = current_teams(client).await?;
     let ages = player_ages(client, season).await?;
+    let positions = player_positions(client).await?;
     let mut notes = HashMap::new();
     for adj in active_for(client, season, SCOPE_SEASON).await? {
         notes.insert(adj.player_id, adj.note()?);
@@ -479,6 +491,7 @@ pub async fn load_inputs(
         prior_source,
         teams,
         ages,
+        positions,
         known,
         notes,
         analyst_notes,

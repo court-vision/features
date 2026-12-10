@@ -6,7 +6,7 @@ use std::collections::HashMap;
 
 use serde::Deserialize;
 
-use crate::model::{AST, BLK, BUCKETS, FG3A, FGA, FTA, HORIZON, REB, STL, TOV, VOLUME_KEYS};
+use crate::model::{AST, BLK, BUCKETS, FG3A, FGA, FTA, HORIZON, MAX_POSITION_LIFT, REB, STL, TOV, VOLUME_KEYS};
 
 /// The data platform's fitted file as this build carries it. A refit lands here as a copy of the new
 /// file; until it does, the shadow reports the version the stored snapshot was built with instead
@@ -46,6 +46,8 @@ pub struct Coefficients {
     pub own_slope_ridge: f64,
     /// Share of the offense gained per vacated possession.
     pub usage_slope: f64,
+    /// Extra weight of a vacated minute per unit of position overlap (`model::Positions`).
+    pub position_lift: f64,
     /// Development bucket (`u22`, `u24`) -> per-minute growth during the season.
     pub development: HashMap<String, f64>,
     /// Prior weight of each per-minute volume, in minutes, indexed as the line.
@@ -71,6 +73,8 @@ struct MinutesDoc {
     half_life: f64,
     situation_slope: f64,
     own_slope_ridge: f64,
+    #[serde(default)]
+    position_lift: f64,
 }
 
 #[derive(Deserialize)]
@@ -90,6 +94,10 @@ impl Coefficients {
     pub fn from_json(doc: &serde_json::Value) -> Result<Self, String> {
         let doc: Doc = serde_json::from_value(doc.clone()).map_err(|e| format!("coefficients: {e}"))?;
         let g = doc.games;
+        let lift = doc.minutes.position_lift;
+        if !(0.0..=MAX_POSITION_LIFT).contains(&lift) {
+            return Err(format!("coefficients: position_lift {lift} is outside 0 to {MAX_POSITION_LIFT:.3}"));
+        }
         if g.plays.len() != BUCKETS || g.played_once_back.len() != BUCKETS {
             return Err(format!("coefficients: {BUCKETS} return curves expected, got {}", g.plays.len()));
         }
@@ -134,6 +142,7 @@ impl Coefficients {
             situation_slope: doc.minutes.situation_slope,
             own_slope_ridge: doc.minutes.own_slope_ridge,
             usage_slope: doc.usage_slope,
+            position_lift: lift,
             development: doc.development.unwrap_or_default(),
             volume_weights,
             shooting_weights,

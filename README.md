@@ -141,6 +141,12 @@ absence adds to the player's (`owed`), and his minutes with every regular availa
 sum to the difference. A note that holds only while a teammate is out does not hold with every regular
 available, so what it adds is owed to that teammate. The Breakouts list reads them.
 
+A missing regular's minutes count for more when he plays the player's position (`nba.players.position`):
+each is weighed by 1 + lift x (overlap - 0.6), overlap 1.0 for the same first letter, 0.6 for a letter in
+common, 0.3 for a forward beside a guard or a center, 0.0 for a guard and a center, and 0.6 for a player
+with no position (so his minutes count as before). The lift is `position_lift` in the coefficients
+(fitted by the data platform), and `owed` shares a night's gain by the same weights.
+
 | Setting | |
 |---|---|
 | `DATABASE_URL` | Postgres, read only, over the private network. Unset: the engine is off, its reads answer 503 and `/v1/rerun` answers 200 with nothing done |
@@ -157,7 +163,7 @@ available, so what it adds is owed to that teammate. The Breakouts list reads th
 
 | Module | What it holds |
 |---|---|
-| `model` | Skill per minute, role by who is missing, the chance he plays each game left |
+| `model` | Skill per minute, role by who is missing and where he plays, the chance he plays each game left |
 | `notes` | What a season note means on a morning; the analyst's notes under the ones written by hand |
 | `snapshot` | A morning's build, and each player's row as `nba.player_projections` stores it (`cv_live`) |
 | `contract` | `lines`, `explain`, `state` and `changes`: what a caller asks and what comes back |

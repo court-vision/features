@@ -24,7 +24,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::coefficients::Coefficients;
 use crate::model::{
-    vacancies, Availability, GameAhead, KnownPart, Line, NotePart, Projection, Vacancies, LINE_KEYS, USAGE_LINE,
+    vacancies, Availability, GameAhead, KnownPart, Line, NotePart, Positions, Projection, Vacancies, LINE_KEYS,
+    USAGE_LINE,
 };
 use crate::snapshot::{build_rows, Build, Inputs, Row, Run, StatLine};
 
@@ -70,6 +71,8 @@ pub struct State {
     /// morning's game days, `Projection::games_ahead` order), regular by regular: what a night's
     /// `owed` is shared out by.
     pub vacancies: Vacancies,
+    /// How the role part weighed each regular's missing minutes, and so how they are shared out.
+    pub positions: Positions,
 }
 
 /// How a state came to be.
@@ -110,6 +113,7 @@ impl State {
         let rows = build_rows(inputs, &built, coefficients).into_iter().map(|r| (r.player, r)).collect();
         let (opponents, nights) = schedule_of(games, inputs.as_of);
         let vacancies = vacancies(&built.morning, coefficients, &built.noted.known);
+        let positions = built.morning.positions.clone();
         State {
             version,
             built_at,
@@ -126,6 +130,7 @@ impl State {
             basis: Basis::Morning,
             morning: None,
             vacancies,
+            positions,
         }
     }
 
@@ -343,7 +348,14 @@ fn owed_on(state: &State, p: &Projection, index: Option<usize>, minutes: f64) ->
         .as_ref()
         .and_then(|t| state.vacancies.get(t))
         .and_then(|games| games.get(i))
-        .map(|game| game.iter().filter(|(pid, _)| *pid != p.player_id).copied().collect())
+        .map(|game| {
+            // each one's minutes as they count for him: the role part weighed them by position
+            let positions = &state.positions;
+            game.iter()
+                .filter(|(pid, _)| *pid != p.player_id)
+                .map(|&(pid, v)| (pid, v * positions.weight(p.player_id, pid)))
+                .collect()
+        })
         .unwrap_or_default();
     let total: f64 = around.iter().map(|(_, v)| v).sum();
     let mut shares: Vec<Owed> = if role_gain != 0.0 && total > 0.0 {
