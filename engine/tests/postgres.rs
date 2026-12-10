@@ -106,3 +106,33 @@ async fn a_game_written_after_the_build_is_served_on_the_next_rerun() {
     // the same tables as the morning's: the morning's rows exactly
     assert_eq!(after.rows, morning.rows);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn a_position_written_after_the_build_is_served_on_the_next_rerun() {
+    let _db = DB.lock().await;
+    let url = std::env::var("ENGINE_TEST_DATABASE_URL").expect("ENGINE_TEST_DATABASE_URL");
+    let (client, connection) = tokio_postgres::connect(&url, NoTls).await.expect("connect");
+    tokio::spawn(connection);
+    let engine = Engine::new(bundled().expect("bundled coefficients"));
+    let settings = Settings { database_url: url, analyst_live: true, retry: Duration::from_secs(5) };
+    let mut seen = None;
+    assert!(matches!(check(&engine, &client, &settings, &mut seen).await.expect("check"), Checked::New { .. }));
+    let morning = engine.current().expect("a state");
+
+    // player 7 never plays (the seed's note-only player): no row moves, only his position does
+    let before: Option<String> =
+        client.query_one("SELECT position FROM nba.players WHERE id = 7", &[]).await.expect("read his position").get(0);
+    let after = if before.as_deref() == Some("C") { "G" } else { "C" };
+    client.execute("UPDATE nba.players SET position = $1 WHERE id = 7", &[&after]).await.expect("move him");
+    let refreshed = refresh_with(&engine, &client, &settings, &mut seen).await;
+    client.execute("UPDATE nba.players SET position = $1 WHERE id = 7", &[&before]).await.expect("put him back");
+    match refreshed.expect("refresh") {
+        Refreshed::Rerun { players, teams } => assert_eq!((players, teams), (0, Vec::<String>::new())),
+        other => panic!("expected a rerun, got {other:?}"),
+    }
+    let later = engine.current().expect("a state");
+    assert_eq!(later.version, morning.version + 1);
+    assert_eq!(later.positions.of.get(&7).map(String::as_str), Some(after));
+    assert_eq!(later.rows, morning.rows);
+}

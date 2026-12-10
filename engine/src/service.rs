@@ -344,8 +344,9 @@ pub async fn check(
 }
 
 /// Rebuild the current morning from what the tables hold now (a verdict, a note, the schedule, a
-/// player's team since the build), beside the same stored snapshot. A new state is published only
-/// when a row or a night moved; it carries the morning it stands on.
+/// player's team or position since the build), beside the same stored snapshot. A new state is
+/// published only when a row, a night or a position moved (a position can move `owed` shares and
+/// leave every row as it was); it carries the morning it stands on.
 pub async fn rerun(engine: &Engine, client: &Client, settings: &Settings) -> Result<Refreshed, LoadError> {
     let Some(current) = engine.current() else {
         return Ok(Refreshed::NoSnapshot);
@@ -366,9 +367,10 @@ pub async fn rerun(engine: &Engine, client: &Client, settings: &Settings) -> Res
     state.morning = current.morning.clone();
     let players = state.rows_moved(&current);
     let teams = current.schedule_changes(&games);
+    let positions = state.positions.of != current.positions.of;
     let ms = started.elapsed().as_secs_f64() * 1000.0;
     engine.set_problem(None);
-    if players == 0 && teams.is_empty() {
+    if players == 0 && teams.is_empty() && !positions {
         tracing::info!(event = "engine_rerun", outcome = "unchanged", as_of = %current.as_of, ms);
         return Ok(Refreshed::Unchanged);
     }
@@ -379,6 +381,7 @@ pub async fn rerun(engine: &Engine, client: &Client, settings: &Settings) -> Res
         version = state.version,
         players,
         teams = ?teams,
+        positions,
         ms,
     );
     engine.publish(state);
