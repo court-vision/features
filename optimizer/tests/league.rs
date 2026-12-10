@@ -1,0 +1,234 @@
+//! The league routes end to end: a small morning built by the engine, a two-team league priced
+//! from it in process.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use chrono::{NaiveDate, NaiveDateTime, NaiveTime};
+use http_body_util::BodyExt;
+use indexmap::IndexMap;
+use serde_json::{json, Value};
+use tokio::sync::Semaphore;
+use tower::ServiceExt;
+
+use engine::coefficients::bundled;
+use engine::contract::State;
+use engine::model::{BoxLine, Prior};
+use engine::service::Engine;
+use engine::snapshot::{build, Inputs};
+use optimizer::server::{router, Config};
+
+fn d(s: &str) -> NaiveDate {
+    s.parse().unwrap()
+}
+
+/// (day, home, away): four nights played, four ahead from Dec 6.
+fn schedule() -> Vec<(NaiveDate, String, String)> {
+    ["2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04", "2026-12-06", "2026-12-08", "2026-12-10", "2026-12-12"]
+        .iter()
+        .enumerate()
+        .map(|(i, day)| {
+            let (h, a) = if i % 2 == 0 { ("SAS", "OKC") } else { ("OKC", "SAS") };
+            (d(day), h.to_string(), a.to_string())
+        })
+        .collect()
+}
+
+fn line(player_id: i64, team: &str, n: usize, day: NaiveDate, minutes: f64, pts: f64) -> BoxLine {
+    // pts, reb, ast, stl, blk, tov, fgm, fga, fg3m, fg3a, ftm, fta
+    let stats = [pts, 10.0, 3.0, 1.0, 3.0, 3.0, pts / 2.5, pts / 1.25, 2.0, 6.0, 4.0, 5.0];
+    BoxLine { player_id, team: team.to_string(), game_id: format!("00226{n:05}"), game_date: day, minutes, stats }
+}
+
+/// The engine with one morning built: Wemby (1) and a teammate (2) on SAS, two on OKC (3, 4), and a
+/// SAS player with only a preseason projection (5).
+fn engine() -> Arc<Engine> {
+    let coefficients = bundled().unwrap();
+    let as_of = d("2026-12-06");
+    let mut lines = Vec::new();
+    for (n, (day, _, _)) in schedule().iter().take(4).enumerate() {
+        lines.push(line(1, "SAS", n, *day, 34.0, 26.0));
+        lines.push(line(2, "SAS", n, *day, 22.0, 9.0));
+        lines.push(line(3, "OKC", n, *day, 33.0, 30.0));
+        lines.push(line(4, "OKC", n, *day, 24.0, 11.0));
+    }
+    let mut ahead: HashMap<String, Vec<NaiveDate>> = HashMap::new();
+    for (day, home, away) in schedule().into_iter().filter(|(day, _, _)| *day >= as_of) {
+        ahead.entry(home).or_default().push(day);
+        ahead.entry(away).or_default().push(day);
+    }
+    let prior = |minutes: f64, pts: f64| Prior {
+        minutes,
+        games: Some(70.0),
+        per_game: [pts, 9.0, 3.0, 1.0, 2.5, 3.0, 9.0, 19.0, 2.0, 6.0, 4.0, 5.0],
+    };
+    let inputs = Inputs {
+        season: "2026-27".to_string(),
+        as_of,
+        lines,
+        ahead,
+        priors: [(1, prior(33.0, 25.0)), (3, prior(34.0, 31.0)), (5, prior(18.0, 7.0))].into_iter().collect(),
+        prior_source: Some("cv".to_string()),
+        teams: [(5, "SAS".to_string())].into_iter().collect::<IndexMap<_, _>>(),
+        ages: HashMap::from([(1, 22.9)]),
+        known: HashMap::new(),
+        notes: HashMap::new(),
+        analyst_notes: None,
+        last_played: HashMap::new(),
+    };
+    let built = build(&inputs, &coefficients);
+    let at = NaiveDateTime::new(as_of, NaiveTime::from_hms_opt(8, 0, 0).unwrap());
+    let state = State::new(7, at, &inputs, built, &coefficients, &schedule());
+    let engine = Arc::new(Engine::new(coefficients));
+    engine.publish(state);
+    engine
+}
+
+fn app(engine: Option<Arc<Engine>>) -> axum::Router {
+    router(Config { token: Some("t".into()), permits: Arc::new(Semaphore::new(2)), engine })
+}
+
+async fn call(app: axum::Router, path: &str, body: Value) -> (StatusCode, Value) {
+    let req = Request::builder()
+        .method("POST")
+        .uri(path)
+        .header("content-type", "application/json")
+        .header("authorization", "Bearer t")
+        .body(Body::from(body.to_string()))
+        .unwrap();
+    let res = app.oneshot(req).await.unwrap();
+    let status = res.status();
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+}
+
+fn player(name: &str, espn_id: i64, player_id: Option<i64>, team: &str, slot: Option<&str>) -> Value {
+    json!({"name": name, "espn_id": espn_id, "player_id": player_id, "team": team, "slots": ["UT", "BE"],
+           "slot": slot})
+}
+
+/// Two teams, two weeks (one matchup each), today Dec 6 with the first matchup under way.
+fn league() -> Value {
+    let free = {
+        let mut p = player("Free 6", 9006, None, "OKC", None);
+        p["fallback"] = json!({"value": 12.0, "chance": 1.0});
+        p
+    };
+    json!({
+        "today": "2026-12-06",
+        "weights": {"pts": 1.0, "reb": 1.2, "ast": 1.5, "stl": 3.0, "blk": 3.0, "tov": -1.0},
+        "weeks": [{"number": 1, "start": "2026-11-30", "days": 7}, {"number": 2, "start": "2026-12-07", "days": 7}],
+        "periods": {"1": [1], "2": [2]},
+        "current_matchup": 1, "regular_season_matchups": 2, "playoff_teams": 0, "mine": 1,
+        "roster_slots": {"UT": 1, "BE": 1},
+        "standings": [
+            {"league_team_id": 1, "team_name": "Team 1", "rank": 1, "wins": 0, "losses": 0, "ties": 0,
+             "points_for": 0.0, "points_against": 0.0},
+            {"league_team_id": 2, "team_name": "Team 2", "rank": 2, "wins": 0, "losses": 0, "ties": 0,
+             "points_for": 0.0, "points_against": 0.0}
+        ],
+        "schedule": [
+            {"matchup": 1, "home": 1, "away": 2, "home_score": 210.5, "away_score": 190.0},
+            {"matchup": 2, "home": 2, "away": 1}
+        ],
+        "rosters": [
+            {"league_team_id": 1, "team_name": "Team 1",
+             "players": [player("Victor Wembanyama", 9001, Some(1), "SAS", Some("UT")),
+                         player("Player 4", 9004, Some(4), "OKC", Some("BE"))]},
+            {"league_team_id": 2, "team_name": "Team 2",
+             "players": [player("Player 3", 9003, Some(3), "OKC", Some("UT")),
+                         player("Player 2", 9002, Some(2), "SAS", Some("BE"))]}
+        ],
+        "free_agents": [player("Player 5", 9005, Some(5), "SAS", None), free],
+        "seed": 7, "runs": 2000
+    })
+}
+
+#[tokio::test]
+async fn a_league_is_projected_from_the_engine_s_state() {
+    let engine = engine();
+    let (status, answer) = call(app(Some(engine.clone())), "/v1/league/projection", league()).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(answer["engine"]["version"], json!(7));
+    assert_eq!(answer["engine"]["as_of"], json!("2026-12-06"));
+    assert!(answer["ms"].as_f64().is_some());
+    assert_eq!(answer["simulations"], json!(2000));
+    let teams = answer["teams"].as_array().unwrap();
+    assert_eq!(teams.len(), 2);
+    let mine = teams.iter().find(|t| t["league_team_id"] == json!(1)).unwrap();
+    assert_eq!(mine["mine"], json!(true));
+    assert_eq!(mine["players_projected"], json!(2));
+    // matchup 1 under way: its score so far plus Dec 6 (SAS-OKC); matchup 2 three nights ahead
+    let matchups = answer["matchups"].as_array().unwrap();
+    assert_eq!(matchups.len(), 2);
+    assert_eq!(matchups[0]["status"], json!("current"));
+    assert!(matchups[0]["you"].as_f64().unwrap() > 210.5);
+    // the same league on the same morning plays the same runs
+    let (_, again) = call(app(Some(engine)), "/v1/league/projection", league()).await;
+    assert_eq!(answer["teams"], again["teams"]);
+}
+
+#[tokio::test]
+async fn values_price_every_player_over_the_window() {
+    let body = json!({"league": league(), "window": {"key": "rest_of_season"}});
+    let (status, answer) = call(app(Some(engine())), "/v1/league/values", body).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(
+        (answer["window"]["first_matchup"].clone(), answer["window"]["last_matchup"].clone()),
+        (json!(1), json!(2))
+    );
+    let wemby = &answer["rostered"][0][0];
+    // SAS plays Dec 6, 8, 10 and 12
+    assert_eq!(wemby["team_games"], json!(4));
+    assert_eq!(wemby["projected"], json!(true));
+    let free = &answer["free_agents"][1];
+    assert_eq!((free["projected"].clone(), free["per_game"].clone()), (json!(false), json!(12.0)));
+
+    let over = json!({"league": league(), "window": {"key": "playoffs"}});
+    let (status, answer) = call(app(Some(engine())), "/v1/league/values", over).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(answer["code"], json!("LEAGUE_VALUES_NO_PLAYOFFS"));
+}
+
+#[tokio::test]
+async fn a_move_is_tested_or_refused_with_its_code() {
+    let add = json!({"league": league(), "move": {"add": [9005], "drop": [9004]}});
+    let (status, answer) = call(app(Some(engine())), "/v1/league/move", add).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(answer["move"]["add"][0]["name"], json!("Player 5"));
+    assert!(answer["you"]["before"].is_object() && answer["you"]["after"].is_object());
+
+    let not_mine = json!({"league": league(), "move": {"drop": [9003]}});
+    let (status, answer) = call(app(Some(engine())), "/v1/league/move", not_mine).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(answer["code"], json!("LEAGUE_MOVE_NOT_YOURS"));
+}
+
+#[tokio::test]
+async fn a_request_the_backend_never_sends_is_refused() {
+    let mut bad = league();
+    bad["weights"] = json!({"fpts": 1.0});
+    let (status, answer) = call(app(Some(engine())), "/v1/league/projection", bad).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(answer["code"], json!("LEAGUE_BAD_REQUEST"));
+
+    // a body that isn't the request at all: the same 400, in JSON, never axum's plain-text 422
+    let (status, answer) = call(app(Some(engine())), "/v1/league/values", json!({})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(answer["code"], json!("LEAGUE_BAD_REQUEST"));
+    assert!(answer["error"].as_str().unwrap().contains("league"), "{answer}");
+}
+
+/// Without an engine state the backend answers from its Python: 503.
+#[tokio::test]
+async fn no_engine_no_answer() {
+    let (status, answer) = call(app(None), "/v1/league/projection", league()).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(answer["error"].as_str().unwrap().contains("DATABASE_URL"));
+    let empty = Arc::new(Engine::new(bundled().unwrap()));
+    let (status, answer) = call(app(Some(empty)), "/v1/league/values", json!({"league": league()})).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(answer["error"].as_str().unwrap().contains("no state built yet"));
+}

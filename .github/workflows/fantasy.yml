@@ -1,0 +1,28 @@
+name: Fantasy
+
+# The league math over the pricing engine (fantasy/): unit tests, and parity with the backend's
+# Python (league projection, values, move tester) on made-up leagues (tests/parity.rs).
+on:
+  push:
+    branches: [main]
+    paths: ["fantasy/**", "engine/**", ".github/workflows/fantasy.yml"]
+  pull_request:
+    paths: ["fantasy/**", "engine/**", ".github/workflows/fantasy.yml"]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: fantasy
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: fantasy
+      - name: Format
+        run: cargo fmt --check
+      - name: Lints
+        run: cargo clippy --release --locked --all-targets -- -D warnings
+      - name: Tests and parity with the Python league math
+        run: cargo test --release --locked -- --nocapture

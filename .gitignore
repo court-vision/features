@@ -7,3 +7,7 @@ optimizer/target/
 
 # the engine crate's build output
 engine/target/
+
+# the fantasy crate's build output
+fantasy/target/
+__pycache__/

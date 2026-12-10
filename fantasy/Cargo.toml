@@ -1,0 +1,21 @@
+[package]
+name = "fantasy"
+version = "0.1.0"
+edition = "2021"
+description = "Court Vision's fantasy rules over the pricing engine: a league's rosters seated day by day, its odds, values and moves, from one league request."
+publish = false
+
+[dependencies]
+# Every player's nights come from the engine in process. The engine never depends on this crate.
+engine = { path = "../engine" }
+chrono = { version = "0.4", default-features = false, features = ["std", "serde"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+
+[dev-dependencies]
+# The parity fixtures (tests/fixtures/*.json.gz, written by gen_parity.py from the backend's Python).
+flate2 = "1"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

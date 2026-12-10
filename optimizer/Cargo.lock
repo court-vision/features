@@ -347,6 +347,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4443176a9f2c162692bd3d352d745ef9413eec5782a80d8fd6f8a1ac692a07f7"
 
 [[package]]
+name = "fantasy"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "engine",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "find-msvc-tools"
 version = "0.1.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -771,10 +781,13 @@ name = "optimizer"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "chrono",
  "engine",
+ "fantasy",
  "flate2",
  "highs-sys",
  "http-body-util",
+ "indexmap",
  "serde",
  "serde_json",
  "socket2",
