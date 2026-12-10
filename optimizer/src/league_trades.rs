@@ -1,0 +1,396 @@
+//! The trade finder on the league request ("Facts in Python, processing in Rust", step 2b): the
+//! league priced from the engine in process (`fantasy::price`), the finder's inputs worked out from
+//! it, the search run (`trade_find`), and its answer put in rows.
+//!
+//! The backend's `services/league_moves.py` did the first and the last part in Python
+//! (`trade_inputs`, `Lineups.register`, `trades_response`) and sent the search its numbers. Here
+//! they come from the engine's nights: a day's expected points are that night's line under the
+//! league's weights times the chance he plays it, where Python priced every night at one value per
+//! game. The rest is the Python's, step for step:
+//!
+//! - The move counts from `from_day` (tomorrow by default). The window is matchups `first` to
+//!   `last` from that day on; each player's worth is his points over the rest of the season if every
+//!   game he plays counts.
+//! - The lineups are over the window's days with games. A player's points a day are kept above 0
+//!   only, and only for a player with a seat in the lineup.
+//! - Players are registered in the search's order (the free agents by worth, then your roster, then
+//!   the rosters searched), so players sharing a key share the first one's lineups.
+//! - A player's `value` in the search bounds what he adds on a day: the most of his points per game
+//!   and his best day, so a night priced above his average still fits under it.
+
+use std::collections::HashMap;
+
+use chrono::{Duration, NaiveDate};
+use fantasy::moves::{positions, roster_limit, worth};
+use fantasy::price::{Player, Priced};
+use fantasy::request::LeagueRequest;
+use fantasy::seat::active_slots;
+use fantasy::values::{final_matchup, window_days, window_range, WindowIn};
+use fantasy::{r1, Refused};
+use serde::Deserialize;
+use serde_json::{json, Value};
+
+use crate::trade_find::{self, py_sum, Pickup, TradePlayer, TradeRequest, TradeResult, TradeRoster};
+
+/// Points a week each side must gain for a found trade to be kept.
+pub const MIN_GAIN: f64 = 1.0;
+pub const TRADES_KEPT: usize = 20;
+/// The most kept trades that bring you the same player.
+pub const PER_PLAYER: usize = 2;
+/// The two-player trades valued in full in one search (the backend asks for ten times Python's).
+pub const VALUED: usize = 400;
+/// The most free-agent moves a side is counted as making alone before a trade.
+pub const PICKUPS: usize = 3;
+/// More than any search needs: the bound on `valued`.
+pub const MOST_VALUED: usize = 50_000;
+
+fn default_kept() -> usize {
+    TRADES_KEPT
+}
+
+fn default_valued() -> usize {
+    VALUED
+}
+
+/// The search: your protected players by ESPN id (never offered or dropped), one partner to search
+/// alone, the day the trade counts from, how many to keep and value in full.
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct SearchIn {
+    #[serde(default)]
+    pub protected: Vec<i64>,
+    #[serde(default)]
+    pub partner: Option<i64>,
+    #[serde(default)]
+    pub from_day: Option<NaiveDate>,
+    #[serde(default = "default_kept")]
+    pub kept: usize,
+    #[serde(default = "default_valued")]
+    pub valued: usize,
+}
+
+fn refuse<T>(code: &str, message: impl Into<String>) -> Result<T, Refused> {
+    Err(Refused::new(code, message))
+}
+
+/// Python's `check_search`: what a trade search of the league can't start for.
+fn check_search(req: &LeagueRequest, partner: Option<i64>) -> Result<i64, Refused> {
+    let Some(mine) = req.mine else {
+        return refuse("LEAGUE_MOVE_NO_TEAM", "Court Vision could not tell which team in this league is yours");
+    };
+    if !req.rosters.iter().any(|r| r.league_team_id == mine) {
+        return refuse("LEAGUE_MOVE_NO_TEAM", "Court Vision could not tell which team in this league is yours");
+    }
+    if let Some(p) = partner {
+        if p == mine || !req.rosters.iter().any(|r| r.league_team_id == p) {
+            return refuse("LEAGUE_MOVE_BAD_PARTNER", "That team isn't another team in your league");
+        }
+    }
+    Ok(mine)
+}
+
+/// What the finder searches from (Python's `TradeInputs`).
+struct Inputs<'a> {
+    from_day: NaiveDate,
+    /// The window's days from `from_day` on, each with the NBA teams that play it.
+    window: Vec<fantasy::values::Day<'a>>,
+    /// Every player's worth over the rest of the season, by ESPN id.
+    value: HashMap<i64, f64>,
+    span: i64,
+    per_week: f64,
+    /// None: the window has no days (Python's inf).
+    min_total: Option<f64>,
+    limit: usize,
+    slots: Vec<String>,
+}
+
+fn inputs<'a>(
+    req: &LeagueRequest,
+    priced: &'a Priced,
+    first: i64,
+    last: i64,
+    from_day: Option<NaiveDate>,
+) -> Inputs<'a> {
+    let tomorrow = req.today + Duration::days(1);
+    let from_day = from_day.unwrap_or(tomorrow).max(req.today);
+    let (_, window) = window_days(req, priced, first, last, from_day);
+    let final_m = final_matchup(req.regular_season_matchups, req.playoff_teams, req.rosters.len());
+    let (_, season) = window_days(req, priced, req.current_matchup, final_m, from_day);
+    let everyone = priced.rosters.iter().flat_map(|r| r.players.iter()).chain(priced.free_agents.iter());
+    let value = worth(everyone, &season);
+    let span = match (window.first(), window.last()) {
+        (Some(a), Some(b)) => (b.0 - a.0).num_days() + 1,
+        _ => 0,
+    };
+    let per_week = if span > 0 { 7.0 / span as f64 } else { 0.0 };
+    let min_total = (per_week != 0.0).then(|| MIN_GAIN / per_week);
+    Inputs {
+        from_day,
+        window,
+        value,
+        span,
+        per_week,
+        min_total,
+        limit: roster_limit(&req.roster_slots),
+        slots: active_slots(&req.roster_slots),
+    }
+}
+
+/// A key's lineups: the seats he can fill and his points on each window day he scores.
+type Lineup = (Vec<usize>, Vec<(usize, f64)>);
+
+/// The search's players and their lineups (Python's `Lineups.register` and `trades_request`).
+struct Built {
+    request: TradeRequest,
+    /// The request's players, by index.
+    players: Vec<Player>,
+    /// Each key's points over the window if every game counts (`Lineups.raw`).
+    raw: HashMap<i64, f64>,
+}
+
+/// The seats (indices into `slots`) a player can fill: his slots among the lineup's, by name, each
+/// name's seats in order (Python's `seat_indices`).
+fn seats_of(p: &Player, slots: &[String]) -> Vec<usize> {
+    let mut names: Vec<&str> = slots.iter().map(String::as_str).filter(|s| p.slots.contains(*s)).collect();
+    names.sort();
+    names.dedup();
+    names.iter().flat_map(|name| slots.iter().enumerate().filter(move |(_, s)| s == name).map(|(j, _)| j)).collect()
+}
+
+fn build(priced: &Priced, inp: &Inputs, mine: i64, search: &SearchIn) -> Built {
+    let worth_of = |p: &Player| p.espn_id.and_then(|id| inp.value.get(&id)).copied().unwrap_or(0.0);
+    // the lineups' days: the window's with games
+    let days: Vec<NaiveDate> = inp.window.iter().filter(|(_, teams)| !teams.is_empty()).map(|&(d, _)| d).collect();
+
+    // every player once: the rosters searched in the league's order, then the free agents with an
+    // ESPN id (Python's `ref` order); a player without one gets a negative stand-in key
+    let searched: Vec<&fantasy::price::Roster> = priced
+        .rosters
+        .iter()
+        .filter(|r| r.league_team_id == mine || search.partner.is_none_or(|p| r.league_team_id == p))
+        .collect();
+    let mut players: Vec<Player> = Vec::new();
+    let mut keys: Vec<i64> = Vec::new();
+    let mut stand_in = 0i64;
+    let mut key_for = |p: &Player| {
+        p.espn_id.unwrap_or_else(|| {
+            stand_in -= 1;
+            stand_in
+        })
+    };
+    let mut rosters = Vec::new();
+    for r in &searched {
+        let mut held = Vec::new();
+        for p in &r.players {
+            held.push(players.len());
+            keys.push(key_for(p));
+            players.push(p.clone());
+        }
+        rosters.push(TradeRoster { league_team_id: r.league_team_id, players: held });
+    }
+    let mut free_agents = Vec::new();
+    for p in priced.free_agents.iter().filter(|p| p.espn_id.is_some()) {
+        free_agents.push(players.len());
+        keys.push(key_for(p));
+        players.push(p.clone());
+    }
+
+    // lineups are registered in the search's order: the free agents by worth, then your roster,
+    // then the others searched; a key's lineups are its first player's
+    let mut order: Vec<usize> = free_agents.clone();
+    order.sort_by(|&a, &b| {
+        worth_of(&players[b])
+            .partial_cmp(&worth_of(&players[a]))
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| players[a].name.cmp(&players[b].name))
+    });
+    let mine_at = searched.iter().position(|r| r.league_team_id == mine).expect("checked: your roster");
+    order.extend(rosters[mine_at].players.iter().copied());
+    for (i, r) in rosters.iter().enumerate() {
+        if i != mine_at {
+            order.extend(r.players.iter().copied());
+        }
+    }
+    let mut lineups: HashMap<i64, Lineup> = HashMap::new();
+    for &n in &order {
+        let p = &players[n];
+        lineups.entry(keys[n]).or_insert_with(|| {
+            let seats = seats_of(p, &inp.slots);
+            let mut ev = Vec::new();
+            if p.team.is_some() && (!seats.is_empty() || inp.slots.is_empty()) {
+                for (i, &d) in days.iter().enumerate() {
+                    if let Some(night) = p.night(d) {
+                        let x = night.value * night.chance;
+                        if x > 0.0 {
+                            ev.push((i, x));
+                        }
+                    }
+                }
+            }
+            (seats, ev)
+        });
+    }
+
+    let raw: HashMap<i64, f64> = lineups.iter().map(|(&k, (_, ev))| (k, py_sum(ev.iter().map(|&(_, x)| x)))).collect();
+    let mut protected = search.protected.clone();
+    protected.sort();
+    protected.dedup();
+    let trade_players = players
+        .iter()
+        .zip(&keys)
+        .map(|(p, &key)| {
+            let (seats, ev) = lineups[&key].clone();
+            // a bound on what he adds a day: his best day, when a night is priced above his average
+            let best_day = ev.iter().map(|&(_, x)| x).fold(p.per_game, f64::max);
+            TradePlayer {
+                key,
+                espn_id: p.espn_id,
+                name: p.name.clone(),
+                value: best_day,
+                worth: worth_of(p),
+                ir: p.slot.as_deref() == Some("IR"),
+                seats,
+                ev,
+            }
+        })
+        .collect();
+    let request = TradeRequest {
+        days: days.len(),
+        seats: inp.slots.len(),
+        players: trade_players,
+        rosters,
+        free_agents,
+        mine,
+        partner: search.partner,
+        protected,
+        limit: inp.limit as i64,
+        min_total: inp.min_total,
+        kept: search.kept,
+        valued: search.valued,
+        per_player: PER_PLAYER,
+        pickups: PICKUPS,
+        // the finder's rules where they have changed: a partner's own moves are plain ones, and plain
+        // on the rest-of-season price alone
+        plain_partners: true,
+        plain_worth_only: true,
+    };
+    Built { request, players, raw }
+}
+
+/// A player in a found trade: his points per game, his worth over the rest of the season and over
+/// the window (every game he plays counted).
+fn player_row(p: &Player, key: i64, inp: &Inputs, raw: &HashMap<i64, f64>) -> Value {
+    json!({
+        "name": p.name,
+        "espn_id": p.espn_id,
+        "player_id": p.player_id,
+        "nba_team": p.team,
+        "positions": positions(&p.slots),
+        "slot": p.slot,
+        "per_game": r1(p.per_game),
+        "season_value": p.espn_id.map(|id| r1(inp.value.get(&id).copied().unwrap_or(0.0))),
+        "window_value": r1(raw.get(&key).copied().unwrap_or(0.0)),
+        "projected": p.projected,
+    })
+}
+
+/// The search in rows (Python's `trades_response`).
+fn rows(req: &LeagueRequest, inp: &Inputs, built: &Built, found: &TradeResult) -> Value {
+    let names: HashMap<i64, &str> = req.rosters.iter().map(|r| (r.league_team_id, r.team_name.as_str())).collect();
+    let row = |n: usize| player_row(&built.players[n], built.request.players[n].key, inp, &built.raw);
+    let many = |ns: &[usize]| Value::Array(ns.iter().map(|&n| row(n)).collect());
+    let pickup = |m: &Pickup| {
+        json!({
+            "add": row(m.add),
+            "drop": m.drop.map(&row),
+            "gain": r1(m.gain),
+            "gain_week": r1(m.gain * inp.per_week),
+        })
+    };
+    let trades: Vec<Value> = found
+        .trades
+        .iter()
+        .map(|t| {
+            json!({
+                "kind": format!("{}-for-{}", t.give.len(), t.get.len()),
+                "partner_league_team_id": t.partner,
+                "partner_name": names.get(&t.partner).copied().unwrap_or(""),
+                "give": many(&t.give),
+                "get": many(&t.get),
+                "add": many(&t.add),
+                "drop": many(&t.drop),
+                "partner_adds": many(&t.partner_adds),
+                "partner_drops": many(&t.partner_drops),
+                "you_gain": r1(t.you),
+                "them_gain": r1(t.them),
+                "you_gain_week": r1(t.you * inp.per_week),
+                "them_gain_week": r1(t.them * inp.per_week),
+            })
+        })
+        .collect();
+    let theirs: Vec<Value> = found
+        .partner_free_agent_moves
+        .iter()
+        .map(|m| {
+            let mut v = pickup(m);
+            let obj = v.as_object_mut().expect("a pickup row is an object");
+            let mut out = serde_json::Map::new();
+            out.insert("partner_league_team_id".into(), json!(m.league_team_id));
+            out.insert("partner_name".into(), json!(names.get(&m.league_team_id).copied().unwrap_or("")));
+            out.append(obj);
+            Value::Object(out)
+        })
+        .collect();
+    json!({
+        "from_day": inp.from_day,
+        "start": inp.window.first().map(|d| d.0),
+        "end": inp.window.last().map(|d| d.0),
+        "days": inp.span,
+        "trades": trades,
+        "free_agent_moves": found.free_agent_moves.iter().map(pickup).collect::<Vec<_>>(),
+        "partner_free_agent_moves": theirs,
+        "tried": found.tried,
+        "valued": found.valued,
+        "both_gain": found.both_gain,
+        "complete": found.complete,
+        "lineups_valued": found.lineups_valued,
+    })
+}
+
+/// The request the search runs on, for the parity tests.
+pub fn trade_request(
+    req: &LeagueRequest,
+    priced: &Priced,
+    window: &WindowIn,
+    search: &SearchIn,
+) -> Result<TradeRequest, Refused> {
+    let (mine, first, last) = resolve(req, window, search)?;
+    let inp = inputs(req, priced, first, last, search.from_day);
+    Ok(build(priced, &inp, mine, search).request)
+}
+
+fn resolve(req: &LeagueRequest, window: &WindowIn, search: &SearchIn) -> Result<(i64, i64, i64), Refused> {
+    if search.kept == 0 || search.valued > MOST_VALUED {
+        return refuse("LEAGUE_BAD_REQUEST", format!("kept at least 1, valued at most {MOST_VALUED}"));
+    }
+    // the window first, then the search, as the backend checks them
+    let final_m = final_matchup(req.regular_season_matchups, req.playoff_teams, req.rosters.len());
+    let (first, last) = window_range(window, req.current_matchup, req.regular_season_matchups, final_m)?;
+    let mine = check_search(req, search.partner)?;
+    Ok((mine, first, last))
+}
+
+/// The trades both teams gain from over the window, best for you first (the backend's
+/// `league_moves.find_trades`' answer, field for field).
+pub fn find_trades(
+    req: &LeagueRequest,
+    priced: &Priced,
+    window: &WindowIn,
+    search: &SearchIn,
+) -> Result<Value, Refused> {
+    let (mine, first, last) = resolve(req, window, search)?;
+    let inp = inputs(req, priced, first, last, search.from_day);
+    let built = build(priced, &inp, mine, search);
+    trade_find::check(&built.request).map_err(|e| Refused::new("LEAGUE_BAD_REQUEST", e.0))?;
+    let found = trade_find::find_trades(&built.request).map_err(|e| Refused::new("LEAGUE_BAD_REQUEST", e.0))?;
+    Ok(rows(req, &inp, &built, &found))
+}

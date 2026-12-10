@@ -232,3 +232,63 @@ async fn no_engine_no_answer() {
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     assert!(answer["error"].as_str().unwrap().contains("no state built yet"));
 }
+
+#[tokio::test]
+async fn trades_are_found_on_the_engine_s_prices() {
+    let body = json!({"league": league(), "window": {"key": "rest_of_season"}, "search": {"protected": [9001]}});
+    let (status, answer) = call(app(Some(engine())), "/v1/league/trades", body).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(answer["engine"]["as_of"], json!("2026-12-06"));
+    // the move counts from tomorrow, through the end of matchup 2
+    assert_eq!((answer["from_day"].clone(), answer["end"].clone()), (json!("2026-12-07"), json!("2026-12-13")));
+    assert_eq!(answer["days"], json!(7));
+    for t in answer["trades"].as_array().unwrap() {
+        assert!(t["give"].as_array().unwrap().iter().all(|p| p["espn_id"] != json!(9001)), "{t}");
+    }
+    assert!(answer["tried"].as_u64().unwrap() > 0);
+
+    let partner = json!({"league": league(), "window": {"key": "rest_of_season"}, "search": {"partner": 1}});
+    let (status, answer) = call(app(Some(engine())), "/v1/league/trades", partner).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(answer["code"], json!("LEAGUE_MOVE_BAD_PARTNER"));
+}
+
+fn line_body() -> Value {
+    let days: Vec<String> = (7..=13).map(|n| format!("2026-12-{n:02}")).collect();
+    json!({
+        "league": league(),
+        "line": {
+            "matchups": [{"days": days, "adds": 1}],
+            "slot_counts": [[11, 1]],
+            "rehold_after": 2,
+            "players": [{"espn_id": 9001, "eligible": [11]}, {"espn_id": 9004, "eligible": [11], "protected": true}],
+            "free_agents": [{"espn_id": 9005, "eligible": [11]}, {"espn_id": 9006, "eligible": [11]}]
+        }
+    })
+}
+
+#[tokio::test]
+async fn the_streaming_line_is_worked_out_on_the_engine_s_prices() {
+    let (status, answer) = call(app(Some(engine())), "/v1/league/line", line_body()).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(answer["engine"]["version"], json!(7));
+    let matchups = answer["matchups"].as_array().unwrap();
+    assert_eq!(matchups.len(), 1);
+    assert_eq!(matchups[0]["days"], json!(7));
+    // your players as the engine prices them, in the roster's order
+    let players = answer["players"].as_array().unwrap();
+    assert_eq!(players.len(), 2);
+    assert_eq!((players[0]["espn_id"].clone(), players[0]["nba_team"].clone()), (json!(9001), json!("SAS")));
+    assert!(players[0]["per_game"].as_f64().unwrap() > 0.0);
+    assert!(answer["solves"].as_u64().is_some());
+
+    // the line's players must be the roster's, one for one
+    let mut off = line_body();
+    off["line"]["players"][1]["espn_id"] = json!(9003);
+    let (status, answer) = call(app(Some(engine())), "/v1/league/line", off).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(answer["code"], json!("LEAGUE_BAD_REQUEST"));
+
+    let (status, _) = call(app(None), "/v1/league/line", line_body()).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+}

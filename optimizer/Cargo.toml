@@ -10,6 +10,8 @@ publish = false
 engine = { path = "../engine" }
 # The league math over the engine ("Facts in Python, processing in Rust", step 2).
 fantasy = { path = "../fantasy" }
+# Dates on the league routes' line and trades (the fantasy crate's own).
+chrono = { version = "0.4", default-features = false, features = ["std", "serde"] }
 axum = "0.8"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "sync"] }
 serde = { version = "1", features = ["derive"] }
@@ -21,7 +23,6 @@ tracing-subscriber = { version = "0.3", features = ["json", "env-filter"] }
 highs-sys = "=1.15.0"
 
 [dev-dependencies]
-chrono = { version = "0.4", default-features = false, features = ["std"] }
 indexmap = "2"
 tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"

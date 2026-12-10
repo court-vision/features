@@ -245,7 +245,7 @@ pub fn check(req: &TradeRequest) -> Result<(), PlanError> {
 
 /// Python's `sum()` of floats (CPython 3.12 on): Neumaier's compensated sum, its compensation added
 /// at the end when it is finite and not zero. An empty sum is Python's int 0, which adds as 0.0.
-fn py_sum(xs: impl IntoIterator<Item = f64>) -> f64 {
+pub(crate) fn py_sum(xs: impl IntoIterator<Item = f64>) -> f64 {
     let (mut f, mut c) = (0.0f64, 0.0f64);
     for x in xs {
         let t = f + x;

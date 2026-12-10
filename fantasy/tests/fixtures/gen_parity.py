@@ -1,8 +1,10 @@
 """
-Parity fixtures for the fantasy crate: synthetic leagues run through the backend's Python
-(`services.league_projection.project`, `league_values.price_league`, `league_moves.move_test`),
-written with the league request and the per-night prices the Rust side reads, so
-`tests/parity.rs` can check the port against the Python within a tolerance.
+Parity fixtures for the fantasy crate and the optimizer's league routes: synthetic leagues run
+through the backend's Python (`services.league_projection.project`, `league_values.price_league`,
+`league_moves.move_test`, and for step 2b `league_moves.find_trades` and the streaming line's
+`optimizer_client.line_request` and `streaming_line.matchup_line`), written with the league
+request and the per-night prices the Rust side reads, so `tests/parity.rs` here and
+`optimizer/tests/league_parity.rs` can check the ports against the Python within a tolerance.
 
 Run from the backend's virtualenv, with the backend checkout on the path:
 
@@ -27,16 +29,24 @@ from pathlib import Path
 # the backend checkout beside features/ unless BACKEND names another
 BACKEND = Path(os.environ.get("BACKEND", Path(__file__).resolve().parents[4] / "backend")).resolve()
 sys.path.insert(0, str(BACKEND))
+# the backend's settings want these to import; nothing here reaches a database or a service
+for _key, _value in (("DATABASE_URL", "postgresql://parity@localhost/parity"), ("CLERK_JWKS_URL", "https://x.invalid"),
+                     ("CLERK_SECRET_KEY", "sk_parity"), ("PIPELINE_API_TOKEN", "parity")):
+    os.environ.setdefault(_key, _value)
 
 from services import league_moves as lm  # noqa: E402
 from services import league_projection as lp  # noqa: E402
 from services import league_values as lv  # noqa: E402
+from services import optimizer_client as oc  # noqa: E402
+from services import streaming_line as sl  # noqa: E402
 from services.live_projection import Run, chance_on  # noqa: E402
 
 OUT = Path(__file__).resolve().parent
 RUNS = 10_000
 NBA = [f"T{i:02d}" for i in range(30)]
 SLOTS = {"PG": 1, "SG": 1, "SF": 1, "PF": 1, "C": 1, "G": 1, "F": 1, "UT": 3, "BE": 3, "IR": 1}
+# ESPN's lineup slot ids, as the streaming line names slots
+SLOT_IDS = {"PG": 0, "SG": 1, "SF": 2, "PF": 3, "C": 4, "G": 5, "F": 6, "UT": 11}
 POS_SLOTS = {"PG": ("PG", "G"), "SG": ("SG", "G"), "SF": ("SF", "F"), "PF": ("PF", "F"), "C": ("C",)}
 
 
@@ -227,7 +237,61 @@ def case(seed: int, *, playoff_teams: int, teams: int, in_playoffs: bool = False
             move_results.append({"move": mv, "result": res})
         except lm.MoveError as e:
             move_results.append({"move": mv, "error": e.code})
-    return {"request": request, "source": source, "projection": projection, "values": values, "moves": move_results}
+
+    # the trade finder over a few windows, as the Team desk asks for it
+    trade_cases = [
+        {"window": {"first": current, "last": final},
+         "search": {"protected": [rosters_py[0].players[0].espn_id], "partner": None, "from_day": None}},
+        {"window": {"first": current, "last": min(current + 1, final)},
+         "search": {"protected": [], "partner": 3, "from_day": None}},
+        {"window": {"first": min(current + 1, final), "last": min(current + 3, final)},
+         "search": {"protected": [rosters_py[0].players[4].espn_id], "partner": None,
+                    "from_day": (today + timedelta(days=3)).isoformat()}},
+    ]
+    trades = []
+    for tc in trade_cases:
+        w, sr = tc["window"], tc["search"]
+        from_day = date.fromisoformat(sr["from_day"]) if sr["from_day"] else None
+        res = lm.find_trades(league, weeks, today, fa_py, w["first"], w["last"], protected=frozenset(sr["protected"]),
+                             partner=sr["partner"], from_day=from_day)
+        trades.append({**tc, "result": res})
+
+    # the streaming line for the current matchup and the next, your roster against every free agent
+    def eligible_ids(p: lp.ProjPlayer) -> list[int]:
+        return sorted(SLOT_IDS[s] for s in p.slots if s in SLOT_IDS)
+
+    mine_py = rosters_py[0]
+    line_players = [sl.LinePlayer(p.espn_id, p, frozenset(eligible_ids(p)), protected=i == 1, on_ir=p.slot == "IR")
+                    for i, p in enumerate(mine_py.players)]
+    line_free = [sl.LineFreeAgent(f.espn_id, f, frozenset(eligible_ids(f)),
+                                  available_on=today + timedelta(days=2) if i % 9 == 4 else None)
+                 for i, f in enumerate(fa_py)]
+    by_number = {w.number: w for w in weeks}
+    line_matchups = []
+    for m, adds in ((current, 2), (current + 1, 3)):
+        if m > final:
+            continue
+        days = [(w.start + timedelta(days=i), teams) for n in lp.matchup_weeks(periods, m) if n in by_number
+                for w in (by_number[n],) for i, teams in enumerate(w.days)
+                if w.start + timedelta(days=i) > today]
+        line_matchups.append((days, adds))
+    line_slots = {SLOT_IDS[s]: n for s, n in SLOTS.items() if s in SLOT_IDS}
+    line_in = {
+        "matchups": [{"days": [d.isoformat() for d, _ in days], "adds": adds} for days, adds in line_matchups],
+        "slot_counts": [[s, n] for s, n in line_slots.items()],
+        "rehold_after": 2,
+        "players": [{"espn_id": p.espn_id, "eligible": sorted(p.slots), "protected": p.protected, "on_ir": p.on_ir}
+                    for p in line_players],
+        "free_agents": [{"espn_id": f.espn_id, "eligible": sorted(f.slots),
+                         "available_on": f.available_on.isoformat() if f.available_on else None} for f in line_free],
+    }
+    line_req = oc.line_request(line_players, line_free, line_matchups, line_slots, rehold_after=2)
+    line_answer = [oc.line_to_json(sl.matchup_line(line_players, line_free, days, line_slots, adds, rehold_after=2))
+                   for days, adds in line_matchups]
+    line = {"line": line_in, "request": line_req, "matchups": line_answer}
+
+    return {"request": request, "source": source, "projection": projection, "values": values, "moves": move_results,
+            "trades": trades, "line": line}
 
 
 def main() -> None:
