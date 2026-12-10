@@ -20,7 +20,7 @@ use fantasy::request::LeagueRequest;
 use fantasy::values::WindowIn;
 use flate2::read::GzDecoder;
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{json, Value};
 
 use optimizer::league_line::{line_request, LineIn};
 use optimizer::league_trades::{find_trades, SearchIn};
@@ -73,10 +73,25 @@ fn load(name: &str) -> Value {
     serde_json::from_str(&s).unwrap()
 }
 
-/// A number rounded to one decimal, as `round1` leaves it.
-fn on_a_tenth(x: f64) -> bool {
-    let tenths = x * 10.0;
-    (tenths - tenths.round()).abs() <= 1e-6
+/// The trade finder's fields rounded to one decimal (`league_trades::player_row`, `rows`).
+const TRADES_ROUNDED: &[&str] = &[
+    "per_game",
+    "season_value",
+    "window_value",
+    "gain",
+    "gain_week",
+    "you_gain",
+    "them_gain",
+    "you_gain_week",
+    "them_gain_week",
+];
+/// A line's fields rounded to one decimal (`stream_line::round1`): not `games` or `low_games`.
+const LINE_ROUNDED: &[&str] = &["base", "total", "gain", "line", "line_low", "worth"];
+
+/// The field a path ends in: `a.trades[3].you_gain` -> `you_gain`, `m.worth[2][1]` -> `worth`.
+fn field(path: &str) -> &str {
+    let bare = path.trim_end_matches(|c: char| c.is_ascii_digit() || c == '[' || c == ']');
+    bare.rsplit('.').next().unwrap_or(bare)
 }
 
 #[derive(Default)]
@@ -87,10 +102,10 @@ struct Diff {
     failures: Vec<String>,
 }
 
-/// Every field of Python's answer in Rust's, numbers within `tol`. With `rounded` (an answer with
-/// fields rounded to one decimal) such a field may be one rounding step off: both numbers on a
-/// tenth, 0.1 apart. An unrounded field (a request's numbers, a line's `games`) has no such leeway.
-fn compare(py: &Value, rs: &Value, path: &str, tol: f64, rounded: bool, d: &mut Diff) {
+/// Every field of Python's answer in Rust's, numbers within `tol`. A field named in `rounded` (one
+/// the answer rounds to one decimal) may be one rounding step off, 0.1 apart; any other field (a
+/// request's numbers, a line's `games`) has no such leeway.
+fn compare(py: &Value, rs: &Value, path: &str, tol: f64, rounded: &[&str], d: &mut Diff) {
     match (py, rs) {
         (Value::Object(a), Value::Object(b)) => {
             for (k, v) in a {
@@ -116,8 +131,7 @@ fn compare(py: &Value, rs: &Value, path: &str, tol: f64, rounded: bool, d: &mut 
             if gap <= tol * x.abs().max(1.0) {
                 return;
             }
-            let tenths = a.is_f64() && b.is_f64() && on_a_tenth(x) && on_a_tenth(y);
-            if rounded && tenths && (gap - 0.1).abs() <= 1e-9 {
+            if rounded.contains(&field(path)) && (gap - 0.1).abs() <= 1e-9 {
                 d.flips.push(format!("{path}: python {x}, rust {y}"));
             } else {
                 d.failures.push(format!("{path}: python {x}, rust {y}"));
@@ -160,7 +174,7 @@ fn league(name: &str) {
             started.elapsed().as_secs_f64() * 1000.0
         );
         let mut d = Diff::default();
-        compare(&case["result"], &got, &format!("trades[{i}]"), 1e-9, true, &mut d);
+        compare(&case["result"], &got, &format!("trades[{i}]"), 1e-9, TRADES_ROUNDED, &mut d);
         verdict(&format!("{name} trades {i}"), d);
     }
 
@@ -169,12 +183,12 @@ fn league(name: &str) {
     check(&built).unwrap();
     assert_eq!(shown.len(), built.players.len());
     let mut d = Diff::default();
-    compare(&fx["line"]["request"], &serde_json::to_value(&built).unwrap(), "line.request", 1e-12, false, &mut d);
+    compare(&fx["line"]["request"], &serde_json::to_value(&built).unwrap(), "line.request", 1e-12, &[], &mut d);
     verdict(&format!("{name} line request"), d);
     for (m, python) in fx["line"]["matchups"].as_array().unwrap().iter().enumerate() {
         let answer = serde_json::to_value(matchup_line(&built, m).unwrap()).unwrap();
         let mut d = Diff::default();
-        compare(python, &answer, &format!("line.matchups[{m}]"), 1e-6, true, &mut d);
+        compare(python, &answer, &format!("line.matchups[{m}]"), 1e-6, LINE_ROUNDED, &mut d);
         verdict(&format!("{name} line matchup {m}"), d);
     }
 }
@@ -197,4 +211,20 @@ fn league_c() {
 #[test]
 fn league_in_playoffs() {
     league("league_playoffs");
+}
+
+#[test]
+fn only_a_rounded_field_may_be_one_rounding_step_off() {
+    assert_eq!(field("t[0].trades[3].you_gain"), "you_gain");
+    assert_eq!(field("line.matchups[0].worth[2][1]"), "worth");
+    let mut d = Diff::default();
+    let (py, rs) = (json!({"line": 5.6, "games": 5.6}), json!({"line": 5.7, "games": 5.7}));
+    compare(&py, &rs, "m", 1e-6, LINE_ROUNDED, &mut d);
+    assert_eq!(
+        (d.flips, d.failures),
+        (vec!["m.line: python 5.6, rust 5.7".to_string()], vec!["m.games: python 5.6, rust 5.7".to_string()])
+    );
+    let mut d = Diff::default();
+    compare(&json!({"low_games": 5.64}), &json!({"low_games": 5.74}), "m", 1e-6, LINE_ROUNDED, &mut d);
+    assert_eq!(d.failures.len(), 1);
 }
