@@ -140,7 +140,9 @@ is the fantasy day (`service::fantasy_day`: it turns at 3 AM Eastern, as ESPN's 
 stored morning), and the loader reads the game log through that day: a game of the day has lines only
 once it is over (the data platform's live-stats run writes them at the final and records a
 `box_scores.stored` event, which cron-runner reruns on), so it counts as played and its teams' games
-ahead start the next day (`build_morning`'s `finished`, in lockstep with the data platform). Its night
+ahead start the next day (`build_morning`'s `finished`, in lockstep with the data platform); their
+players read their availability verdicts as the next day will, so one the NBA's report already wrote
+for tomorrow's game counts over tonight's (`load::known_absences`'s `turned`). Its night
 is still served, priced as the player's next game the way the row's timeline prices it, so the nights
 keep the backend's shape. cron-runner also reruns as the day turns. A newly stored morning is still
 built beside and compared (`engine_shadow`; `behind`, with nothing compared, when the day has already
