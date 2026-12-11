@@ -463,9 +463,14 @@ fn missed(players: &[ProjectedPlayer], games: &[f64], model: &LeagueModel, scale
 // ---- points ------------------------------------------------------------------------------------
 
 /// `a` against `b` for a sort: `partial_cmp`'s order for every number (so -0 and 0 still tie, and
-/// a ranking of numbers is unchanged), with a no-number after every number and equal to another.
+/// a ranking of numbers is unchanged), with a no-number above every number and equal to another.
 /// That keeps every sort a total order, which Rust's sorts need (they may panic on one that is
-/// not); a no-number is then refused before an answer leaves (`boards::rank_both`).
+/// not). The sorts here are best first (`order(b, a)`), so a no-number comes FIRST: it lands in
+/// the top of a board, its replacement level or its fills, and so in an output value, where it is
+/// refused before an answer leaves (`boards::rank_both`). That is on purpose: a no-number sorted
+/// last could fall off the end and leave a board that is silently short a player. A new caller
+/// that sorts worst first, or keeps only part of a sort, must still let a no-number reach an
+/// output value (or refuse it itself).
 fn order(a: f64, b: f64) -> Ordering {
     a.partial_cmp(&b).unwrap_or_else(|| a.is_nan().cmp(&b.is_nan()))
 }
