@@ -262,6 +262,36 @@ cargo test --release
 cd ../optimizer && cargo test --release --test league_parity
 ```
 
+### The standard boards (`fantasy/src/boards.rs`, `valuation.rs`)
+
+Step 3a of the same plan: where every player ranks for nobody's league in particular (ESPN's default
+points weights or the standard nine categories, 12 teams, 13 rounds, ESPN's default playoff weeks on
+the season's calendar). `valuation.rs` is the Draft lab's ladder (the backend's
+`services/valuation/engine.py`): G-scores against a cohort of 156 found in three passes, effective
+games with the playoff weight, a missed game played by a replacement when the live projection says
+which games he misses. `boards.rs` builds the pool as the board does: in season each projection
+blended with this season's games (10 games of prior), a player nothing projects valued off this
+season alone from 10 games, and over that the morning's stored live projection, its line and its
+chance for every game left. These routes read no engine: the data platform sends every fact, so they
+answer with the engine off too.
+
+| Route | Body | Answer |
+|---|---|---|
+| `POST /v1/boards/daily` | `{season, today, in_season, calendar: [{number, start, days: [[teams]]}], scoring: {weights, categories, playoff_weight}, projections, season_rows, current_team, live: {as_of, rows}}` | both boards (`daily_boards.build`'s fields): `model`, `as_of`, `live_as_of`, `playoff_weeks`, `counts`, and per player `line_source`, `season_gp`, `points` and `categories` (`rank`, `value`, `score`, `games`), in points order |
+| `POST /v1/boards/standard` | `{calendar, scoring, players: [{player_id, line, games, team, dd_rate, td_rate}]}` | the projections editor's ranks (`standard.standard_ranks`' fields) in the order sent, with `league_size`, `rounds`, `playoff_weight`, `playoff_weeks` |
+
+A request the data platform never sends is a 400 `BOARD_BAD_REQUEST` and it asks the backend instead
+(the Python twin stays until step 7). Logs: `boards_daily`, `boards_standard` (`ms`, `waited_ms`,
+players). **Parity** (`fantasy/tests/boards.rs`): made-up pools run through the backend's own
+`DraftBoardService._fetch_inputs` (its reads swapped for the facts) and `daily.build`, on the live
+projection, on the blend and before opening night, and the editor's pool through `standard_ranks`
+(`fantasy/tests/fixtures/gen_boards.py`); every player in the same place, every number the same.
+
+```bash
+BACKEND=../../backend python tests/fixtures/gen_boards.py   # from fantasy/, the backend's virtualenv
+cargo test --release --test boards
+```
+
 ---
 
 # The Go lineup generator (retired)

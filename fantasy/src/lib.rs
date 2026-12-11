@@ -14,12 +14,14 @@
 //! league. Nothing here reads a database, ESPN or a clock: the engine's state and the request are
 //! the inputs, and the same inputs give the same answer.
 
+pub mod boards;
 pub mod moves;
 pub mod odds;
 pub mod price;
 pub mod projection;
 pub mod request;
 pub mod seat;
+pub mod valuation;
 pub mod values;
 
 /// A request this crate will not answer, with a code the backend can map and a sentence the desk

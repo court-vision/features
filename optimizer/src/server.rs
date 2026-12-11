@@ -1,6 +1,7 @@
 //! The HTTP side: `/health`, `/v1/stream/plan`, `/v1/stream/line`, `/v1/trades/find`, the league
-//! routes (`league_routes`, the line and trades among them), the pricing engine's contract
-//! (`engine_routes`), and a 410 where the Go lineup generator answered.
+//! routes (`league_routes`, the line and trades among them), the standard boards
+//! (`board_routes`), the pricing engine's contract (`engine_routes`), and a 410 where the Go lineup
+//! generator answered.
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -17,6 +18,7 @@ use tokio::task::JoinSet;
 
 use engine::service::Engine;
 
+use crate::board_routes;
 use crate::engine_routes;
 use crate::league_routes;
 use crate::stream_line::{self, AfterLanes, LineRequest, MatchupLine, Stage};
@@ -61,6 +63,8 @@ pub fn router(config: Config) -> Router {
         .route("/v1/league/move", post(league_routes::move_tested))
         .route("/v1/league/line", post(league_routes::line))
         .route("/v1/league/trades", post(league_routes::trades))
+        .route("/v1/boards/daily", post(board_routes::daily_boards))
+        .route("/v1/boards/standard", post(board_routes::standard_ranks))
         .route("/v1/lines", post(engine_routes::lines))
         .route("/v1/players/{id}/explain", get(engine_routes::explain))
         .route("/v1/state", get(engine_routes::state))
