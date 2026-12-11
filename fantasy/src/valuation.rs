@@ -462,6 +462,14 @@ fn missed(players: &[ProjectedPlayer], games: &[f64], model: &LeagueModel, scale
 
 // ---- points ------------------------------------------------------------------------------------
 
+/// `a` against `b` for a sort: `partial_cmp`'s order for every number (so -0 and 0 still tie, and
+/// a ranking of numbers is unchanged), with a no-number after every number and equal to another.
+/// That keeps every sort a total order, which Rust's sorts need (they may panic on one that is
+/// not); a no-number is then refused before an answer leaves (`boards::rank_both`).
+fn order(a: f64, b: f64) -> Ordering {
+    a.partial_cmp(&b).unwrap_or_else(|| a.is_nan().cmp(&b.is_nan()))
+}
+
 /// Points per game under `weights`, added in their order.
 pub fn points_per_game(p: &ProjectedPlayer, weights: &Weights) -> f64 {
     let mut total = 0.0;
@@ -478,7 +486,7 @@ pub fn points_per_game(p: &ProjectedPlayer, weights: &Weights) -> f64 {
 /// The per-game value of the first player past a cohort of `size`, among those who play again.
 fn replacement_level(per_game: &[f64], players: &[ProjectedPlayer], size: usize, model: &LeagueModel) -> f64 {
     let mut ranked: Vec<f64> = per_game.iter().zip(players).filter(|(_, p)| plays(p, model)).map(|(v, _)| *v).collect();
-    ranked.sort_by(|a, b| b.partial_cmp(a).unwrap_or(Ordering::Equal));
+    ranked.sort_by(|a, b| order(*b, *a));
     ranked.get(size).copied().unwrap_or(0.0)
 }
 
@@ -507,13 +515,7 @@ fn value_points(players: &[ProjectedPlayer], model: &LeagueModel) -> Vec<Valued>
             fpts_avg: p.fpts_avg,
         })
         .collect();
-    out.sort_by(|a, b| {
-        b.season_value
-            .partial_cmp(&a.season_value)
-            .unwrap_or(Ordering::Equal)
-            .then(b.value.partial_cmp(&a.value).unwrap_or(Ordering::Equal))
-            .then(a.id.cmp(&b.id))
-    });
+    out.sort_by(|a, b| order(b.season_value, a.season_value).then(order(b.value, a.value)).then(a.id.cmp(&b.id)));
     out
 }
 
@@ -629,7 +631,7 @@ fn mean_line(lines: &[&StatLine]) -> StatLine {
 fn fills(players: &[ProjectedPlayer], model: &LeagueModel, missed: &[f64], scale: &[Scale]) -> Option<Vec<Fill>> {
     let worths: Vec<f64> = players.iter().map(|p| worth(&p.line, model, scale)).collect();
     let mut ranked: Vec<usize> = (0..players.len()).filter(|&i| plays(&players[i], model)).collect();
-    ranked.sort_by(|&a, &b| worths[b].partial_cmp(&worths[a]).unwrap_or(Ordering::Equal));
+    ranked.sort_by(|&a, &b| order(worths[b], worths[a]));
     let cohort = model.cohort_size();
     let band: Vec<usize> = ranked.iter().skip(cohort).take(model.league_size.max(1) as usize).copied().collect();
     if band.is_empty() {
@@ -679,10 +681,10 @@ fn display(line: &StatLine, cat: &Category) -> Option<f64> {
 
 /// Indices best first by `key`, ties in pool order, the top `n`.
 fn top(n: usize, key: &[f64]) -> Vec<usize> {
-    let mut order: Vec<usize> = (0..key.len()).collect();
-    order.sort_by(|&a, &b| key[b].partial_cmp(&key[a]).unwrap_or(Ordering::Equal));
-    order.truncate(n);
-    order
+    let mut best: Vec<usize> = (0..key.len()).collect();
+    best.sort_by(|&a, &b| order(key[b], key[a]));
+    best.truncate(n);
+    best
 }
 
 fn value_categories(players: &[ProjectedPlayer], model: &LeagueModel) -> Vec<Valued> {
@@ -747,12 +749,7 @@ fn value_categories(players: &[ProjectedPlayer], model: &LeagueModel) -> Vec<Val
         })
         .collect();
     out.sort_by(|a, b| {
-        b.z_sum
-            .unwrap_or(0.0)
-            .partial_cmp(&a.z_sum.unwrap_or(0.0))
-            .unwrap_or(Ordering::Equal)
-            .then(b.fpts_avg.partial_cmp(&a.fpts_avg).unwrap_or(Ordering::Equal))
-            .then(a.id.cmp(&b.id))
+        order(b.z_sum.unwrap_or(0.0), a.z_sum.unwrap_or(0.0)).then(order(b.fpts_avg, a.fpts_avg)).then(a.id.cmp(&b.id))
     });
     out
 }

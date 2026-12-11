@@ -1066,7 +1066,7 @@ mod tests {
         assert_eq!(share_left(Some(82), Some(&zzz), &full, &left), 41.0);
     }
 
-    fn standard_of(calendar: serde_json::Value, categories: usize, lines: [(f64, f64); 2]) -> StandardRequest {
+    fn standard_of(calendar: serde_json::Value, categories: usize, lines: &[(f64, f64)]) -> StandardRequest {
         let cats: Vec<_> = (0..categories).map(|_| serde_json::json!({"key": "pts"})).collect();
         let players: Vec<_> = lines
             .iter()
@@ -1088,17 +1088,17 @@ mod tests {
     #[test]
     fn a_week_past_the_last_date_is_refused() {
         let at_end = NaiveDate::MAX.format("%Y-%m-%d").to_string();
-        let err = standard(&standard_of(week_at(&at_end), 1, [(20.0, 5.0), (10.0, 5.0)])).unwrap_err();
+        let err = standard(&standard_of(week_at(&at_end), 1, &[(20.0, 5.0), (10.0, 5.0)])).unwrap_err();
         assert_eq!(err.code, BAD);
         assert!(err.message.contains("last date"), "{}", err.message);
-        assert!(standard(&standard_of(week_at("2026-12-07"), 1, [(20.0, 5.0), (10.0, 5.0)])).is_ok());
+        assert!(standard(&standard_of(week_at("2026-12-07"), 1, &[(20.0, 5.0), (10.0, 5.0)])).is_ok());
     }
 
     #[test]
     fn a_wider_scoring_than_a_board_values_is_refused() {
         let cal = week_at("2026-12-07");
-        assert!(standard(&standard_of(cal.clone(), MAX_CATEGORIES, [(20.0, 5.0), (10.0, 5.0)])).is_ok());
-        let err = standard(&standard_of(cal, MAX_CATEGORIES + 1, [(20.0, 5.0), (10.0, 5.0)])).unwrap_err();
+        assert!(standard(&standard_of(cal.clone(), MAX_CATEGORIES, &[(20.0, 5.0), (10.0, 5.0)])).is_ok());
+        let err = standard(&standard_of(cal, MAX_CATEGORIES + 1, &[(20.0, 5.0), (10.0, 5.0)])).unwrap_err();
         assert_eq!(err.code, BAD);
         assert!(err.message.contains("categories"), "{}", err.message);
     }
@@ -1106,9 +1106,22 @@ mod tests {
     #[test]
     fn a_value_that_overflows_is_refused_not_a_panic() {
         // 2 x 1e308 and -2 x 1e308 overflow both ways: the points come out as no number
-        let err = standard(&standard_of(week_at("2026-12-07"), 1, [(1e308, 1e308), (10.0, 5.0)])).unwrap_err();
+        let err = standard(&standard_of(week_at("2026-12-07"), 1, &[(1e308, 1e308), (10.0, 5.0)])).unwrap_err();
         assert_eq!(err.code, BAD);
         assert!(err.message.contains("not a number"), "{}", err.message);
+    }
+
+    #[test]
+    fn a_large_pool_with_values_that_overflow_is_refused_not_a_panic() {
+        // Many no-number values among many numbers: every sort on the way must stay a total
+        // order (Rust's sorts may panic on one that is not), and the board is then refused
+        let lines: Vec<(f64, f64)> = (0..400)
+            .map(|i| if i % 3 == 0 { (1e308, 1e308) } else { (10.0 + (i % 37) as f64, (i % 11) as f64) })
+            .collect();
+        for categories in [1, 9] {
+            let err = standard(&standard_of(week_at("2026-12-07"), categories, &lines)).unwrap_err();
+            assert_eq!(err.code, BAD);
+        }
     }
 
     #[test]
