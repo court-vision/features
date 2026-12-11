@@ -1,6 +1,6 @@
 //! The contract's answers on a small hand-made morning: two teams, four nights played, four ahead.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use chrono::{NaiveDate, NaiveDateTime};
 use indexmap::IndexMap;
@@ -64,6 +64,7 @@ fn inputs(known: HashMap<i64, Availability>) -> Inputs {
         season: "2026-27".to_string(),
         as_of,
         lines,
+        finished: HashSet::new(),
         ahead,
         priors: [(1, prior(33.0, 25.0)), (3, prior(34.0, 31.0)), (5, prior(18.0, 7.0))].into_iter().collect(),
         prior_source: Some("cv".to_string()),

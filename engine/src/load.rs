@@ -173,7 +173,7 @@ fn ahead_of(games: &[Game]) -> HashMap<String, Vec<NaiveDate>> {
     out
 }
 
-/// This season's regular-season lines before the morning.
+/// This season's regular-season lines before `before`.
 async fn box_lines(client: &Client, season: &str, before: NaiveDate) -> Result<Vec<BoxLine>, LoadError> {
     let rows = client
         .query(
@@ -368,33 +368,44 @@ async fn active_for(client: &Client, season: &str, scope: &str) -> Result<Vec<Ad
         .collect())
 }
 
-/// What the availability feed and the curated preseason notes say beyond the box scores: the
-/// newest verdict of the last two days per player ("out" rules him out of his team's next game,
-/// with its return date while that is still to come), and a preseason adjustment's return date
-/// or season of no games.
-async fn known_absences(
-    client: &Client,
-    season: &str,
-    as_of: NaiveDate,
-    played: &HashSet<i64>,
-) -> Result<HashMap<i64, Availability>, LoadError> {
+/// The players whose newest verdict of the two days through `day` is "out", with its expected
+/// return date when that is not before `day`.
+async fn out_verdicts(client: &Client, day: NaiveDate) -> Result<HashMap<i64, Option<NaiveDate>>, LoadError> {
     let rows = client
         .query(
             "SELECT a.player_id::int8, a.expected_return FROM nba.player_availability a \
              JOIN (SELECT player_id, max(game_date) AS day FROM nba.player_availability \
                    WHERE game_date <= $1 AND game_date >= $2 GROUP BY player_id) n \
              ON a.player_id = n.player_id AND a.game_date = n.day WHERE a.verdict = 'out'",
-            &[&as_of, &(as_of - Duration::days(VERDICT_FRESH_DAYS))],
+            &[&day, &(day - Duration::days(VERDICT_FRESH_DAYS))],
         )
         .await
         .map_err(db)?;
+    Ok(rows.iter().map(|r| (r.get::<_, i64>(0), r.get::<_, Option<NaiveDate>>(1).filter(|b| *b >= day))).collect())
+}
+
+/// What the availability feed and the curated preseason notes say beyond the box scores: the
+/// newest verdict of the last two days per player ("out" rules him out of his team's next game,
+/// with its return date while that is still to come), and a preseason adjustment's return date
+/// or season of no games. A player in `turned` is one whose team's game of the day is over: his
+/// verdicts are read as the next day will read them, so a verdict the NBA's report already wrote
+/// for tomorrow's game counts.
+async fn known_absences(
+    client: &Client,
+    season: &str,
+    as_of: NaiveDate,
+    played: &HashSet<i64>,
+    turned: &HashSet<i64>,
+) -> Result<HashMap<i64, Availability>, LoadError> {
+    let today = out_verdicts(client, as_of).await?;
+    let tomorrow =
+        if turned.is_empty() { HashMap::new() } else { out_verdicts(client, as_of + Duration::days(1)).await? };
     let mut out = HashMap::new();
-    for r in &rows {
-        let back: Option<NaiveDate> = r.get(1);
-        out.insert(
-            r.get::<_, i64>(0),
-            Availability { out_next: true, return_date: back.filter(|b| *b >= as_of), ..Default::default() },
-        );
+    for (pid, back) in today.into_iter().filter(|(pid, _)| !turned.contains(pid)) {
+        out.insert(pid, Availability { out_next: true, return_date: back, ..Default::default() });
+    }
+    for (pid, back) in tomorrow.into_iter().filter(|(pid, _)| turned.contains(pid)) {
+        out.insert(pid, Availability { out_next: true, return_date: back, ..Default::default() });
     }
     for adj in active_for(client, season, SCOPE_PRESEASON).await? {
         let pid = adj.player_id;
@@ -460,13 +471,21 @@ pub async fn load_inputs(
     as_of: NaiveDate,
     analyst_live: bool,
 ) -> Result<(Inputs, Vec<Game>), LoadError> {
-    let lines = box_lines(client, season, as_of).await?;
+    // through the day: a game of the day has lines only once it is over (the live-stats run writes
+    // them at the final), and those count as played
+    let through = as_of + Duration::days(1);
+    let lines = box_lines(client, season, through).await?;
+    let finished: HashSet<String> = lines.iter().filter(|l| l.game_date == as_of).map(|l| l.game_id.clone()).collect();
     let (prior_source, priors) = preseason_priors(client, season).await?;
-    let last_played = last_tips(client, &lines, season, as_of).await?;
+    let last_played = last_tips(client, &lines, season, through).await?;
     let played: HashSet<i64> = lines.iter().map(|l| l.player_id).collect();
-    let known = known_absences(client, season, as_of, &played).await?;
-    let (games, cup_final) = games_from(client, season, as_of).await?;
     let teams = current_teams(client).await?;
+    // the players whose team's game of the day is over read their verdicts as tomorrow will
+    let done: HashSet<&str> = lines.iter().filter(|l| l.game_date == as_of).map(|l| l.team.as_str()).collect();
+    let turned: HashSet<i64> =
+        teams.iter().filter(|(_, team)| done.contains(team.as_str())).map(|(pid, _)| *pid).collect();
+    let known = known_absences(client, season, as_of, &played, &turned).await?;
+    let (games, cup_final) = games_from(client, season, as_of).await?;
     let ages = player_ages(client, season).await?;
     let positions = player_positions(client).await?;
     let mut notes = HashMap::new();
@@ -486,6 +505,7 @@ pub async fn load_inputs(
         season: season.to_string(),
         as_of,
         lines,
+        finished,
         ahead: ahead_of(&games),
         priors,
         prior_source,

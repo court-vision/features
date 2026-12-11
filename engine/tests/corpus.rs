@@ -8,7 +8,7 @@
 //!
 //! `cargo test --release --test corpus -- --nocapture` prints each morning's count and time.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read};
 use std::time::Instant;
 
@@ -129,10 +129,16 @@ fn inputs(case: &Value, s: &Season) -> Inputs {
         }
     }
     let pairs = |key: &str| case[key].as_array().unwrap().iter().map(|p| (p[0].as_i64().unwrap(), &p[1]));
+    // the day's games already final, on the cases priced mid-day
+    let finished: HashSet<String> = case["finished"]
+        .as_array()
+        .map(|ids| ids.iter().map(|g| g.as_str().unwrap().to_string()).collect())
+        .unwrap_or_default();
     Inputs {
         season: s.label.clone(),
         as_of,
-        lines: s.lines.iter().filter(|l| l.game_date < as_of).cloned().collect(),
+        lines: s.lines.iter().filter(|l| l.game_date < as_of || finished.contains(&l.game_id)).cloned().collect(),
+        finished,
         ahead,
         priors: s.priors.clone(),
         prior_source: case["prior_source"].as_str().map(str::to_string),
