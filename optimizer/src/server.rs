@@ -1,6 +1,6 @@
 //! The HTTP side: `/health`, `/v1/stream/plan`, `/v1/stream/line`, `/v1/trades/find`, the league
-//! routes (`league_routes`), the pricing engine's contract (`engine_routes`), and a 410 where the Go
-//! lineup generator answered.
+//! routes (`league_routes`, the line and trades among them), the pricing engine's contract
+//! (`engine_routes`), and a 410 where the Go lineup generator answered.
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -59,6 +59,8 @@ pub fn router(config: Config) -> Router {
         .route("/v1/league/projection", post(league_routes::projection))
         .route("/v1/league/values", post(league_routes::values))
         .route("/v1/league/move", post(league_routes::move_tested))
+        .route("/v1/league/line", post(league_routes::line))
+        .route("/v1/league/trades", post(league_routes::trades))
         .route("/v1/lines", post(engine_routes::lines))
         .route("/v1/players/{id}/explain", get(engine_routes::explain))
         .route("/v1/state", get(engine_routes::state))
@@ -156,14 +158,14 @@ async fn stream_plan(State(config): State<Config>, Json(req): Json<PlanRequest>)
 }
 
 /// Why a solve gave no plan.
-enum Failure {
+pub(crate) enum Failure {
     Refused(String),
     Shutdown,
     Failed(String),
 }
 
 impl Failure {
-    fn respond(self, event: &str) -> Response {
+    pub(crate) fn respond(self, event: &str) -> Response {
         match self {
             Failure::Refused(reason) => {
                 tracing::warn!(event = format!("{event}_refused"), reason = %reason);
@@ -238,13 +240,9 @@ async fn line_matchup(config: Config, req: Arc<LineRequest>, m: usize) -> Result
     }
 }
 
-/// The streaming line for a window: every matchup, and every lane count in it, solved at once.
-async fn line(State(config): State<Config>, Json(req): Json<LineRequest>) -> Response {
-    if let Err(e) = stream_line::check(&req) {
-        return Failure::Refused(e.0).respond("stream_line");
-    }
-    let started = Instant::now();
-    let req = Arc::new(req);
+/// A window's lines, one per matchup, every matchup and every lane count in it solved at once; and
+/// the solves it took. The request must have passed `stream_line::check`.
+pub(crate) async fn solve_line(config: &Config, req: Arc<LineRequest>) -> Result<(Vec<MatchupLine>, usize), Failure> {
     let mut set = JoinSet::new();
     for m in 0..req.matchups.len() {
         let (config, req) = (config.clone(), req.clone());
@@ -253,15 +251,25 @@ async fn line(State(config): State<Config>, Json(req): Json<LineRequest>) -> Res
     let mut lines: Vec<Option<MatchupLine>> = (0..req.matchups.len()).map(|_| None).collect();
     let mut solves = 0;
     while let Some(done) = set.join_next().await {
-        match done {
-            Ok((m, Ok((line, n)))) => {
-                lines[m] = Some(line);
-                solves += n;
-            }
-            Ok((_, Err(failure))) => return failure.respond("stream_line"),
-            Err(e) => return Failure::Failed(e.to_string()).respond("stream_line"),
-        }
+        let (m, answered) = done.map_err(|e| Failure::Failed(e.to_string()))?;
+        let (line, n) = answered?;
+        lines[m] = Some(line);
+        solves += n;
     }
+    Ok((lines.into_iter().map(|l| l.expect("every matchup answered")).collect(), solves))
+}
+
+/// The streaming line for a window: every matchup, and every lane count in it, solved at once.
+async fn line(State(config): State<Config>, Json(req): Json<LineRequest>) -> Response {
+    if let Err(e) = stream_line::check(&req) {
+        return Failure::Refused(e.0).respond("stream_line");
+    }
+    let started = Instant::now();
+    let req = Arc::new(req);
+    let (lines, solves) = match solve_line(&config, req.clone()).await {
+        Ok(done) => done,
+        Err(failure) => return failure.respond("stream_line"),
+    };
     let ms = started.elapsed().as_secs_f64() * 1000.0;
     tracing::info!(
         event = "stream_line",
@@ -272,7 +280,6 @@ async fn line(State(config): State<Config>, Json(req): Json<LineRequest>) -> Res
         free_agents = req.free_agents.len(),
         days = req.days.len()
     );
-    let lines: Vec<MatchupLine> = lines.into_iter().map(|l| l.expect("every matchup answered")).collect();
     Json(json!({"matchups": lines, "solves": solves, "ms": ms})).into_response()
 }
 

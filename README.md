@@ -234,23 +234,32 @@ database, ESPN or clock, and depends on the engine, never the reverse.
 | `POST /v1/league/projection` | a league request | `services/league_projection.project`'s fields: every team's weeks, ranks, projected wins, playoff, title and seed odds; every matchup of mine with its win chance; the league's benchmarks |
 | `POST /v1/league/values` | `{"league": ..., "window": {"key", "first", "last"}}` | `league_values.price_league`'s fields: every rostered player and free agent over the window and the rest of the season, and the tiers |
 | `POST /v1/league/move` | `{"league": ..., "move": {"give", "get", "add", "drop", "partner", "from_day"}}` | `league_moves.move_test`'s fields: both teams and every matchup ahead, with and without the move |
+| `POST /v1/league/trades` | `{"league": ..., "window": {"key", "first", "last"}, "search": {"protected", "partner", "from_day", "kept", "valued"}}` | `league_moves.find_trades`' fields: the trades both teams gain from, best for you first, and each side's free-agent moves before any trade (`optimizer/src/league_trades.rs` works out the finder's inputs from the engine's prices, then runs the trade finder's search) |
+| `POST /v1/league/line` | `{"league": ..., "line": {"matchups": [{"days", "adds"}], "slot_counts", "rehold_after", "players", "free_agents"}}` | the streaming line's `matchups` (as `/v1/stream/line`), `solves`, and `players`: your roster's points per game and NBA team as the engine prices them (`optimizer/src/league_line.rs` builds the line's request from the engine's prices: each night's line at its chance) |
 
 Each answer adds `engine` (the state it was priced from: `version`, `as_of`, `built_at`,
 `stored_run`) and `ms`. A request the backend never sends is a 400 `LEAGUE_BAD_REQUEST`, a body that
 doesn't parse as the request included (JSON `{"error", "code"}`, never axum's plain-text 422); a window or
 move the league can't take is a 422 with the backend's own code (`LEAGUE_VALUES_*`, `LEAGUE_MOVE_*`);
 without an engine state, 503, and the backend answers from its Python. Logs: `league_projection`,
-`league_values`, `league_move` (with `ms`, `waited_ms`, teams, players, runs, the state's version).
+`league_values`, `league_move`, `league_trades` (with `ms`, `waited_ms`, teams, players, runs, the
+state's version) and `league_line` (with `priced_ms`, matchups, solves, players, free agents, days).
+The line's and the trades' days are the engine's nights: a day's points are that night's line under
+the league's weights at its chance, where the backend's Python priced every night at one value a
+game.
 
 **Parity** (`fantasy/tests/parity.rs`): four made-up leagues (no real players), each run through the
 backend's Python by `fantasy/tests/fixtures/gen_parity.py` with the request and the per-night prices
 the Python read. Every number matches to the rounding the desks show, except what the runs draw
-(odds within 0.03, projected wins within 0.2 of numpy's draws). To refresh after a change to the
-Python, from `fantasy/`:
+(odds within 0.03, projected wins within 0.2 of numpy's draws). The same fixtures carry three trade
+searches and a streaming line per league, which `optimizer/tests/league_parity.rs` checks: the trades
+and the lines exactly as Python found them, and the line's request day for day. To refresh after a
+change to the Python, from `fantasy/`:
 
 ```bash
 BACKEND=../../backend python tests/fixtures/gen_parity.py   # the backend's virtualenv
 cargo test --release
+cd ../optimizer && cargo test --release --test league_parity
 ```
 
 ---
