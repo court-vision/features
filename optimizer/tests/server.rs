@@ -321,3 +321,97 @@ async fn a_rerun_that_cannot_read_is_refused_for_a_retry() {
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     assert!(answer["error"].as_str().unwrap().contains("reads no database"));
 }
+
+/// The standard league's scoring, as the data platform sends it from cv-core.
+fn board_scoring() -> Value {
+    json!({
+        "weights": [["pts", 1.0], ["reb", 1.0], ["ast", 2.0], ["stl", 4.0], ["blk", 4.0], ["tov", -2.0],
+                    ["fg3m", 1.0], ["fgm", 2.0], ["fga", -1.0], ["ftm", 1.0], ["fta", -1.0]],
+        "categories": [
+            {"key": "fg_pct", "higher_is_better": true, "numerator": "fgm", "denominator": "fga"},
+            {"key": "ft_pct", "higher_is_better": true, "numerator": "ftm", "denominator": "fta"},
+            {"key": "fg3m"}, {"key": "pts"}, {"key": "reb"}, {"key": "ast"}, {"key": "stl"}, {"key": "blk"},
+            {"key": "tov", "higher_is_better": false},
+        ],
+    })
+}
+
+/// Five weeks, two teams that play every other day.
+fn board_calendar() -> Value {
+    let weeks: Vec<Value> = (0..5)
+        .map(|w| {
+            let start = chrono::NaiveDate::from_ymd_opt(2026, 12, 7).unwrap() + chrono::Duration::days(7 * w);
+            let days: Vec<Vec<&str>> = (0..7).map(|d| if d % 2 == 0 { vec!["AAA", "BBB"] } else { vec![] }).collect();
+            json!({"number": w + 1, "start": start, "days": days})
+        })
+        .collect();
+    json!(weeks)
+}
+
+fn board_line(scale: f64) -> Value {
+    json!({"pts": 20.0 * scale, "reb": 6.0 * scale, "ast": 4.0 * scale, "stl": 1.0, "blk": 0.5, "tov": 2.0,
+           "fgm": 7.5 * scale, "fga": 16.0 * scale, "fg3m": 2.0, "fg3a": 5.5, "ftm": 3.0, "fta": 4.0, "min": 32.0})
+}
+
+#[tokio::test]
+async fn the_editor_s_pool_is_ranked_on_both_boards() {
+    let players: Vec<Value> = (1..=30)
+        .map(|i| json!({"player_id": i, "line": board_line(1.0 + i as f64 / 30.0), "games": 70, "team": "AAA"}))
+        .collect();
+    let body = json!({"calendar": board_calendar(), "scoring": board_scoring(), "players": players});
+    let (status, _) = call(app(Some("t")), "POST", "/v1/boards/standard", None, body.clone()).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, answer) = call(app(Some("t")), "POST", "/v1/boards/standard", Some("t"), body).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!((answer["league_size"].as_i64(), answer["rounds"].as_i64()), (Some(12), Some(13)));
+    assert_eq!(answer["playoff_weight"], 2.0);
+    assert_eq!(answer["playoff_weeks"], json!([1, 2, 3, 4]));
+    let ranks = answer["players"].as_array().unwrap();
+    assert_eq!(ranks.len(), 30);
+    // the biggest line is first on both boards, in the order sent
+    assert_eq!(ranks[29]["player_id"], 30);
+    assert_eq!(ranks[29]["points_rank"], 1);
+    assert_eq!(ranks[29]["category_rank"], 1);
+    assert!(answer["ms"].as_f64().is_some());
+}
+
+#[tokio::test]
+async fn the_morning_s_boards_read_the_live_rows_sent() {
+    let projections: Vec<Value> =
+        (1..=20).map(|i| json!({"player_id": i, "line": board_line(1.0), "projected_gp": 70, "team": "AAA"})).collect();
+    let rows: Vec<Value> = (1..=20)
+        .map(|i| {
+            json!({"player_id": i, "team": "BBB", "line": board_line(1.0 + i as f64 / 20.0),
+                         "timeline": [["2026-12-11", "2027-01-10", 15, 1.0, 32.0, 1.0]]})
+        })
+        .collect();
+    let body = json!({
+        "season": "2026-27", "today": "2026-12-11", "in_season": true, "calendar": board_calendar(),
+        "scoring": board_scoring(), "projections": projections,
+        "season_rows": [{"player_id": 3, "gp": 12, "totals": {"pts": 240.0, "fgm": 90.0, "fga": 190.0}, "fpts": 300.0, "team": "AAA"}],
+        "current_team": {"1": "AAA", "2": null},
+        "live": {"as_of": "2026-12-11", "rows": rows},
+    });
+    let (status, answer) = call(app(Some("t")), "POST", "/v1/boards/daily", Some("t"), body).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(answer["model"], "three-part-1");
+    assert_eq!(answer["live_as_of"], "2026-12-11");
+    assert_eq!(answer["counts"]["live"], 20);
+    let first = &answer["players"][0];
+    assert_eq!((first["player_id"].as_i64(), first["line_source"].as_str()), (Some(20), Some("live")));
+    assert_eq!(first["season_gp"], 0);
+    assert_eq!(answer["players"].as_array().unwrap().iter().find(|p| p["player_id"] == 3).unwrap()["season_gp"], 12);
+}
+
+#[tokio::test]
+async fn a_board_the_data_platform_never_sends_is_refused() {
+    let mut scoring = board_scoring();
+    scoring["weights"] = json!([["pts", 1.0], ["fg_pct", 10.0]]);
+    let body = json!({"calendar": board_calendar(), "scoring": scoring, "players": []});
+    let (status, answer) = call(app(Some("t")), "POST", "/v1/boards/standard", Some("t"), body).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(answer["code"], "BOARD_BAD_REQUEST");
+    let (status, answer) = call(app(Some("t")), "POST", "/v1/boards/daily", Some("t"), json!({"season": 1})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(answer["code"], "BOARD_BAD_REQUEST");
+}
