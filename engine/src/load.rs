@@ -173,7 +173,7 @@ fn ahead_of(games: &[Game]) -> HashMap<String, Vec<NaiveDate>> {
     out
 }
 
-/// This season's regular-season lines before the morning.
+/// This season's regular-season lines before `before`.
 async fn box_lines(client: &Client, season: &str, before: NaiveDate) -> Result<Vec<BoxLine>, LoadError> {
     let rows = client
         .query(
@@ -460,9 +460,13 @@ pub async fn load_inputs(
     as_of: NaiveDate,
     analyst_live: bool,
 ) -> Result<(Inputs, Vec<Game>), LoadError> {
-    let lines = box_lines(client, season, as_of).await?;
+    // through the day: a game of the day has lines only once it is over (the live-stats run writes
+    // them at the final), and those count as played
+    let through = as_of + Duration::days(1);
+    let lines = box_lines(client, season, through).await?;
+    let finished: HashSet<String> = lines.iter().filter(|l| l.game_date == as_of).map(|l| l.game_id.clone()).collect();
     let (prior_source, priors) = preseason_priors(client, season).await?;
-    let last_played = last_tips(client, &lines, season, as_of).await?;
+    let last_played = last_tips(client, &lines, season, through).await?;
     let played: HashSet<i64> = lines.iter().map(|l| l.player_id).collect();
     let known = known_absences(client, season, as_of, &played).await?;
     let (games, cup_final) = games_from(client, season, as_of).await?;
@@ -486,6 +490,7 @@ pub async fn load_inputs(
         season: season.to_string(),
         as_of,
         lines,
+        finished,
         ahead: ahead_of(&games),
         priors,
         prior_source,

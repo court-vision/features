@@ -6,7 +6,7 @@
 //! The reads themselves (box scores, schedule, projections, profiles, ages, positions, verdicts,
 //! notes) come from Postgres in step 2; here `Inputs` is what they load.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use chrono::{NaiveDate, NaiveDateTime};
 use indexmap::IndexMap;
@@ -31,8 +31,11 @@ const TIMELINE_USAGE_STEP: f64 = 0.01;
 pub struct Inputs {
     pub season: String,
     pub as_of: NaiveDate,
-    /// This season's regular-season lines before the morning.
+    /// This season's regular-season lines through `as_of`: a game of the day has lines only once
+    /// it is over.
     pub lines: Vec<BoxLine>,
+    /// The games of `as_of` already over: they count as played.
+    pub finished: HashSet<String>,
     /// Each team's regular-season game days from the morning on.
     pub ahead: HashMap<String, Vec<NaiveDate>>,
     /// The preseason projection, and which source it came from.
@@ -79,6 +82,7 @@ pub fn build(inputs: &Inputs, coeffs: &Coefficients) -> Build {
         &inputs.teams,
         &inputs.ages,
         &positions,
+        &inputs.finished,
     );
     let mut projections = project(&morning, coeffs, &noted.known, &noted.role_notes);
     for (pid, note) in &noted.notes {

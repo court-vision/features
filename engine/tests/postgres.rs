@@ -6,29 +6,50 @@
 
 use std::time::Duration;
 
+use chrono::NaiveDate;
 use engine::coefficients::bundled;
 use engine::contract::Basis;
+use engine::load::newest_stored;
 use engine::service::{check, refresh_with, Checked, Engine, Refreshed, Settings};
-use tokio_postgres::NoTls;
+use tokio_postgres::{Client, NoTls};
 
 /// One test at a time on the database: the second writes a game the first would read.
 static DB: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// A connection, and settings that price from the stored morning's day (not the clock's).
+async fn connect() -> (Client, Settings, NaiveDate) {
+    let url = std::env::var("ENGINE_TEST_DATABASE_URL").expect("ENGINE_TEST_DATABASE_URL");
+    let (client, connection) = tokio_postgres::connect(&url, NoTls).await.expect("connect");
+    tokio::spawn(connection);
+    let day = newest_stored(&client).await.expect("read").expect("a stored morning").as_of;
+    let settings = Settings { database_url: url, analyst_live: true, retry: Duration::from_secs(5), today: Some(day) };
+    (client, settings, day)
+}
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore]
 async fn the_engine_builds_what_the_data_platform_stored() {
     let _db = DB.lock().await;
-    let url = std::env::var("ENGINE_TEST_DATABASE_URL").expect("ENGINE_TEST_DATABASE_URL");
-    let (client, connection) = tokio_postgres::connect(&url, NoTls).await.expect("connect");
-    tokio::spawn(connection);
+    let (client, settings, _day) = connect().await;
     let engine = Engine::new(bundled().expect("bundled coefficients"));
-    let settings = Settings { database_url: url, analyst_live: true, retry: Duration::from_secs(5) };
     let mut seen = None;
     let checked = check(&engine, &client, &settings, &mut seen).await.expect("check");
     assert_eq!(checked, Checked::New { matched: true }, "no stored snapshot was checked, or it differed");
     let morning = engine.current().expect("a state");
     assert_eq!(morning.basis, Basis::Morning);
     assert!(morning.morning.as_ref().is_some_and(|m| m.matched && m.version == morning.version));
+    // the seeded day is half played: its finished games are in, and those teams' games ahead start
+    // after it while the others' start on it (the nights served keep the day either way)
+    assert_eq!(morning.newest_box_score, Some(morning.as_of));
+    let starts: Vec<bool> = morning
+        .projections
+        .values()
+        .filter(|p| {
+            p.team.as_ref().is_some_and(|t| morning.nights.get(t).is_some_and(|n| n.first() == Some(&morning.as_of)))
+        })
+        .filter_map(|p| p.games_ahead.first().map(|g| g.day == morning.as_of))
+        .collect();
+    assert!(starts.contains(&true) && starts.contains(&false), "the day is not half played");
     // nothing written since: a rerun publishes nothing
     let again = refresh_with(&engine, &client, &settings, &mut seen).await.expect("refresh");
     assert_eq!(again, Refreshed::Unchanged);
@@ -56,11 +77,8 @@ async fn the_engine_builds_what_the_data_platform_stored() {
 #[ignore]
 async fn a_game_written_after_the_build_is_served_on_the_next_rerun() {
     let _db = DB.lock().await;
-    let url = std::env::var("ENGINE_TEST_DATABASE_URL").expect("ENGINE_TEST_DATABASE_URL");
-    let (client, connection) = tokio_postgres::connect(&url, NoTls).await.expect("connect");
-    tokio::spawn(connection);
+    let (client, settings, _day) = connect().await;
     let engine = Engine::new(bundled().expect("bundled coefficients"));
-    let settings = Settings { database_url: url, analyst_live: true, retry: Duration::from_secs(5) };
     let mut seen = None;
     assert!(matches!(check(&engine, &client, &settings, &mut seen).await.expect("check"), Checked::New { .. }));
     let morning = engine.current().expect("a state");
@@ -111,11 +129,8 @@ async fn a_game_written_after_the_build_is_served_on_the_next_rerun() {
 #[ignore]
 async fn a_position_written_after_the_build_is_served_on_the_next_rerun() {
     let _db = DB.lock().await;
-    let url = std::env::var("ENGINE_TEST_DATABASE_URL").expect("ENGINE_TEST_DATABASE_URL");
-    let (client, connection) = tokio_postgres::connect(&url, NoTls).await.expect("connect");
-    tokio::spawn(connection);
+    let (client, settings, _day) = connect().await;
     let engine = Engine::new(bundled().expect("bundled coefficients"));
-    let settings = Settings { database_url: url, analyst_live: true, retry: Duration::from_secs(5) };
     let mut seen = None;
     assert!(matches!(check(&engine, &client, &settings, &mut seen).await.expect("check"), Checked::New { .. }));
     let morning = engine.current().expect("a state");
@@ -128,11 +143,104 @@ async fn a_position_written_after_the_build_is_served_on_the_next_rerun() {
     let refreshed = refresh_with(&engine, &client, &settings, &mut seen).await;
     client.execute("UPDATE nba.players SET position = $1 WHERE id = 7", &[&before]).await.expect("put him back");
     match refreshed.expect("refresh") {
-        Refreshed::Rerun { players, teams } => assert_eq!((players, teams), (0, Vec::<String>::new())),
+        Refreshed::Rerun { players, teams, .. } => assert_eq!((players, teams), (0, Vec::<String>::new())),
         other => panic!("expected a rerun, got {other:?}"),
     }
     let later = engine.current().expect("a state");
     assert_eq!(later.version, morning.version + 1);
     assert_eq!(later.positions.of.get(&7).map(String::as_str), Some(after));
     assert_eq!(later.rows, morning.rows);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn a_game_final_after_the_build_counts_as_played_on_the_next_rerun() {
+    let _db = DB.lock().await;
+    let (client, settings, day) = connect().await;
+    let engine = Engine::new(bundled().expect("bundled coefficients"));
+    let mut seen = None;
+    assert!(matches!(check(&engine, &client, &settings, &mut seen).await.expect("check"), Checked::New { .. }));
+    let morning = engine.current().expect("a state");
+
+    // a game of the day not over at the build: its box score comes in (as the live-stats run writes
+    // it at the final), one line a side
+    let row = client
+        .query_one(
+            "SELECT g.game_id, g.home_team_id, g.away_team_id FROM nba.games g WHERE g.game_date = $1 \
+             AND NOT EXISTS (SELECT 1 FROM nba.player_game_stats s WHERE s.game_id = g.game_id) \
+             ORDER BY g.game_id LIMIT 1",
+            &[&day],
+        )
+        .await
+        .expect("a game of the day still to play");
+    let (game, home, away): (String, String, String) = (row.get(0), row.get(1), row.get(2));
+    let on = |team: &str| {
+        morning
+            .projections
+            .values()
+            .find(|p| p.team.as_deref() == Some(team) && !p.games_ahead.is_empty())
+            .unwrap()
+            .player_id
+    };
+    let (h, a) = (on(&home), on(&away));
+    for (pid, team) in [(h, &home), (a, &away)] {
+        client
+            .execute(
+                "INSERT INTO nba.player_game_stats (player_id, team_id, game_id, game_date, season, season_type, \
+                 fpts, min, pts, reb, ast, stl, blk, tov, fgm, fga, fg3m, fg3a, ftm, fta, created_at, updated_at) \
+                 VALUES ($1, $2, $3, $4, $5, 'regular', 30, 30, 20, 8, 4, 1, 1, 2, 8, 16, 2, 5, 2, 3, now(), now())",
+                &[&(pid as i32), team, &game, &day, &morning.season],
+            )
+            .await
+            .expect("insert a line");
+    }
+    let refreshed = refresh_with(&engine, &client, &settings, &mut seen).await;
+    client.execute("DELETE FROM nba.player_game_stats WHERE game_id = $1", &[&game]).await.expect("remove them");
+    assert!(matches!(refreshed.expect("refresh"), Refreshed::Rerun { .. }));
+
+    let later = engine.current().expect("a state");
+    assert_eq!(later.as_of, day);
+    for pid in [h, a] {
+        assert_eq!(morning.projections[&pid].games_ahead.first().map(|g| g.day), Some(day));
+        assert!(later.projections[&pid].games_ahead.iter().all(|g| g.day > day), "the game still counts ahead");
+    }
+    // the night itself is still served, priced as his next game
+    assert_eq!(later.nights[&home].first(), Some(&day));
+
+    // the lines gone again: back on the morning's rows
+    refresh_with(&engine, &client, &settings, &mut seen).await.expect("refresh");
+    assert_eq!(engine.current().expect("a state").rows, morning.rows);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn the_day_turning_moves_the_state_on() {
+    let _db = DB.lock().await;
+    let (client, mut settings, day) = connect().await;
+    let engine = Engine::new(bundled().expect("bundled coefficients"));
+    let mut seen = None;
+    assert!(matches!(check(&engine, &client, &settings, &mut seen).await.expect("check"), Checked::New { .. }));
+    let morning = engine.current().expect("a state");
+
+    let next = day + chrono::Duration::days(1);
+    settings.today = Some(next);
+    match refresh_with(&engine, &client, &settings, &mut seen).await.expect("refresh") {
+        Refreshed::Rerun { as_of, .. } => assert_eq!(as_of, next),
+        other => panic!("expected a rerun, got {other:?}"),
+    }
+    let later = engine.current().expect("a state");
+    assert_eq!((later.as_of, later.basis), (next, Basis::Rerun));
+    assert_eq!(later.morning, morning.morning, "a rerun carries the morning it stands on");
+    assert!(later.nights.values().flatten().all(|d| *d >= next));
+    // and again on the same day: nothing moved
+    assert_eq!(refresh_with(&engine, &client, &settings, &mut seen).await.expect("refresh"), Refreshed::Unchanged);
+
+    // a morning stored for a day the clock has passed is built on the clock's day, not compared
+    let behind = Engine::new(bundled().expect("bundled coefficients"));
+    let mut seen = None;
+    assert_eq!(check(&behind, &client, &settings, &mut seen).await.expect("check"), Checked::New { matched: false });
+    let state = behind.current().expect("a state");
+    assert_eq!(state.as_of, next);
+    assert!(state.morning.as_ref().is_some_and(|m| m.as_of == day && !m.matched));
+    assert!(behind.shadow().is_none(), "nothing was compared");
 }

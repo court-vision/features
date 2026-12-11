@@ -1,7 +1,7 @@
 //! The league routes end to end: a small morning built by the engine, a two-team league priced
 //! from it in process.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -68,6 +68,7 @@ fn engine() -> Arc<Engine> {
         season: "2026-27".to_string(),
         as_of,
         lines,
+        finished: HashSet::new(),
         ahead,
         priors: [(1, prior(33.0, 25.0)), (3, prior(34.0, 31.0)), (5, prior(18.0, 7.0))].into_iter().collect(),
         prior_source: Some("cv".to_string()),

@@ -181,7 +181,8 @@ impl PlayerState {
     }
 }
 
-/// A season as known on the morning of `as_of`: games before it are played.
+/// A season as known on `as_of`: games before it are played, and so are the games of `as_of`
+/// already over (`build_morning`'s `finished`).
 #[derive(Clone, Debug)]
 pub struct Morning {
     pub as_of: NaiveDate,
@@ -190,7 +191,7 @@ pub struct Morning {
     pub players: IndexMap<i64, PlayerState>,
     /// Each team's regulars.
     pub rosters: IndexMap<String, Vec<Member>>,
-    /// Each team's remaining game dates, `as_of` included.
+    /// Each team's remaining game dates, `as_of` included unless its game that day is over.
     pub ahead: HashMap<String, Vec<NaiveDate>>,
     /// How each missing regular's minutes were weighed, and are weighed again ahead.
     pub positions: Positions,
@@ -323,6 +324,12 @@ impl Absences {
 /// played yet, or one traded since his last game), in the order the profiles were read; without it
 /// a player belongs to the team he last played for. `positions` weighs each missing regular's
 /// minutes by how close he plays to the player they are counted for.
+///
+/// `finished` are the games of `as_of` itself that are over (their lines are in): they count as
+/// played, and their teams' remaining games start after `as_of`. So a team's outlook moves on the
+/// moment its game ends, to what it would be the next morning. Empty, the day's games are all
+/// still ahead.
+#[allow(clippy::too_many_arguments)]
 pub fn build_morning(
     lines: &[BoxLine],
     priors: &HashMap<i64, Prior>,
@@ -331,9 +338,15 @@ pub fn build_morning(
     teams: &IndexMap<i64, String>,
     ages: &HashMap<i64, f64>,
     positions: &Positions,
+    finished: &HashSet<String>,
 ) -> Morning {
-    let mut played: Vec<&BoxLine> = lines.iter().filter(|l| l.game_date < as_of).collect();
+    let mut played: Vec<&BoxLine> = lines
+        .iter()
+        .filter(|l| l.game_date < as_of || (l.game_date == as_of && finished.contains(&l.game_id)))
+        .collect();
     played.sort_by(|a, b| (a.game_date, &a.game_id, a.player_id).cmp(&(b.game_date, &b.game_id, b.player_id)));
+    // the teams whose game of `as_of` is over: a team plays once a day
+    let done: HashSet<String> = played.iter().filter(|l| l.game_date == as_of).map(|l| l.team.clone()).collect();
 
     // each team's games in order, and each player's games in order
     let mut team_games: IndexMap<String, Vec<(NaiveDate, String)>> = IndexMap::new();
@@ -506,7 +519,8 @@ pub fn build_morning(
     let ahead = ahead
         .iter()
         .map(|(team, days)| {
-            let mut days: Vec<NaiveDate> = days.iter().copied().filter(|d| *d >= as_of).collect();
+            let mut days: Vec<NaiveDate> =
+                days.iter().copied().filter(|d| *d > as_of || (*d == as_of && !done.contains(team))).collect();
             days.sort();
             (team.clone(), days)
         })

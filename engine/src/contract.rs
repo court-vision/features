@@ -64,8 +64,9 @@ pub struct State {
     pub stored_run: Option<String>,
     /// A morning built beside a stored snapshot, or a rerun during the day.
     pub basis: Basis,
-    /// The morning this state stands on, and whether it matched the stored snapshot: set once the
-    /// morning is compared, and carried by every rerun after it.
+    /// The stored morning this state was built beside, and whether it matched: set once a stored
+    /// morning is read, and carried by every rerun after it. Information only: the state is served
+    /// whatever it says.
     pub morning: Option<MorningRef>,
     /// Each team's regulars' minutes expected to be missing from each of its games ahead (the
     /// morning's game days, `Projection::games_ahead` order), regular by regular: what a night's
@@ -79,24 +80,25 @@ pub struct State {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Basis {
-    /// The morning, built beside the data platform's stored snapshot and compared with it.
+    /// Built as the data platform's stored morning came in, beside it and compared with it.
     #[default]
     Morning,
-    /// Rebuilt during the day from what the tables hold then: a verdict, a note, the schedule, a
-    /// player's team.
+    /// Rebuilt from what the tables hold then: a verdict, a note, the schedule, a player's team, a
+    /// game's box score at its final, or the day turning.
     Rerun,
 }
 
-/// The morning a state stands on.
+/// The stored morning a state stands on.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct MorningRef {
-    /// The morning's own state.
+    /// The state built as it came in.
     pub version: u64,
+    /// The stored morning's day (a state can be on a later one: the day turns before it is stored).
     pub as_of: NaiveDate,
     /// The stored snapshot it was built beside.
     pub stored_run: Option<String>,
-    /// Every player's row the same as the stored one: the engine's morning is the data platform's,
-    /// so a caller may read the engine's numbers that day, reruns included.
+    /// Every player's row the same as the stored one, built on the same day: the engine's build is
+    /// the data platform's. A check on the port, not a gate.
     pub matched: bool,
 }
 
@@ -493,7 +495,13 @@ pub fn lines(state: &State, request: &LinesRequest) -> Result<LinesResponse, Ref
             let expected = line.map(|v| v * priced.chance);
             games += priced.chance;
             let opponent = p.team.as_ref().and_then(|t| state.opponents.get(&(t.clone(), day))).cloned();
-            let index = p.games_ahead.iter().position(|g| g.day == day);
+            // A night before his first game ahead (his team's game of the day, over) is priced as
+            // that game, as the row's timeline prices it (`run_on`), so it owes and stands the same
+            let index = p
+                .games_ahead
+                .iter()
+                .position(|g| g.day == day)
+                .or_else(|| p.games_ahead.first().filter(|g| day < g.day).map(|_| 0));
             let mut night = Night {
                 date: day,
                 opponent,

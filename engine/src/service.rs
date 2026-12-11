@@ -1,25 +1,26 @@
-//! The engine as a service: it builds the data platform's stored morning itself from the same
-//! tables, compares every player's row with the stored one, and keeps the state it built for
-//! `lines`, `rows`, `explain`, `state` and `changes`. During the day it rebuilds when told to.
+//! The engine as a service: it prices every player from what the tables hold now, and keeps the
+//! state it built for `lines`, `rows`, `explain`, `state` and `changes`. It rebuilds when told to.
 //!
 //! Nothing here polls. cron-runner calls `POST /v1/rerun` with the events written to `ops.events`
-//! (a verdict, a note, a schedule change, a player's team, a stored snapshot, last night's box
-//! scores), and each call is one `Engine::refresh`: a newly stored morning is built beside the
-//! stored snapshot and compared (`check`); anything else rebuilds the current morning from what the
-//! tables hold now (`rerun`), and publishes a new state only when a row or a night moved. A rebuild
-//! reads Postgres and takes a few hundred milliseconds for the league, so every event rebuilds the
-//! whole state: the role part's league-wide drift ties every player to every absence anyway.
+//! (a verdict, a note, a schedule change, a player's team, a stored snapshot, a game's box score at
+//! its final, last night's box scores) and as the day turns, and each call is one
+//! `Engine::refresh`: a newly stored morning is built beside the stored snapshot and compared
+//! (`check`); anything else rebuilds from what the tables hold now (`rerun`), and publishes a new
+//! state only when a row or a night moved, or the day turned. A rebuild reads Postgres and takes a
+//! few hundred milliseconds for the league, so every event rebuilds the whole state: the role
+//! part's league-wide drift ties every player to every absence anyway.
 //!
-//! The morning a state stands on says whether it matched the stored snapshot in full
-//! (`MorningRef::matched`): the backend reads the engine's numbers only on such a day. A rerun
-//! differs from the stored snapshot by design, and a restart rebuilds from what the tables hold at
-//! the time, so a morning first built after a verdict has moved anything reads as not matched until
-//! the next one. It writes nothing and calls nothing but Postgres.
+//! The day a state prices from is the fantasy day (`today`: it turns at 3 AM Eastern, as ESPN's
+//! does), and a game of that day counts as played once its lines are in the game log, which the
+//! live-stats run writes at the final. So nothing waits for the morning build: the stored snapshot
+//! is the check, not the gate. Each new one is built beside and compared (`engine_shadow`, and
+//! `MorningRef::matched` on the states that stand on it), and the state is published whatever the
+//! comparison says. It writes nothing and calls nothing but Postgres.
 
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
-use chrono::{NaiveDateTime, Utc};
+use chrono::{NaiveDate, NaiveDateTime, Utc};
 use indexmap::IndexMap;
 use serde::Serialize;
 use serde_json::Value;
@@ -35,6 +36,14 @@ use crate::snapshot::build;
 const KEPT: usize = 8;
 /// Differences named in a comparison, by player id.
 const EXAMPLES: usize = 10;
+/// The hour (Eastern) a fantasy day turns, as ESPN's does: a game that ends after midnight counts
+/// on the day it tipped.
+pub const DAY_TURNS_HOUR_ET: i64 = 3;
+
+/// The fantasy day at an Eastern wall-clock time.
+pub fn fantasy_day(eastern: NaiveDateTime) -> NaiveDate {
+    (eastern - chrono::Duration::hours(DAY_TURNS_HOUR_ET)).date()
+}
 
 /// How the service reads its inputs.
 #[derive(Clone, Debug)]
@@ -47,9 +56,19 @@ pub struct Settings {
     /// How long to wait before trying again while the first state cannot be built (no database,
     /// no stored snapshot yet). Once there is a state, nothing runs on a clock.
     pub retry: Duration,
+    /// The day priced from: `None` follows the clock (`fantasy_day`); a test pins it.
+    pub today: Option<NaiveDate>,
 }
 
-/// One comparison of the engine's morning with the stored one.
+impl Settings {
+    /// The day a build prices from, never before the morning it stands on.
+    pub fn day_from(&self, morning: NaiveDate) -> NaiveDate {
+        let today = self.today.unwrap_or_else(|| fantasy_day(eastern(Utc::now().naive_utc())));
+        today.max(morning)
+    }
+}
+
+/// One comparison of the engine's build with the stored morning it was built beside.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Shadow {
     pub as_of: chrono::NaiveDate,
@@ -83,11 +102,12 @@ impl Shadow {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "outcome", rename_all = "snake_case")]
 pub enum Refreshed {
-    /// A newly stored morning, built beside it and compared.
+    /// A newly stored morning, built beside it and compared (`matched` false when the day had
+    /// already turned past it: nothing to compare).
     Morning { matched: bool },
     /// Rebuilt from what the tables hold now: `players` rows moved, `teams` had nights or
-    /// opponents change.
-    Rerun { players: usize, teams: Vec<String> },
+    /// opponents change, or the day turned (`as_of`).
+    Rerun { players: usize, teams: Vec<String>, as_of: NaiveDate },
     /// Rebuilt, and nothing moved: no new state.
     Unchanged,
     /// The stored snapshot was being replaced while it was read: nothing built (ask again).
@@ -251,7 +271,7 @@ pub fn compare(state: &State, python: &IndexMap<i64, Value>) -> (usize, usize, u
 /// One look at the stored snapshot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Checked {
-    /// New, built beside and compared: whether every row matched.
+    /// New, built beside and compared: whether every row matched. Published either way.
     New { matched: bool },
     /// The one already built beside.
     Same,
@@ -261,7 +281,8 @@ pub enum Checked {
     Nothing,
 }
 
-/// One look at the stored snapshot: when it is new, build beside it and compare.
+/// One look at the stored snapshot: when it is new, build from what the tables hold now and publish,
+/// compared with it when it is the day's (after the day has turned past it, nothing to compare).
 pub async fn check(
     engine: &Engine,
     client: &Client,
@@ -280,7 +301,8 @@ pub async fn check(
         return Ok(Checked::Same);
     }
     let started = Instant::now();
-    let (inputs, games) = load_inputs(client, &stored.season, stored.as_of, settings.analyst_live).await?;
+    let as_of = settings.day_from(stored.as_of);
+    let (inputs, games) = load_inputs(client, &stored.season, as_of, settings.analyst_live).await?;
     let python = stored_rows(client, &stored).await?;
     let load_ms = started.elapsed().as_secs_f64() * 1000.0;
     if python.len() as i64 != stored.players {
@@ -298,7 +320,31 @@ pub async fn check(
         &games,
     );
     state.stored_run = stored.run_id.clone();
+    state.basis = Basis::Morning;
     let build_ms = started.elapsed().as_secs_f64() * 1000.0;
+    if as_of != stored.as_of {
+        // the day turned before this morning was stored (a restart, a build that never came)
+        tracing::info!(
+            event = "engine_shadow",
+            outcome = "behind",
+            as_of = %stored.as_of,
+            run_id = ?stored.run_id,
+            day = %as_of,
+            version = state.version,
+            load_ms,
+            build_ms,
+        );
+        state.morning = Some(MorningRef {
+            version: state.version,
+            as_of: stored.as_of,
+            stored_run: stored.run_id.clone(),
+            matched: false,
+        });
+        engine.publish(state);
+        engine.set_problem(None);
+        *seen = Some(stored);
+        return Ok(Checked::New { matched: false });
+    }
     let (same_rows, differ, only_python, only_rust, examples) = compare(&state, &python);
     let stored_version = python.values().find_map(|row| row["raw"]["version"].as_str().map(str::to_string));
     let shadow = Shadow {
@@ -333,9 +379,8 @@ pub async fn check(
         build_ms = shadow.build_ms,
     );
     let matched = shadow.clean();
-    state.basis = Basis::Morning;
     state.morning =
-        Some(MorningRef { version: state.version, as_of: state.as_of, stored_run: stored.run_id.clone(), matched });
+        Some(MorningRef { version: state.version, as_of: stored.as_of, stored_run: stored.run_id.clone(), matched });
     engine.publish(state);
     *engine.shadow.write().unwrap() = Some(shadow);
     engine.set_problem(None);
@@ -343,16 +388,18 @@ pub async fn check(
     Ok(Checked::New { matched })
 }
 
-/// Rebuild the current morning from what the tables hold now (a verdict, a note, the schedule, a
-/// player's team or position since the build), beside the same stored snapshot. A new state is
-/// published only when a row, a night or a position moved (a position can move `owed` shares and
-/// leave every row as it was); it carries the morning it stands on.
+/// Rebuild from what the tables hold now (a verdict, a note, the schedule, a player's team or
+/// position, a game's box score since the build), on the day as it stands (`Settings::day_from`).
+/// A new state is published only when a row, a night or a position moved (a position can move
+/// `owed` shares and leave every row as it was), or the day turned; it carries the morning it
+/// stands on.
 pub async fn rerun(engine: &Engine, client: &Client, settings: &Settings) -> Result<Refreshed, LoadError> {
     let Some(current) = engine.current() else {
         return Ok(Refreshed::NoSnapshot);
     };
     let started = Instant::now();
-    let (inputs, games) = load_inputs(client, &current.season, current.as_of, settings.analyst_live).await?;
+    let as_of = settings.day_from(current.as_of);
+    let (inputs, games) = load_inputs(client, &current.season, as_of, settings.analyst_live).await?;
     let built = build(&inputs, &engine.coefficients);
     let mut state = State::new(
         engine.next_version(),
@@ -368,9 +415,10 @@ pub async fn rerun(engine: &Engine, client: &Client, settings: &Settings) -> Res
     let players = state.rows_moved(&current);
     let teams = current.schedule_changes(&games);
     let positions = state.positions.of != current.positions.of;
+    let turned = as_of != current.as_of;
     let ms = started.elapsed().as_secs_f64() * 1000.0;
     engine.set_problem(None);
-    if players == 0 && teams.is_empty() && !positions {
+    if players == 0 && teams.is_empty() && !positions && !turned {
         tracing::info!(event = "engine_rerun", outcome = "unchanged", as_of = %current.as_of, ms);
         return Ok(Refreshed::Unchanged);
     }
@@ -382,10 +430,11 @@ pub async fn rerun(engine: &Engine, client: &Client, settings: &Settings) -> Res
         players,
         teams = ?teams,
         positions,
+        turned,
         ms,
     );
     engine.publish(state);
-    Ok(Refreshed::Rerun { players, teams })
+    Ok(Refreshed::Rerun { players, teams, as_of })
 }
 
 /// A newly stored morning is built and compared; otherwise the current one is rerun.

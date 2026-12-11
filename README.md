@@ -12,9 +12,9 @@ its code stays here, but nothing builds or runs it.
 
 Beside it is **`engine/`**, the pricing engine: one place that estimates what an NBA player will do, and
 knows nothing about fantasy. It is being built in steps (the "Pricing engine service" plan) and runs
-inside the same binary: it builds each morning beside the data platform from Postgres, checks every row
-against the one stored, reruns during the day when cron-runner tells it something changed, and serves
-the backend's prices on a morning that matched in full.
+inside the same binary: it prices every player from what Postgres holds now (a game counts as played
+the moment it is final), rebuilds whenever cron-runner tells it something changed or the day turned,
+checks each morning the data platform stores against its own build, and serves the backend's prices.
 
 ---
 
@@ -135,6 +135,19 @@ stored snapshot otherwise; so a morning that does not match, or a restart in the
 morning matches. On start the engine builds the newest stored morning by itself, trying again every
 30 s until there is one.
 
+**Pricing from now (2026-12-11):** nothing waits for the morning build. The day a state prices from
+is the fantasy day (`service::fantasy_day`: it turns at 3 AM Eastern, as ESPN's does; never before the
+stored morning), and the loader reads the game log through that day: a game of the day has lines only
+once it is over (the data platform's live-stats run writes them at the final and records a
+`box_scores.stored` event, which cron-runner reruns on), so it counts as played and its teams' games
+ahead start the next day (`build_morning`'s `finished`, in lockstep with the data platform). Its night
+is still served, priced as the player's next game the way the row's timeline prices it, so the nights
+keep the backend's shape. cron-runner also reruns as the day turns. A newly stored morning is still
+built beside and compared (`engine_shadow`; `behind`, with nothing compared, when the day has already
+turned past it), and the state is published whatever the comparison says: `morning.matched` is a
+check on the port, not a gate. The backend prices from the engine whenever it answers on a day no
+older than the stored snapshot's.
+
 With `"owed": true` a `lines` night also names, teammate by teammate, the minutes each regular's expected
 absence adds to the player's (`owed`), and his minutes with every regular available
 (`available_minutes`): the role part is linear in the missing minutes before its clamp, so the shares
@@ -169,7 +182,7 @@ with no position (so his minutes count as before). The lift is `position_lift` i
 | `contract` | `lines`, `explain`, `state` and `changes`: what a caller asks and what comes back |
 | `coefficients` | The fitted coefficients: the data platform's file, bundled (`coefficients/`) |
 | `load` | A morning's inputs and the stored rows, read from Postgres as the data platform reads them |
-| `service` | Refresh on request: a new stored morning is built and compared, anything else reruns the current one; keep the states |
+| `service` | Refresh on request: a new stored morning is built and compared, anything else reruns on the day as it stands; keep the states |
 | `compare` | Two stored rows compared as their JSON numbers |
 | `pyfloat` | Python's float sum (compensated in 3.12), `round` and `min`/`max`, so the numbers match to the bit |
 

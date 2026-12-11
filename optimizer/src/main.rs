@@ -67,7 +67,12 @@ fn start_engine() -> Option<std::sync::Arc<engine::service::Engine>> {
         }
     };
     let analyst_live = std::env::var("ENGINE_ANALYST_LIVE").map(|v| v != "false").unwrap_or(true);
-    let settings = engine::service::Settings { database_url, analyst_live, retry: std::time::Duration::from_secs(30) };
+    let settings = engine::service::Settings {
+        database_url,
+        analyst_live,
+        retry: std::time::Duration::from_secs(30),
+        today: None,
+    };
     let engine = std::sync::Arc::new(engine::service::Engine::reading(coefficients, settings));
     tracing::info!(event = "engine_on", analyst_live, coefficients = %engine.coefficients.version);
     tokio::spawn(engine::service::run(engine.clone()));
