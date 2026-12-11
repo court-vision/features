@@ -183,17 +183,17 @@ async fn a_game_final_after_the_build_counts_as_played_on_the_next_rerun() {
             .player_id
     };
     let (h, a) = (on(&home), on(&away));
-    for (pid, team) in [(h, &home), (a, &away)] {
-        client
-            .execute(
-                "INSERT INTO nba.player_game_stats (player_id, team_id, game_id, game_date, season, season_type, \
-                 fpts, min, pts, reb, ast, stl, blk, tov, fgm, fga, fg3m, fg3a, ftm, fta, created_at, updated_at) \
-                 VALUES ($1, $2, $3, $4, $5, 'regular', 30, 30, 20, 8, 4, 1, 1, 2, 8, 16, 2, 5, 2, 3, now(), now())",
-                &[&(pid as i32), team, &game, &day, &morning.season],
-            )
-            .await
-            .expect("insert a line");
-    }
+    // one statement, so a failure leaves neither line behind
+    client
+        .execute(
+            "INSERT INTO nba.player_game_stats (player_id, team_id, game_id, game_date, season, season_type, \
+             fpts, min, pts, reb, ast, stl, blk, tov, fgm, fga, fg3m, fg3a, ftm, fta, created_at, updated_at) \
+             SELECT p, t, $5, $6, $7, 'regular', 30, 30, 20, 8, 4, 1, 1, 2, 8, 16, 2, 5, 2, 3, now(), now() \
+             FROM (VALUES ($1::int4, $2::text), ($3::int4, $4::text)) AS v(p, t)",
+            &[&(h as i32), &home, &(a as i32), &away, &game, &day, &morning.season],
+        )
+        .await
+        .expect("insert the lines");
     let refreshed = refresh_with(&engine, &client, &settings, &mut seen).await;
     client.execute("DELETE FROM nba.player_game_stats WHERE game_id = $1", &[&game]).await.expect("remove them");
     assert!(matches!(refreshed.expect("refresh"), Refreshed::Rerun { .. }));
