@@ -73,6 +73,7 @@ fn engine() -> Arc<Engine> {
         prior_source: Some("cv".to_string()),
         teams: [(5, "SAS".to_string())].into_iter().collect::<IndexMap<_, _>>(),
         ages: HashMap::from([(1, 22.9)]),
+        positions: HashMap::new(),
         known: HashMap::new(),
         notes: HashMap::new(),
         analyst_notes: None,

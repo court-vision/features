@@ -3,8 +3,8 @@
 //! does once its inputs are loaded (`build_rows`, `row_of`), with the notes laid on as
 //! `services/live_projection_inputs.py` lays them.
 //!
-//! The reads themselves (box scores, schedule, projections, profiles, ages, verdicts, notes) come
-//! from Postgres in step 2; here `Inputs` is what they load.
+//! The reads themselves (box scores, schedule, projections, profiles, ages, positions, verdicts,
+//! notes) come from Postgres in step 2; here `Inputs` is what they load.
 
 use std::collections::HashMap;
 
@@ -13,7 +13,9 @@ use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
 use crate::coefficients::Coefficients;
-use crate::model::{build_morning, project, Availability, BoxLine, GameAhead, Line, Morning, Parts, Prior, Projection};
+use crate::model::{
+    build_morning, project, Availability, BoxLine, GameAhead, Line, Morning, Parts, Positions, Prior, Projection,
+};
 use crate::notes::{noted_inputs, with_analyst_notes, Note, Noted};
 use crate::pyfloat;
 
@@ -39,6 +41,8 @@ pub struct Inputs {
     /// Where each player is now, in the order the profiles were read.
     pub teams: IndexMap<i64, String>,
     pub ages: HashMap<i64, f64>,
+    /// Each player's position letters (`nba.players.position`), for those that have one.
+    pub positions: HashMap<i64, String>,
     /// The availability feed and curated return dates, before the notes are laid over them.
     pub known: HashMap<i64, Availability>,
     /// Each player's live season note written by hand.
@@ -66,8 +70,16 @@ pub fn build(inputs: &Inputs, coeffs: &Coefficients) -> Build {
     if let Some(analyst) = &inputs.analyst_notes {
         (noted, analyst_notes) = with_analyst_notes(&noted, analyst, &inputs.known, inputs.as_of, &inputs.last_played);
     }
-    let morning =
-        build_morning(&inputs.lines, &inputs.priors, &inputs.ahead, inputs.as_of, &inputs.teams, &inputs.ages);
+    let positions = Positions { of: inputs.positions.clone(), lift: coeffs.position_lift };
+    let morning = build_morning(
+        &inputs.lines,
+        &inputs.priors,
+        &inputs.ahead,
+        inputs.as_of,
+        &inputs.teams,
+        &inputs.ages,
+        &positions,
+    );
     let mut projections = project(&morning, coeffs, &noted.known, &noted.role_notes);
     for (pid, note) in &noted.notes {
         // Which note an absence was read from, for the reasons shown later

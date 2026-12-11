@@ -56,6 +56,7 @@ struct Season {
     lines: Vec<BoxLine>,
     priors: HashMap<i64, Prior>,
     ages: HashMap<i64, f64>,
+    positions: HashMap<i64, String>,
     games: Vec<(NaiveDate, String, String)>,
 }
 
@@ -89,13 +90,17 @@ fn season(name: &str) -> Season {
         .collect();
     let ages =
         doc["ages"].as_array().unwrap().iter().map(|a| (a[0].as_i64().unwrap(), a[1].as_f64().unwrap())).collect();
+    // a season recorded before positions has none: every vacated minute then counts the same
+    let positions = doc["positions"].as_array().map_or_else(HashMap::new, |rows| {
+        rows.iter().map(|p| (p[0].as_i64().unwrap(), p[1].as_str().unwrap().to_string())).collect()
+    });
     let games = doc["games"]
         .as_array()
         .unwrap()
         .iter()
         .map(|g| (day(&g[1]), g[2].as_str().unwrap().to_string(), g[3].as_str().unwrap().to_string()))
         .collect();
-    Season { label: doc["season"].as_str().unwrap().to_string(), lines, priors, ages, games }
+    Season { label: doc["season"].as_str().unwrap().to_string(), lines, priors, ages, positions, games }
 }
 
 fn note(v: &Value) -> Note {
@@ -133,6 +138,7 @@ fn inputs(case: &Value, s: &Season) -> Inputs {
         prior_source: case["prior_source"].as_str().map(str::to_string),
         teams: pairs("teams").map(|(pid, t)| (pid, t.as_str().unwrap().to_string())).collect::<IndexMap<_, _>>(),
         ages: s.ages.clone(),
+        positions: s.positions.clone(),
         known: pairs("known")
             .map(|(pid, a)| {
                 let a = Availability {

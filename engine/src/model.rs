@@ -7,6 +7,9 @@
 //! arithmetic is not plain IEEE.
 //!
 //! Pure: no database, no clock, no network. Nothing in here knows about fantasy scoring.
+//!
+//! A missing teammate's minutes count for more when he plays the player's position (`Positions`),
+//! as the Python weighs them since Dec 2026.
 
 use std::collections::{HashMap, HashSet};
 
@@ -189,6 +192,73 @@ pub struct Morning {
     pub rosters: IndexMap<String, Vec<Member>>,
     /// Each team's remaining game dates, `as_of` included.
     pub ahead: HashMap<String, Vec<NaiveDate>>,
+    /// How each missing regular's minutes were weighed, and are weighed again ahead.
+    pub positions: Positions,
+}
+
+// ---- positions ------------------------------------------------------------------------------------
+
+/// The letters `nba.players.position` is written in ("G", "F-C", ...).
+const POSITION_LETTERS: [char; 3] = ['G', 'F', 'C'];
+/// The overlap of a player with no position with anyone: where a vacated minute counts what it
+/// always has, whatever the lift.
+pub const UNKNOWN_OVERLAP: f64 = 0.6;
+/// The largest lift that leaves a guard's minute worth something to a center.
+pub const MAX_POSITION_LIFT: f64 = 1.0 / UNKNOWN_OVERLAP;
+
+fn letters(position: Option<&str>) -> [bool; 3] {
+    let mut out = [false; 3];
+    for c in position.unwrap_or("").chars().flat_map(char::to_uppercase) {
+        if let Some(i) = POSITION_LETTERS.iter().position(|&l| l == c) {
+            out[i] = true;
+        }
+    }
+    if out == [false; 3] {
+        [true; 3]
+    } else {
+        out
+    }
+}
+
+fn first_letter(position: Option<&str>) -> Option<char> {
+    position.unwrap_or("").chars().flat_map(char::to_uppercase).find(|c| POSITION_LETTERS.contains(c))
+}
+
+/// How close two players' positions are: 1.0 for the same first letter, 0.6 for a letter in
+/// common, 0.0 for a guard and a center with no forward on either side, 0.3 otherwise. Set by hand
+/// (the data platform's `position_overlap` says from what); the lift on it is fitted.
+pub fn position_overlap(a: Option<&str>, b: Option<&str>) -> f64 {
+    let (la, lb) = (letters(a), letters(b));
+    if (0..3).any(|i| la[i] && lb[i]) {
+        let (fa, fb) = (first_letter(a), first_letter(b));
+        return if fa.is_some() && fa == fb { 1.0 } else { 0.6 };
+    }
+    if la[1] || lb[1] {
+        0.3
+    } else {
+        0.0
+    }
+}
+
+/// Where each player plays, and the coefficients' `position_lift`: how much more a teammate's
+/// vacated minute counts for a player close to his position. With no lift every vacated minute
+/// counts the same for everyone.
+#[derive(Clone, Debug, Default)]
+pub struct Positions {
+    pub of: HashMap<i64, String>,
+    pub lift: f64,
+}
+
+impl Positions {
+    /// What one of `teammate`'s minutes, vacated, counts for `player`.
+    pub fn weight(&self, player: i64, teammate: i64) -> f64 {
+        if self.lift == 0.0 {
+            return 1.0;
+        }
+        let overlap =
+            position_overlap(self.of.get(&player).map(String::as_str), self.of.get(&teammate).map(String::as_str));
+        1.0 + self.lift * (overlap - UNKNOWN_OVERLAP)
+    }
 }
 
 /// A per-game level from this season's games, with the projection worth five more.
@@ -206,6 +276,8 @@ struct Absences {
     latest: HashMap<String, usize>,
     vacated: HashMap<(String, usize), f64>,
     vacated_usage: HashMap<(String, usize), f64>,
+    /// Those regulars and their minutes, in the order they were filed.
+    away: HashMap<(String, usize), Vec<(i64, f64)>>,
     sitting: IndexMap<String, Vec<Member>>,
 }
 
@@ -217,7 +289,8 @@ impl Absences {
             let v = self.vacated.get(&key).copied().unwrap_or(0.0) + minutes;
             self.vacated.insert(key.clone(), v);
             let u = self.vacated_usage.get(&key).copied().unwrap_or(0.0) + usage;
-            self.vacated_usage.insert(key, u);
+            self.vacated_usage.insert(key.clone(), u);
+            self.away.entry(key).or_default().push((pid, minutes));
         }
         if self.latest.get(team) == Some(&game) {
             self.sitting.entry(team.to_string()).or_default().push(Member {
@@ -229,6 +302,18 @@ impl Absences {
             });
         }
     }
+
+    /// The regulars' minutes missing from that game, as they count for `pid`.
+    fn vacated_for(&self, pid: i64, key: &(String, usize), positions: &Positions) -> f64 {
+        if positions.lift == 0.0 {
+            return self.vacated.get(key).copied().unwrap_or(0.0);
+        }
+        let mut total = 0.0;
+        for &(teammate, minutes) in self.away.get(key).map_or(&[][..], Vec::as_slice) {
+            total += minutes * positions.weight(pid, teammate);
+        }
+        total
+    }
 }
 
 /// The season so far, with every game filed under who was missing from it.
@@ -236,7 +321,8 @@ impl Absences {
 /// A player is on a team's roster on a night when his nearest games around it are for that team.
 /// `teams` says where a player is now when the box scores cannot (a projected player who has not
 /// played yet, or one traded since his last game), in the order the profiles were read; without it
-/// a player belongs to the team he last played for.
+/// a player belongs to the team he last played for. `positions` weighs each missing regular's
+/// minutes by how close he plays to the player they are counted for.
 pub fn build_morning(
     lines: &[BoxLine],
     priors: &HashMap<i64, Prior>,
@@ -244,6 +330,7 @@ pub fn build_morning(
     as_of: NaiveDate,
     teams: &IndexMap<i64, String>,
     ages: &HashMap<i64, f64>,
+    positions: &Positions,
 ) -> Morning {
     let mut played: Vec<&BoxLine> = lines.iter().filter(|l| l.game_date < as_of).collect();
     played.sort_by(|a, b| (a.game_date, &a.game_id, a.player_id).cmp(&(b.game_date, &b.game_id, b.player_id)));
@@ -275,6 +362,7 @@ pub fn build_morning(
         latest: team_games.iter().map(|(t, g)| (t.clone(), g.len() - 1)).collect(),
         vacated: HashMap::new(),
         vacated_usage: HashMap::new(),
+        away: HashMap::new(),
         sitting: IndexMap::new(),
     };
 
@@ -397,7 +485,7 @@ pub fn build_morning(
         for l in games {
             let key = (l.team.clone(), num(l));
             state.minutes.push(l.minutes);
-            state.vacated.push(abs.vacated.get(&key).copied().unwrap_or(0.0));
+            state.vacated.push(abs.vacated_for(pid, &key, positions));
             state.vacated_usage.push(abs.vacated_usage.get(&key).copied().unwrap_or(0.0));
             state.current.push(&l.team == team);
             for k in 0..12 {
@@ -423,7 +511,7 @@ pub fn build_morning(
             (team.clone(), days)
         })
         .collect();
-    Morning { as_of, players, rosters, ahead }
+    Morning { as_of, players, rosters, ahead, positions: positions.clone() }
 }
 
 // ---- games ----------------------------------------------------------------------------------------
@@ -844,6 +932,9 @@ pub fn outlooks(
     let mut team_missing: HashMap<&str, Vec<f64>> = HashMap::new();
     let mut team_usage: HashMap<&str, Vec<f64>> = HashMap::new();
     let mut own: HashMap<i64, (Vec<f64>, f64, f64)> = HashMap::new();
+    // each team's regulars in roster order, with the chance each misses each game
+    let mut regulars: HashMap<&str, Vec<Regular>> = HashMap::new();
+    let positions = &morning.positions;
     for (team, absences) in regulars_absent(morning, coeffs, known) {
         let days = morning.ahead.get(team).map_or(0, Vec::len);
         let mut total = vec![0.0; days];
@@ -852,6 +943,9 @@ pub fn outlooks(
             for (i, miss) in misses.iter().enumerate() {
                 total[i] += miss * m.established;
                 usage[i] += miss * m.usage;
+            }
+            if positions.lift != 0.0 {
+                regulars.entry(team).or_default().push((m.player_id, misses.clone(), m.established));
             }
             own.insert(m.player_id, (misses, m.established, m.usage));
         }
@@ -879,6 +973,18 @@ pub fn outlooks(
             if misses.len() == days.len() {
                 missing = missing.iter().zip(misses).map(|(v, miss)| v - miss * est).collect();
                 usage = usage.iter().zip(misses).map(|(u, miss)| u - miss * use_).collect();
+            }
+        }
+        if positions.lift != 0.0 {
+            missing = vec![0.0; days.len()];
+            for (teammate, misses, minutes) in regulars.get(team).map_or(&[][..], Vec::as_slice) {
+                if *teammate == pid || misses.len() != days.len() {
+                    continue;
+                }
+                let w = positions.weight(pid, *teammate);
+                for (i, miss) in misses.iter().enumerate() {
+                    missing[i] += miss * minutes * w;
+                }
             }
         }
         raw.insert(pid, Outlook { chances, missing, missing_usage: usage, drift: 0.0 });
@@ -909,6 +1015,9 @@ pub fn outlooks(
     }
     raw
 }
+
+/// A regular, the chance he misses each of his team's remaining games, and his established minutes.
+type Regular = (i64, Vec<f64>, f64);
 
 /// A team, and each of its regulars with the chance he misses each of its remaining games.
 type TeamAbsences<'a> = (&'a str, Vec<(&'a Member, Vec<f64>)>);
@@ -1154,4 +1263,39 @@ pub fn project(
         out.insert(pid, p);
     }
     out
+}
+
+#[cfg(test)]
+mod position_tests {
+    use super::*;
+
+    #[test]
+    fn overlap_is_closest_for_the_same_first_letter_and_none_for_a_guard_and_a_center() {
+        let cases = [
+            (Some("G"), Some("G"), 1.0),
+            (Some("G-F"), Some("G"), 1.0),
+            (Some("F-C"), Some("C-F"), 0.6),
+            (Some("G"), Some("F-G"), 0.6),
+            (Some("G"), Some("F"), 0.3),
+            (Some("C"), Some("G-F"), 0.3),
+            (Some("G"), Some("C"), 0.0),
+            (None, Some("C"), 0.6),
+            (None, None, 0.6),
+            (Some(""), Some("g"), 0.6),
+        ];
+        for (a, b, expected) in cases {
+            assert_eq!(position_overlap(a, b), expected, "{a:?} {b:?}");
+            assert_eq!(position_overlap(b, a), expected, "{b:?} {a:?}");
+        }
+    }
+
+    #[test]
+    fn a_lift_of_zero_weighs_every_minute_as_one() {
+        let of: HashMap<i64, String> = [(1, "G".to_string()), (2, "C".to_string())].into_iter().collect();
+        assert_eq!(Positions { of: of.clone(), lift: 0.0 }.weight(1, 2), 1.0);
+        let lifted = Positions { of, lift: 1.25 };
+        assert_eq!(lifted.weight(1, 2), 1.0 + 1.25 * (0.0 - UNKNOWN_OVERLAP));
+        assert_eq!(lifted.weight(1, 1), 1.0 + 1.25 * (1.0 - UNKNOWN_OVERLAP));
+        assert_eq!(lifted.weight(1, 9), 1.0); // no position: as always
+    }
 }
