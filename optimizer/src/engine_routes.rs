@@ -121,9 +121,10 @@ pub async fn rows(State(config): State<Config>) -> Response {
     .into_response()
 }
 
-/// A batch of events from cron-runner: `{"trigger": "event", "events": [{"id", "kind", "keys", "at"}]}`.
-/// Every kind is answered alike (a new stored morning is built and compared, anything else reruns the
-/// current one), so the events are only counted and named in the log.
+/// A batch of events from cron-runner: `{"trigger": "event", "events": [{"id", "kind", "keys", "at"}]}`,
+/// or no body at all on a clock run (the day turning). Every kind is answered alike (a new stored
+/// morning is built and compared, anything else reruns on the day as it stands), so the events are
+/// only counted and named in the log.
 #[derive(Deserialize)]
 pub struct Rerun {
     #[serde(default)]
@@ -134,7 +135,16 @@ pub struct Rerun {
 
 /// Rebuild from what the tables hold now, and answer once the new state is published: 200 with what
 /// was done, 503 when the database could not be read (cron-runner keeps the events and asks again).
-pub async fn rerun(State(config): State<Config>, Json(req): Json<Rerun>) -> Response {
+pub async fn rerun(State(config): State<Config>, body: axum::body::Bytes) -> Response {
+    // cron-runner's clock runs send an empty body (with its JSON content type)
+    let req = if body.iter().all(u8::is_ascii_whitespace) {
+        Rerun { trigger: Some("clock".into()), events: Vec::new() }
+    } else {
+        match serde_json::from_slice::<Rerun>(&body) {
+            Ok(req) => req,
+            Err(e) => return error(StatusCode::BAD_REQUEST, &format!("not a batch of events: {e}")),
+        }
+    };
     let mut kinds: Vec<&str> = req.events.iter().filter_map(|e| e.get("kind").and_then(|k| k.as_str())).collect();
     kinds.sort_unstable();
     kinds.dedup();
