@@ -4,6 +4,7 @@
 //! (`gen_ledger.py`). The port gives the same windows: every key, every count, every total the
 //! same (exactly, apart from the last bit of a float).
 
+use std::collections::BTreeSet;
 use std::io::Read;
 
 use fantasy::ledger::{score, LedgerRequest};
@@ -17,7 +18,8 @@ fn load(name: &str) -> Value {
     serde_json::from_str(&s).expect("json")
 }
 
-/// The same JSON, numbers equal to 1e-9 relative (Python's `0` and Rust's `0.0` alike).
+/// The same JSON: the same keys (a key missing on one side is a difference, even beside a null),
+/// numbers equal to 1e-9 relative (Python's `0` and Rust's `0.0` alike).
 fn same(got: &Value, want: &Value, path: &str, wrong: &mut Vec<String>) {
     match (got, want) {
         (Value::Number(a), Value::Number(b)) => {
@@ -27,9 +29,13 @@ fn same(got: &Value, want: &Value, path: &str, wrong: &mut Vec<String>) {
             }
         }
         (Value::Object(a), Value::Object(b)) => {
-            let keys: std::collections::BTreeSet<&String> = a.keys().chain(b.keys()).collect();
+            let keys: BTreeSet<&String> = a.keys().chain(b.keys()).collect();
             for k in keys {
-                same(a.get(k).unwrap_or(&Value::Null), b.get(k).unwrap_or(&Value::Null), &format!("{path}.{k}"), wrong);
+                match (a.get(k), b.get(k)) {
+                    (Some(x), Some(y)) => same(x, y, &format!("{path}.{k}"), wrong),
+                    (Some(_), None) => wrong.push(format!("{path}.{k}: got a key the answer doesn't have")),
+                    (None, _) => wrong.push(format!("{path}.{k}: missing")),
+                }
             }
         }
         (Value::Array(a), Value::Array(b)) if a.len() == b.len() => {
@@ -59,6 +65,15 @@ fn check(name: &str) {
         wrong.len(),
         wrong[..wrong.len().min(5)].join("\n")
     );
+}
+
+#[test]
+fn a_missing_key_differs_even_beside_a_null() {
+    let mut wrong = Vec::new();
+    same(&serde_json::json!({"net": null}), &serde_json::json!({}), "w", &mut wrong);
+    same(&serde_json::json!({}), &serde_json::json!({"net": 1.0}), "w", &mut wrong);
+    same(&serde_json::json!({"net": 0}), &serde_json::json!({"net": 0.0}), "w", &mut wrong);
+    assert_eq!(wrong.len(), 2, "{wrong:?}");
 }
 
 #[test]

@@ -31,6 +31,11 @@ const RATE_DECIMALS: usize = 4;
 pub const MAX_MOVES: usize = 20_000;
 /// The most game lines one request carries.
 pub const MAX_GAMES: usize = 200_000;
+/// The most box score lines one request adds up, over every move's windows and sides (a league's
+/// season is a few hundred moves of at most a few dozen lines each).
+pub const MAX_WINDOW_LINES: usize = 2_000_000;
+/// The most active days one request's adds carry, over every move.
+pub const MAX_ACTIVE_DAYS: usize = 1_000_000;
 pub const MAX_CATEGORIES: usize = 32;
 pub const MAX_WEIGHTS: usize = 64;
 
@@ -185,12 +190,17 @@ fn total(lines: &[&StatLine]) -> StatLine {
     lines.iter().fold(StatLine::default(), |t, l| t.plus(l))
 }
 
-/// Each category's value on `total`, a rate rounded to four places (`totals_from_line`).
+/// Each category's value on `total`, a rate rounded to four places (`totals_from_line`). A rate
+/// whose makes or attempts added up past the largest float is no number (NaN, which `score`
+/// refuses), not the 0 of a line with no attempts.
 fn totals(total: &StatLine, categories: &[Category]) -> BTreeMap<String, f64> {
     categories
         .iter()
         .map(|c| {
-            let v = c.on(total);
+            let v = match (&c.numerator, &c.denominator) {
+                (Some(n), Some(d)) if !(total.get(n).is_finite() && total.get(d).is_finite()) => f64::NAN,
+                _ => c.on(total),
+            };
             (c.key.clone(), if c.is_rate() { round(v, RATE_DECIMALS) } else { v })
         })
         .collect()
@@ -240,12 +250,37 @@ fn edge(add: &BTreeMap<String, f64>, drop: &BTreeMap<String, f64>, categories: &
 
 type Games = BTreeMap<i64, Vec<(NaiveDate, StatLine)>>;
 
-fn window(m: &MoveIn, start: NaiveDate, end: NaiveDate, req: &LedgerRequest, games: &Games) -> Window {
-    let played = |id: Option<i64>| -> Vec<&(NaiveDate, StatLine)> {
-        id.and_then(|id| games.get(&id))
-            .map(|g| g.iter().filter(|(d, _)| start <= *d && *d <= end).collect())
-            .unwrap_or_default()
+/// A player's lines from `start` through `end`, found by date (his lines are in date order).
+fn between(games: &Games, id: Option<i64>, start: NaiveDate, end: NaiveDate) -> &[(NaiveDate, StatLine)] {
+    let Some(lines) = id.and_then(|id| games.get(&id)) else {
+        return &[];
     };
+    let from = lines.partition_point(|(d, _)| *d < start);
+    let to = lines.partition_point(|(d, _)| *d <= end).max(from);
+    &lines[from..to]
+}
+
+/// A move's three windows: the day, the rest of its matchup, two weeks.
+fn spans(m: &MoveIn) -> [(NaiveDate, NaiveDate); 3] {
+    let start = m.day;
+    let end = m.matchup_end.filter(|e| *e >= start).unwrap_or(start);
+    [(start, start), (start, end), (start, start + Duration::days(TWO_WEEKS - 1))]
+}
+
+/// The box score lines the request adds up: every move's windows, both sides.
+fn window_lines(req: &LedgerRequest, games: &Games) -> usize {
+    req.moves
+        .iter()
+        .flat_map(|m| {
+            let ids = [m.add.as_ref().and_then(|a| a.player_id), m.drop.as_ref().and_then(|d| d.player_id)];
+            spans(m).into_iter().flat_map(move |(s, e)| ids.map(|id| (id, s, e)))
+        })
+        .map(|(id, s, e)| between(games, id, s, e).len())
+        .fold(0usize, usize::saturating_add)
+}
+
+fn window(m: &MoveIn, start: NaiveDate, end: NaiveDate, req: &LedgerRequest, games: &Games) -> Window {
+    let played = |id: Option<i64>| -> Vec<&(NaiveDate, StatLine)> { between(games, id, start, end).iter().collect() };
     let scoring = &req.scoring;
     let add = m.add.as_ref().map(|a| {
         let on: BTreeSet<NaiveDate> = a.active_days.iter().copied().collect();
@@ -290,6 +325,10 @@ fn check(req: &LedgerRequest) -> Result<(), Refused> {
     if req.games.len() > MAX_GAMES {
         return Err(Refused::new(BAD, format!("{} game lines is more than one request carries", req.games.len())));
     }
+    let active: usize = req.moves.iter().filter_map(|m| m.add.as_ref()).map(|a| a.active_days.len()).sum();
+    if active > MAX_ACTIVE_DAYS {
+        return Err(Refused::new(BAD, format!("{active} active days is more than one request carries")));
+    }
     if s.categories.len() > MAX_CATEGORIES || s.point_weights.len() > MAX_WEIGHTS {
         return Err(Refused::new(BAD, "the scoring names more categories or weights than a league has"));
     }
@@ -322,17 +361,21 @@ pub fn score(req: &LedgerRequest) -> Result<LedgerAnswer, Refused> {
     for lines in games.values_mut() {
         lines.sort_by_key(|(d, _)| *d);
     }
+    // the work is the lines the windows add up, not the moves or the lines alone (many moves on
+    // one player with many lines on the same days multiply), so it is counted before any is done
+    let work = window_lines(req, &games);
+    if work > MAX_WINDOW_LINES {
+        return Err(Refused::new(
+            BAD,
+            format!("the windows add up {work} box score lines, more than one request scores"),
+        ));
+    }
     let moves = req
         .moves
         .iter()
         .map(|m| {
-            let start = m.day;
-            let end = m.matchup_end.filter(|e| *e >= start).unwrap_or(start);
-            Windows {
-                day: window(m, start, start, req, &games),
-                matchup: window(m, start, end, req, &games),
-                two_weeks: window(m, start, start + Duration::days(TWO_WEEKS - 1), req, &games),
-            }
+            let [day, matchup, two_weeks] = spans(m).map(|(s, e)| window(m, s, e, req, &games));
+            Windows { day, matchup, two_weeks }
         })
         .collect();
     let answer = LedgerAnswer { moves };
@@ -411,5 +454,65 @@ mod tests {
         assert_eq!((w.matchup.start, w.matchup.end), (d("2026-12-08"), d("2026-12-08")));
         assert_eq!(w.day.net, Some(20.0));
         assert!(w.day.complete && !w.two_weeks.complete);
+    }
+
+    fn fg_league(games: serde_json::Value, moves: serde_json::Value) -> LedgerRequest {
+        serde_json::from_value(serde_json::json!({
+            "scoring": {"format": "categories", "categories": [
+                {"key": "fg_pct", "numerator": "fgm", "denominator": "fga"},
+                {"key": "pts"},
+            ]},
+            "stats_through": "2026-12-10",
+            "games": games,
+            "moves": moves,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_rate_whose_attempts_add_up_past_the_largest_float_is_refused_not_zero() {
+        // each line is a number; their sum is not, and fgm / inf would read as a 0% night
+        let games = serde_json::json!([
+            {"player_id": 1, "date": "2026-12-08", "line": {"fgm": 5e307, "fga": 1e308}},
+            {"player_id": 1, "date": "2026-12-09", "line": {"fgm": 5e307, "fga": 1e308}},
+        ]);
+        let moves = serde_json::json!([{"day": "2026-12-08", "add": {"player_id": 1}}]);
+        assert_eq!(score(&fg_league(games, moves)).unwrap_err().code, BAD);
+        // no attempts at all is still 0, not a refusal
+        let games = serde_json::json!([{"player_id": 1, "date": "2026-12-08", "line": {"pts": 2.0}}]);
+        let moves = serde_json::json!([{"day": "2026-12-08", "add": {"player_id": 1}}]);
+        let w = score(&fg_league(games, moves)).unwrap();
+        assert_eq!(w.moves[0].day.add.as_ref().unwrap().totals.as_ref().unwrap()["fg_pct"], 0.0);
+    }
+
+    #[test]
+    fn many_moves_over_one_player_s_many_lines_are_refused_before_any_is_scored() {
+        // each count alone is under its limit; the windows together add up far more lines
+        let games: Vec<_> = (0..MAX_GAMES)
+            .map(|_| serde_json::json!({"player_id": 1, "date": "2026-12-08", "line": {"pts": 1.0}}))
+            .collect();
+        let moves: Vec<_> =
+            (0..20).map(|_| serde_json::json!({"day": "2026-12-08", "add": {"player_id": 1}})).collect();
+        let err = score(&fg_league(games.into(), moves.into())).unwrap_err();
+        assert_eq!(err.code, BAD);
+        assert!(err.message.contains("box score lines"), "{}", err.message);
+        // the lines are found by date: a window misses the days around it
+        let games = serde_json::json!([
+            {"player_id": 1, "date": "2026-12-07", "line": {"pts": 5.0}},
+            {"player_id": 1, "date": "2026-12-08", "line": {"pts": 7.0}},
+            {"player_id": 1, "date": "2026-12-22", "line": {"pts": 9.0}},
+        ]);
+        let moves = serde_json::json!([{"day": "2026-12-08", "matchup_end": "2026-12-21", "add": {"player_id": 1}}]);
+        let w = &score(&fg_league(games, moves)).unwrap().moves[0];
+        assert_eq!([w.day.add.as_ref().unwrap().games, w.two_weeks.add.as_ref().unwrap().games], [1, 1]);
+    }
+
+    #[test]
+    fn too_many_active_days_are_refused() {
+        let days: Vec<String> = (0..=MAX_ACTIVE_DAYS as i64)
+            .map(|i| (d("2026-10-21") + Duration::days(i % 3000)).format("%Y-%m-%d").to_string())
+            .collect();
+        let moves = serde_json::json!([{"day": "2026-12-08", "add": {"player_id": 1, "active_days": days}}]);
+        assert_eq!(score(&fg_league(serde_json::json!([]), moves)).unwrap_err().code, BAD);
     }
 }
