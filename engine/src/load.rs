@@ -524,11 +524,14 @@ pub async fn load_inputs(
 /// The players whose team's game of the day is over: by his current profile's team, else his
 /// latest line's (the team the model projects him under). Python: `turned_players`.
 fn turned_players(lines: &[BoxLine], teams: &IndexMap<i64, String>, done: &HashSet<&str>) -> HashSet<i64> {
-    let mut latest: HashMap<i64, (NaiveDate, &str)> = HashMap::new();
+    // his latest line by (game_date, game_id), the order the model reads them in, whatever order
+    // the rows came in
+    let mut latest: HashMap<i64, ((NaiveDate, &str), &str)> = HashMap::new();
     for l in lines {
-        let seen = latest.entry(l.player_id).or_insert((l.game_date, l.team.as_str()));
-        if l.game_date >= seen.0 {
-            *seen = (l.game_date, l.team.as_str());
+        let at = (l.game_date, l.game_id.as_str());
+        let seen = latest.entry(l.player_id).or_insert((at, l.team.as_str()));
+        if at > seen.0 {
+            *seen = (at, l.team.as_str());
         }
     }
     teams
@@ -571,6 +574,16 @@ mod tests {
         let mut turned: Vec<i64> = turned_players(&lines, &teams, &done).into_iter().collect();
         turned.sort();
         assert_eq!(turned, [1, 2]);
+
+        // two lines on one date: the later game's team, whatever the row order
+        let mut same_day = vec![line(5, "DAL", "2026-12-11"), line(5, "SAS", "2026-12-11")];
+        same_day[0].game_id = "0022600300".to_string();
+        same_day[1].game_id = "0022600299".to_string();
+        let none = IndexMap::new();
+        let dal: HashSet<&str> = ["DAL"].into_iter().collect();
+        assert_eq!(turned_players(&same_day, &none, &dal), HashSet::from([5]));
+        same_day.reverse();
+        assert_eq!(turned_players(&same_day, &none, &dal), HashSet::from([5]));
     }
 
     #[test]
