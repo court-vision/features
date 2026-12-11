@@ -29,6 +29,7 @@
 //! Every number is Python's to the rounding the boards show; sums that Python takes exactly
 //! (`statistics.fmean`, `pvariance`) are taken exactly rounded here too.
 
+use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
 use engine::pyfloat;
@@ -477,7 +478,7 @@ pub fn points_per_game(p: &ProjectedPlayer, weights: &Weights) -> f64 {
 /// The per-game value of the first player past a cohort of `size`, among those who play again.
 fn replacement_level(per_game: &[f64], players: &[ProjectedPlayer], size: usize, model: &LeagueModel) -> f64 {
     let mut ranked: Vec<f64> = per_game.iter().zip(players).filter(|(_, p)| plays(p, model)).map(|(v, _)| *v).collect();
-    ranked.sort_by(|a, b| b.partial_cmp(a).expect("finite values"));
+    ranked.sort_by(|a, b| b.partial_cmp(a).unwrap_or(Ordering::Equal));
     ranked.get(size).copied().unwrap_or(0.0)
 }
 
@@ -509,8 +510,8 @@ fn value_points(players: &[ProjectedPlayer], model: &LeagueModel) -> Vec<Valued>
     out.sort_by(|a, b| {
         b.season_value
             .partial_cmp(&a.season_value)
-            .unwrap()
-            .then(b.value.partial_cmp(&a.value).unwrap())
+            .unwrap_or(Ordering::Equal)
+            .then(b.value.partial_cmp(&a.value).unwrap_or(Ordering::Equal))
             .then(a.id.cmp(&b.id))
     });
     out
@@ -628,7 +629,7 @@ fn mean_line(lines: &[&StatLine]) -> StatLine {
 fn fills(players: &[ProjectedPlayer], model: &LeagueModel, missed: &[f64], scale: &[Scale]) -> Option<Vec<Fill>> {
     let worths: Vec<f64> = players.iter().map(|p| worth(&p.line, model, scale)).collect();
     let mut ranked: Vec<usize> = (0..players.len()).filter(|&i| plays(&players[i], model)).collect();
-    ranked.sort_by(|&a, &b| worths[b].partial_cmp(&worths[a]).unwrap());
+    ranked.sort_by(|&a, &b| worths[b].partial_cmp(&worths[a]).unwrap_or(Ordering::Equal));
     let cohort = model.cohort_size();
     let band: Vec<usize> = ranked.iter().skip(cohort).take(model.league_size.max(1) as usize).copied().collect();
     if band.is_empty() {
@@ -679,7 +680,7 @@ fn display(line: &StatLine, cat: &Category) -> Option<f64> {
 /// Indices best first by `key`, ties in pool order, the top `n`.
 fn top(n: usize, key: &[f64]) -> Vec<usize> {
     let mut order: Vec<usize> = (0..key.len()).collect();
-    order.sort_by(|&a, &b| key[b].partial_cmp(&key[a]).unwrap());
+    order.sort_by(|&a, &b| key[b].partial_cmp(&key[a]).unwrap_or(Ordering::Equal));
     order.truncate(n);
     order
 }
@@ -749,8 +750,8 @@ fn value_categories(players: &[ProjectedPlayer], model: &LeagueModel) -> Vec<Val
         b.z_sum
             .unwrap_or(0.0)
             .partial_cmp(&a.z_sum.unwrap_or(0.0))
-            .unwrap()
-            .then(b.fpts_avg.partial_cmp(&a.fpts_avg).unwrap())
+            .unwrap_or(Ordering::Equal)
+            .then(b.fpts_avg.partial_cmp(&a.fpts_avg).unwrap_or(Ordering::Equal))
             .then(a.id.cmp(&b.id))
     });
     out

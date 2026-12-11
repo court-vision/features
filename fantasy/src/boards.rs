@@ -56,6 +56,10 @@ const DEFAULT_WEEKS_UNPLAYED: i64 = 1;
 pub const MAX_BOARD_PLAYERS: usize = 3_000;
 /// The most calendar weeks a request may carry (a season has about 25).
 pub const MAX_WEEKS: usize = 40;
+/// The most categories a board values (ESPN's category leagues use up to a dozen or so).
+pub const MAX_CATEGORIES: usize = 32;
+/// The most points weights a board reads (a stat line carries 19 stats).
+pub const MAX_WEIGHTS: usize = 64;
 
 const BAD: &str = "BOARD_BAD_REQUEST";
 
@@ -301,6 +305,13 @@ fn calendar_of(weeks: &[CalendarWeek]) -> Result<Vec<Week>, Refused> {
     if out.iter().any(|w| w.days.len() > 21) {
         return Err(Refused::new(BAD, "a calendar week is longer than three weeks"));
     }
+    // every day of a week is its start plus an offset: the last one must be a date
+    if out
+        .iter()
+        .any(|w| !w.days.is_empty() && w.start.checked_add_signed(Duration::days(w.days.len() as i64 - 1)).is_none())
+    {
+        return Err(Refused::new(BAD, "a calendar week runs past the last date there is"));
+    }
     Ok(out)
 }
 
@@ -336,17 +347,19 @@ fn team_games(weeks: &[Week]) -> BTreeMap<String, i64> {
     out
 }
 
-/// Each team's game days from `first_day` on, each with the number of its week.
+/// Each team's game days from `first_day` on, each with the number of its week. A team the
+/// calendar carries keeps its entry when it has no days left, so it counts no games rather than
+/// falling back to the timeline's own count (which is only for a team the calendar never names).
 fn team_days(weeks: &[Week], first_day: NaiveDate) -> BTreeMap<String, Vec<(NaiveDate, i64)>> {
     let mut out: BTreeMap<String, Vec<(NaiveDate, i64)>> = BTreeMap::new();
     for w in weeks {
         for (i, teams) in w.days.iter().enumerate() {
             let day = w.start + Duration::days(i as i64);
-            if day < first_day {
-                continue;
-            }
             for team in teams {
-                out.entry(team.clone()).or_default().push((day, w.number));
+                let on = out.entry(team.clone()).or_default();
+                if day >= first_day {
+                    on.push((day, w.number));
+                }
             }
         }
     }
@@ -634,6 +647,18 @@ struct Pool {
 }
 
 fn check_scoring(scoring: &Scoring) -> Result<(), Refused> {
+    if scoring.categories.len() > MAX_CATEGORIES {
+        return Err(Refused::new(
+            BAD,
+            format!("{} categories is more than a board values (at most {MAX_CATEGORIES})", scoring.categories.len()),
+        ));
+    }
+    if scoring.weights.len() > MAX_WEIGHTS {
+        return Err(Refused::new(
+            BAD,
+            format!("{} points weights is more than a board reads (at most {MAX_WEIGHTS})", scoring.weights.len()),
+        ));
+    }
     check_weights(&scoring.weights)?;
     check_categories(&scoring.categories)?;
     if scoring.categories.is_empty() {
@@ -664,12 +689,34 @@ fn model_of(scoring: &Scoring, weeks: &[Week], playoff: &[i64], playoff_weight: 
 type Board = BTreeMap<i64, (usize, Valued)>;
 
 /// The two boards over one pool, points then categories.
-fn rank_both(players: &[ProjectedPlayer], model: &LeagueModel, categories: &[Category]) -> (Board, Board) {
+fn rank_both(
+    players: &[ProjectedPlayer],
+    model: &LeagueModel,
+    categories: &[Category],
+) -> Result<(Board, Board), Refused> {
     let points = value_pool(players, model);
     let cat_model = LeagueModel { format: Format::Categories, categories: categories.to_vec(), ..model.clone() };
     let cats = value_pool(players, &cat_model);
+    for v in points.iter().chain(&cats) {
+        if !finite(v) {
+            return Err(Refused::new(
+                BAD,
+                format!("player {}'s value is not a number (lines or weights too large)", v.id),
+            ));
+        }
+    }
     let index = |board: Vec<Valued>| board.into_iter().enumerate().map(|(i, v)| (v.id, (i + 1, v))).collect();
-    (index(points), index(cats))
+    Ok((index(points), index(cats)))
+}
+
+/// Every number a board would send for `v` is a number (a line or weight near f64's limit can
+/// overflow in a product).
+fn finite(v: &Valued) -> bool {
+    let all = [v.value, v.season_value, v.games, v.expected_games, v.share];
+    all.iter().all(|x| x.is_finite())
+        && v.z_sum.is_none_or(f64::is_finite)
+        && v.z.as_ref().is_none_or(|z| z.values().all(|x| x.is_finite()))
+        && v.cats.as_ref().is_none_or(|c| c.values().flatten().all(|x| x.is_finite()))
 }
 
 fn daily_pool(req: &DailyRequest) -> Result<Pool, Refused> {
@@ -853,7 +900,7 @@ fn place(rank: usize, v: &Valued, score: f64) -> Place {
 /// Both standard boards for the day (`daily_boards.build`).
 pub fn daily(req: &DailyRequest) -> Result<DailyAnswer, Refused> {
     let pool = daily_pool(req)?;
-    let (points, cats) = rank_both(&pool.players, &pool.model, &req.scoring.categories);
+    let (points, cats) = rank_both(&pool.players, &pool.model, &req.scoring.categories)?;
     let mut players: Vec<BoardRow> = pool
         .rows
         .iter()
@@ -933,7 +980,7 @@ pub fn standard(req: &StandardRequest) -> Result<StandardAnswer, Refused> {
     let players: Vec<ProjectedPlayer> = order.iter().map(|id| by_id[id].clone()).collect();
     let playoff = if calendar.is_empty() { Vec::new() } else { default_playoff_weeks(calendar.len()) };
     let model = model_of(&req.scoring, &calendar, &playoff, playoff_weight_of(req.scoring.playoff_weight), false);
-    let (points, cats) = rank_both(&players, &model, &req.scoring.categories);
+    let (points, cats) = rank_both(&players, &model, &req.scoring.categories)?;
     let ranks = req
         .players
         .iter()
@@ -1017,5 +1064,65 @@ mod tests {
         // a team the calendar doesn't know: the league's share
         let zzz = "ZZZ".to_string();
         assert_eq!(share_left(Some(82), Some(&zzz), &full, &left), 41.0);
+    }
+
+    fn standard_of(calendar: serde_json::Value, categories: usize, lines: [(f64, f64); 2]) -> StandardRequest {
+        let cats: Vec<_> = (0..categories).map(|_| serde_json::json!({"key": "pts"})).collect();
+        let players: Vec<_> = lines
+            .iter()
+            .enumerate()
+            .map(|(i, (pts, reb))| serde_json::json!({"player_id": i + 1, "line": {"pts": pts, "reb": reb}, "games": 60.0, "team": "AAA"}))
+            .collect();
+        serde_json::from_value(serde_json::json!({
+            "calendar": calendar,
+            "scoring": {"weights": [["pts", 2.0], ["reb", -2.0]], "categories": cats},
+            "players": players,
+        }))
+        .unwrap()
+    }
+
+    fn week_at(start: &str) -> serde_json::Value {
+        serde_json::json!([{"number": 1, "start": start, "days": [["AAA"], ["AAA"]]}])
+    }
+
+    #[test]
+    fn a_week_past_the_last_date_is_refused() {
+        let at_end = NaiveDate::MAX.format("%Y-%m-%d").to_string();
+        let err = standard(&standard_of(week_at(&at_end), 1, [(20.0, 5.0), (10.0, 5.0)])).unwrap_err();
+        assert_eq!(err.code, BAD);
+        assert!(err.message.contains("last date"), "{}", err.message);
+        assert!(standard(&standard_of(week_at("2026-12-07"), 1, [(20.0, 5.0), (10.0, 5.0)])).is_ok());
+    }
+
+    #[test]
+    fn a_wider_scoring_than_a_board_values_is_refused() {
+        let cal = week_at("2026-12-07");
+        assert!(standard(&standard_of(cal.clone(), MAX_CATEGORIES, [(20.0, 5.0), (10.0, 5.0)])).is_ok());
+        let err = standard(&standard_of(cal, MAX_CATEGORIES + 1, [(20.0, 5.0), (10.0, 5.0)])).unwrap_err();
+        assert_eq!(err.code, BAD);
+        assert!(err.message.contains("categories"), "{}", err.message);
+    }
+
+    #[test]
+    fn a_value_that_overflows_is_refused_not_a_panic() {
+        // 2 x 1e308 and -2 x 1e308 overflow both ways: the points come out as no number
+        let err = standard(&standard_of(week_at("2026-12-07"), 1, [(1e308, 1e308), (10.0, 5.0)])).unwrap_err();
+        assert_eq!(err.code, BAD);
+        assert!(err.message.contains("not a number"), "{}", err.message);
+    }
+
+    #[test]
+    fn a_team_with_no_games_left_counts_none() {
+        let weeks = calendar_of(&[CalendarWeek {
+            number: 1,
+            start: d("2026-12-07"),
+            days: vec![vec!["AAA".into(), "BBB".into()], vec!["BBB".into()]],
+        }])
+        .unwrap();
+        let days = team_days(&weeks, d("2026-12-08"));
+        // AAA played on the 7th only: it stays on the calendar with nothing left
+        assert_eq!(days.get("AAA"), Some(&Vec::new()));
+        assert_eq!(days.get("BBB"), Some(&vec![(d("2026-12-08"), 1)]));
+        assert_eq!(days.get("ZZZ"), None);
     }
 }
