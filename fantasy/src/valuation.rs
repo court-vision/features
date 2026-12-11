@@ -147,12 +147,12 @@ fn yes() -> bool {
 }
 
 impl Category {
-    fn is_rate(&self) -> bool {
+    pub fn is_rate(&self) -> bool {
         self.numerator.is_some() && self.denominator.is_some()
     }
 
     /// The category's value on a line: the stat, or makes over attempts (0 with no attempts).
-    fn on(&self, line: &StatLine) -> f64 {
+    pub fn on(&self, line: &StatLine) -> f64 {
         match (&self.numerator, &self.denominator) {
             (Some(n), Some(d)) => {
                 let den = line.get(d);

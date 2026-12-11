@@ -307,6 +307,32 @@ BACKEND=../../backend python tests/fixtures/gen_boards.py   # from fantasy/, the
 cargo test --release --test boards
 ```
 
+### The move ledger's scoring (`fantasy/src/ledger.rs`)
+
+Step 3b: what each add and drop earned. The data platform's `move_ledger` pipeline finds a league's
+moves (the day-to-day differences in its stored rosters, and who made each), reads the box scores
+of the players they touched, and sends both with the league's scoring (`cv_core.league_scoring`).
+Each move is scored over three windows from the day it counted: the day, the rest of its matchup,
+and two weeks. Each side's games are its player's games in the window; the add also carries the
+games he sat in an active slot on this team (`counted`). Points leagues get each side's points and
+`net`; category leagues each side's totals and, with both sides, the categories the add won, lost
+and tied (`edge`). A window that ends after the last box score is not `complete`.
+
+| Route | Body | Answer |
+|---|---|---|
+| `POST /v1/ledger/score` | `{scoring: {format, point_weights, categories}, stats_through, games: [{player_id, date, line}], moves: [{day, matchup_end, add: {player_id, active_days}, drop: {player_id}}]}` | `moves`: per move sent, its `day`, `matchup` and `two_weeks` windows (`score_window`'s fields) |
+
+A request the data platform never sends is a 400 `LEDGER_BAD_REQUEST`, and that league's rebuild
+fails until the next poll. Log: `ledger_score` (`ms`, `waited_ms`, moves). **Parity**
+(`fantasy/tests/ledger.rs`): two made-up leagues (points with fractional weights and double-doubles,
+11 categories with A/TO) scored by the backend's own `score_window` (`gen_ledger.py`); every window
+the same.
+
+```bash
+BACKEND=../../backend python tests/fixtures/gen_ledger.py   # from fantasy/, the backend's virtualenv
+cargo test --release --test ledger
+```
+
 ---
 
 # The Go lineup generator (retired)

@@ -28,7 +28,7 @@ use crate::server::Config;
 
 const BAD: &str = "BOARD_BAD_REQUEST";
 
-fn error(status: StatusCode, message: &str, code: Option<&str>) -> Response {
+pub(crate) fn error(status: StatusCode, message: &str, code: Option<&str>) -> Response {
     (status, Json(json!({"error": message, "code": code}))).into_response()
 }
 
@@ -37,8 +37,8 @@ fn unreadable(rejection: JsonRejection) -> Response {
     error(StatusCode::BAD_REQUEST, &rejection.body_text(), Some(BAD))
 }
 
-/// One board question worked out on a CPU of its own, as a solve is.
-async fn respond<F>(config: Config, event: &'static str, players: usize, work: F) -> Response
+/// One board (or ledger) question worked out on a CPU of its own, as a solve is.
+pub(crate) async fn respond<F>(config: Config, event: &'static str, players: usize, work: F) -> Response
 where
     F: FnOnce() -> Result<Value, Refused> + Send + 'static,
 {
@@ -66,12 +66,12 @@ where
         }
         Err(e) => {
             tracing::error!(event = format!("{event}_failed"), error = %e);
-            error(StatusCode::INTERNAL_SERVER_ERROR, "the board failed", None)
+            error(StatusCode::INTERNAL_SERVER_ERROR, &format!("{event} failed"), None)
         }
     }
 }
 
-fn to_json<T: serde::Serialize>(answer: T) -> Result<Value, Refused> {
+pub(crate) fn to_json<T: serde::Serialize>(answer: T) -> Result<Value, Refused> {
     serde_json::to_value(answer).map_err(|e| Refused::new(BAD, format!("the answer would not serialize: {e}")))
 }
 
