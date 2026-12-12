@@ -27,7 +27,7 @@ use crate::model::{
     vacancies, Availability, GameAhead, KnownPart, Line, NotePart, Positions, Projection, Vacancies, LINE_KEYS,
     USAGE_LINE,
 };
-use crate::snapshot::{build_rows, Build, Inputs, Row, Run, StatLine};
+use crate::snapshot::{build_rows, projection_version, Build, Inputs, Row, Run, StatLine};
 
 /// One game of the schedule: (day, home, away).
 pub type Game = (NaiveDate, String, String);
@@ -45,6 +45,7 @@ pub struct State {
     pub built_at: NaiveDateTime,
     pub as_of: NaiveDate,
     pub season: String,
+    /// The version its rows carry: the coefficients', and the status table's when one was read.
     pub coefficients: String,
     /// The newest box score it was built on.
     pub newest_box_score: Option<NaiveDate>,
@@ -114,14 +115,14 @@ impl State {
     ) -> Self {
         let rows = build_rows(inputs, &built, coefficients).into_iter().map(|r| (r.player, r)).collect();
         let (opponents, nights) = schedule_of(games, inputs.as_of);
-        let vacancies = vacancies(&built.morning, coefficients, &built.noted.known);
+        let vacancies = vacancies(&built.morning, coefficients, &built.noted.known, &inputs.statuses);
         let positions = built.morning.positions.clone();
         State {
             version,
             built_at,
             as_of: inputs.as_of,
             season: inputs.season.clone(),
-            coefficients: coefficients.version.clone(),
+            coefficients: projection_version(coefficients, inputs.status_table),
             newest_box_score: inputs.lines.iter().map(|l| l.game_date).max(),
             projections: built.projections,
             known: built.noted.known,
@@ -639,7 +640,7 @@ pub struct StateInfo {
     pub built_at: NaiveDateTime,
     pub as_of: NaiveDate,
     pub season: String,
-    /// The coefficients' version.
+    /// The version its rows carry: the coefficients', and the status table's when one was read.
     pub coefficients: String,
     pub newest_box_score: Option<NaiveDate>,
     pub players: usize,

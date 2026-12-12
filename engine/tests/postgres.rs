@@ -244,3 +244,42 @@ async fn the_day_turning_moves_the_state_on() {
     assert!(state.morning.as_ref().is_some_and(|m| m.as_of == day && !m.matched));
     assert!(behind.shadow().is_none(), "nothing was compared");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn a_status_table_adopted_after_the_build_is_served_on_the_next_rerun() {
+    let _db = DB.lock().await;
+    let (client, settings, day) = connect().await;
+    let engine = Engine::new(bundled().expect("bundled coefficients"));
+    let mut seen = None;
+    assert!(matches!(check(&engine, &client, &settings, &mut seen).await.expect("check"), Checked::New { .. }));
+    let morning = engine.current().expect("a state");
+    assert!(morning.coefficients.contains("+status-"), "the seeded morning read an adopted table");
+
+    // a newer table, adopted: every questionable player's game moves, and the rows say which table
+    let id: i64 = client
+        .query_one(
+            "INSERT INTO nba.status_chances (fitted_on, read, chances, samples, adopted) VALUES \
+             ($1, 'morning', '{\"regular\": {\"questionable\": 0.31}, \"other\": {\"questionable\": 0.31}}', '{}', true) \
+             RETURNING id",
+            &[&day],
+        )
+        .await
+        .expect("adopt a table")
+        .get(0);
+    let refreshed = refresh_with(&engine, &client, &settings, &mut seen).await;
+    client.execute("DELETE FROM nba.status_chances WHERE id = $1", &[&id]).await.expect("remove the table");
+    match refreshed.expect("refresh") {
+        Refreshed::Rerun { players, .. } => assert!(players > 0),
+        other => panic!("expected a rerun, got {other:?}"),
+    }
+    let later = engine.current().expect("a state");
+    assert!(later.coefficients.ends_with(&format!("+status-{id}")));
+    assert!(later.rows.values().all(|r| r.raw.version == later.coefficients));
+    assert_ne!(later.rows, morning.rows);
+
+    // unadopted again: back on the morning's table and rows
+    refresh_with(&engine, &client, &settings, &mut seen).await.expect("refresh");
+    let after = engine.current().expect("a state");
+    assert_eq!((after.coefficients.as_str(), &after.rows), (morning.coefficients.as_str(), &morning.rows));
+}

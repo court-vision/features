@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use crate::coefficients::Coefficients;
 use crate::model::{
     build_morning, project, Availability, BoxLine, GameAhead, Line, Morning, Parts, Positions, Prior, Projection,
+    Status,
 };
 use crate::notes::{noted_inputs, with_analyst_notes, Note, Noted};
 use crate::pyfloat;
@@ -54,6 +55,19 @@ pub struct Inputs {
     pub analyst_notes: Option<Vec<Note>>,
     /// Each player's most recent game before the morning, as the Eastern time it tipped.
     pub last_played: HashMap<i64, NaiveDateTime>,
+    /// Each player's standing verdicts with the chance behind each, and the adopted status table
+    /// they were read with (its `nba.status_chances` id; `None`: the hand-set chances alone).
+    pub statuses: HashMap<i64, Status>,
+    pub status_table: Option<i64>,
+}
+
+/// What a row's `raw.version` says it was built with: the coefficients, and the status table read
+/// (`+status-<its id>`, `+status-fixed` for the hand-set chances alone). Python: `projection_version`.
+pub fn projection_version(coeffs: &Coefficients, status_table: Option<i64>) -> String {
+    match status_table {
+        Some(id) => format!("{}+status-{id}", coeffs.version),
+        None => format!("{}+status-fixed", coeffs.version),
+    }
 }
 
 /// One morning built: the notes as they stand, the season as the model reads it, and every
@@ -84,7 +98,7 @@ pub fn build(inputs: &Inputs, coeffs: &Coefficients) -> Build {
         &positions,
         &inputs.finished,
     );
-    let mut projections = project(&morning, coeffs, &noted.known, &noted.role_notes);
+    let mut projections = project(&morning, coeffs, &noted.known, &noted.role_notes, &inputs.statuses);
     for (pid, note) in &noted.notes {
         // Which note an absence was read from, for the reasons shown later
         if noted.standings[pid].games {
@@ -223,9 +237,10 @@ pub fn row_of(p: &Projection, season: &str, as_of: NaiveDate, prior_source: Opti
 
 /// The morning's rows, in the order the model holds its players.
 pub fn build_rows(inputs: &Inputs, built: &Build, coeffs: &Coefficients) -> Vec<Row> {
+    let version = projection_version(coeffs, inputs.status_table);
     built
         .projections
         .values()
-        .map(|p| row_of(p, &inputs.season, inputs.as_of, inputs.prior_source.as_deref(), &coeffs.version))
+        .map(|p| row_of(p, &inputs.season, inputs.as_of, inputs.prior_source.as_deref(), &version))
         .collect()
 }
