@@ -482,8 +482,7 @@ pub async fn load_inputs(
     let teams = current_teams(client).await?;
     // the players whose team's game of the day is over read their verdicts as tomorrow will
     let done: HashSet<&str> = lines.iter().filter(|l| l.game_date == as_of).map(|l| l.team.as_str()).collect();
-    let turned: HashSet<i64> =
-        teams.iter().filter(|(_, team)| done.contains(team.as_str())).map(|(pid, _)| *pid).collect();
+    let turned = turned_players(&lines, &teams, &done);
     let known = known_absences(client, season, as_of, &played, &turned).await?;
     let (games, cup_final) = games_from(client, season, as_of).await?;
     let ages = player_ages(client, season).await?;
@@ -522,9 +521,70 @@ pub async fn load_inputs(
     Ok((inputs, schedule))
 }
 
+/// The players whose team's game of the day is over: by his current profile's team, else his
+/// latest line's (the team the model projects him under). Python: `turned_players`.
+fn turned_players(lines: &[BoxLine], teams: &IndexMap<i64, String>, done: &HashSet<&str>) -> HashSet<i64> {
+    // his latest line by (game_date, game_id), the order the model reads them in, whatever order
+    // the rows came in
+    let mut latest: HashMap<i64, ((NaiveDate, &str), &str)> = HashMap::new();
+    for l in lines {
+        let at = (l.game_date, l.game_id.as_str());
+        let seen = latest.entry(l.player_id).or_insert((at, l.team.as_str()));
+        if at > seen.0 {
+            *seen = (at, l.team.as_str());
+        }
+    }
+    teams
+        .keys()
+        .chain(latest.keys())
+        .copied()
+        .filter(|pid| {
+            let team = teams.get(pid).map(String::as_str).or_else(|| latest.get(pid).map(|(_, team)| *team));
+            team.is_some_and(|team| done.contains(team))
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_player_without_a_profile_turns_with_his_latest_lines_team() {
+        let d = |s: &str| s.parse::<NaiveDate>().unwrap();
+        let line = |pid: i64, team: &str, day: &str| BoxLine {
+            player_id: pid,
+            team: team.to_string(),
+            game_id: format!("{team}{day}"),
+            game_date: d(day),
+            minutes: 30.0,
+            stats: Default::default(),
+        };
+        // 1 has a profile on SAS; 2 has none and last played for DAL (traded from SAS);
+        // 3 has a profile on OKC though his lines are SAS's; 4 has none and played for OKC.
+        let lines = vec![
+            line(2, "SAS", "2026-12-01"),
+            line(2, "DAL", "2026-12-05"),
+            line(1, "SAS", "2026-12-11"),
+            line(3, "SAS", "2026-12-04"),
+            line(4, "OKC", "2026-12-04"),
+        ];
+        let teams: IndexMap<i64, String> = [(1, "SAS".to_string()), (3, "OKC".to_string())].into_iter().collect();
+        let done: HashSet<&str> = ["SAS", "DAL"].into_iter().collect();
+        let mut turned: Vec<i64> = turned_players(&lines, &teams, &done).into_iter().collect();
+        turned.sort();
+        assert_eq!(turned, [1, 2]);
+
+        // two lines on one date: the later game's team, whatever the row order
+        let mut same_day = vec![line(5, "DAL", "2026-12-11"), line(5, "SAS", "2026-12-11")];
+        same_day[0].game_id = "0022600300".to_string();
+        same_day[1].game_id = "0022600299".to_string();
+        let none = IndexMap::new();
+        let dal: HashSet<&str> = ["DAL"].into_iter().collect();
+        assert_eq!(turned_players(&same_day, &none, &dal), HashSet::from([5]));
+        same_day.reverse();
+        assert_eq!(turned_players(&same_day, &none, &dal), HashSet::from([5]));
+    }
 
     #[test]
     fn seasons_and_eastern_time() {
