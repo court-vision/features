@@ -164,6 +164,19 @@ fn inputs(case: &Value, s: &Season) -> Inputs {
         last_played: pairs("last_played")
             .map(|(pid, t)| (pid, t.as_str().unwrap().parse::<NaiveDateTime>().unwrap()))
             .collect(),
+        // a morning recorded before the status table (step 8b) has none
+        statuses: case["statuses"]
+            .as_array()
+            .map(|rows| {
+                rows.iter()
+                    .map(|p| {
+                        let found = p[1].as_array().unwrap().iter().map(|v| (day(&v[0]), opt_f64(&v[1]))).collect();
+                        (p[0].as_i64().unwrap(), found)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
+        status_table: case["status_table"].as_i64(),
     }
 }
 

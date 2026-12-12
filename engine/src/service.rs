@@ -30,7 +30,7 @@ use crate::coefficients::Coefficients;
 use crate::compare::{first_difference, same};
 use crate::contract::{Basis, MorningRef, State};
 use crate::load::{eastern, load_inputs, newest_stored, stored_rows, LoadError, Stored};
-use crate::snapshot::build;
+use crate::snapshot::{build, projection_version};
 
 /// States kept for `changes`, newest last.
 const KEPT: usize = 8;
@@ -83,8 +83,9 @@ pub struct Shadow {
     /// Rows only the data platform stored, and only the engine built.
     pub only_python: usize,
     pub only_rust: usize,
-    /// The stored rows' coefficients when they are not the ones this build carries: then the
-    /// numbers were fitted differently and a difference says nothing about the port.
+    /// The stored rows' version when it is not the one this build carries (its coefficients, and
+    /// the status table it read): then the numbers were fitted differently and a difference says
+    /// nothing about the port.
     pub coefficients_differ: Option<String>,
     /// The first differences, by player: `player: path: python <a> rust <b>`.
     pub examples: Vec<String>,
@@ -311,6 +312,8 @@ pub async fn check(
     }
     let started = Instant::now();
     let built = build(&inputs, &engine.coefficients);
+    // what this build's rows are named: the coefficients and the status table it read
+    let built_version = projection_version(&engine.coefficients, inputs.status_table);
     let mut state = State::new(
         engine.next_version(),
         eastern(Utc::now().naive_utc()),
@@ -357,7 +360,7 @@ pub async fn check(
         differ,
         only_python,
         only_rust,
-        coefficients_differ: stored_version.filter(|v| *v != engine.coefficients.version),
+        coefficients_differ: stored_version.filter(|v| *v != built_version),
         examples,
         load_ms,
         build_ms,
