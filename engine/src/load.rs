@@ -1,6 +1,7 @@
 //! The morning's reads from Postgres: a port of the data platform's
 //! `services/live_projection_inputs.py` (`load_inputs`, and the analyst's notes `with_analyst_notes`
-//! reads), and the stored snapshot the shadow compares with.
+//! reads), the adopted status table (`services/status_table.py`), and the stored snapshot the
+//! shadow compares with.
 //!
 //! Every query is the one the Python issues, with numbers cast to `float8` in SQL: a `numeric`
 //! comes back as the nearest double either way, as Python's `float(Decimal)` makes it. Rows are read
@@ -15,7 +16,7 @@ use indexmap::IndexMap;
 use serde_json::{json, Map, Value};
 use tokio_postgres::Client;
 
-use crate::model::{Availability, BoxLine, Prior, LINE_KEYS};
+use crate::model::{Availability, BoxLine, Prior, Status, LINE_KEYS};
 use crate::notes::Note;
 use crate::snapshot::{Inputs, SOURCE};
 
@@ -34,6 +35,16 @@ const CUP_FINAL_PREFIX: &str = "006";
 const SCOPE_PRESEASON: &str = "preseason";
 const SCOPE_SEASON: &str = "season";
 const SCOPE_ANALYST: &str = "analyst";
+/// A regular, for the status table's two roles: `ROLE_GAMES` or more games in the `ROLE_DAYS` days
+/// before, at `ROLE_MINUTES` or more a game (`services/status_table.py`).
+const ROLE_DAYS: i64 = 60;
+const ROLE_GAMES: usize = 3;
+const ROLE_MINUTES: f64 = 15.0;
+const REGULAR: &str = "regular";
+const OTHER: &str = "other";
+/// The hand-set chance of each status a player is read with where nothing fitted one: cv-core's
+/// `NEXT_GAME_CHANCE` less out (`services/status_table.py` `FIXED`).
+const FIXED: [(&str, f64); 4] = [("doubtful", 0.05), ("questionable", 0.15), ("day_to_day", 0.5), ("probable", 0.9)];
 
 /// A read that failed, or a row the Python could not have read either.
 pub type LoadError = String;
@@ -428,6 +439,113 @@ async fn known_absences(
     Ok(out)
 }
 
+/// An adopted status table: its id, and role ("regular", "other") -> status -> the chance he plays.
+/// `id` `None`: none adopted, the hand-set chances alone.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct StatusTable {
+    pub id: Option<i64>,
+    pub chances: HashMap<String, HashMap<String, f64>>,
+}
+
+impl StatusTable {
+    /// The fitted chance for his role, else the hand-set one; `None` for a status with neither.
+    fn chance(&self, status: &str, regular: bool) -> Option<f64> {
+        self.chances
+            .get(if regular { REGULAR } else { OTHER })
+            .and_then(|by| by.get(status))
+            .copied()
+            .or_else(|| FIXED.iter().find(|(s, _)| *s == status).map(|(_, c)| *c))
+    }
+}
+
+/// The newest adopted status table; the hand-set chances alone when none is adopted (or there is no
+/// table yet: the backend's migration has not run). Python: `adopted_table`.
+async fn adopted_table(client: &Client) -> Result<StatusTable, LoadError> {
+    let exists: bool =
+        client.query_one("SELECT to_regclass('nba.status_chances') IS NOT NULL", &[]).await.map_err(db)?.get(0);
+    if !exists {
+        return Ok(StatusTable::default());
+    }
+    let Some(row) = client
+        .query_opt("SELECT id FROM nba.status_chances WHERE adopted ORDER BY id DESC LIMIT 1", &[])
+        .await
+        .map_err(db)?
+    else {
+        return Ok(StatusTable::default());
+    };
+    let id: i64 = row.get(0);
+    let mut chances: HashMap<String, HashMap<String, f64>> = HashMap::new();
+    for r in client
+        .query(
+            "SELECT r.key, s.key, s.value::float8 FROM nba.status_chances t, jsonb_each(t.chances) r, \
+             jsonb_each(r.value) s WHERE t.id = $1",
+            &[&id],
+        )
+        .await
+        .map_err(db)?
+    {
+        chances.entry(r.get(0)).or_default().insert(r.get(1), r.get(2));
+    }
+    Ok(StatusTable { id: Some(id), chances })
+}
+
+/// Every verdict that can still speak for a game, as the backend's caps read them: not older than
+/// two days, and either not settled by a box score yet or on a game from today on. (player, date,
+/// verdict), by player and date.
+async fn standing_verdicts(client: &Client, as_of: NaiveDate) -> Result<Vec<(i64, NaiveDate, String)>, LoadError> {
+    let rows = client
+        .query(
+            "SELECT player_id::int8, game_date, verdict FROM nba.player_availability \
+             WHERE game_date >= $1 AND (final = false OR game_date >= $2) ORDER BY player_id, game_date",
+            &[&(as_of - Duration::days(VERDICT_FRESH_DAYS)), &as_of],
+        )
+        .await
+        .map_err(db)?;
+    Ok(rows.iter().map(|r| (r.get(0), r.get(1), r.get(2))).collect())
+}
+
+/// Whether he is a regular on `day`: `ROLE_GAMES` or more games in the `ROLE_DAYS` days before it,
+/// at `ROLE_MINUTES` or more a game. `minutes`: his games as (date, minutes).
+fn is_regular(minutes: &[(NaiveDate, f64)], day: NaiveDate) -> bool {
+    let recent: Vec<f64> =
+        minutes.iter().filter(|(d, _)| day - Duration::days(ROLE_DAYS) <= *d && *d < day).map(|(_, m)| *m).collect();
+    recent.len() >= ROLE_GAMES && crate::pyfloat::sum(recent.iter().copied()) / recent.len() as f64 >= ROLE_MINUTES
+}
+
+/// Each player's standing verdicts, oldest first, with the chance behind each status for his role
+/// (fitted, else hand-set; `None` for out and available). Only players with a chance among them. A
+/// player in `turned` keeps only the verdicts for a later day, and his role counts the day's game.
+/// Python: `standing_statuses`.
+pub fn standing_statuses(
+    as_of: NaiveDate,
+    verdicts: &[(i64, NaiveDate, String)],
+    lines: &[BoxLine],
+    turned: &HashSet<i64>,
+    table: &StatusTable,
+) -> HashMap<i64, Status> {
+    let mut found: HashMap<i64, Vec<(NaiveDate, &str)>> = HashMap::new();
+    for (pid, day, verdict) in verdicts {
+        if turned.contains(pid) && *day <= as_of {
+            continue;
+        }
+        found.entry(*pid).or_default().push((*day, verdict.as_str()));
+    }
+    let mut minutes: HashMap<i64, Vec<(NaiveDate, f64)>> = HashMap::new();
+    for l in lines {
+        minutes.entry(l.player_id).or_default().push((l.game_date, l.minutes));
+    }
+    found
+        .into_iter()
+        .filter_map(|(pid, mut said)| {
+            said.sort();
+            let day = if turned.contains(&pid) { as_of + Duration::days(1) } else { as_of };
+            let regular = is_regular(minutes.get(&pid).map_or(&[][..], Vec::as_slice), day);
+            let status: Status = said.into_iter().map(|(d, verdict)| (d, table.chance(verdict, regular))).collect();
+            status.iter().any(|(_, chance)| chance.is_some()).then_some((pid, status))
+        })
+        .collect()
+}
+
 /// Each player's most recent game before the morning, as the Eastern time it tipped.
 async fn last_tips(
     client: &Client,
@@ -484,6 +602,8 @@ pub async fn load_inputs(
     let done: HashSet<&str> = lines.iter().filter(|l| l.game_date == as_of).map(|l| l.team.as_str()).collect();
     let turned = turned_players(&lines, &teams, &done);
     let known = known_absences(client, season, as_of, &played, &turned).await?;
+    let table = adopted_table(client).await?;
+    let statuses = standing_statuses(as_of, &standing_verdicts(client, as_of).await?, &lines, &turned, &table);
     let (games, cup_final) = games_from(client, season, as_of).await?;
     let ages = player_ages(client, season).await?;
     let positions = player_positions(client).await?;
@@ -515,6 +635,8 @@ pub async fn load_inputs(
         notes,
         analyst_notes,
         last_played,
+        statuses,
+        status_table: table.id,
     };
     let mut schedule = games;
     schedule.extend(cup_final);
@@ -548,6 +670,72 @@ fn turned_players(lines: &[BoxLine], teams: &IndexMap<i64, String>, done: &HashS
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn ymd(s: &str) -> NaiveDate {
+        s.parse().unwrap()
+    }
+
+    fn line(pid: i64, day: &str, minutes: f64) -> BoxLine {
+        BoxLine {
+            player_id: pid,
+            team: "AAA".into(),
+            game_id: format!("g{day}"),
+            game_date: ymd(day),
+            minutes,
+            stats: [0.0; 12],
+        }
+    }
+
+    fn table() -> StatusTable {
+        let role = |pairs: &[(&str, f64)]| pairs.iter().map(|(s, c)| (s.to_string(), *c)).collect();
+        StatusTable {
+            id: Some(7),
+            chances: HashMap::from([
+                ("regular".to_string(), role(&[("questionable", 0.57), ("probable", 0.86)])),
+                ("other".to_string(), role(&[("questionable", 0.08)])),
+            ]),
+        }
+    }
+
+    #[test]
+    fn each_standing_verdict_takes_the_chance_for_his_role() {
+        let as_of = ymd("2026-12-12");
+        let lines: Vec<BoxLine> = ["2026-12-01", "2026-12-05", "2026-12-09"]
+            .iter()
+            .flat_map(|d| [line(1, d, 30.0), line(2, d, 6.0)])
+            .collect();
+        let verdicts = vec![
+            (1, as_of, "questionable".to_string()),
+            (1, ymd("2026-12-13"), "probable".to_string()),
+            (2, as_of, "questionable".to_string()),
+            (3, as_of, "out".to_string()),
+            (4, ymd("2026-12-11"), "doubtful".to_string()),
+            (5, as_of, "probable".to_string()),
+        ];
+        let found = standing_statuses(as_of, &verdicts, &lines, &HashSet::new(), &table());
+        assert_eq!(found.len(), 4);
+        assert_eq!(found[&1], vec![(as_of, Some(0.57)), (ymd("2026-12-13"), Some(0.86))]);
+        assert_eq!(found[&2], vec![(as_of, Some(0.08))]);
+        // nothing fitted for doubtful, nor probable for others: the hand-set chances
+        assert_eq!(found[&4], vec![(ymd("2026-12-11"), Some(0.05))]);
+        assert_eq!(found[&5], vec![(as_of, Some(0.9))]);
+        // none adopted: the hand-set chances alone
+        let fixed = standing_statuses(as_of, &verdicts, &lines, &HashSet::new(), &StatusTable::default());
+        assert_eq!(fixed[&1], vec![(as_of, Some(0.15)), (ymd("2026-12-13"), Some(0.9))]);
+        assert!(!fixed.contains_key(&3));
+    }
+
+    #[test]
+    fn a_player_whose_game_of_the_day_is_over_keeps_later_verdicts_and_counts_it() {
+        let as_of = ymd("2026-12-12");
+        let lines = vec![line(1, "2026-12-05", 30.0), line(1, "2026-12-09", 30.0), line(1, "2026-12-12", 30.0)];
+        let verdicts = vec![(1, as_of, "questionable".to_string()), (1, ymd("2026-12-13"), "questionable".to_string())];
+        let turned = HashSet::from([1]);
+        let found = standing_statuses(as_of, &verdicts, &lines, &turned, &table());
+        assert_eq!(found[&1], vec![(ymd("2026-12-13"), Some(0.57))]);
+        let found = standing_statuses(as_of, &verdicts, &lines, &HashSet::new(), &table());
+        assert_eq!(found[&1], vec![(as_of, Some(0.08)), (ymd("2026-12-13"), Some(0.08))]);
+    }
 
     #[test]
     fn a_player_without_a_profile_turns_with_his_latest_lines_team() {

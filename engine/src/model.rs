@@ -9,7 +9,8 @@
 //! Pure: no database, no clock, no network. Nothing in here knows about fantasy scoring.
 //!
 //! A missing teammate's minutes count for more when he plays the player's position (`Positions`),
-//! as the Python weighs them since Dec 2026.
+//! as the Python weighs them since Dec 2026. A game a player's verdict gives a fitted status
+//! (questionable, probable, ...) takes the chance behind it (`status_games`, step 8b).
 
 use std::collections::{HashMap, HashSet};
 
@@ -119,6 +120,10 @@ pub struct Availability {
     /// Out as of this morning, whatever the box scores say (a note).
     pub out_now: bool,
 }
+
+/// A player's standing verdicts, oldest first: each verdict's date, and the chance behind its status
+/// (fitted, else hand-set; `None` for a status with neither, out and available among them).
+pub type Status = Vec<(NaiveDate, Option<f64>)>;
 
 /// A team's regular on the morning's roster.
 #[derive(Clone, Debug)]
@@ -551,7 +556,27 @@ pub fn play_lean(state: &PlayerState, coeffs: &Coefficients) -> f64 {
     clamp(q + lean, MIN_PLAY_SHARE, MAX_PLAY_SHARE) / q
 }
 
+/// Game index -> the fitted chance his verdicts give that game: each verdict speaks for his team's
+/// first game on or after its date (today's at the earliest), and a later verdict for the same game
+/// replaces an earlier one, whatever its status. One with no fitted chance says nothing more.
+pub fn status_games(
+    status: Option<&[(NaiveDate, Option<f64>)]>,
+    days: &[NaiveDate],
+    as_of: Option<NaiveDate>,
+) -> HashMap<usize, f64> {
+    let mut at: HashMap<usize, Option<f64>> = HashMap::new();
+    for (day, chance) in status.unwrap_or_default() {
+        let start = as_of.map_or(*day, |a| (*day).max(a));
+        let i = days.partition_point(|d| *d < start);
+        if i < days.len() {
+            at.insert(i, *chance);
+        }
+    }
+    at.into_iter().filter_map(|(i, chance)| chance.map(|c| (i, c))).collect()
+}
+
 /// The chance he plays each of his team's remaining games (see the Python for the rules).
+#[allow(clippy::too_many_arguments)]
 pub fn play_chances(
     streak: i64,
     pre: bool,
@@ -560,6 +585,7 @@ pub fn play_chances(
     coeffs: &Coefficients,
     known: Option<&Availability>,
     as_of: Option<NaiveDate>,
+    status: Option<&[(NaiveDate, Option<f64>)]>,
 ) -> Vec<f64> {
     if known.is_some_and(|k| k.out_for_season) {
         return vec![0.0; days.len()];
@@ -586,18 +612,18 @@ pub fn play_chances(
     }
     let curve = &coeffs.plays[b];
     let once_back = pyfloat::min(coeffs.played_once_back[b] * lean, MAX_PLAY_CHANCE);
+    let fitted = status_games(status, days, as_of);
     days.iter()
         .enumerate()
         .map(|(i, day)| {
             let k = i + 1;
-            if shift == 1 && k == 1 {
+            // the games he misses for certain: the one he is ruled out of, and any before his return
+            if (shift == 1 && k == 1) || back_on.is_some_and(|back| *day < back) {
                 0.0
-            } else if let Some(back) = back_on {
-                if *day < back {
-                    0.0
-                } else {
-                    once_back
-                }
+            } else if let Some(chance) = fitted.get(&i) {
+                pyfloat::min(*chance, MAX_PLAY_CHANCE)
+            } else if back_on.is_some() {
+                once_back
             } else {
                 pyfloat::min(curve[(k - shift).min(HORIZON)] * lean, MAX_PLAY_CHANCE)
             }
@@ -941,6 +967,7 @@ pub fn outlooks(
     morning: &Morning,
     coeffs: &Coefficients,
     known: &HashMap<i64, Availability>,
+    statuses: &HashMap<i64, Status>,
 ) -> IndexMap<i64, Outlook> {
     // each team's regulars: the chance each misses each remaining game
     let mut team_missing: HashMap<&str, Vec<f64>> = HashMap::new();
@@ -949,7 +976,7 @@ pub fn outlooks(
     // each team's regulars in roster order, with the chance each misses each game
     let mut regulars: HashMap<&str, Vec<Regular>> = HashMap::new();
     let positions = &morning.positions;
-    for (team, absences) in regulars_absent(morning, coeffs, known) {
+    for (team, absences) in regulars_absent(morning, coeffs, known, statuses) {
         let days = morning.ahead.get(team).map_or(0, Vec::len);
         let mut total = vec![0.0; days];
         let mut usage = vec![0.0; days];
@@ -979,6 +1006,7 @@ pub fn outlooks(
             coeffs,
             known.get(&pid),
             Some(morning.as_of),
+            statuses.get(&pid).map(Vec::as_slice),
         );
         let team = state.team.as_deref().unwrap_or("");
         let mut missing = team_missing.get(team).cloned().unwrap_or_else(|| vec![0.0; days.len()]);
@@ -1046,6 +1074,7 @@ fn regulars_absent<'a>(
     morning: &'a Morning,
     coeffs: &Coefficients,
     known: &HashMap<i64, Availability>,
+    statuses: &HashMap<i64, Status>,
 ) -> Vec<TeamAbsences<'a>> {
     morning
         .rosters
@@ -1055,8 +1084,16 @@ fn regulars_absent<'a>(
             let absences = members
                 .iter()
                 .map(|m| {
-                    let chances =
-                        play_chances(m.streak, m.pre, days, 1.0, coeffs, known.get(&m.player_id), Some(morning.as_of));
+                    let chances = play_chances(
+                        m.streak,
+                        m.pre,
+                        days,
+                        1.0,
+                        coeffs,
+                        known.get(&m.player_id),
+                        Some(morning.as_of),
+                        statuses.get(&m.player_id).map(Vec::as_slice),
+                    );
                     (m, chances.iter().map(|c| 1.0 - c).collect())
                 })
                 .collect();
@@ -1068,8 +1105,13 @@ fn regulars_absent<'a>(
 /// Each team's regulars' minutes expected to be missing from each of its remaining games, regular
 /// by regular: `(player, chance he misses it times his established minutes)`, the terms the role
 /// part sums into `Outlook::missing`. Only the regulars with something missing are listed.
-pub fn vacancies(morning: &Morning, coeffs: &Coefficients, known: &HashMap<i64, Availability>) -> Vacancies {
-    regulars_absent(morning, coeffs, known)
+pub fn vacancies(
+    morning: &Morning,
+    coeffs: &Coefficients,
+    known: &HashMap<i64, Availability>,
+    statuses: &HashMap<i64, Status>,
+) -> Vacancies {
+    regulars_absent(morning, coeffs, known, statuses)
         .into_iter()
         .map(|(team, absences)| {
             let days = morning.ahead.get(team).map_or(0, Vec::len);
@@ -1248,7 +1290,8 @@ pub fn project_player(
 /// Every player's live projection for the morning, in the morning's player order.
 ///
 /// `known` is what is known about absences (the availability feed, and the games part of the
-/// season's notes); `notes` the role part of each player's season note in force. A note that
+/// season's notes); `notes` the role part of each player's season note in force; `statuses` each
+/// player's standing verdicts with the fitted chance behind each. A note that
 /// depends on a teammate reads that teammate's own chances, so it ends when he is expected back.
 /// One that names a player on another team depends on nothing.
 pub fn project(
@@ -1256,8 +1299,9 @@ pub fn project(
     coeffs: &Coefficients,
     known: &HashMap<i64, Availability>,
     notes: &HashMap<i64, RoleNote>,
+    statuses: &HashMap<i64, Status>,
 ) -> IndexMap<i64, Projection> {
-    let looks = outlooks(morning, coeffs, known);
+    let looks = outlooks(morning, coeffs, known, statuses);
     let generic = generic_prior(morning);
     let mut out = IndexMap::new();
     for (&pid, state) in &morning.players {
@@ -1277,6 +1321,29 @@ pub fn project(
         out.insert(pid, p);
     }
     out
+}
+
+#[cfg(test)]
+mod status_tests {
+    use super::*;
+
+    fn day(n: u32) -> NaiveDate {
+        NaiveDate::from_ymd_opt(2026, 11, n).unwrap()
+    }
+
+    #[test]
+    fn each_verdict_speaks_for_the_first_game_on_or_after_it_and_a_later_one_replaces_it() {
+        let days: Vec<NaiveDate> = (0..6).map(|i| day(10 + 2 * i)).collect();
+        let status = vec![(day(9), Some(0.5)), (day(12), Some(0.6)), (day(30), Some(0.7))];
+        assert_eq!(status_games(Some(&status), &days, Some(day(8))), HashMap::from([(0, 0.5), (1, 0.6)]));
+        assert_eq!(status_games(Some(&[(day(8), Some(0.5))]), &days, Some(day(11))), HashMap::from([(1, 0.5)]));
+        assert_eq!(
+            status_games(Some(&[(day(9), Some(0.5)), (day(10), Some(0.86))]), &days, Some(day(8))),
+            HashMap::from([(0, 0.86)])
+        );
+        assert!(status_games(Some(&[(day(9), Some(0.5)), (day(10), None)]), &days, Some(day(8))).is_empty());
+        assert!(status_games(None, &days, Some(day(8))).is_empty());
+    }
 }
 
 #[cfg(test)]
