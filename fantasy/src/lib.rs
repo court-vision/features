@@ -15,6 +15,7 @@
 //! the inputs, and the same inputs give the same answer.
 
 pub mod boards;
+pub mod ledger;
 pub mod moves;
 pub mod odds;
 pub mod price;

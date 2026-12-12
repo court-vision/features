@@ -415,3 +415,45 @@ async fn a_board_the_data_platform_never_sends_is_refused() {
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(answer["code"], "BOARD_BAD_REQUEST");
 }
+
+#[tokio::test]
+async fn a_league_s_moves_are_scored_over_their_three_windows() {
+    let body = json!({
+        "scoring": {"format": "points", "point_weights": [["pts", 1.0], ["reb", 1.0], ["dd", 2.0]]},
+        "stats_through": "2026-12-10",
+        "games": [
+            {"player_id": 1641705, "date": "2026-12-08", "line": {"pts": 30.0, "reb": 12.0}},
+            {"player_id": 1641705, "date": "2026-12-10", "line": {"pts": 20.0, "reb": 8.0}},
+            {"player_id": 7, "date": "2026-12-08", "line": {"pts": 10.0, "reb": 2.0}},
+        ],
+        "moves": [{"day": "2026-12-08", "matchup_end": "2026-12-14",
+                   "add": {"player_id": 1641705, "active_days": ["2026-12-10"]}, "drop": {"player_id": 7}}],
+    });
+    let (status, _) = call(app(Some("t")), "POST", "/v1/ledger/score", None, body.clone()).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, answer) = call(app(Some("t")), "POST", "/v1/ledger/score", Some("t"), body).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let w = &answer["moves"][0];
+    // the day: Wemby's 30 and 12 with a double-double (44) against 12 given up
+    assert_eq!(w["day"]["add"], json!({"games": 1, "points": 44.0, "counted_games": 0, "counted_points": 0.0}));
+    assert_eq!(w["day"]["net"], 32.0);
+    assert_eq!(w["day"]["complete"], true);
+    // the matchup runs to the 14th, past the last box score
+    assert_eq!((w["matchup"]["end"].as_str(), w["matchup"]["complete"].as_bool()), (Some("2026-12-14"), Some(false)));
+    assert_eq!(w["matchup"]["add"]["points"], 72.0);
+    assert_eq!(w["matchup"]["add"]["counted_points"], 28.0);
+    assert_eq!(w["two_weeks"]["end"], "2026-12-21");
+    assert!(answer["ms"].as_f64().is_some());
+}
+
+#[tokio::test]
+async fn a_ledger_the_data_platform_never_sends_is_refused() {
+    let (status, answer) =
+        call(app(Some("t")), "POST", "/v1/ledger/score", Some("t"), json!({"scoring": {"format": "points"}})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(answer["code"], "LEDGER_BAD_REQUEST");
+    let body = json!({"scoring": {"format": "categories", "categories": []}, "moves": []});
+    let (status, answer) = call(app(Some("t")), "POST", "/v1/ledger/score", Some("t"), body).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(answer["code"], "LEDGER_BAD_REQUEST");
+}

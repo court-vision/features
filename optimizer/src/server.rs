@@ -1,6 +1,6 @@
 //! The HTTP side: `/health`, `/v1/stream/plan`, `/v1/stream/line`, `/v1/trades/find`, the league
 //! routes (`league_routes`, the line and trades among them), the standard boards
-//! (`board_routes`), the pricing engine's contract (`engine_routes`), and a 410 where the Go lineup
+//! (`board_routes`), the move ledger's scoring (`ledger_routes`), the pricing engine's contract (`engine_routes`), and a 410 where the Go lineup
 //! generator answered.
 
 use std::sync::Arc;
@@ -21,6 +21,7 @@ use engine::service::Engine;
 use crate::board_routes;
 use crate::engine_routes;
 use crate::league_routes;
+use crate::ledger_routes;
 use crate::stream_line::{self, AfterLanes, LineRequest, MatchupLine, Stage};
 use crate::stream_plan::{plan_streams, Plan, PlanRequest};
 use crate::trade_find::{self, TradeRequest};
@@ -65,6 +66,7 @@ pub fn router(config: Config) -> Router {
         .route("/v1/league/trades", post(league_routes::trades))
         .route("/v1/boards/daily", post(board_routes::daily_boards))
         .route("/v1/boards/standard", post(board_routes::standard_ranks))
+        .route("/v1/ledger/score", post(ledger_routes::ledger_score))
         .route("/v1/lines", post(engine_routes::lines))
         .route("/v1/players/{id}/explain", get(engine_routes::explain))
         .route("/v1/state", get(engine_routes::state))
