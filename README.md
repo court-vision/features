@@ -365,6 +365,41 @@ BACKEND=../../backend python tests/fixtures/gen_day.py   # from fantasy/, the ba
 cargo test --release --test day
 ```
 
+### The streamer list and the day's swap (`fantasy/src/stream.rs`)
+
+Step 4b: the Week desk's free agents (the week's list and a day's list) priced and ordered by the
+engine, and the daily actions' pickup and drop. Each free agent's game days in the matchup (the
+backend's calendar) are priced at the engine's expected points, his line under the league's weights
+times the chance he plays, to 2 decimals; he is priced only when every one of them is one of his
+team's nights in the engine, as the backend's `live_prices` did, and otherwise counts his stored
+average. The list is ordered by what one pickup is expected to score: every game he has left in the
+week's list; that day, and the next on a back-to-back, in a day's list. The swap is a port of
+`suggest_transaction` and `weigh_drop` on the same prices (a drop is weighed at his rest-of-season
+price per game when the engine prices him). A board's players get that same rest-of-season price,
+the Week grid's figure beside each (`season_prices`): his expected points over his team's nights
+from the fantasy day on, per game. A category league sends no weights and isn't asked.
+
+| Route | Body | Answer |
+|---|---|---|
+| `POST /v1/streamers/rank` | `{mode, start, today, on_day, target_day, weights, players: [{espn_id, nba_id, game_days, value, free_agent, default_position}], swap: {open_seat, drops: [{espn_id, nba_id, name, value, source, games, projected, default_position}], roster, limits, held, ratio, evidence, min_games}}` | `players` in the list's order (`projected`, `live_values`, `live_week`, `live_day`, `score`), `priced`, `swap` (`pickup`, `drop`, `drop_value`, `drop_basis`; null: no swap); `engine` (null when it has no state) |
+| `POST /v1/players/season` | `{today, weights, players: [nba_id]}` | `players` in the request's order (`nba_id`, `per_game`; null: not priced), `priced`; `engine` (null when it has no state, and nobody is priced) |
+
+A request the backend never sends is a 400 `STREAM_BAD_REQUEST`, and the backend answers in Python as
+before. Logs: `streamers_rank` (`ms`, `waited_ms`, players, projected, swapped), `players_season`
+(`ms`, `waited_ms`, players, projected). **Parity** (`fantasy/tests/stream.rs`): 600 seeded matchups
+(calendar days that now and then differ from the engine's nights, unpriced and waived free agents,
+position limits, open and full rosters, drops with and without their evidence) priced by the
+backend's own `StreamerService._price` and swapped by its `suggest_transaction` (`gen_stream.py`);
+every list, figure, pickup and drop the same, and the 32 season prices of each (19,200, two players
+the engine lacks in each) the backend's `LivePrice.season.per_game`. The fixture sums a season night by
+night, left to right, as the engine does: Python 3.12's `sum()` compensates and can land a cent away
+on a rounding tie.
+
+```bash
+BACKEND=../../backend python tests/fixtures/gen_stream.py   # from fantasy/, the backend's virtualenv
+cargo test --release --test stream
+```
+
 ---
 
 # The Go lineup generator (retired)

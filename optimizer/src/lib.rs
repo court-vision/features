@@ -11,7 +11,9 @@
 //! math (`../fantasy`, served by `league_routes`) prices a league from the engine's newest state in
 //! process; the standard boards (`board_routes`) value the data platform's pool from its request alone,
 //! the move ledger's scoring (`ledger_routes`) scores its moves from the box scores it sends, and the
-//! day's lineup (`day_routes`) plans a board's fill, IR and late-scratch reaction on the engine's prices.
+//! day's lineup (`day_routes`) plans a board's fill, IR and late-scratch reaction on the engine's
+//! prices; the streamer list (`stream_routes`) prices and orders a matchup's free agents, picks
+//! the day's swap and prices a board's players over the rest of the season.
 
 pub mod board_routes;
 pub mod day_routes;
@@ -25,4 +27,5 @@ pub mod milp;
 pub mod server;
 pub mod stream_line;
 pub mod stream_plan;
+pub mod stream_routes;
 pub mod trade_find;

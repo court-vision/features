@@ -23,6 +23,7 @@ pub mod price;
 pub mod projection;
 pub mod request;
 pub mod seat;
+pub mod stream;
 pub mod valuation;
 pub mod values;
 
