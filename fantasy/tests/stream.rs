@@ -9,7 +9,7 @@ use std::io::Read;
 
 use chrono::NaiveDate;
 use fantasy::price::{Night, Projected, Source, Weights};
-use fantasy::stream::{answer, Mode, StreamRequest, BAD};
+use fantasy::stream::{answer, season_prices, Mode, SeasonRequest, StreamRequest, BAD};
 use flate2::read::GzDecoder;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -102,6 +102,49 @@ fn every_list_and_swap_matches_the_backend() {
         }
     }
     assert!(players > 5_000 && swaps > 200, "{players} players, {swaps} swaps");
+}
+
+#[test]
+fn every_board_s_season_prices_match_the_backend() {
+    let (mut priced, mut unpriced) = (0, 0);
+    for (n, case) in cases().iter().enumerate() {
+        let req: SeasonRequest = serde_json::from_value(case["season"]["request"].clone()).unwrap();
+        let source: FixtureSource = serde_json::from_value(case["source"].clone()).unwrap();
+        let got = serde_json::to_value(season_prices(&req, Some(&source)).unwrap()).unwrap();
+        let (g, w) = (got["players"].as_array().unwrap(), case["season"]["expect"].as_array().unwrap());
+        assert_eq!(g.len(), w.len(), "case {n}");
+        for (a, b) in g.iter().zip(w) {
+            assert_eq!(a["nba_id"], b["nba_id"], "case {n}: the order");
+            assert!(
+                close(&a["per_game"], &b["per_game"]),
+                "case {n} {}: {} vs {}",
+                a["nba_id"],
+                a["per_game"],
+                b["per_game"]
+            );
+            if b["per_game"].is_null() {
+                unpriced += 1;
+            } else {
+                priced += 1;
+            }
+        }
+        assert_eq!(got["priced"], json!(w.iter().filter(|p| !p["per_game"].is_null()).count()), "case {n}");
+    }
+    assert!(priced > 10_000 && unpriced >= 1_200, "{priced} priced, {unpriced} not");
+}
+
+#[test]
+fn a_board_s_season_prices_need_the_engine_and_one_ask_each() {
+    let req: SeasonRequest =
+        serde_json::from_value(json!({"today": "2026-12-15", "weights": {"pts": 1.0}, "players": [1641705, 2]}))
+            .unwrap();
+    let got = season_prices(&req, None).unwrap();
+    assert!(got.priced == 0 && got.players.iter().map(|p| p.nba_id).eq([1641705, 2]));
+    assert!(got.players.iter().all(|p| p.per_game.is_none()));
+    let twice: SeasonRequest =
+        serde_json::from_value(json!({"today": "2026-12-15", "weights": {"pts": 1.0}, "players": [1641705, 1641705]}))
+            .unwrap();
+    assert_eq!(season_prices(&twice, None).unwrap_err().code, BAD);
 }
 
 fn list(mode: &str, target: Option<i64>) -> Value {

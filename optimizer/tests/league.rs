@@ -422,3 +422,22 @@ async fn without_an_engine_the_list_counts_the_stored_averages() {
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(body["code"], "STREAM_BAD_REQUEST");
 }
+
+#[tokio::test]
+async fn a_board_s_season_prices_come_from_the_engine() {
+    let ask = json!({"today": "2026-12-06", "weights": {"pts": 1.0, "reb": 1.2, "ast": 1.5}, "players": [1, 424242]});
+    let (status, body) = call(app(Some(engine())), "/v1/players/season", ask.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["engine"]["version"], 7);
+    assert_eq!((body["priced"].clone(), body["players"][0]["nba_id"].clone()), (json!(1), json!(1)));
+    assert!(body["players"][0]["per_game"].as_f64().unwrap() > 0.0);
+    assert_eq!(body["players"][1], json!({"nba_id": 424242, "per_game": null})); // one the engine doesn't carry
+
+    // without an engine nobody is priced; one asked twice is refused
+    let (status, body) = call(app(None), "/v1/players/season", ask).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!((body["engine"].clone(), body["priced"].clone()), (Value::Null, json!(0)));
+    let twice = json!({"today": "2026-12-06", "weights": {"pts": 1.0}, "players": [1, 1]});
+    let (status, body) = call(app(None), "/v1/players/season", twice).await;
+    assert_eq!((status, body["code"].clone()), (StatusCode::BAD_REQUEST, json!("STREAM_BAD_REQUEST")));
+}

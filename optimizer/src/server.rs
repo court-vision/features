@@ -1,7 +1,7 @@
 //! The HTTP side: `/health`, `/v1/stream/plan`, `/v1/stream/line`, `/v1/trades/find`, the league
 //! routes (`league_routes`, the line and trades among them), the standard boards
 //! (`board_routes`), the move ledger's scoring (`ledger_routes`), the day's lineup (`day_routes`),
-//! the streamer list and the day's swap (`stream_routes`), the pricing engine's contract
+//! the streamer list, the day's swap and a board's season prices (`stream_routes`), the pricing engine's contract
 //! (`engine_routes`), and a 410 where the Go lineup generator answered.
 
 use std::sync::Arc;
@@ -72,6 +72,7 @@ pub fn router(config: Config) -> Router {
         .route("/v1/ledger/score", post(ledger_routes::ledger_score))
         .route("/v1/day/plan", post(day_routes::day_plan))
         .route("/v1/streamers/rank", post(stream_routes::streamers_rank))
+        .route("/v1/players/season", post(stream_routes::players_season))
         .route("/v1/lines", post(engine_routes::lines))
         .route("/v1/players/{id}/explain", get(engine_routes::explain))
         .route("/v1/state", get(engine_routes::state))

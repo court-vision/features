@@ -24,6 +24,10 @@
 //!   With none priced and worth it, the first the list holds is offered when he is unpriced and his
 //!   average is worth it.
 //!
+//! - A board's rest-of-season prices (`season_prices`): each roster player's expected points per
+//!   game over his team's nights from the fantasy day on, the figure the Week grid shows beside him
+//!   and the one a drop is weighed at.
+//!
 //! A category league sends no weights and isn't asked: its list keeps the backend's category value.
 
 use std::cmp::Ordering;
@@ -173,6 +177,31 @@ pub struct StreamAnswer {
     pub priced: usize,
     /// The day's swap, when asked; None: no swap today.
     pub swap: Option<Swap>,
+}
+
+/// A board's players, for their rest-of-season prices.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SeasonRequest {
+    /// The fantasy day: the season runs from it.
+    pub today: NaiveDate,
+    pub weights: BTreeMap<String, f64>,
+    /// NBA ids.
+    pub players: Vec<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SeasonPrice {
+    pub nba_id: i64,
+    /// Expected points per game over his team's nights left; None: the engine doesn't price him.
+    pub per_game: Option<f64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SeasonAnswer {
+    /// In the request's order.
+    pub players: Vec<SeasonPrice>,
+    /// How many the engine priced.
+    pub priced: usize,
 }
 
 // ------------------------------------------------------------------ the check
@@ -422,4 +451,27 @@ pub fn answer(req: &StreamRequest, source: Option<&dyn Source>) -> Result<Stream
     let swap = req.swap.as_ref().and_then(|ask| swap(&list, req, ask, source, &w));
     let priced = list.iter().filter(|p| p.out.projected).count();
     Ok(StreamAnswer { players: list.into_iter().map(|p| p.out).collect(), priced, swap })
+}
+
+/// Each board player's rest-of-season price (see the module docstring); none without an engine.
+pub fn season_prices(req: &SeasonRequest, source: Option<&dyn Source>) -> Result<SeasonAnswer, Refused> {
+    let bad = |m: String| Err(Refused::new(BAD, m));
+    if req.players.len() > MAX_PLAYERS {
+        return bad(format!("at most {MAX_PLAYERS} players"));
+    }
+    if req.weights.values().any(|w| !w.is_finite()) {
+        return bad("every weight is a number".into());
+    }
+    let mut seen = BTreeSet::new();
+    if let Some(id) = req.players.iter().find(|&&id| !seen.insert(id)) {
+        return bad(format!("player {id} is listed twice"));
+    }
+    let w = Weights::of(&req.weights);
+    let players: Vec<SeasonPrice> = req
+        .players
+        .iter()
+        .map(|&id| SeasonPrice { nba_id: id, per_game: source.and_then(|s| season(Some(id), req.today, s, &w)) })
+        .collect();
+    let priced = players.iter().filter(|p| p.per_game.is_some()).count();
+    Ok(SeasonAnswer { players, priced })
 }

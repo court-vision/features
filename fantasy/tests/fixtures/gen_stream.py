@@ -12,8 +12,10 @@ backend's `LivePrice` would hold for those nights; the list is ordered by what o
 expected to score (step 4b's order, written out here: Python ordered by the old score); and a day's
 list takes the board's swap from `daily_actions_service.suggest_transaction` (with `weigh_drop`, the
 drop candidates by `drop_candidates`, the open seat by `has_open_seat`), the rest-of-season prices as
-`LivePrice.season.per_game` holds them. Writes stream_lists.json.gz: the request the backend sends,
-the engine's side as the test's source reads it, and what Python answered.
+`LivePrice.season.per_game` holds them; and each case's engine players (two it lacks besides) are a
+board asking for their rest-of-season prices, as `LivePrice.season.per_game`. Writes
+stream_lists.json.gz: the request the backend sends, the engine's side as the test's source reads it,
+and what Python answered.
 """
 
 import gzip
@@ -86,7 +88,9 @@ def case(rng: random.Random, n: int) -> dict:
         if not left:
             return None
         days = {d: r2(expected(nba, d)) for d in left if d <= today + timedelta(days=REACH_DAYS)}
-        value = sum(expected(nba, d) for d in left)
+        value = 0.0
+        for d in left:   # night by night, left to right (Python 3.12's sum() compensates, the engine doesn't)
+            value += expected(nba, d)
         return LivePrice(days=days, season=Window(r2(max(value, 0.0)), 0.0, len(left)))
 
     first_index = (on_day - start).days
@@ -199,9 +203,16 @@ def case(rng: random.Random, n: int) -> dict:
             "drop_basis": got.drop_value.basis if got.drop_value is not None else None,
         }
 
+    # a board's rest-of-season prices (`LivePrice.season.per_game`): every engine player and two it lacks
+    ids = [*engine, 999, 4242]
+    found = {nba: live_price(nba) for nba in ids}
+    season = {"request": {"today": today.isoformat(), "weights": {"pts": 1.0}, "players": ids},
+              "expect": [{"nba_id": nba, "per_game": f.season.per_game if f is not None else None}
+                         for nba, f in found.items()]}
+
     source = {"known_from": today.isoformat(), "nights": {t: [d.isoformat() for d in ds] for t, ds in nights.items()},
               "players": {str(k): v for k, v in engine.items()}}
-    return {"request": request, "source": source, "expect": expect}
+    return {"request": request, "source": source, "expect": expect, "season": season}
 
 
 def main() -> None:
