@@ -372,3 +372,53 @@ async fn a_board_the_backend_never_sends_is_refused() {
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(body["code"], "DAY_BAD_REQUEST");
 }
+
+fn stream_list(mode: &str, target: Option<i64>, swap: Value) -> Value {
+    json!({
+        "mode": mode, "start": "2026-12-06", "today": "2026-12-06",
+        "on_day": if target == Some(2) { "2026-12-08" } else { "2026-12-06" }, "target_day": target,
+        "weights": {"pts": 1.0, "reb": 1.2, "ast": 1.5},
+        "players": [
+            {"espn_id": 9007, "nba_id": null, "game_days": [0, 2], "value": 5.0, "free_agent": true},
+            {"espn_id": 9001, "nba_id": 1, "game_days": [0, 2, 4, 6], "value": 1.0, "free_agent": true},
+        ],
+        "swap": swap,
+    })
+}
+
+#[tokio::test]
+async fn the_streamer_list_is_ordered_by_the_engine_s_prices() {
+    let (status, body) = call(app(Some(engine())), "/v1/streamers/rank", stream_list("week", None, Value::Null)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["engine"]["version"], 7);
+    assert_eq!(body["priced"], 1);
+    // Wemby's four games on the engine's prices beat two at a stored 5.0, whatever his own average says
+    let wemby = &body["players"][0];
+    assert_eq!(wemby["espn_id"], 9001);
+    assert_eq!(wemby["projected"], true);
+    let values: Vec<f64> = wemby["live_values"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+    assert_eq!(values.len(), 4);
+    assert!((values.iter().sum::<f64>() - wemby["live_week"].as_f64().unwrap()).abs() < 0.011);
+    assert_eq!(body["players"][1]["score"], 10.0);
+    assert_eq!(body["swap"], Value::Null);
+
+    // a day's list with a seat open: the pickup is the one expected to score the most tonight
+    let seat = json!({"open_seat": true, "drops": [], "roster": [], "limits": {}, "held": {}, "ratio": 0.85,
+                      "evidence": true, "min_games": 3});
+    let (status, body) = call(app(Some(engine())), "/v1/streamers/rank", stream_list("daily", Some(0), seat)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["swap"]["pickup"], 9001);
+    assert_eq!(body["swap"]["drop"], Value::Null);
+}
+
+#[tokio::test]
+async fn without_an_engine_the_list_counts_the_stored_averages() {
+    let (status, body) = call(app(None), "/v1/streamers/rank", stream_list("week", None, Value::Null)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["engine"], Value::Null);
+    assert_eq!(body["priced"], 0);
+    assert_eq!(body["players"][0]["espn_id"], 9007);
+    let (status, body) = call(app(None), "/v1/streamers/rank", stream_list("daily", None, Value::Null)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["code"], "STREAM_BAD_REQUEST");
+}

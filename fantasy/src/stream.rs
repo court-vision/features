@@ -1,0 +1,425 @@
+//! The streamer list and the day's swap, priced by the engine ("Facts in Python, processing in
+//! Rust", step 4b): the pricing and order of the backend's `StreamerService.find_streamers` and its
+//! `daily_actions_service.suggest_transaction` (with `weigh_drop`), on the engine's prices.
+//!
+//! The backend reads the free agents from ESPN, their teams' game days in the matchup from its
+//! calendar, our stored averages and the facts behind a drop (games in the board's window, the
+//! season projection), and keeps the rules that are facts: who may be dropped, whether the roster
+//! has an open seat, the position limits. This module prices and decides:
+//!
+//! - Each free agent's game days, each at the engine's expected points: his line under the league's
+//!   weights times the chance he plays, to 2 decimals as the desks show them. He is priced only when
+//!   every one of his game days is one of his team's nights in the engine, from the fantasy day to
+//!   `REACH_DAYS` on (the backend's `live_prices` rule); otherwise he keeps the stored average
+//!   (`projected: false`).
+//! - The list's order: what one pickup is expected to score. In the week's list, every game he has
+//!   left in the matchup; in a day's list, that day, and the next too on a back-to-back (he is still
+//!   on the roster then; the swap's `stream_value`). A player the engine doesn't price counts his
+//!   stored average for each of those games. The list's `score` is that figure to one decimal; equal
+//!   figures keep the backend's order.
+//! - The day's swap (`SwapAsk`), as `suggest_transaction`: with no open seat the drop is the
+//!   candidate worth the least, at his rest-of-season price per game when the engine prices him,
+//!   else `weigh_drop`'s rule on the stored average; the pickup is the free agent expected to score
+//!   the most over the nights one add buys, among those worth at least `ratio` of the drop tonight.
+//!   With none priced and worth it, the first the list holds is offered when he is unpriced and his
+//!   average is worth it.
+//!
+//! A category league sends no weights and isn't asked: its list keeps the backend's category value.
+
+use std::cmp::Ordering;
+use std::collections::{BTreeMap, BTreeSet};
+
+use chrono::{Duration, NaiveDate};
+use serde::{Deserialize, Serialize};
+
+use crate::price::{Source, Weights};
+use crate::{round, Refused};
+
+pub const BAD: &str = "STREAM_BAD_REQUEST";
+/// The most free agents one list prices (the backend asks ESPN for at most 300).
+pub const MAX_PLAYERS: usize = 500;
+/// The most days a matchup spans (two-week playoff rounds, the merged All-Star week).
+pub const MAX_DAYS: i64 = 31;
+/// How far ahead a game is priced day by day (the backend's `live_price_service.REACH_DAYS`).
+pub const REACH_DAYS: i64 = 21;
+/// The most drop candidates a board has.
+pub const MAX_DROPS: usize = 64;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Mode {
+    Week,
+    Daily,
+}
+
+/// A free agent as the backend reads him.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FreeAgent {
+    pub espn_id: i64,
+    #[serde(default)]
+    pub nba_id: Option<i64>,
+    /// His team's game days left in the matchup, as day indexes from the matchup's first day.
+    pub game_days: Vec<i64>,
+    /// Our stored average under the league's scoring; None when we have none.
+    #[serde(default)]
+    pub value: Option<f64>,
+    /// ESPN lists him as a free agent (not on waivers): the swap may pick him up.
+    #[serde(default)]
+    pub free_agent: bool,
+    #[serde(default)]
+    pub default_position: Option<i64>,
+}
+
+/// A player the swap may drop, with what stands behind his board value.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DropIn {
+    pub espn_id: i64,
+    #[serde(default)]
+    pub nba_id: Option<i64>,
+    pub name: String,
+    /// His value on the board (the stored average).
+    pub value: f64,
+    /// Where that value comes from (`value_source`: "rolling", "baseline", ...); None = no value.
+    #[serde(default)]
+    pub source: Option<String>,
+    /// His games in the board's window (absent: none).
+    #[serde(default)]
+    pub games: Option<i64>,
+    /// His season projection on the board's scale.
+    #[serde(default)]
+    pub projected: Option<f64>,
+    #[serde(default)]
+    pub default_position: Option<i64>,
+}
+
+/// The board's side of the day's swap.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SwapAsk {
+    /// The roster has a seat for a pickup without a drop.
+    pub open_seat: bool,
+    /// Who may be dropped (idle today, unlocked, off IR and not headed there, not protected).
+    pub drops: Vec<DropIn>,
+    /// Every ESPN id on the roster.
+    pub roster: Vec<i64>,
+    /// ESPN's position limits (`rosterSettings.positionLimits`, those above 0), by default position.
+    pub limits: BTreeMap<i64, i64>,
+    /// The roster's players by default position.
+    pub held: BTreeMap<i64, i64>,
+    /// A pickup is worth the drop at this share of the drop's value.
+    pub ratio: f64,
+    /// The facts behind the drops were read (`games`, `projected`); without them the board's
+    /// averages stand and no rest-of-season price is read.
+    pub evidence: bool,
+    /// A recent average on fewer games counts at the higher of itself and the projection.
+    pub min_games: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct StreamRequest {
+    pub mode: Mode,
+    /// The matchup's first day: the game days count from it.
+    pub start: NaiveDate,
+    /// The fantasy day: prices run from it.
+    pub today: NaiveDate,
+    /// The day the list is for (`live_day` is his price on it).
+    pub on_day: NaiveDate,
+    /// A day's list: its day index (the next one counts on a back-to-back).
+    #[serde(default)]
+    pub target_day: Option<i64>,
+    pub weights: BTreeMap<String, f64>,
+    pub players: Vec<FreeAgent>,
+    #[serde(default)]
+    pub swap: Option<SwapAsk>,
+}
+
+/// A free agent priced, in the list's order.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Streamer {
+    pub espn_id: i64,
+    /// Priced by the engine (false: the stored average).
+    pub projected: bool,
+    /// Expected points on each of his game days, in `game_days`' order.
+    pub live_values: Option<Vec<f64>>,
+    pub live_week: Option<f64>,
+    pub live_day: Option<f64>,
+    /// What one pickup is expected to score (see the module docstring), to one decimal.
+    pub score: f64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Basis {
+    /// His rest-of-season price per game.
+    Season,
+    /// The season projection, not the board's average.
+    Projection,
+    /// The board's average.
+    Average,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Swap {
+    pub pickup: i64,
+    /// None when a seat is open.
+    pub drop: Option<i64>,
+    pub drop_value: Option<f64>,
+    pub drop_basis: Option<Basis>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct StreamAnswer {
+    pub players: Vec<Streamer>,
+    /// How many the engine priced.
+    pub priced: usize,
+    /// The day's swap, when asked; None: no swap today.
+    pub swap: Option<Swap>,
+}
+
+// ------------------------------------------------------------------ the check
+
+pub fn check(req: &StreamRequest) -> Result<(), Refused> {
+    let bad = |m: String| Err(Refused::new(BAD, m));
+    if req.players.len() > MAX_PLAYERS {
+        return bad(format!("at most {MAX_PLAYERS} free agents"));
+    }
+    if req.weights.values().any(|w| !w.is_finite()) {
+        return bad("every weight is a number".into());
+    }
+    let span = (req.on_day - req.start).num_days();
+    if !(0..=MAX_DAYS).contains(&span) {
+        return bad(format!("the list's day is 0 to {MAX_DAYS} days into the matchup"));
+    }
+    match (req.mode, req.target_day) {
+        (Mode::Daily, Some(t)) if t == span => {}
+        (Mode::Daily, _) => return bad("a day's list names its day, the one it is for".into()),
+        (Mode::Week, Some(_)) => return bad("a week's list names no day".into()),
+        (Mode::Week, None) => {}
+    }
+    let mut seen = BTreeSet::new();
+    for p in &req.players {
+        if !seen.insert(p.espn_id) {
+            return bad(format!("free agent {} is listed twice", p.espn_id));
+        }
+        if p.value.is_some_and(|v| !v.is_finite()) {
+            return bad(format!("free agent {}'s value is not a number", p.espn_id));
+        }
+        if p.game_days.iter().any(|d| !(0..=MAX_DAYS).contains(d)) || p.game_days.windows(2).any(|w| w[0] >= w[1]) {
+            return bad(format!("free agent {}'s game days are 0 to {MAX_DAYS}, in order", p.espn_id));
+        }
+    }
+    if let Some(s) = &req.swap {
+        if req.mode != Mode::Daily {
+            return bad("the swap is a day's".into());
+        }
+        if !(s.ratio.is_finite() && s.ratio > 0.0) || s.drops.len() > MAX_DROPS || s.roster.len() > MAX_DROPS {
+            return bad(format!("a ratio above 0 and at most {MAX_DROPS} drops and roster players"));
+        }
+        let mut ids = BTreeSet::new();
+        for d in &s.drops {
+            if !ids.insert(d.espn_id) || !d.value.is_finite() || d.projected.is_some_and(|v| !v.is_finite()) {
+                return bad(format!("drop {} is listed twice or its values are not numbers", d.espn_id));
+            }
+        }
+    }
+    Ok(())
+}
+
+// ------------------------------------------------------------------ prices
+
+/// His expected points on each of his game days, or None when the engine doesn't price every one.
+fn nights(p: &FreeAgent, req: &StreamRequest, source: &dyn Source, w: &Weights) -> Option<Vec<f64>> {
+    if p.game_days.is_empty() {
+        return None;
+    }
+    let x = source.projected(p.nba_id?, w)?;
+    let nights = source.team_nights(x.team.as_deref()?);
+    let reach = req.today + Duration::days(REACH_DAYS);
+    let mut out = Vec::with_capacity(p.game_days.len());
+    for &d in &p.game_days {
+        let day = req.start + Duration::days(d);
+        if day < req.today || day > reach || nights.binary_search(&day).is_err() {
+            return None;
+        }
+        let n = (x.on)(day);
+        let v = round(n.value * n.chance, 2);
+        if !v.is_finite() {
+            return None;
+        }
+        out.push(v);
+    }
+    Some(out)
+}
+
+/// His rest-of-season price: expected points per game over every night his team has left from the
+/// fantasy day (the backend's `LivePrice.season.per_game`); None when the engine doesn't price him.
+fn season(nba_id: Option<i64>, today: NaiveDate, source: &dyn Source, w: &Weights) -> Option<f64> {
+    let x = source.projected(nba_id?, w)?;
+    let left: Vec<NaiveDate> = source.team_nights(x.team.as_deref()?).iter().copied().filter(|&d| d >= today).collect();
+    if left.is_empty() {
+        return None;
+    }
+    let value: f64 = left
+        .iter()
+        .map(|&d| {
+            let n = (x.on)(d);
+            n.value * n.chance
+        })
+        .sum();
+    let per_game = round(round(value.max(0.0), 2) / left.len() as f64, 2);
+    per_game.is_finite().then_some(per_game)
+}
+
+/// A total order on finite figures, high first.
+fn high_first(a: f64, b: f64) -> Ordering {
+    b.partial_cmp(&a).unwrap_or(Ordering::Equal)
+}
+
+struct Priced<'a> {
+    fa: &'a FreeAgent,
+    out: Streamer,
+    key: f64,
+}
+
+fn priced<'a>(p: &'a FreeAgent, req: &StreamRequest, source: Option<&dyn Source>, w: &Weights) -> Priced<'a> {
+    let values = source.and_then(|s| nights(p, req, s, w));
+    let on_day = (req.on_day - req.start).num_days();
+    let (live_week, live_day) = match &values {
+        Some(v) => {
+            let by_day: BTreeMap<i64, f64> = p.game_days.iter().copied().zip(v.iter().copied()).collect();
+            (Some(round(v.iter().sum(), 2)), by_day.get(&on_day).copied())
+        }
+        None => (None, None),
+    };
+    let avg = p.value.unwrap_or(0.0);
+    let plays = |d: i64| p.game_days.contains(&d);
+    let key = match (req.mode, &values) {
+        (Mode::Week, Some(_)) => live_week.unwrap_or(0.0),
+        (Mode::Week, None) => avg * p.game_days.len() as f64,
+        (Mode::Daily, _) => {
+            let t = req.target_day.unwrap_or(on_day);
+            match stream_value(p, values.as_deref(), live_day, Some(t)) {
+                Some(v) => v,
+                None => avg + if plays(t + 1) { avg } else { 0.0 },
+            }
+        }
+    };
+    Priced {
+        fa: p,
+        out: Streamer {
+            espn_id: p.espn_id,
+            projected: values.is_some(),
+            live_values: values.clone(),
+            live_week,
+            live_day,
+            score: round(key, 1),
+        },
+        key,
+    }
+}
+
+/// What one pickup on `day` is expected to score: that night, and the next too on a back-to-back
+/// (the backend's `stream_value`); None when the engine doesn't price him that night.
+fn stream_value(p: &FreeAgent, values: Option<&[f64]>, live_day: Option<f64>, day: Option<i64>) -> Option<f64> {
+    let tonight = live_day?;
+    let (Some(day), Some(values)) = (day, values) else { return Some(tonight) };
+    if values.len() != p.game_days.len() {
+        return Some(tonight);
+    }
+    let next = p.game_days.iter().position(|&d| d == day + 1).map_or(0.0, |i| values[i]);
+    Some(tonight + next)
+}
+
+/// What a pickup tonight is weighed at: his price tonight, else his stored average.
+fn pickup_value(p: &Priced) -> Option<f64> {
+    p.out.live_day.or(p.fa.value)
+}
+
+// ------------------------------------------------------------------ the swap
+
+/// What a drop candidate is weighed at (the backend's `weigh_drop`); None = unknown, never the drop.
+fn weigh_drop(d: &DropIn, season: Option<f64>, ask: &SwapAsk) -> Option<(f64, Basis)> {
+    if ask.evidence {
+        if let Some(s) = season {
+            return Some((s, Basis::Season));
+        }
+    }
+    if d.source.as_deref() == Some("baseline") {
+        return Some((d.value, Basis::Average));
+    }
+    if d.source.is_some() && (!ask.evidence || d.games.unwrap_or(0) >= ask.min_games) {
+        return Some((d.value, Basis::Average));
+    }
+    let prior = if ask.evidence { d.projected } else { None }?;
+    if d.source.is_some() && d.value >= prior {
+        return Some((d.value, Basis::Average));
+    }
+    Some((prior, Basis::Projection))
+}
+
+fn swap(list: &[Priced], req: &StreamRequest, ask: &SwapAsk, source: Option<&dyn Source>, w: &Weights) -> Option<Swap> {
+    let mut drop: Option<(&DropIn, f64, Basis)> = None;
+    if !ask.open_seat {
+        let mut valued: Vec<(&DropIn, f64, Basis)> = ask
+            .drops
+            .iter()
+            .filter_map(|d| {
+                let s = source.and_then(|s| season(d.nba_id, req.today, s, w));
+                weigh_drop(d, s, ask).map(|(v, b)| (d, v, b))
+            })
+            .collect();
+        valued.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(Ordering::Equal).then_with(|| a.0.name.cmp(&b.0.name)));
+        drop = Some(*valued.first()?);
+    }
+    let roster: BTreeSet<i64> = ask.roster.iter().copied().collect();
+    let capped = |p: &Priced| -> bool {
+        let Some(pos) = p.fa.default_position else { return false };
+        let Some(&limit) = ask.limits.get(&pos) else { return false };
+        let freed = i64::from(drop.is_some_and(|(d, _, _)| d.default_position == Some(pos)));
+        ask.held.get(&pos).copied().unwrap_or(0) - freed >= limit
+    };
+    let eligible: Vec<&Priced> = list
+        .iter()
+        .filter(|p| p.fa.free_agent && pickup_value(p).is_some() && !roster.contains(&p.fa.espn_id) && !capped(p))
+        .collect();
+    let first = *eligible.first()?;
+    let floor = drop.map(|(_, v, _)| v * ask.ratio);
+    let worth = |p: &Priced| floor.is_none_or(|f| pickup_value(p).is_some_and(|v| v >= f));
+    let day = req.target_day;
+    let mut best: Option<(&Priced, f64)> = None;
+    for p in eligible.iter().copied() {
+        let Some(v) = stream_value(p.fa, p.out.live_values.as_deref(), p.out.live_day, day) else { continue };
+        if worth(p) && best.is_none_or(|(_, b)| v > b) {
+            best = Some((p, v));
+        }
+    }
+    let pickup = match best {
+        Some((p, _)) => p,
+        None if stream_value(first.fa, first.out.live_values.as_deref(), first.out.live_day, day).is_none()
+            && worth(first) =>
+        {
+            first
+        }
+        None => return None,
+    };
+    Some(Swap {
+        pickup: pickup.fa.espn_id,
+        drop: drop.map(|(d, _, _)| d.espn_id),
+        drop_value: drop.map(|(_, v, _)| v),
+        drop_basis: drop.map(|(_, _, b)| b),
+    })
+}
+
+// ------------------------------------------------------------------ the answer
+
+/// The list priced and ordered, and the day's swap when asked (see the module docstring). Without
+/// the engine (`source` None) every player keeps his stored average.
+pub fn answer(req: &StreamRequest, source: Option<&dyn Source>) -> Result<StreamAnswer, Refused> {
+    check(req)?;
+    let w = Weights::of(&req.weights);
+    let mut list: Vec<Priced> = req.players.iter().map(|p| priced(p, req, source, &w)).collect();
+    // stable: equal figures keep the backend's order
+    list.sort_by(|a, b| high_first(a.key, b.key));
+    let swap = req.swap.as_ref().and_then(|ask| swap(&list, req, ask, source, &w));
+    let priced = list.iter().filter(|p| p.out.projected).count();
+    Ok(StreamAnswer { players: list.into_iter().map(|p| p.out).collect(), priced, swap })
+}
