@@ -25,13 +25,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use chrono::NaiveDate;
+use chrono::{Duration, NaiveDate};
 use engine::pyfloat;
 use serde::{Deserialize, Serialize};
 
 use crate::odds::win_chance;
 use crate::price::{Source, Weights};
-use crate::stream::game_day_prices;
+use crate::stream::{game_day_prices, REACH_DAYS};
 use crate::{round, Refused};
 
 pub const BAD: &str = "MATCHUP_BAD_REQUEST";
@@ -148,6 +148,10 @@ pub fn check(req: &MatchupRequest) -> Result<(), Refused> {
     if !(0..=MAX_DAYS).contains(&today) {
         return bad(format!("today is 0 to {MAX_DAYS} days into the matchup"));
     }
+    // every date the what-if reaches (a game day, the engine's reach from today) is a date
+    if req.start.checked_add_signed(Duration::days(MAX_DAYS + REACH_DAYS)).is_none() {
+        return bad("the matchup's dates are past the last date there is".into());
+    }
     if req.weights.values().any(|w| !w.is_finite()) || req.current.iter().any(|c| !c.is_finite()) {
         return bad("every weight and score is a number".into());
     }
@@ -166,13 +170,20 @@ pub fn check(req: &MatchupRequest) -> Result<(), Refused> {
             if !p.value.is_finite() {
                 return bad(format!("{}'s value is not a number", p.name));
             }
-            if p.game_days.iter().any(|d| !(0..=MAX_DAYS).contains(d)) || p.game_days.windows(2).any(|w| w[0] >= w[1]) {
-                return bad(format!("{}'s game days are 0 to {MAX_DAYS}, in order", p.name));
+            // the game days left: from today (a game already played is in the score so far)
+            if p.game_days.iter().any(|d| !(today..=MAX_DAYS).contains(d))
+                || p.game_days.windows(2).any(|w| w[0] >= w[1])
+            {
+                return bad(format!("{}'s game days are today ({today}) to {MAX_DAYS}, in order", p.name));
             }
         }
     }
     if req.adds.iter().any(|p| p.player_id.is_none()) {
         return bad("every added player has an NBA id".into());
+    }
+    // one player counts for one side
+    if let Some(p) = req.adds.iter().find(|a| req.opponent.iter().any(|o| o.player_id == a.player_id)) {
+        return bad(format!("{} is on the opponent's roster, so he can't count for both sides", p.name));
     }
     for m in &req.moves {
         if !(0..=req.last_day).contains(&m.day) {
@@ -321,9 +332,17 @@ pub fn answer(req: &MatchupRequest, source: Option<&dyn Source>) -> Result<Match
     let you = Yours { before: projection(req.current[0], &before), after: projection(req.current[0], &after) };
     let opponent = projection(req.current[1], &opponent);
     let chance = |yours: f64| points_chance(req.current[0], req.current[1], yours, opponent);
+    let win_chance = Chance { before: chance(you.before), after: chance(you.after) };
+    // a value or score near f64's limit can overflow in a sum or product: refused, never sent as null
+    let numbers = [you.before, you.after, opponent]
+        .into_iter()
+        .chain([win_chance.before, win_chance.after].into_iter().flatten());
+    if !numbers.chain(applied.iter().flat_map(|m| [m.add_points, m.drop_points])).all(f64::is_finite) {
+        return Err(Refused::new(BAD, "a projected total is not a number (values or scores too large)"));
+    }
     let all = yours.iter().chain(&theirs).chain(&adds);
     Ok(MatchupAnswer {
-        win_chance: Chance { before: chance(you.before), after: chance(you.after) },
+        win_chance,
         you,
         opponent,
         moves: applied,

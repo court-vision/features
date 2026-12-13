@@ -277,10 +277,11 @@ pub(crate) fn game_day_prices(
     }
     let x = source.projected(nba_id?, w)?;
     let nights = source.team_nights(x.team.as_deref()?);
-    let reach = today + Duration::days(REACH_DAYS);
+    // checked: a date past the calendar's end prices nothing rather than panic
+    let reach = today.checked_add_signed(Duration::days(REACH_DAYS))?;
     let mut out = Vec::with_capacity(game_days.len());
     for &d in game_days {
-        let day = start + Duration::days(d);
+        let day = start.checked_add_signed(Duration::days(d))?;
         if day < today || day > reach || nights.binary_search(&day).is_err() {
             return None;
         }

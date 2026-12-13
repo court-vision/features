@@ -245,4 +245,33 @@ fn a_request_the_backend_never_sends_is_refused() {
     assert_eq!(bad(&|r| r["moves"][0]["add"] = json!(99)), BAD);
     assert_eq!(bad(&|r| r["moves"][0]["drop"] = json!(11)), BAD);
     assert_eq!(bad(&|r| r["adds"][0]["player_id"] = Value::Null), BAD);
+    // a game day before today: that game is in the score so far
+    assert_eq!(bad(&|r| r["you"][0]["game_days"] = json!([0, 2])), BAD);
+    // the opponent's player added: he would count for both sides
+    assert_eq!(bad(&|r| r["adds"][0]["player_id"] = json!(11)), BAD);
+    // values that overflow a projection
+    assert_eq!(bad(&|r| r["you"][0]["value"] = json!(1e308)), BAD);
+    assert_eq!(bad(&|r| r["opponent"][0]["value"] = json!(1e308)), BAD);
+}
+
+#[test]
+fn dates_at_the_end_of_the_calendar_are_refused_not_a_panic() {
+    let mut req = request();
+    let last = NaiveDate::MAX.format("%Y-%m-%d").to_string();
+    req["start"] = json!(last);
+    req["today"] = json!(last);
+    req["you"][0]["game_days"] = json!([0]);
+    let req: MatchupRequest = serde_json::from_value(req).unwrap();
+    assert_eq!(answer(&req, Some(&source(1.0))).unwrap_err().code, BAD);
+}
+
+#[test]
+fn only_the_game_days_left_count() {
+    // today is day 2: a player with one game left, on day 2, counts it once
+    let mut req = request();
+    req["you"] = json!([player(1, 30.0, &[2])]);
+    req["moves"] = json!([]);
+    req["current"] = json!([30.0, 0.0]);
+    let req: MatchupRequest = serde_json::from_value(req).unwrap();
+    assert_eq!(answer(&req, None).unwrap().you.before, 60.0);
 }
