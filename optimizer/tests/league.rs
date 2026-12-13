@@ -305,3 +305,70 @@ async fn the_streaming_line_is_worked_out_on_the_engine_s_prices() {
     let (status, _) = call(app(None), "/v1/league/line", line_body()).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
 }
+
+/// A board for Dec 6 (SAS and OKC play): the PG slot held by a player with no game, Wemby and his
+/// teammate on the bench, each with the stored average the backend would send (the teammate's far
+/// higher, as a stale average can be).
+fn day_board(day: &str) -> Value {
+    let p = |id: i64, nba: Option<i64>, name: &str, slot: i64, game: bool, value: f64| {
+        json!({"player_id": id, "nba_id": nba, "name": name, "slot_id": slot, "eligible_slot_ids": [0, 12, 13],
+               "has_game": game, "value": value, "game_note": if game { Some("vs OKC") } else { None }})
+    };
+    json!({
+        "day": day,
+        "weights": {"pts": 1.0, "reb": 1.2, "ast": 1.5, "stl": 3.0, "blk": 3.0, "tov": -1.0},
+        "rules": {"active": (0..12).collect::<Vec<i64>>(), "bench": 12, "ir": 13, "untouchable": [14, 15],
+                  "out": ["OUT", "O", "IL", "IL+", "SUSPENSION", "INJURY_RESERVE"],
+                  "ir_statuses": ["OUT", "O", "IL", "IL+", "INJURY_RESERVE"], "doubtful": ["DOUBTFUL"]},
+        "slot_counts": {"0": 1, "12": 3, "13": 1},
+        "players": [p(9007, None, "No Game", 0, false, 5.0), p(9001, Some(1), "Victor Wembanyama", 12, true, 1.0),
+                    p(9002, Some(2), "Player 2", 12, true, 50.0)],
+        "fill": {"statuses": "espn"}
+    })
+}
+
+#[tokio::test]
+async fn the_day_s_fill_is_ordered_by_the_engine_s_prices() {
+    let (status, body) = call(app(Some(engine())), "/v1/day/plan", day_board("2026-12-06")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["engine"]["version"], 7);
+    // Wemby is worth more tonight than his teammate on the engine's prices, whatever the stored averages say
+    let moves = body["fill"]["moves"].as_array().unwrap();
+    assert_eq!(moves[0]["player_id"], 9001);
+    assert_eq!(moves[0]["role"], "start");
+    let values = body["values"].as_array().unwrap();
+    let wemby = values.iter().find(|v| v["player_id"] == 9001).unwrap();
+    let teammate = values.iter().find(|v| v["player_id"] == 9002).unwrap();
+    let unpriced = values.iter().find(|v| v["player_id"] == 9007).unwrap();
+    assert_eq!(wemby["projected"], true);
+    assert!(wemby["day"].as_f64().unwrap() > teammate["day"].as_f64().unwrap());
+    assert!(wemby["ahead"].as_f64().unwrap() > 0.0);
+    assert_eq!(unpriced["projected"], false);
+    assert_eq!(unpriced["day"], 5.0);
+
+    // a day with no game for anyone: each is worth his price per game ahead
+    let (_, body) = call(app(Some(engine())), "/v1/day/plan", day_board("2026-12-07")).await;
+    let wemby = body["values"].as_array().unwrap().iter().find(|v| v["player_id"] == 9001).unwrap().clone();
+    assert_eq!(wemby["day"], wemby["ahead"]);
+}
+
+#[tokio::test]
+async fn without_an_engine_the_day_is_planned_on_the_backend_s_values() {
+    let (status, body) = call(app(None), "/v1/day/plan", day_board("2026-12-06")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["engine"], Value::Null);
+    assert_eq!(body["fill"]["moves"][0]["player_id"], 9002);
+    assert!(body["values"].as_array().unwrap().iter().all(|v| v["projected"] == false));
+}
+
+#[tokio::test]
+async fn a_board_the_backend_never_sends_is_refused() {
+    let mut board = day_board("2026-12-06");
+    board["players"][1]["player_id"] = json!(9002);
+    let (status, body) = call(app(Some(engine())), "/v1/day/plan", board).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["code"], "DAY_BAD_REQUEST");
+    let (status, body) = call(app(None), "/v1/day/plan", json!({"day": "2026-12-06"})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["code"], "DAY_BAD_REQUEST");
+}
