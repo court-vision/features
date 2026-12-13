@@ -181,6 +181,19 @@ fn the_engine_prices_each_game_its_expected_points() {
 }
 
 #[test]
+fn dropping_a_player_who_doesn_t_count_takes_no_points() {
+    let mut req = request();
+    req["you"][2]["counts"] = json!(false);
+    let req: MatchupRequest = serde_json::from_value(req).unwrap();
+    let got = answer(&req, None).unwrap();
+    // his games still change hands, but he was off the projection already
+    let m = &got.moves[0];
+    assert_eq!((m.drop_games, m.drop_points), (2, 0.0));
+    assert_eq!(got.you.before, 210.5 + 90.0 + 40.0);
+    assert_eq!(got.you.after, 210.5 + 90.0 + 40.0 + 54.0);
+}
+
+#[test]
 fn a_player_with_a_game_the_engine_doesn_t_know_keeps_his_average() {
     let mut req = request();
     req["you"][0]["game_days"] = json!([2, 4, 5]);

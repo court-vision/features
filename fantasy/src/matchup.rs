@@ -105,6 +105,8 @@ pub struct Applied {
     pub drop: Option<i64>,
     /// The games the drop stops counting for.
     pub drop_games: i64,
+    /// What those games were expected to score for you (0 when he does not count: off the
+    /// projection already, so dropping him takes nothing from it).
     pub drop_points: f64,
 }
 
@@ -283,7 +285,9 @@ pub fn answer(req: &MatchupRequest, source: Option<&dyn Source>) -> Result<Match
             let p = of(held.who);
             let days = p.days(Some(m.day), end);
             drop_games = days.len() as i64;
-            drop_points = round(p.points(&days), 2);
+            if p.player.counts {
+                drop_points = round(p.points(&days), 2);
+            }
         }
         let (mut add_games, mut add_points) = (0, 0.0);
         if let Some(id) = m.add {

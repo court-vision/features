@@ -186,7 +186,8 @@ def case(rng: random.Random, n: int) -> dict:
             if m.drop_id is not None:
                 h = next(h for h in holdings if h[2] is None and h[0].player_id == m.drop_id)
                 h[2] = m.day
-                drop_pts = r2(points(h[0], [d for d in h[0].game_days if m.day <= d <= last_day]))
+                if h[0].counts:
+                    drop_pts = r2(points(h[0], [d for d in h[0].game_days if m.day <= d <= last_day]))
             if m.add is not None:
                 holdings.append([m.add, m.day, None])
                 if m.add.counts:
