@@ -333,6 +333,38 @@ BACKEND=../../backend python tests/fixtures/gen_ledger.py   # from fantasy/, the
 cargo test --release --test ledger
 ```
 
+### The day's lineup (`fantasy/src/day.rs`)
+
+Step 4a: who starts today, who goes to IR, and the late-scratch reaction, planned over one board and
+ordered by the engine's prices for that day. A port of the backend's fill-only planner
+(`services/lineup_planner.py`: tiers, chains of shifts, IR housekeeping, `ir_first`,
+`plan_reaction`). Only the order changed: a player the engine prices is worth his expected points on
+the day (his night's line under the league's weights, times the chance he plays) when his team
+plays, and his expected points per game ahead when it doesn't; IR's choices read the second. A
+player the engine doesn't price (no NBA id it carries, a category league, or no engine state) keeps
+the value the backend sends, the stored average, so with the engine off every answer is the
+Python's own.
+
+The backend keeps the board read from ESPN, our verdicts, Dime's holds (turned into `pinned` and
+`sitting`), validation and every write. Slot ids and status words come in `rules`, as cv-core
+spells them.
+
+| Route | Body | Answer |
+|---|---|---|
+| `POST /v1/day/plan` | `{day, weights, rules, slot_counts, players: [{player_id, nba_id, name, slot_id, eligible_slot_ids, has_game, locked, injured, game_note, status, verdict, value}], pinned, sitting, fill: {statuses, ir_first}, ir: {playing}, reaction: {trigger_player_id, statuses}}` | `values` (per player: `day`, `ahead`, `projected`), and the asked parts: `fill` and `reaction` (`moves`, `unfilled`, `summary`), `ir` (`kind`, `player_id`, `move`, `blocked_reason`); `engine` (null when it has no state) |
+
+`statuses` picks the board a part plans on: `espn` (ESPN's own statuses) or `verdicts` (ours where we
+have one). A request the backend never sends is a 400 `DAY_BAD_REQUEST`, and it plans in Python.
+Log: `day_plan` (`ms`, `waited_ms`, players, projected). **Parity** (`fantasy/tests/day.rs`): 900
+seeded random boards (locks, verdicts, Dime's pins and overrides, full and empty IR) planned by the
+backend's own `steering.fill_with`, `plan_ir`, `ir_first` and `plan_reaction` on the values sent
+(`gen_day.py`); every move, unfilled slot, summary and IR action the same.
+
+```bash
+BACKEND=../../backend python tests/fixtures/gen_day.py   # from fantasy/, the backend's virtualenv
+cargo test --release --test day
+```
+
 ---
 
 # The Go lineup generator (retired)

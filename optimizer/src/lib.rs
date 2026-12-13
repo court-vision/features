@@ -9,10 +9,12 @@
 //! The pricing engine (`../engine`, served by `engine_routes`) is the one part that reads: Postgres,
 //! when `DATABASE_URL` is set. The optimizers may depend on it; it never depends on them. The league
 //! math (`../fantasy`, served by `league_routes`) prices a league from the engine's newest state in
-//! process; the standard boards (`board_routes`) value the data platform's pool from its request alone, and
-//! the move ledger's scoring (`ledger_routes`) scores its moves from the box scores it sends.
+//! process; the standard boards (`board_routes`) value the data platform's pool from its request alone,
+//! the move ledger's scoring (`ledger_routes`) scores its moves from the box scores it sends, and the
+//! day's lineup (`day_routes`) plans a board's fill, IR and late-scratch reaction on the engine's prices.
 
 pub mod board_routes;
+pub mod day_routes;
 pub mod engine_routes;
 pub mod league_line;
 pub mod league_routes;

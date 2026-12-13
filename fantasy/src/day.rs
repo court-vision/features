@@ -1,0 +1,1027 @@
+//! The day's lineup ("Facts in Python, processing in Rust", step 4a): who starts, who goes to IR and
+//! the late-scratch reaction, planned over one board and ordered by the engine's prices for the day.
+//!
+//! A port of the backend's fill-only planner (`services/lineup_planner.py`), with its rules:
+//!
+//! - Tiers decide who may displace whom. A: a game and not out or doubtful (an upgraded doubtful,
+//!   one who was out before, is A). A2: a game and doubtful. B: a game but out. C: no game. A bench
+//!   player takes an active slot only when it is empty or its holder is in a strictly worse tier,
+//!   directly or through a chain of shifts (the shortest chain wins; an empty slot beats an
+//!   eviction; the worst holder, then the lowest priced, sits). Locked players never move, and IR and
+//!   the unused slots are never touched by the fill.
+//! - IR housekeeping (`plan_ir`) judges every action against the board as it stands: healthy players
+//!   leave IR while the roster has a spot, the most valuable first; injured players who sit today take
+//!   IR's open seats, starters first, then the least valuable. One expected to play stays off IR.
+//! - `ir_first`: the fill plans on a board where a bench player headed to IR is there already, so IR
+//!   wins over a start.
+//! - The reaction (`plan_reaction`) answers one player's verdict change and nothing else: a starter
+//!   now out or doubtful sits only when the whole fill would bench him, and only for the first bench
+//!   player who can take his slot; a bench player now available starts when the fill would start him.
+//!
+//! What changed from the Python: the order. Python broke ties on each player's stored average. Here
+//! a player the engine prices is worth what it expects him to score on the board's day (his night's
+//! line under the league's weights, times the chance he plays it) when his team plays that day, and
+//! what it expects per game of his team ahead when it doesn't; IR's choices read the second, since a
+//! roster spot is about the weeks ahead, not tonight. A player the engine doesn't price (no NBA id,
+//! none it carries, a category league, or no engine state) keeps the value the backend sends, the
+//! stored average, so with no engine every answer is the Python's own.
+//!
+//! The backend keeps what is per user or a fact: it reads the board from ESPN, puts our verdicts on
+//! it, and turns Dime's holds into the two lists the fill reads (`pinned`: locked for the day;
+//! `sitting`: a player Dime expects to miss, out for the fill). The ESPN slot ids and the status
+//! words come in the request (`rules`), as cv-core spells them, so nothing here copies them.
+
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+
+use chrono::NaiveDate;
+use serde::{Deserialize, Serialize};
+
+use crate::price::{Source, Weights};
+use crate::Refused;
+
+pub const BAD: &str = "DAY_BAD_REQUEST";
+/// The most players one board may carry (a roster's every slot, bench and IR included).
+pub const MAX_PLAYERS: usize = 64;
+/// The most slots a board may name, as a league's roster may have.
+pub const MAX_SLOTS: i64 = 64;
+/// A chain's longest reach: the filler, up to three shifts and the player who sits.
+pub const MAX_CHAIN_HOPS: usize = 4;
+
+const TIER_A: u8 = 0;
+const TIER_A2: u8 = 1;
+const TIER_B: u8 = 2;
+const TIER_C: u8 = 3;
+
+// ------------------------------------------------------------------ request
+
+/// The board's vocabulary, as cv-core spells it (`cv_core.espn_vocab`): the slot ids that score, the
+/// bench's and IR's, the slots nothing edits, and which status words are out, may go to IR, and are
+/// doubtful.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct Rules {
+    pub active: Vec<i64>,
+    pub bench: i64,
+    pub ir: i64,
+    #[serde(default)]
+    pub untouchable: Vec<i64>,
+    pub out: Vec<String>,
+    pub ir_statuses: Vec<String>,
+    pub doubtful: Vec<String>,
+}
+
+/// Our verdict as the planner's status word, and the one before it (out before doubtful is an
+/// upgrade).
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+pub struct StatusIn {
+    #[serde(default)]
+    pub status: Option<String>,
+    #[serde(default)]
+    pub previous: Option<String>,
+}
+
+/// One player on the board, as ESPN has him.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct DayPlayer {
+    /// ESPN id: how the board and its moves name him.
+    pub player_id: i64,
+    /// NBA id: how the engine knows him.
+    #[serde(default)]
+    pub nba_id: Option<i64>,
+    pub name: String,
+    pub slot_id: i64,
+    #[serde(default)]
+    pub eligible_slot_ids: Vec<i64>,
+    pub has_game: bool,
+    #[serde(default)]
+    pub locked: bool,
+    /// ESPN's `injured` flag: its IR rule.
+    #[serde(default)]
+    pub injured: bool,
+    /// "vs LAL · 7:30 PM", the note on a start.
+    #[serde(default)]
+    pub game_note: Option<String>,
+    /// ESPN's status word.
+    #[serde(default)]
+    pub status: Option<String>,
+    /// Our verdict, where the backend put one on him.
+    #[serde(default)]
+    pub verdict: Option<StatusIn>,
+    /// The backend's value for him (the stored average, or the category value): his worth wherever
+    /// the engine doesn't price him.
+    #[serde(default)]
+    pub value: f64,
+}
+
+/// Which status a board reads: ESPN's alone, or our verdicts where we have one.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Statuses {
+    Espn,
+    Verdicts,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct FillAsk {
+    pub statuses: Statuses,
+    /// Plan on `ir_first`'s board (needs the `ir` ask).
+    #[serde(default)]
+    pub ir_first: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct IrAsk {
+    /// Whose statuses say who plays today (one expected to play stays off IR). IR's own moves read
+    /// ESPN's statuses, since ESPN enforces them.
+    pub playing: Statuses,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct ReactionAsk {
+    pub trigger_player_id: i64,
+    pub statuses: Statuses,
+}
+
+/// One board and the plans asked of it.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct DayRequest {
+    /// The board's fantasy day.
+    pub day: NaiveDate,
+    /// A points league's weights on the engine's stat keys; none for a category league, whose
+    /// players keep the backend's values.
+    #[serde(default)]
+    pub weights: Option<BTreeMap<String, f64>>,
+    pub rules: Rules,
+    /// Slot id -> how many the league has.
+    pub slot_counts: BTreeMap<i64, i64>,
+    pub players: Vec<DayPlayer>,
+    /// Dime's pins for the day: locked for the fill.
+    #[serde(default)]
+    pub pinned: Vec<i64>,
+    /// Players Dime expects to miss the day: out for the fill.
+    #[serde(default)]
+    pub sitting: Vec<i64>,
+    #[serde(default)]
+    pub fill: Option<FillAsk>,
+    #[serde(default)]
+    pub ir: Option<IrAsk>,
+    #[serde(default)]
+    pub reaction: Option<ReactionAsk>,
+}
+
+// ------------------------------------------------------------------ answer
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Move {
+    pub player_id: i64,
+    pub from_slot_id: i64,
+    pub to_slot_id: i64,
+    /// start | bench | shift
+    pub role: String,
+    pub note: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Unfilled {
+    pub player_id: i64,
+    pub name: String,
+    pub slot_id: i64,
+    /// no_eligible_slot | slot_holder_locked
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Plan {
+    pub moves: Vec<Move>,
+    pub unfilled: Vec<Unfilled>,
+    pub summary: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct IrAction {
+    /// ir_in (an active or bench slot -> IR) | ir_out (IR -> an open active slot or the bench)
+    pub kind: String,
+    pub player_id: i64,
+    /// None when the roster has no spot for the player coming back.
+    #[serde(rename = "move")]
+    pub mv: Option<Move>,
+    /// roster_full
+    pub blocked_reason: Option<String>,
+}
+
+/// What a player is worth to the plans: on the board's day, and per game of his team ahead.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Value {
+    pub player_id: i64,
+    pub day: f64,
+    pub ahead: f64,
+    /// Priced by the engine (false: the backend's value).
+    pub projected: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DayAnswer {
+    pub values: Vec<Value>,
+    pub fill: Option<Plan>,
+    pub ir: Option<Vec<IrAction>>,
+    pub reaction: Option<Plan>,
+}
+
+// ------------------------------------------------------------------ the board
+
+struct Vocab {
+    active: BTreeSet<i64>,
+    bench: i64,
+    ir: i64,
+    out: BTreeSet<String>,
+    ir_statuses: BTreeSet<String>,
+    doubtful: BTreeSet<String>,
+}
+
+impl Vocab {
+    fn of(r: &Rules) -> Vocab {
+        let up = |v: &[String]| v.iter().map(|s| s.to_uppercase()).collect();
+        Vocab {
+            active: r.active.iter().copied().collect(),
+            bench: r.bench,
+            ir: r.ir,
+            out: up(&r.out),
+            ir_statuses: up(&r.ir_statuses),
+            doubtful: up(&r.doubtful),
+        }
+    }
+
+    fn is_active(&self, slot: i64) -> bool {
+        self.active.contains(&slot)
+    }
+}
+
+/// A player as the planner sees him (the Python's `PlannerPlayer`).
+#[derive(Clone, Debug)]
+struct P {
+    id: i64,
+    name: String,
+    slot: i64,
+    eligible: BTreeSet<i64>,
+    has_game: bool,
+    status: Option<String>,
+    previous: Option<String>,
+    locked: bool,
+    injured: bool,
+    note: Option<String>,
+    /// Worth on the board's day: the fill's and the reaction's order.
+    value: f64,
+    /// Worth per game ahead: IR's order.
+    ahead: f64,
+}
+
+fn upper(s: Option<&str>, default: &str) -> String {
+    s.unwrap_or(default).to_uppercase()
+}
+
+impl P {
+    fn is_out(&self, v: &Vocab) -> bool {
+        v.out.contains(&upper(self.status.as_deref(), "ACTIVE"))
+    }
+
+    fn is_doubtful(&self, v: &Vocab) -> bool {
+        v.doubtful.contains(&upper(self.status.as_deref(), "ACTIVE"))
+    }
+
+    /// Doubtful after being out: trending toward playing, so treated as healthy.
+    fn upgraded_doubtful(&self, v: &Vocab) -> bool {
+        self.is_doubtful(v) && v.out.contains(&upper(self.previous.as_deref(), ""))
+    }
+
+    /// ESPN lists IR in every player's slots and enforces "must be injured" when the move lands, so
+    /// IR eligibility is the injury flag or an IR status (a suspension is out but never IR).
+    fn ir_eligible(&self, v: &Vocab) -> bool {
+        self.eligible.contains(&v.ir)
+            && (self.injured || v.ir_statuses.contains(&upper(self.status.as_deref(), "ACTIVE")))
+    }
+
+    fn tier(&self, v: &Vocab) -> u8 {
+        if !self.has_game {
+            TIER_C
+        } else if self.is_out(v) {
+            TIER_B
+        } else if self.is_doubtful(v) && !self.upgraded_doubtful(v) {
+            TIER_A2
+        } else {
+            TIER_A
+        }
+    }
+
+    fn bench_note(&self) -> String {
+        if !self.has_game {
+            "no game today".to_string()
+        } else {
+            upper(self.status.as_deref(), "OUT")
+        }
+    }
+}
+
+/// The planner's slots: how many of each active slot the league has, and the whole slot table.
+struct Board<'a> {
+    v: &'a Vocab,
+    counts: &'a BTreeMap<i64, i64>,
+    capacity: BTreeMap<i64, i64>,
+}
+
+impl<'a> Board<'a> {
+    fn new(v: &'a Vocab, counts: &'a BTreeMap<i64, i64>) -> Board<'a> {
+        let capacity = v.active.iter().map(|&s| (s, counts.get(&s).copied().unwrap_or(0))).collect();
+        Board { v, counts, capacity }
+    }
+
+    fn cap(&self, slot: i64) -> i64 {
+        self.capacity.get(&slot).copied().unwrap_or(0)
+    }
+
+    /// ESPN's roster limit: how many players may be off IR (every slot but IR).
+    fn roster_spots(&self) -> i64 {
+        self.counts.iter().filter(|(&k, _)| k != self.v.ir).map(|(_, &n)| n).sum()
+    }
+}
+
+fn occupants(players: &[P]) -> BTreeMap<i64, Vec<usize>> {
+    let mut by_slot: BTreeMap<i64, Vec<usize>> = BTreeMap::new();
+    for (i, p) in players.iter().enumerate() {
+        by_slot.entry(p.slot).or_default().push(i);
+    }
+    by_slot
+}
+
+fn index_of(players: &[P], id: i64) -> Option<usize> {
+    players.iter().position(|p| p.id == id)
+}
+
+/// filler -> slots[0]; shifters[i] slots[i] -> slots[i+1]; evicted (if any) slots[-1] -> bench.
+#[derive(Clone, Debug)]
+struct Path {
+    slots: Vec<i64>,
+    shifters: Vec<usize>,
+    evicted: Option<usize>,
+}
+
+/// How a path ends, compared as the Python's tuples: an empty slot `(0, 0, 0.0, slot)` before an
+/// eviction `(1, -tier, value, slot)`.
+type Key = (u8, i16, f64, i64);
+
+fn less(a: &Key, b: &Key) -> bool {
+    match a.0.cmp(&b.0).then(a.1.cmp(&b.1)) {
+        std::cmp::Ordering::Less => true,
+        std::cmp::Ordering::Greater => false,
+        std::cmp::Ordering::Equal => match a.2.partial_cmp(&b.2) {
+            Some(std::cmp::Ordering::Less) => true,
+            Some(std::cmp::Ordering::Greater) => false,
+            _ => a.3 < b.3,
+        },
+    }
+}
+
+/// The shortest alternating path from the bench into an eligible slot (the Python's `_find_path`):
+/// a breadth-first search over (slot, mover). A slot with spare room ends a path; a full one ends it
+/// when an unlocked holder is in a strictly worse tier than the filler (he sits); otherwise an
+/// unlocked holder may shift to another of his active slots and the search goes on. `evictable`
+/// limits who may sit, and `allow_empty: false` refuses a path that ends in a spare slot.
+fn find_path(filler: &P, board: &[P], b: &Board, evictable: Option<&BTreeSet<i64>>, allow_empty: bool) -> Option<Path> {
+    let v = b.v;
+    let occ = occupants(board);
+    let start: Vec<i64> = filler.eligible.iter().copied().filter(|&s| v.is_active(s) && b.cap(s) > 0).collect();
+    if start.is_empty() {
+        return None;
+    }
+    let mut queue: VecDeque<(Vec<i64>, Vec<usize>)> = start.iter().map(|&s| (vec![s], Vec::new())).collect();
+    let mut visited: BTreeSet<i64> = BTreeSet::from([filler.id]);
+    let mut best: Option<(Key, Path)> = None;
+    let mut best_depth: Option<usize> = None;
+    let filler_tier = filler.tier(v);
+    let empty: Vec<usize> = Vec::new();
+
+    while let Some((slots, shifters)) = queue.pop_front() {
+        let depth = slots.len();
+        if best_depth.is_some_and(|d| depth > d) {
+            break;
+        }
+        let slot = *slots.last().expect("a path has a slot");
+        let holders = occ.get(&slot).unwrap_or(&empty);
+        if (holders.len() as i64) < b.cap(slot) {
+            if allow_empty {
+                let key: Key = (0, 0, 0.0, slot);
+                if best.as_ref().is_none_or(|(k, _)| less(&key, k)) {
+                    best = Some((key, Path { slots: slots.clone(), shifters: shifters.clone(), evicted: None }));
+                    best_depth = Some(depth);
+                }
+            }
+            continue;
+        }
+        let shifting: BTreeSet<i64> = shifters.iter().map(|&i| board[i].id).collect();
+        for &h in holders {
+            let holder = &board[h];
+            if holder.locked || shifting.contains(&holder.id) {
+                continue;
+            }
+            let tier = holder.tier(v);
+            if tier > filler_tier && evictable.is_none_or(|e| e.contains(&holder.id)) {
+                let key: Key = (1, -(tier as i16), holder.value, slot);
+                if best.as_ref().is_none_or(|(k, _)| less(&key, k)) {
+                    best = Some((key, Path { slots: slots.clone(), shifters: shifters.clone(), evicted: Some(h) }));
+                    best_depth = Some(depth);
+                }
+            }
+        }
+        if best_depth.is_some_and(|d| depth >= d) {
+            continue;
+        }
+        if depth >= MAX_CHAIN_HOPS {
+            continue;
+        }
+        for &h in holders {
+            let holder = &board[h];
+            if holder.locked || visited.contains(&holder.id) {
+                continue;
+            }
+            for &next in &holder.eligible {
+                if next == slot || !v.is_active(next) || b.cap(next) <= 0 || slots.contains(&next) {
+                    continue;
+                }
+                visited.insert(holder.id);
+                let mut s = slots.clone();
+                s.push(next);
+                let mut sh = shifters.clone();
+                sh.push(h);
+                queue.push_back((s, sh));
+            }
+        }
+    }
+    best.map(|(_, p)| p)
+}
+
+fn apply_path(filler: &P, path: &Path, board: &[P], v: &Vocab) -> Vec<Move> {
+    let mut moves = vec![Move {
+        player_id: filler.id,
+        from_slot_id: v.bench,
+        to_slot_id: path.slots[0],
+        role: "start".into(),
+        note: filler.note.clone(),
+    }];
+    for (i, &s) in path.shifters.iter().enumerate() {
+        moves.push(Move {
+            player_id: board[s].id,
+            from_slot_id: path.slots[i],
+            to_slot_id: path.slots[i + 1],
+            role: "shift".into(),
+            note: None,
+        });
+    }
+    if let Some(e) = path.evicted {
+        moves.push(Move {
+            player_id: board[e].id,
+            from_slot_id: *path.slots.last().expect("a path has a slot"),
+            to_slot_id: v.bench,
+            role: "bench".into(),
+            note: Some(board[e].bench_note()),
+        });
+    }
+    moves
+}
+
+/// The board after `moves`, applied at once (swaps are pairs).
+fn apply_moves(board: &[P], moves: &[Move]) -> Vec<P> {
+    let target: BTreeMap<i64, i64> = moves.iter().map(|m| (m.player_id, m.to_slot_id)).collect();
+    board
+        .iter()
+        .map(|p| match target.get(&p.id) {
+            Some(&to) => P { slot: to, ..p.clone() },
+            None => p.clone(),
+        })
+        .collect()
+}
+
+/// Why a bench player with a game stayed there; None when every slot he could reach is held by
+/// someone at least as good.
+fn unfilled_reason(filler: &P, board: &[P], b: &Board) -> Option<&'static str> {
+    let v = b.v;
+    let occ = occupants(board);
+    let tier = filler.tier(v);
+    let mut locked_worse = false;
+    for &s in &filler.eligible {
+        if !v.is_active(s) || b.cap(s) <= 0 {
+            continue;
+        }
+        if occ.get(&s).is_some_and(|hs| hs.iter().any(|&h| board[h].locked && board[h].tier(v) > tier)) {
+            locked_worse = true;
+        }
+    }
+    if locked_worse {
+        return Some("slot_holder_locked");
+    }
+    if board.iter().any(|p| v.is_active(p.slot) && p.tier(v) > tier) {
+        return Some("no_eligible_slot");
+    }
+    None
+}
+
+/// Bench players who may start, best first (tier, then the highest worth, then the name).
+fn fillers(board: &[P], v: &Vocab) -> Vec<i64> {
+    let mut out: Vec<&P> = board.iter().filter(|p| p.slot == v.bench && !p.locked && p.tier(v) <= TIER_B).collect();
+    out.sort_by(|a, b| {
+        a.tier(v)
+            .cmp(&b.tier(v))
+            .then_with(|| b.value.partial_cmp(&a.value).unwrap_or(std::cmp::Ordering::Equal))
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    out.into_iter().map(|p| p.id).collect()
+}
+
+fn summary(moves: &[Move], unfilled: &[Unfilled], names: &[P]) -> String {
+    if moves.is_empty() {
+        return "Nothing to fill: every bench player with a game is blocked or the lineup is already set.".to_string();
+    }
+    let name = |id: i64| names.iter().find(|p| p.id == id).map_or_else(|| id.to_string(), |p| p.name.clone());
+    let mut parts: Vec<String> =
+        moves.iter().filter(|m| m.role == "start").map(|m| format!("start {}", name(m.player_id))).collect();
+    parts.extend(
+        moves
+            .iter()
+            .filter(|m| m.role == "bench")
+            .map(|m| format!("bench {} ({})", name(m.player_id), m.note.as_deref().unwrap_or("None"))),
+    );
+    let mut text = format!("{} move(s): {}", moves.len(), parts.join(", "));
+    if !unfilled.is_empty() {
+        text.push_str(&format!("; {} still on the bench", unfilled.len()));
+    }
+    text
+}
+
+fn plan_fill(players: &[P], b: &Board) -> Plan {
+    let v = b.v;
+    let mut board: Vec<P> = players.to_vec();
+    let mut moves: Vec<Move> = Vec::new();
+    let mut unfilled: Vec<Unfilled> = Vec::new();
+    for id in fillers(&board, v) {
+        let current = board[index_of(&board, id).expect("a filler is on the board")].clone();
+        if current.slot != v.bench {
+            continue;
+        }
+        match find_path(&current, &board, b, None, true) {
+            None => {
+                let reason = if current.tier(v) == TIER_A { unfilled_reason(&current, &board, b) } else { None };
+                if let Some(reason) = reason {
+                    unfilled.push(Unfilled {
+                        player_id: current.id,
+                        name: current.name.clone(),
+                        slot_id: current.slot,
+                        reason: reason.to_string(),
+                    });
+                }
+            }
+            Some(path) => {
+                let path_moves = apply_path(&current, &path, &board, v);
+                board = apply_moves(&board, &path_moves);
+                moves.extend(path_moves);
+            }
+        }
+    }
+    let summary = summary(&moves, &unfilled, players);
+    Plan { moves, unfilled, summary }
+}
+
+fn plan_reaction(players: &[P], b: &Board, trigger_id: i64) -> Plan {
+    let v = b.v;
+    let none = || Plan { moves: Vec::new(), unfilled: Vec::new(), summary: summary(&[], &[], &[]) };
+    let Some(trigger) = players.iter().find(|p| p.id == trigger_id) else {
+        return none();
+    };
+    if trigger.locked {
+        return none();
+    }
+    let full = plan_fill(players, b).moves;
+    let mut moves: Vec<Move> = Vec::new();
+    if v.is_active(trigger.slot) {
+        if full.iter().any(|m| m.player_id == trigger_id && m.to_slot_id == v.bench) {
+            let only = BTreeSet::from([trigger_id]);
+            let trigger_tier = trigger.tier(v);
+            for id in fillers(players, v) {
+                let filler = &players[index_of(players, id).expect("on the board")];
+                if filler.tier(v) >= trigger_tier {
+                    break;
+                }
+                if let Some(path) = find_path(filler, players, b, Some(&only), false) {
+                    if path.evicted.is_some() {
+                        moves = apply_path(filler, &path, players, v);
+                        break;
+                    }
+                }
+            }
+        }
+    } else if trigger.slot == v.bench && full.iter().any(|m| m.player_id == trigger_id && m.from_slot_id == v.bench) {
+        if let Some(path) = find_path(trigger, players, b, None, true) {
+            moves = apply_path(trigger, &path, players, v);
+        }
+    }
+    let summary = summary(&moves, &[], players);
+    Plan { moves, unfilled: Vec::new(), summary }
+}
+
+/// Who the fill counts on today: a game and tier A.
+fn plays_today(players: &[P], v: &Vocab) -> BTreeSet<i64> {
+    players.iter().filter(|p| p.has_game && p.tier(v) == TIER_A).map(|p| p.id).collect()
+}
+
+fn plan_ir(players: &[P], b: &Board, playing: &BTreeSet<i64>) -> Vec<IrAction> {
+    let v = b.v;
+    let mut occ: BTreeMap<i64, Vec<usize>> = occupants(players);
+    let off_ir = players.iter().filter(|p| p.slot != v.ir).count() as i64;
+    let mut room = b.roster_spots() - off_ir;
+    let on_ir = occ.get(&v.ir).map_or(0, Vec::len) as i64;
+    let ir_open = b.counts.get(&v.ir).copied().unwrap_or(0) - on_ir;
+    let mut out: Vec<IrAction> = Vec::new();
+
+    let mut returning: Vec<usize> = occ
+        .get(&v.ir)
+        .map(|ids| ids.iter().copied().filter(|&i| !players[i].locked && !players[i].ir_eligible(v)).collect())
+        .unwrap_or_default();
+    returning.sort_by(|&a, &c| {
+        let (a, c) = (&players[a], &players[c]);
+        c.ahead.partial_cmp(&a.ahead).unwrap_or(std::cmp::Ordering::Equal).then_with(|| a.name.cmp(&c.name))
+    });
+    for i in returning {
+        let p = &players[i];
+        if room <= 0 {
+            out.push(IrAction {
+                kind: "ir_out".into(),
+                player_id: p.id,
+                mv: None,
+                blocked_reason: Some("roster_full".into()),
+            });
+            continue;
+        }
+        room -= 1;
+        let open =
+            p.eligible.iter().copied().find(|&s| v.is_active(s) && (occ.get(&s).map_or(0, Vec::len) as i64) < b.cap(s));
+        let to = open.unwrap_or(v.bench);
+        out.push(IrAction {
+            kind: "ir_out".into(),
+            player_id: p.id,
+            mv: Some(Move {
+                player_id: p.id,
+                from_slot_id: v.ir,
+                to_slot_id: to,
+                role: "shift".into(),
+                note: Some("healthy".into()),
+            }),
+            blocked_reason: None,
+        });
+        occ.entry(to).or_default().push(i);
+    }
+
+    let mut injured: Vec<&P> = players
+        .iter()
+        .filter(|p| {
+            (v.is_active(p.slot) || p.slot == v.bench) && !p.locked && p.ir_eligible(v) && !playing.contains(&p.id)
+        })
+        .collect();
+    injured.sort_by(|a, c| {
+        let rank = |p: &P| if v.is_active(p.slot) { 0 } else { 1 };
+        rank(a)
+            .cmp(&rank(c))
+            .then_with(|| a.ahead.partial_cmp(&c.ahead).unwrap_or(std::cmp::Ordering::Equal))
+            .then_with(|| a.name.cmp(&c.name))
+    });
+    for p in injured.into_iter().take(ir_open.max(0) as usize) {
+        out.push(IrAction {
+            kind: "ir_in".into(),
+            player_id: p.id,
+            mv: Some(Move {
+                player_id: p.id,
+                from_slot_id: p.slot,
+                to_slot_id: v.ir,
+                role: "shift".into(),
+                note: Some(upper(p.status.as_deref(), "OUT")),
+            }),
+            blocked_reason: None,
+        });
+    }
+    out
+}
+
+/// The board the fill plans on beside IR's actions: a bench player headed to IR is there already.
+fn ir_first(players: &[P], ir: &[IrAction], v: &Vocab) -> Vec<P> {
+    let bound: BTreeSet<i64> = ir.iter().filter(|a| a.kind == "ir_in" && a.mv.is_some()).map(|a| a.player_id).collect();
+    players
+        .iter()
+        .map(|p| if bound.contains(&p.id) && p.slot == v.bench { P { slot: v.ir, ..p.clone() } } else { p.clone() })
+        .collect()
+}
+
+/// The board as the fill should see it with Dime's holds: a pinned player is locked, and one Dime
+/// expects to miss who has a game and isn't out already is out.
+fn steer(players: &[P], pinned: &BTreeSet<i64>, sitting: &BTreeSet<i64>, v: &Vocab) -> Vec<P> {
+    players
+        .iter()
+        .map(|p| {
+            if pinned.contains(&p.id) {
+                P { locked: true, ..p.clone() }
+            } else if p.has_game && !p.is_out(v) && sitting.contains(&p.id) {
+                P { status: Some("OUT".into()), ..p.clone() }
+            } else {
+                p.clone()
+            }
+        })
+        .collect()
+}
+
+// ------------------------------------------------------------------ prices
+
+/// What the engine says a player is worth on `day` and per game ahead, under `weights`; None when it
+/// doesn't price him.
+fn priced(nba_id: Option<i64>, source: &dyn Source, weights: &Weights, day: NaiveDate) -> Option<(f64, f64)> {
+    let x = source.projected(nba_id?, weights)?;
+    let from = day.max(source.known_from());
+    let nights: Vec<NaiveDate> = match x.team.as_deref() {
+        Some(team) => source.team_nights(team).iter().copied().filter(|&d| d >= from).collect(),
+        None => Vec::new(),
+    };
+    let expected = |d: NaiveDate| {
+        let n = (x.on)(d);
+        n.value * n.chance
+    };
+    let ahead =
+        if nights.is_empty() { 0.0 } else { nights.iter().map(|&d| expected(d)).sum::<f64>() / nights.len() as f64 };
+    let on_day = if nights.first() == Some(&day) { expected(day) } else { ahead };
+    // A price that isn't a number orders nothing: the backend's value stands for him.
+    (on_day.is_finite() && ahead.is_finite()).then_some((on_day, ahead))
+}
+
+// ------------------------------------------------------------------ the answer
+
+pub fn check(req: &DayRequest) -> Result<(), Refused> {
+    let bad = |m: String| Err(Refused::new(BAD, m));
+    if req.players.len() > MAX_PLAYERS {
+        return bad(format!("at most {MAX_PLAYERS} players on a board"));
+    }
+    let r = &req.rules;
+    if r.active.is_empty() || r.active.len() as i64 > MAX_SLOTS {
+        return bad(format!("1 to {MAX_SLOTS} active slots"));
+    }
+    if r.active.contains(&r.bench) || r.active.contains(&r.ir) || r.bench == r.ir {
+        return bad("the bench and IR are their own slots".into());
+    }
+    if req.slot_counts.len() as i64 > MAX_SLOTS || req.slot_counts.values().any(|&n| !(0..=MAX_SLOTS).contains(&n)) {
+        return bad(format!("at most {MAX_SLOTS} slots of 0 to {MAX_SLOTS} each"));
+    }
+    let mut seen = BTreeSet::new();
+    for p in &req.players {
+        if !seen.insert(p.player_id) {
+            return bad(format!("player {} is on the board twice", p.player_id));
+        }
+        if !p.value.is_finite() {
+            return bad(format!("player {}'s value is not a number", p.player_id));
+        }
+        if p.eligible_slot_ids.len() as i64 > MAX_SLOTS {
+            return bad(format!("player {} names too many slots", p.player_id));
+        }
+    }
+    if let Some(w) = &req.weights {
+        if w.len() > 64 || w.values().any(|x| !x.is_finite()) {
+            return bad("weights must be at most 64 numbers".into());
+        }
+    }
+    if req.fill.as_ref().is_some_and(|f| f.ir_first) && req.ir.is_none() {
+        return bad("a fill on IR's board needs the IR ask".into());
+    }
+    Ok(())
+}
+
+fn board_of(req: &DayRequest, statuses: Statuses, values: &BTreeMap<i64, (f64, f64)>) -> Vec<P> {
+    req.players
+        .iter()
+        .map(|p| {
+            let (status, previous) = match (statuses, &p.verdict) {
+                (Statuses::Verdicts, Some(s)) => (s.status.clone(), s.previous.clone()),
+                _ => (p.status.clone(), None),
+            };
+            let (value, ahead) = values.get(&p.player_id).copied().unwrap_or((p.value, p.value));
+            P {
+                id: p.player_id,
+                name: p.name.clone(),
+                slot: p.slot_id,
+                eligible: p.eligible_slot_ids.iter().copied().collect(),
+                has_game: p.has_game,
+                status,
+                previous,
+                locked: p.locked,
+                injured: p.injured,
+                note: p.game_note.clone(),
+                value,
+                ahead,
+            }
+        })
+        .collect()
+}
+
+/// The plans asked of one board. `source` prices the players (None: no engine state, so every
+/// player keeps the backend's value).
+pub fn answer(req: &DayRequest, source: Option<&dyn Source>) -> Result<DayAnswer, Refused> {
+    check(req)?;
+    let v = Vocab::of(&req.rules);
+    let b = Board::new(&v, &req.slot_counts);
+
+    let weights = req.weights.as_ref().map(Weights::of);
+    let mut priced_by: BTreeMap<i64, (f64, f64)> = BTreeMap::new();
+    let mut values = Vec::with_capacity(req.players.len());
+    for p in &req.players {
+        let found = match (source, &weights) {
+            (Some(s), Some(w)) => priced(p.nba_id, s, w, req.day),
+            _ => None,
+        };
+        let (day, ahead) = found.unwrap_or((p.value, p.value));
+        priced_by.insert(p.player_id, (day, ahead));
+        values.push(Value {
+            player_id: p.player_id,
+            day: crate::round(day, 2),
+            ahead: crate::round(ahead, 2),
+            projected: found.is_some(),
+        });
+    }
+
+    let espn = board_of(req, Statuses::Espn, &priced_by);
+    let verdicts = board_of(req, Statuses::Verdicts, &priced_by);
+    let on = |s: Statuses| if s == Statuses::Espn { &espn } else { &verdicts };
+
+    let ir = req.ir.as_ref().map(|ask| plan_ir(&espn, &b, &plays_today(on(ask.playing), &v)));
+    let fill = req.fill.as_ref().map(|ask| {
+        let mut board = on(ask.statuses).clone();
+        if ask.ir_first {
+            board = ir_first(&board, ir.as_deref().unwrap_or(&[]), &v);
+        }
+        let pinned: BTreeSet<i64> = req.pinned.iter().copied().collect();
+        let sitting: BTreeSet<i64> = req.sitting.iter().copied().collect();
+        plan_fill(&steer(&board, &pinned, &sitting, &v), &b)
+    });
+    let reaction = req.reaction.as_ref().map(|ask| plan_reaction(on(ask.statuses), &b, ask.trigger_player_id));
+    Ok(DayAnswer { values, fill, ir, reaction })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rules() -> Rules {
+        Rules {
+            active: (0..12).collect(),
+            bench: 12,
+            ir: 13,
+            untouchable: vec![14, 15],
+            out: ["OUT", "O", "IL", "IL+", "SUSPENSION", "INJURY_RESERVE"].map(String::from).to_vec(),
+            ir_statuses: ["OUT", "O", "IL", "IL+", "INJURY_RESERVE"].map(String::from).to_vec(),
+            doubtful: vec!["DOUBTFUL".into()],
+        }
+    }
+
+    fn player(id: i64, slot: i64, eligible: &[i64], has_game: bool, value: f64) -> DayPlayer {
+        DayPlayer {
+            player_id: id,
+            nba_id: None,
+            name: format!("P{id}"),
+            slot_id: slot,
+            eligible_slot_ids: eligible.to_vec(),
+            has_game,
+            locked: false,
+            injured: false,
+            game_note: has_game.then(|| "vs LAL".to_string()),
+            status: None,
+            verdict: None,
+            value,
+        }
+    }
+
+    fn request(players: Vec<DayPlayer>, counts: &[(i64, i64)]) -> DayRequest {
+        DayRequest {
+            day: NaiveDate::from_ymd_opt(2026, 12, 14).unwrap(),
+            weights: None,
+            rules: rules(),
+            slot_counts: counts.iter().copied().collect(),
+            players,
+            pinned: vec![],
+            sitting: vec![],
+            fill: Some(FillAsk { statuses: Statuses::Espn, ir_first: false }),
+            ir: None,
+            reaction: None,
+        }
+    }
+
+    #[test]
+    fn a_bench_player_with_a_game_takes_a_starter_without_one() {
+        // PG (0) held by a player with no game; the bench player can play PG.
+        let req = request(
+            vec![player(1, 0, &[0, 12, 13], false, 30.0), player(2, 12, &[0, 12, 13], true, 10.0)],
+            &[(0, 1), (12, 3), (13, 1)],
+        );
+        let plan = answer(&req, None).unwrap().fill.unwrap();
+        assert_eq!(plan.moves.len(), 2);
+        assert_eq!(
+            plan.moves[0],
+            Move { player_id: 2, from_slot_id: 12, to_slot_id: 0, role: "start".into(), note: Some("vs LAL".into()) }
+        );
+        assert_eq!(plan.moves[1].role, "bench");
+        assert_eq!(plan.moves[1].note.as_deref(), Some("no game today"));
+        assert_eq!(plan.summary, "2 move(s): start P2, bench P1 (no game today)");
+    }
+
+    #[test]
+    fn a_shift_opens_a_slot_the_filler_can_reach() {
+        // PG-only bench player; the PG (0) holder can shift to G (2), whose holder has no game.
+        let req = request(
+            vec![
+                player(1, 0, &[0, 2, 12], true, 20.0),
+                player(2, 2, &[2, 12], false, 25.0),
+                player(3, 12, &[0, 12], true, 15.0),
+            ],
+            &[(0, 1), (2, 1), (12, 3)],
+        );
+        let plan = answer(&req, None).unwrap().fill.unwrap();
+        let roles: Vec<(&str, i64, i64, i64)> =
+            plan.moves.iter().map(|m| (m.role.as_str(), m.player_id, m.from_slot_id, m.to_slot_id)).collect();
+        assert_eq!(roles, vec![("start", 3, 12, 0), ("shift", 1, 0, 2), ("bench", 2, 2, 12)]);
+    }
+
+    #[test]
+    fn the_higher_priced_bench_player_fills_first() {
+        let req = request(
+            vec![
+                player(1, 0, &[0, 12], false, 0.0),
+                player(2, 12, &[0, 12], true, 10.0),
+                player(3, 12, &[0, 12], true, 12.0),
+            ],
+            &[(0, 1), (12, 3)],
+        );
+        let plan = answer(&req, None).unwrap().fill.unwrap();
+        assert_eq!(plan.moves[0].player_id, 3);
+        // the other one has nowhere to go: every slot he could reach holds someone as good
+        assert!(plan.unfilled.is_empty());
+    }
+
+    #[test]
+    fn a_pinned_player_stays_and_a_sitting_one_makes_way() {
+        let mut req =
+            request(vec![player(1, 0, &[0, 12], false, 0.0), player(2, 12, &[0, 12], true, 10.0)], &[(0, 1), (12, 3)]);
+        req.pinned = vec![1];
+        assert!(answer(&req, None).unwrap().fill.unwrap().moves.is_empty());
+        let mut req =
+            request(vec![player(1, 0, &[0, 12], true, 30.0), player(2, 12, &[0, 12], true, 10.0)], &[(0, 1), (12, 3)]);
+        req.sitting = vec![1];
+        let plan = answer(&req, None).unwrap().fill.unwrap();
+        assert_eq!(plan.moves[1].note.as_deref(), Some("OUT"));
+    }
+
+    #[test]
+    fn ir_takes_the_injured_who_sit_and_ir_first_keeps_them_off_the_fill() {
+        let mut hurt = player(2, 12, &[0, 12, 13], true, 40.0);
+        hurt.status = Some("OUT".into());
+        hurt.injured = true;
+        let mut req = request(
+            vec![player(1, 0, &[0, 12, 13], false, 5.0), hurt, player(3, 12, &[0, 12, 13], false, 8.0)],
+            &[(0, 1), (12, 3), (13, 1)],
+        );
+        req.ir = Some(IrAsk { playing: Statuses::Verdicts });
+        req.fill = Some(FillAsk { statuses: Statuses::Verdicts, ir_first: true });
+        let a = answer(&req, None).unwrap();
+        let ir = a.ir.unwrap();
+        assert_eq!(ir.len(), 1);
+        assert_eq!(ir[0].kind, "ir_in");
+        assert_eq!(ir[0].mv.as_ref().unwrap().note.as_deref(), Some("OUT"));
+        // headed to IR, he doesn't start over the PG with no game
+        assert!(a.fill.unwrap().moves.is_empty());
+    }
+
+    #[test]
+    fn a_verdict_upgrade_starts_the_doubtful_player() {
+        let mut p = player(2, 12, &[0, 12], true, 10.0);
+        p.status = Some("OUT".into());
+        p.verdict = Some(StatusIn { status: Some("DOUBTFUL".into()), previous: Some("OUT".into()) });
+        let mut starter = player(1, 0, &[0, 12], true, 20.0);
+        starter.status = Some("DOUBTFUL".into());
+        let mut req = request(vec![starter, p], &[(0, 1), (12, 3)]);
+        req.fill = None;
+        req.reaction = Some(ReactionAsk { trigger_player_id: 2, statuses: Statuses::Verdicts });
+        let plan = answer(&req, None).unwrap().reaction.unwrap();
+        assert_eq!(plan.moves[0].player_id, 2);
+        assert_eq!(plan.moves[0].role, "start");
+        // on ESPN's word alone he is out, and an out player never displaces a doubtful one
+        req.reaction = Some(ReactionAsk { trigger_player_id: 2, statuses: Statuses::Espn });
+        assert!(answer(&req, None).unwrap().reaction.unwrap().moves.is_empty());
+    }
+
+    #[test]
+    fn a_bad_board_is_refused() {
+        let mut req = request(vec![player(1, 0, &[0], true, f64::NAN)], &[(0, 1)]);
+        assert_eq!(answer(&req, None).unwrap_err().code, BAD);
+        req.players = vec![player(1, 0, &[0], true, 1.0), player(1, 12, &[0], true, 1.0)];
+        assert_eq!(answer(&req, None).unwrap_err().code, BAD);
+        req.players = vec![player(1, 0, &[0], true, 1.0)];
+        req.fill = Some(FillAsk { statuses: Statuses::Espn, ir_first: true });
+        assert_eq!(answer(&req, None).unwrap_err().code, BAD);
+    }
+}
