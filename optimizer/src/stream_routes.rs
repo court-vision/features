@@ -43,8 +43,9 @@ fn engine_json(state: Option<&contract::State>) -> Value {
     }
 }
 
-/// One question priced on the engine's current state off the async threads: (the answer with
-/// `engine` and `ms`, the state's version and day, the time it took and waited for a permit).
+/// One question priced on the engine's current state off the async threads: the answer with
+/// `engine` and `ms`, the state's version and day, the time it took and waited for a permit; or the
+/// error response (boxed: it is large).
 struct Run {
     body: Value,
     ms: f64,
@@ -53,7 +54,7 @@ struct Run {
     as_of: Option<String>,
 }
 
-async fn run<R, F>(config: &Config, req: R, event: &str, what: &str, f: F) -> Result<Run, Response>
+async fn run<R, F>(config: &Config, req: R, event: &str, what: &str, f: F) -> Result<Run, Box<Response>>
 where
     R: Send + 'static,
     F: FnOnce(&R, Option<&dyn Source>) -> Result<Value, Refused> + Send + 'static,
@@ -61,7 +62,7 @@ where
     let state: Option<Arc<contract::State>> = config.engine.as_ref().and_then(|e| e.current());
     let queued = Instant::now();
     let Ok(permit) = config.permits.clone().acquire_owned().await else {
-        return Err(error(StatusCode::SERVICE_UNAVAILABLE, "shutting down", None));
+        return Err(Box::new(error(StatusCode::SERVICE_UNAVAILABLE, "shutting down", None)));
     };
     let waited_ms = queued.elapsed().as_secs_f64() * 1000.0;
     let started = Instant::now();
@@ -87,11 +88,11 @@ where
         }
         Ok(Err(refused)) => {
             tracing::warn!(event = format!("{event}_refused"), code = %refused.code, reason = %refused.message);
-            Err(error(StatusCode::BAD_REQUEST, &refused.message, Some(&refused.code)))
+            Err(Box::new(error(StatusCode::BAD_REQUEST, &refused.message, Some(&refused.code))))
         }
         Err(e) => {
             tracing::error!(event = format!("{event}_failed"), error = %e);
-            Err(error(StatusCode::INTERNAL_SERVER_ERROR, &format!("{what} failed"), None))
+            Err(Box::new(error(StatusCode::INTERNAL_SERVER_ERROR, &format!("{what} failed"), None)))
         }
     }
 }
@@ -118,7 +119,7 @@ pub async fn streamers_rank(State(config): State<Config>, req: Result<Json<Strea
             );
             Json(r.body).into_response()
         }
-        Err(response) => response,
+        Err(response) => *response,
     }
 }
 
@@ -145,6 +146,6 @@ pub async fn players_season(State(config): State<Config>, req: Result<Json<Seaso
             );
             Json(r.body).into_response()
         }
-        Err(response) => response,
+        Err(response) => *response,
     }
 }
