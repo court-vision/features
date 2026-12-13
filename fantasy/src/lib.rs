@@ -17,6 +17,7 @@
 pub mod boards;
 pub mod day;
 pub mod ledger;
+pub mod matchup;
 pub mod moves;
 pub mod odds;
 pub mod price;
