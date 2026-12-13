@@ -4,6 +4,7 @@
 //! data platform's `scripts/engine_db_check.py` (never production). Run with
 //! `cargo test --release --test postgres -- --ignored`.
 
+use std::collections::HashMap;
 use std::time::Duration;
 
 use chrono::NaiveDate;
@@ -11,6 +12,7 @@ use engine::coefficients::bundled;
 use engine::contract::Basis;
 use engine::load::newest_stored;
 use engine::service::{check, refresh_with, Checked, Engine, Refreshed, Settings};
+use engine::snapshot::Row;
 use tokio_postgres::{Client, NoTls};
 
 /// One test at a time on the database: the second writes a game the first would read.
@@ -276,7 +278,16 @@ async fn a_status_table_adopted_after_the_build_is_served_on_the_next_rerun() {
     let later = engine.current().expect("a state");
     assert!(later.coefficients.ends_with(&format!("+status-{id}")));
     assert!(later.rows.values().all(|r| r.raw.version == later.coefficients));
-    assert_ne!(later.rows, morning.rows);
+    // the prices moved, not only the version: questionable players' games now play at the
+    // adopted table's chance (a run of the morning may average to it by chance)
+    let at_table =
+        |rows: &HashMap<i64, Row>| rows.values().filter(|r| r.raw.timeline.iter().any(|run| run.3 == 0.31)).count();
+    assert!(
+        at_table(&later.rows) > at_table(&morning.rows),
+        "no more games play at the adopted table's chance: {} vs {}",
+        at_table(&later.rows),
+        at_table(&morning.rows)
+    );
 
     // unadopted again: back on the morning's table and rows
     refresh_with(&engine, &client, &settings, &mut seen).await.expect("refresh");
