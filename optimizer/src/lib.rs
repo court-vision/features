@@ -13,7 +13,8 @@
 //! the move ledger's scoring (`ledger_routes`) scores its moves from the box scores it sends, and the
 //! day's lineup (`day_routes`) plans a board's fill, IR and late-scratch reaction on the engine's
 //! prices; the streamer list (`stream_routes`) prices and orders a matchup's free agents, picks
-//! the day's swap and prices a board's players over the rest of the season.
+//! the day's swap and prices a board's players over the rest of the season; and the matchup's
+//! what-if (`matchup_routes`) projects both sides with Dime's moves and the chance the week is won.
 
 pub mod board_routes;
 pub mod day_routes;
@@ -23,6 +24,7 @@ pub mod league_routes;
 pub mod league_trades;
 pub mod ledger_routes;
 pub mod lineup;
+pub mod matchup_routes;
 pub mod milp;
 pub mod server;
 pub mod stream_line;

@@ -441,3 +441,49 @@ async fn a_board_s_season_prices_come_from_the_engine() {
     let (status, body) = call(app(None), "/v1/players/season", twice).await;
     assert_eq!((status, body["code"].clone()), (StatusCode::BAD_REQUEST, json!("STREAM_BAD_REQUEST")));
 }
+
+fn what_if() -> Value {
+    let p = |id: i64, value: f64, days: &[i64]| json!({"player_id": id, "name": format!("P{id}"), "value": value, "game_days": days});
+    json!({
+        "start": "2026-12-06", "today": "2026-12-06", "last_day": 6,
+        "weights": {"pts": 1.0, "reb": 1.2, "ast": 1.5},
+        "current": [0.0, 0.0],
+        "you": [p(1, 20.0, &[0, 2, 4, 6]), p(424242, 6.0, &[0, 2])],
+        "opponent": [p(3, 25.0, &[0, 2, 4, 6])],
+        "adds": [p(2, 5.0, &[2, 4, 6])],
+        "moves": [{"day": 2, "add": 2, "drop": 424242}],
+    })
+}
+
+#[tokio::test]
+async fn a_what_if_is_priced_on_the_engine() {
+    let (status, body) = call(app(Some(engine())), "/v1/matchup/whatif", what_if()).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["engine"]["version"], 7);
+    assert_eq!((body["priced"].clone(), body["players"].clone()), (json!(3), json!(4)));
+    let m = &body["moves"][0];
+    assert_eq!(
+        (m["add_games"].clone(), m["drop_games"].clone(), m["drop_points"].clone()),
+        (json!(3), json!(1), json!(6.0))
+    );
+    assert!(m["add_points"].as_f64().unwrap() > 0.0);
+    // Wemby and the opponent's star at the engine's prices, not their stored 20 and 25
+    assert_ne!(body["you"]["before"], json!(92.0));
+    assert_ne!(body["opponent"], json!(100.0));
+    for k in ["before", "after"] {
+        let c = body["win_chance"][k].as_f64().unwrap();
+        assert!((0.0..=1.0).contains(&c));
+    }
+
+    // without an engine every player counts his stored average, as the backend does
+    let (status, body) = call(app(None), "/v1/matchup/whatif", what_if()).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!((body["engine"].clone(), body["priced"].clone()), (Value::Null, json!(0)));
+    assert_eq!(body["you"], json!({"before": 92.0, "after": 101.0}));
+    assert_eq!(body["opponent"], json!(100.0));
+
+    let mut bad = what_if();
+    bad["moves"][0]["drop"] = json!(3);
+    let (status, body) = call(app(None), "/v1/matchup/whatif", bad).await;
+    assert_eq!((status, body["code"].clone()), (StatusCode::BAD_REQUEST, json!("MATCHUP_BAD_REQUEST")));
+}

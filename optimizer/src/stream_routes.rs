@@ -36,7 +36,7 @@ use crate::server::Config;
 const EVENT: &str = "streamers_rank";
 
 /// The engine state the values were priced from, or null.
-fn engine_json(state: Option<&contract::State>) -> Value {
+pub(crate) fn engine_json(state: Option<&contract::State>) -> Value {
     match state {
         Some(s) => json!({"version": s.version, "as_of": s.as_of, "built_at": s.built_at, "stored_run": s.stored_run}),
         None => Value::Null,
@@ -46,15 +46,15 @@ fn engine_json(state: Option<&contract::State>) -> Value {
 /// One question priced on the engine's current state off the async threads: the answer with
 /// `engine` and `ms`, the state's version and day, the time it took and waited for a permit; or the
 /// error response (boxed: it is large).
-struct Run {
-    body: Value,
-    ms: f64,
-    waited_ms: f64,
-    state: Option<u64>,
-    as_of: Option<String>,
+pub(crate) struct Run {
+    pub body: Value,
+    pub ms: f64,
+    pub waited_ms: f64,
+    pub state: Option<u64>,
+    pub as_of: Option<String>,
 }
 
-async fn run<R, F>(config: &Config, req: R, event: &str, what: &str, f: F) -> Result<Run, Box<Response>>
+pub(crate) async fn run<R, F>(config: &Config, req: R, event: &str, what: &str, f: F) -> Result<Run, Box<Response>>
 where
     R: Send + 'static,
     F: FnOnce(&R, Option<&dyn Source>) -> Result<Value, Refused> + Send + 'static,

@@ -257,16 +257,32 @@ pub fn check(req: &StreamRequest) -> Result<(), Refused> {
 
 /// His expected points on each of his game days, or None when the engine doesn't price every one.
 fn nights(p: &FreeAgent, req: &StreamRequest, source: &dyn Source, w: &Weights) -> Option<Vec<f64>> {
-    if p.game_days.is_empty() {
+    game_day_prices(p.nba_id, &p.game_days, req.start, req.today, source, w)
+}
+
+/// A player's expected points on each of his game days (indexes from the matchup's `start`): his
+/// line under the weights times the chance he plays, to 2 decimals. None unless the engine prices
+/// every one: each a night of his team's, from `today` to `REACH_DAYS` on (the backend's
+/// `live_prices` rule). The matchup's what-if prices its players the same way.
+pub(crate) fn game_day_prices(
+    nba_id: Option<i64>,
+    game_days: &[i64],
+    start: NaiveDate,
+    today: NaiveDate,
+    source: &dyn Source,
+    w: &Weights,
+) -> Option<Vec<f64>> {
+    if game_days.is_empty() {
         return None;
     }
-    let x = source.projected(p.nba_id?, w)?;
+    let x = source.projected(nba_id?, w)?;
     let nights = source.team_nights(x.team.as_deref()?);
-    let reach = req.today + Duration::days(REACH_DAYS);
-    let mut out = Vec::with_capacity(p.game_days.len());
-    for &d in &p.game_days {
-        let day = req.start + Duration::days(d);
-        if day < req.today || day > reach || nights.binary_search(&day).is_err() {
+    // checked: a date past the calendar's end prices nothing rather than panic
+    let reach = today.checked_add_signed(Duration::days(REACH_DAYS))?;
+    let mut out = Vec::with_capacity(game_days.len());
+    for &d in game_days {
+        let day = start.checked_add_signed(Duration::days(d))?;
+        if day < today || day > reach || nights.binary_search(&day).is_err() {
             return None;
         }
         let n = (x.on)(day);

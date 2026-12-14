@@ -400,6 +400,38 @@ BACKEND=../../backend python tests/fixtures/gen_stream.py   # from fantasy/, the
 cargo test --release --test stream
 ```
 
+### The matchup's what-if and win chance (`fantasy/src/matchup.rs`)
+
+Step 4c: Dime's what-if (`project_matchup`) and the Home desk's guess at a win chance, for a points
+league, priced by the engine. The backend sends the matchup as it reads it (the scores so far, both
+rosters with each player's game days left from its calendar, our stored average and whether he counts:
+off IR and not injured), the players Dime adds and the moves, each with its day and its drop (the
+backend still picks a drop where Dime names none, and keeps the protected players and the words for a
+refused move). The port applies the moves in day order to one roster, as `matchup_projection.apply_moves`
+does, and prices every player's games the streamer list's way: each game day at the engine's expected
+points when the engine prices every one of them, his stored average a game otherwise. Each side's final
+is the score so far plus its counting players' points (`points_projection`), yours before and after the
+moves, and the chance the matchup is won is `matchup_odds.points_chance` on those finals. A category
+league sends no weights and isn't asked.
+
+| Route | Body | Answer |
+|---|---|---|
+| `POST /v1/matchup/whatif` | `{start, today, last_day, weights, current: [yours, theirs], you, opponent, adds: [{player_id, name, value, game_days, counts}], moves: [{day, add, drop}]}` | `you` (`before`, `after`), `opponent`, `win_chance` (`before`, `after`; null with nothing scored or projected), `moves` in day order (`add`, `add_games`, `add_points`, `drop`, `drop_games`, `drop_points`), `priced`, `players`; `engine` (null when it has no state: everyone at his stored average) |
+
+A request the backend never sends (a drop of a player not on the roster that day, an add already on it)
+is a 400 `MATCHUP_BAD_REQUEST`, and the backend answers in Python. Log: `matchup_whatif` (`ms`,
+`waited_ms`, players, projected, moves). **Parity** (`fantasy/tests/matchup.rs`): 800 seeded matchups
+(moves in any order, re-adds, unmapped players, a few the backend refuses; `gen_matchup.py`). Without
+the engine every figure is the backend's own `apply_moves`, `points_projection` and `points_chance` to
+the cent (the win chance within 1e-6: the port's error function is an approximation within 1.5e-7);
+with the case's engine (nights that now and then differ from the calendar) the same holdings priced
+night by night, the games each player counts for checked against `apply_moves`.
+
+```bash
+BACKEND=../../backend python tests/fixtures/gen_matchup.py   # from fantasy/, the backend's virtualenv
+cargo test --release --test matchup
+```
+
 ---
 
 # The Go lineup generator (retired)

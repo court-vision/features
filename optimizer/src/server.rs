@@ -1,8 +1,9 @@
 //! The HTTP side: `/health`, `/v1/stream/plan`, `/v1/stream/line`, `/v1/trades/find`, the league
 //! routes (`league_routes`, the line and trades among them), the standard boards
 //! (`board_routes`), the move ledger's scoring (`ledger_routes`), the day's lineup (`day_routes`),
-//! the streamer list, the day's swap and a board's season prices (`stream_routes`), the pricing engine's contract
-//! (`engine_routes`), and a 410 where the Go lineup generator answered.
+//! the streamer list, the day's swap and a board's season prices (`stream_routes`), the matchup's
+//! what-if and win chance (`matchup_routes`), the pricing engine's contract (`engine_routes`), and a
+//! 410 where the Go lineup generator answered.
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -24,6 +25,7 @@ use crate::day_routes;
 use crate::engine_routes;
 use crate::league_routes;
 use crate::ledger_routes;
+use crate::matchup_routes;
 use crate::stream_line::{self, AfterLanes, LineRequest, MatchupLine, Stage};
 use crate::stream_plan::{plan_streams, Plan, PlanRequest};
 use crate::stream_routes;
@@ -73,6 +75,7 @@ pub fn router(config: Config) -> Router {
         .route("/v1/day/plan", post(day_routes::day_plan))
         .route("/v1/streamers/rank", post(stream_routes::streamers_rank))
         .route("/v1/players/season", post(stream_routes::players_season))
+        .route("/v1/matchup/whatif", post(matchup_routes::matchup_whatif))
         .route("/v1/lines", post(engine_routes::lines))
         .route("/v1/players/{id}/explain", get(engine_routes::explain))
         .route("/v1/state", get(engine_routes::state))
