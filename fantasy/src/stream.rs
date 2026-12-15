@@ -28,7 +28,10 @@
 //!   game over his team's nights from the fantasy day on, the figure the Week grid shows beside him
 //!   and the one a drop is weighed at.
 //!
-//! A category league sends no weights and isn't asked: its list keeps the backend's category value.
+//! A category league sends its categories in place of weights (step 7b): a night is priced at the
+//! category value of the engine's line (`scoring::category_weights`), the scale of the backend's
+//! stored category value, so a player the engine doesn't price keeps that value beside the rest. A
+//! points league that scores double-doubles prices them as the line's chance of one (`scoring::tens`).
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
@@ -37,6 +40,8 @@ use chrono::{Duration, NaiveDate};
 use serde::{Deserialize, Serialize};
 
 use crate::price::{Source, Weights};
+use crate::scoring::{check_categories, weights_for};
+use crate::valuation::Category;
 use crate::{round, Refused};
 
 pub const BAD: &str = "STREAM_BAD_REQUEST";
@@ -130,7 +135,11 @@ pub struct StreamRequest {
     /// A day's list: its day index (the next one counts on a back-to-back).
     #[serde(default)]
     pub target_day: Option<i64>,
+    /// A points league's weights (empty for a category league).
     pub weights: BTreeMap<String, f64>,
+    /// A category league's categories (`scoring::category_weights`).
+    #[serde(default)]
+    pub categories: Option<Vec<Category>>,
     pub players: Vec<FreeAgent>,
     #[serde(default)]
     pub swap: Option<SwapAsk>,
@@ -184,7 +193,11 @@ pub struct StreamAnswer {
 pub struct SeasonRequest {
     /// The fantasy day: the season runs from it.
     pub today: NaiveDate,
+    /// A points league's weights (empty for a category league).
     pub weights: BTreeMap<String, f64>,
+    /// A category league's categories (`scoring::category_weights`).
+    #[serde(default)]
+    pub categories: Option<Vec<Category>>,
     /// NBA ids.
     pub players: Vec<i64>,
 }
@@ -214,6 +227,7 @@ pub fn check(req: &StreamRequest) -> Result<(), Refused> {
     if req.weights.values().any(|w| !w.is_finite()) {
         return bad("every weight is a number".into());
     }
+    check_categories(req.categories.as_deref().unwrap_or_default(), BAD)?;
     let span = (req.on_day - req.start).num_days();
     if !(0..=MAX_DAYS).contains(&span) {
         return bad(format!("the list's day is 0 to {MAX_DAYS} days into the matchup"));
@@ -460,7 +474,7 @@ fn swap(list: &[Priced], req: &StreamRequest, ask: &SwapAsk, source: Option<&dyn
 /// the engine (`source` None) every player keeps his stored average.
 pub fn answer(req: &StreamRequest, source: Option<&dyn Source>) -> Result<StreamAnswer, Refused> {
     check(req)?;
-    let w = Weights::of(&req.weights);
+    let w = weights_for(&req.weights, req.categories.as_deref(), source, BAD)?;
     let mut list: Vec<Priced> = req.players.iter().map(|p| priced(p, req, source, &w)).collect();
     // stable: equal figures keep the backend's order
     list.sort_by(|a, b| high_first(a.key, b.key));
@@ -478,11 +492,12 @@ pub fn season_prices(req: &SeasonRequest, source: Option<&dyn Source>) -> Result
     if req.weights.values().any(|w| !w.is_finite()) {
         return bad("every weight is a number".into());
     }
+    check_categories(req.categories.as_deref().unwrap_or_default(), BAD)?;
     let mut seen = BTreeSet::new();
     if let Some(id) = req.players.iter().find(|&&id| !seen.insert(id)) {
         return bad(format!("player {id} is listed twice"));
     }
-    let w = Weights::of(&req.weights);
+    let w = weights_for(&req.weights, req.categories.as_deref(), source, BAD)?;
     let players: Vec<SeasonPrice> = req
         .players
         .iter()

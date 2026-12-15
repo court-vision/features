@@ -22,9 +22,11 @@
 //! a player the engine prices is worth what it expects him to score on the board's day (his night's
 //! line under the league's weights, times the chance he plays it) when his team plays that day, and
 //! what it expects per game of his team ahead when it doesn't; IR's choices read the second, since a
-//! roster spot is about the weeks ahead, not tonight. A player the engine doesn't price (no NBA id,
-//! none it carries, a category league, or no engine state) keeps the value the backend sends, the
-//! stored average, so with no engine every answer is the Python's own.
+//! roster spot is about the weeks ahead, not tonight. A category league's night is worth the category
+//! value of the engine's line (`scoring::category_weights`, step 7b), the scale of the backend's
+//! stored category value; a points league that scores double-doubles prices the line's chance of
+//! one. A player the engine doesn't price (no NBA id, none it carries, or no engine state) keeps the
+//! value the backend sends, the stored average, so with no engine every answer is the Python's own.
 //!
 //! The backend keeps what is per user or a fact: it reads the board from ESPN, puts our verdicts on
 //! it, and turns Dime's holds into the two lists the fill reads (`pinned`: locked for the day;
@@ -37,6 +39,8 @@ use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 
 use crate::price::{Source, Weights};
+use crate::scoring::{check_categories, weights_for};
+use crate::valuation::Category;
 use crate::Refused;
 
 pub const BAD: &str = "DAY_BAD_REQUEST";
@@ -146,10 +150,14 @@ pub struct ReactionAsk {
 pub struct DayRequest {
     /// The board's fantasy day.
     pub day: NaiveDate,
-    /// A points league's weights on the engine's stat keys; none for a category league, whose
-    /// players keep the backend's values.
+    /// A points league's weights on the engine's stat keys (and `min`, `dd`, `td`); none for a
+    /// category league.
     #[serde(default)]
     pub weights: Option<BTreeMap<String, f64>>,
+    /// A category league's categories (`scoring::category_weights`). With neither, every player
+    /// keeps the backend's value.
+    #[serde(default)]
+    pub categories: Option<Vec<Category>>,
     pub rules: Rules,
     /// Slot id -> how many the league has.
     pub slot_counts: BTreeMap<i64, i64>,
@@ -788,6 +796,7 @@ pub fn check(req: &DayRequest) -> Result<(), Refused> {
             return bad("weights must be at most 64 numbers".into());
         }
     }
+    check_categories(req.categories.as_deref().unwrap_or_default(), BAD)?;
     if req.fill.as_ref().is_some_and(|f| f.ir_first) && req.ir.is_none() {
         return bad("a fill on IR's board needs the IR ask".into());
     }
@@ -828,7 +837,10 @@ pub fn answer(req: &DayRequest, source: Option<&dyn Source>) -> Result<DayAnswer
     let v = Vocab::of(&req.rules);
     let b = Board::new(&v, &req.slot_counts);
 
-    let weights = req.weights.as_ref().map(Weights::of);
+    let weights: Option<Weights> = match (&req.weights, req.categories.as_deref()) {
+        (None, None) => None,
+        (w, cats) => Some(weights_for(w.as_ref().unwrap_or(&BTreeMap::new()), cats, source, BAD)?),
+    };
     let mut priced_by: BTreeMap<i64, (f64, f64)> = BTreeMap::new();
     let mut values = Vec::with_capacity(req.players.len());
     for p in &req.players {
@@ -901,6 +913,7 @@ mod tests {
         DayRequest {
             day: NaiveDate::from_ymd_opt(2026, 12, 14).unwrap(),
             weights: None,
+            categories: None,
             rules: rules(),
             slot_counts: counts.iter().copied().collect(),
             players,
@@ -928,6 +941,24 @@ mod tests {
         assert_eq!(plan.moves[1].role, "bench");
         assert_eq!(plan.moves[1].note.as_deref(), Some("no game today"));
         assert_eq!(plan.summary, "2 move(s): start P2, bench P1 (no game today)");
+    }
+
+    #[test]
+    fn a_category_board_without_an_engine_keeps_its_values() {
+        let mut req = request(
+            vec![player(1, 0, &[0, 12, 13], false, 30.0), player(2, 12, &[0, 12, 13], true, 10.0)],
+            &[(0, 1), (12, 3), (13, 1)],
+        );
+        req.categories =
+            Some(vec![Category { key: "pts".into(), higher_is_better: true, numerator: None, denominator: None }]);
+        let a = answer(&req, None).unwrap();
+        assert_eq!(
+            a.values.iter().map(|v| (v.day, v.projected)).collect::<Vec<_>>(),
+            vec![(30.0, false), (10.0, false)]
+        );
+        // a league scores points or categories
+        req.weights = Some([("pts".to_string(), 1.0)].into_iter().collect());
+        assert_eq!(answer(&req, None).unwrap_err().code, BAD);
     }
 
     #[test]

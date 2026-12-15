@@ -27,7 +27,8 @@ pub const MAX_TEAMS: usize = 40;
 pub const MAX_SLOTS: i64 = 64;
 /// The highest matchup number a league may name, playoff rounds included (a season has about 25).
 pub const MAX_MATCHUPS: i64 = 60;
-/// The stats a league's weights may name: the engine's line, and minutes.
+/// The stats a league's weights may name: the engine's line, minutes, and the double-double and
+/// triple-double (`scoring::GAME_ONLY`).
 pub const MINUTES: &str = "min";
 
 fn default_runs() -> usize {
@@ -121,7 +122,7 @@ pub struct RosterIn {
 pub struct LeagueRequest {
     /// The fantasy day (ESPN's, from 3 AM Eastern): the first day projected.
     pub today: NaiveDate,
-    /// The league's points per stat, by the engine's stat keys (and `min`).
+    /// The league's points per stat, by the engine's stat keys (and `min`, `dd`, `td`).
     pub weights: BTreeMap<String, f64>,
     /// Every week of the season calendar.
     pub weeks: Vec<WeekSpan>,
@@ -199,10 +200,14 @@ pub fn check(req: &LeagueRequest) -> Result<(), Refused> {
         return bad(format!("at most {MAX_PLAYERS} players"));
     }
     for (stat, w) in &req.weights {
-        if stat != MINUTES && !engine::model::LINE_KEYS.contains(&stat.as_str()) {
+        if stat != MINUTES
+            && !engine::model::LINE_KEYS.contains(&stat.as_str())
+            && !crate::scoring::GAME_ONLY.contains(&stat.as_str())
+        {
             return bad(format!(
-                "no stat named {stat}: weights take {} and {MINUTES}",
-                engine::model::LINE_KEYS.join(", ")
+                "no stat named {stat}: weights take {}, {MINUTES} and {}",
+                engine::model::LINE_KEYS.join(", "),
+                crate::scoring::GAME_ONLY.join(", ")
             ));
         }
         finite(*w, &format!("the weight on {stat}"))?;

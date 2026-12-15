@@ -7,8 +7,8 @@
 //!   (`fantasy::day::answer`). The backend's Optimize today, auto-lineup and its email, the daily
 //!   actions, the late-scratch pass and Dime's lineup read all ask it.
 //!
-//! The engine prices the players when it has a state; without one (or for a category league, which
-//! sends no weights) every player keeps the value the backend sent, so the route still answers, with
+//! The engine prices the players when it has a state (a category league at its category value);
+//! without one every player keeps the value the backend sent, so the route still answers, with
 //! `engine: null`. The answer carries `ms`. A request the backend never sends answers 400
 //! `DAY_BAD_REQUEST`, and the backend plans in Python.
 

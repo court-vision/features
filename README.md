@@ -341,9 +341,10 @@ ordered by the engine's prices for that day. A port of the backend's fill-only p
 `plan_reaction`). Only the order changed: a player the engine prices is worth his expected points on
 the day (his night's line under the league's weights, times the chance he plays) when his team
 plays, and his expected points per game ahead when it doesn't; IR's choices read the second. A
-player the engine doesn't price (no NBA id it carries, a category league, or no engine state) keeps
-the value the backend sends, the stored average, so with the engine off every answer is the
-Python's own.
+category league sends its `categories` instead of `weights` and is priced at category value (see
+"A league's scoring" below). A player the engine doesn't price (no NBA id it carries, or no engine
+state) keeps the value the backend sends, the stored average, so with the engine off every answer is
+the Python's own.
 
 The backend keeps the board read from ESPN, our verdicts, Dime's holds (turned into `pinned` and
 `sitting`), validation and every write. Slot ids and status words come in `rules`, as cv-core
@@ -351,7 +352,7 @@ spells them.
 
 | Route | Body | Answer |
 |---|---|---|
-| `POST /v1/day/plan` | `{day, weights, rules, slot_counts, players: [{player_id, nba_id, name, slot_id, eligible_slot_ids, has_game, locked, injured, game_note, status, verdict, value}], pinned, sitting, fill: {statuses, ir_first}, ir: {playing}, reaction: {trigger_player_id, statuses}}` | `values` (per player: `day`, `ahead`, `projected`), and the asked parts: `fill` and `reaction` (`moves`, `unfilled`, `summary`), `ir` (`kind`, `player_id`, `move`, `blocked_reason`); `engine` (null when it has no state) |
+| `POST /v1/day/plan` | `{day, weights, categories, rules, slot_counts, players: [{player_id, nba_id, name, slot_id, eligible_slot_ids, has_game, locked, injured, game_note, status, verdict, value}], pinned, sitting, fill: {statuses, ir_first}, ir: {playing}, reaction: {trigger_player_id, statuses}}` | `values` (per player: `day`, `ahead`, `projected`), and the asked parts: `fill` and `reaction` (`moves`, `unfilled`, `summary`), `ir` (`kind`, `player_id`, `move`, `blocked_reason`); `engine` (null when it has no state) |
 
 `statuses` picks the board a part plans on: `espn` (ESPN's own statuses) or `verdicts` (ours where we
 have one). A request the backend never sends is a 400 `DAY_BAD_REQUEST`, and it plans in Python.
@@ -377,12 +378,13 @@ week's list; that day, and the next on a back-to-back, in a day's list. The swap
 `suggest_transaction` and `weigh_drop` on the same prices (a drop is weighed at his rest-of-season
 price per game when the engine prices him). A board's players get that same rest-of-season price,
 the Week grid's figure beside each (`season_prices`): his expected points over his team's nights
-from the fantasy day on, per game. A category league sends no weights and isn't asked.
+from the fantasy day on, per game. A category league sends its `categories` with empty `weights` and
+is priced at category value (see "A league's scoring" below).
 
 | Route | Body | Answer |
 |---|---|---|
-| `POST /v1/streamers/rank` | `{mode, start, today, on_day, target_day, weights, players: [{espn_id, nba_id, game_days, value, free_agent, default_position}], swap: {open_seat, drops: [{espn_id, nba_id, name, value, source, games, projected, default_position}], roster, limits, held, ratio, evidence, min_games}}` | `players` in the list's order (`projected`, `live_values`, `live_week`, `live_day`, `score`), `priced`, `swap` (`pickup`, `drop`, `drop_value`, `drop_basis`; null: no swap); `engine` (null when it has no state) |
-| `POST /v1/players/season` | `{today, weights, players: [nba_id]}` | `players` in the request's order (`nba_id`, `per_game`; null: not priced), `priced`; `engine` (null when it has no state, and nobody is priced) |
+| `POST /v1/streamers/rank` | `{mode, start, today, on_day, target_day, weights, categories, players: [{espn_id, nba_id, game_days, value, free_agent, default_position}], swap: {open_seat, drops: [{espn_id, nba_id, name, value, source, games, projected, default_position}], roster, limits, held, ratio, evidence, min_games}}` | `players` in the list's order (`projected`, `live_values`, `live_week`, `live_day`, `score`), `priced`, `swap` (`pickup`, `drop`, `drop_value`, `drop_basis`; null: no swap); `engine` (null when it has no state) |
+| `POST /v1/players/season` | `{today, weights, categories, players: [nba_id]}` | `players` in the request's order (`nba_id`, `per_game`; null: not priced), `priced`; `engine` (null when it has no state, and nobody is priced) |
 
 A request the backend never sends is a 400 `STREAM_BAD_REQUEST`, and the backend answers in Python as
 before. Logs: `streamers_rank` (`ms`, `waited_ms`, players, projected, swapped), `players_season`
@@ -400,6 +402,29 @@ BACKEND=../../backend python tests/fixtures/gen_stream.py   # from fantasy/, the
 cargo test --release --test stream
 ```
 
+### A league's scoring (`fantasy/src/scoring.rs`, `fantasy/src/categories.rs`)
+
+Step 7b: every league is priced by the engine, not only points leagues without bonuses.
+
+- **Double-doubles.** A points league that scores double-doubles or triple-doubles sends `dd` and `td`
+  weights. The engine's line is an expected game, so a double-double is a chance (`scoring::tens`):
+  points, rebounds, assists, steals and blocks each spread around the line as 2025-26 game logs spread
+  them (`valuation`'s variance over the mean), sharing a common factor at correlation 0.35. Checked on
+  1,909 games of 40 rotation players: 644 double-doubles expected against 646 played, 67
+  triple-doubles against 67.
+- **Category value.** A category league sends its categories. A night is worth the backend's category
+  value (`services/scoring/category_value.py`) of the engine's line: its summed per-game z-score over
+  the league's categories against every player the engine projects, `max(0, 25 + 5 x z_sum)`, a
+  points-like scale the stored category values share. Counting categories score their count, shooting
+  ones the makes beyond a pool-average shooter on the same attempts, double-double categories their
+  chance. A category the line can't make (offensive rebounds, fouls) is left out.
+- **Category matchups** (`categories`): the backend's `CategoryScoring.overlay` and `compare` and the
+  category half of `matchup_odds`, for the what-if below.
+
+**Parity** (`fantasy/tests/categories.rs`): without the engine a category what-if gives the backend's own
+projected totals, record and `categories_chance` on the same inputs; with it, each priced night adds its
+line times its chance.
+
 ### The matchup's what-if and win chance (`fantasy/src/matchup.rs`)
 
 Step 4c: Dime's what-if (`project_matchup`) and the Home desk's guess at a win chance, for a points
@@ -411,12 +436,20 @@ refused move). The port applies the moves in day order to one roster, as `matchu
 does, and prices every player's games the streamer list's way: each game day at the engine's expected
 points when the engine prices every one of them, his stored average a game otherwise. Each side's final
 is the score so far plus its counting players' points (`points_projection`), yours before and after the
-moves, and the chance the matchup is won is `matchup_odds.points_chance` on those finals. A category
-league sends no weights and isn't asked.
+moves, and the chance the matchup is won is `matchup_odds.points_chance` on those finals.
+
+A category league (step 7b) sends its `categories`, each side's totals so far (`base`: `totals`, and
+`raw` makes and attempts when the read has them) and each player's stored `line` per game. Every
+counting player's games add to his side's totals: the night's line times the chance he plays it when
+the engine prices every game day (a double-double as the line's chance of one), his stored line a game
+otherwise; rates are made again from makes and attempts (`CategoryScoring.overlay`). The answer's
+`categories` holds each category's projected totals (yours before and after the moves, the
+opponent's) and both records (`compare`), and `win_chance` is the categories' races
+(`matchup_odds.categories_chance`). Its points figures are then category value.
 
 | Route | Body | Answer |
 |---|---|---|
-| `POST /v1/matchup/whatif` | `{start, today, last_day, weights, current: [yours, theirs], you, opponent, adds: [{player_id, name, value, game_days, counts}], moves: [{day, add, drop}]}` | `you` (`before`, `after`), `opponent`, `win_chance` (`before`, `after`; null with nothing scored or projected), `moves` in day order (`add`, `add_games`, `add_points`, `drop`, `drop_games`, `drop_points`), `priced`, `players`; `engine` (null when it has no state: everyone at his stored average) |
+| `POST /v1/matchup/whatif` | `{start, today, last_day, weights, categories, base: [{totals, raw}, {totals, raw}], current: [yours, theirs], you, opponent, adds: [{player_id, name, value, game_days, counts, line}], moves: [{day, add, drop}]}` | `you` (`before`, `after`), `opponent`, `win_chance` (`before`, `after`; null with nothing scored or projected), `moves` in day order (`add`, `add_games`, `add_points`, `drop`, `drop_games`, `drop_points`), `priced`, `players`, `categories` (`rows`: `key`, `you_before`, `you_after`, `opponent`; `before`, `after`: `wins`, `losses`, `ties`; null in a points league); `engine` (null when it has no state: everyone at his stored average) |
 
 A request the backend never sends (a drop of a player not on the roster that day, an add already on it)
 is a 400 `MATCHUP_BAD_REQUEST`, and the backend answers in Python. Log: `matchup_whatif` (`ms`,
