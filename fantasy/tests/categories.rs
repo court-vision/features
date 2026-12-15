@@ -236,6 +236,22 @@ fn the_engines_nights_add_their_lines_times_the_chance() {
 }
 
 #[test]
+fn a_stat_the_engines_line_lacks_keeps_his_stored_line() {
+    // offensive rebounds: the engine's line has none, so a priced night adds his stored 3 a game
+    // times the chance he plays it, as an unpriced player adds his stored line
+    let mut body = request(json!([]), json!([]));
+    body["categories"].as_array_mut().unwrap().push(json!({"key": "oreb"}));
+    body["base"][0]["totals"]["oreb"] = json!(10.0);
+    body["base"][1]["totals"]["oreb"] = json!(12.0);
+    body["you"][0]["line"]["oreb"] = json!(3.0);
+    let req: MatchupRequest = serde_json::from_value(body).unwrap();
+    let a = serde_json::to_value(answer(&req, Some(&engine())).unwrap()).unwrap();
+    assert_eq!(a["priced"], json!(1));
+    let got = rows(&a);
+    assert!((got["oreb"].0 - (10.0 + 0.9 * 3.0 * 3.0)).abs() < 1e-9, "{:?}", got["oreb"]);
+}
+
+#[test]
 fn the_streamer_list_orders_a_category_league_by_category_value() {
     // two free agents the engine prices: the big man is worth more in nine categories
     let mut e = engine();

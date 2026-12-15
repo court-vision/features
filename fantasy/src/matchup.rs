@@ -321,8 +321,10 @@ impl Priced<'_> {
 }
 
 /// What each of his game days adds in a category league: the night's line times the chance he
-/// plays it, a double-double and a triple-double as its chance of one. None unless the engine prices
-/// every game day (`nights`, the points rule).
+/// plays it, a double-double and a triple-double as its chance of one. A stat the engine's line
+/// doesn't carry (offensive rebounds, fouls, minutes) is his stored line's, times the same chance, so
+/// a category on it keeps counting once the engine prices him. None unless the engine prices every
+/// game day (`nights`, the points rule).
 fn game_day_lines(p: &SidePlayer, req: &MatchupRequest, source: &dyn Source) -> Option<Vec<BTreeMap<String, f64>>> {
     let id = p.player_id?;
     p.game_days
@@ -337,6 +339,9 @@ fn game_day_lines(p: &SidePlayer, req: &MatchupRequest, source: &dyn Source) -> 
                 .collect();
             out.insert("dd".into(), dd * night.chance);
             out.insert("td".into(), td * night.chance);
+            for (k, v) in p.line.iter().flatten() {
+                out.entry(k.clone()).or_insert(v * night.chance);
+            }
             out.values().all(|v| v.is_finite()).then_some(out)
         })
         .collect()
