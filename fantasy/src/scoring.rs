@@ -186,7 +186,8 @@ pub fn category_weights(categories: &[Category], pool: &[Line], code: &str) -> R
                 let attempts = crate::valuation::fsum(pool.iter().map(|l| l[d]));
                 let rate =
                     if attempts > 0.0 { crate::valuation::fsum(pool.iter().map(|l| l[n])) / attempts } else { 0.0 };
-                let xs: Vec<f64> = pool.iter().map(|l| if l[d] > 0.0 { l[n] - rate * l[d] } else { 0.0 }).collect();
+                // makes over the pool's rate, the same linear figure the weights price a line at
+                let xs: Vec<f64> = pool.iter().map(|l| l[n] - rate * l[d]).collect();
                 let (mean, sd) = spread(&xs);
                 if sd > DEGENERATE_SD {
                     let k = CATEGORY_VALUE_SCALE * sign / sd;
@@ -237,11 +238,15 @@ pub fn weights_for(
 }
 
 /// Refuses a category the request names in a way no league does: a rate needs both its makes and
-/// its attempts.
+/// its attempts, and a league scores each category once.
 pub fn check_categories(categories: &[Category], code: &str) -> Result<(), Refused> {
+    let mut seen = std::collections::BTreeSet::new();
     for c in categories {
         if c.numerator.is_some() != c.denominator.is_some() {
             return Err(Refused::new(code, format!("{:?} needs both makes and attempts", c.key)));
+        }
+        if !seen.insert(c.key.as_str()) {
+            return Err(Refused::new(code, format!("{:?} is named twice", c.key)));
         }
     }
     Ok(())
@@ -355,5 +360,11 @@ mod tests {
         assert_eq!(weights_for(&w, None, None, "X").unwrap(), Weights::of(&w));
         // no engine: nothing is priced by it, but the request still reads
         assert!(weights_for(&BTreeMap::new(), Some(&[cat("pts")]), None, "X").is_ok());
+    }
+
+    #[test]
+    fn a_category_named_twice_is_refused() {
+        assert!(check_categories(&[cat("pts"), cat("reb")], "X").is_ok());
+        assert!(check_categories(&[cat("pts"), cat("pts")], "X").is_err());
     }
 }

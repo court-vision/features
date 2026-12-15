@@ -248,7 +248,11 @@ fn race_outcome(r: &Race, left: (f64, f64)) -> Outcome {
         };
         var += RATE_SPREAD * rate * (1.0 - rate) * (total * share) / (total * total);
     }
-    outcome(r.fin.0 - r.fin.1, var, r.higher_is_better, false)
+    let diff = r.fin.0 - r.fin.1;
+    if var <= 0.0 && diff.abs() < RATE_EPS {
+        return (0.0, 1.0); // settled within the rate tie band: level, as `compare` names it
+    }
+    outcome(diff, var, r.higher_is_better, false)
 }
 
 /// The chance of winning more categories than are lost, a level week counting half.
@@ -339,5 +343,17 @@ mod tests {
         let c = chance(&races(&cats, &even, [&fin, &fin])).unwrap();
         assert!((c - 0.5).abs() < 1e-9, "{c}");
         assert_eq!(chance(&[]), None);
+    }
+
+    #[test]
+    fn a_settled_rate_within_the_tie_band_is_level() {
+        // the week is over: points level, shooting a hair apart, as `compare` calls it two ties
+        let cats = [cat("pts"), fg()];
+        let base = [
+            Base { totals: map(&[("pts", 300.0), ("fg_pct", 0.5000001)]), raw: None },
+            Base { totals: map(&[("pts", 300.0), ("fg_pct", 0.5)]), raw: None },
+        ];
+        let c = chance(&races(&cats, &base, [&base[0].totals, &base[1].totals])).unwrap();
+        assert!((c - 0.5).abs() < 1e-9, "{c}");
     }
 }
