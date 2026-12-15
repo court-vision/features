@@ -109,6 +109,23 @@ pub trait Source {
     /// His team and per-night (value, chance) under the weights, when it projects him; None when
     /// it doesn't. `per_game` is his value per game when he plays, for one with no chance left.
     fn projected(&self, player_id: i64, weights: &Weights) -> Option<Projected>;
+    /// Every player it projects, at his line per game played: the pool a category league's value
+    /// is z-scored over (`scoring::category_weights`). Empty: a category league prices nobody.
+    fn pool(&self) -> Vec<Line> {
+        Vec::new()
+    }
+    /// His line on a given day (one of his team's nights), what he is expected to record if he plays
+    /// it, and the chance he does; None when it doesn't project him. A category matchup sums these.
+    fn line_on(&self, _player_id: i64, _day: NaiveDate) -> Option<NightLine> {
+        None
+    }
+}
+
+/// One night's line, as `Source::line_on` reads it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct NightLine {
+    pub line: Line,
+    pub chance: f64,
 }
 
 /// The engine's answer for one player.
@@ -119,26 +136,41 @@ pub struct Projected {
     pub per_game: f64,
 }
 
-/// The league's weights as the engine's line takes them, and the weight on minutes.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// The league's weights as the engine's line takes them, the weight on minutes, the weights on a
+/// double-double and a triple-double (priced as the line's chance of one, `scoring::tens`), and a
+/// constant (a category league's value, `scoring::category_weights`; 0 in a points league).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Weights {
     pub line: Line,
     pub minutes: f64,
+    pub dd: f64,
+    pub td: f64,
+    pub offset: f64,
 }
 
 impl Weights {
+    /// A points league's weights: the engine's stat keys, `min`, `dd` and `td`.
     pub fn of(weights: &BTreeMap<String, f64>) -> Weights {
         let mut line = [0.0; 12];
         for (k, stat) in LINE_KEYS.iter().enumerate() {
             line[k] = weights.get(*stat).copied().unwrap_or(0.0);
         }
-        Weights { line, minutes: weights.get(MINUTES).copied().unwrap_or(0.0) }
+        let get = |k: &str| weights.get(k).copied().unwrap_or(0.0);
+        Weights { line, minutes: get(MINUTES), dd: get("dd"), td: get("td"), offset: 0.0 }
     }
 
-    /// A line's value: the weighted stats plus the weighted minutes, floored at 0 (a player is
-    /// never worth less than leaving him out).
+    /// A line's value: the weighted stats plus the weighted minutes (and the weighted chances of a
+    /// double-double and a triple-double, and the constant, where the league has them), floored at 0
+    /// (a player is never worth less than leaving him out).
     pub fn value(&self, line: &Line, minutes: f64) -> f64 {
-        let v: f64 = line.iter().zip(self.line.iter()).map(|(s, w)| s * w).sum::<f64>() + minutes * self.minutes;
+        let mut v: f64 = line.iter().zip(self.line.iter()).map(|(s, w)| s * w).sum::<f64>() + minutes * self.minutes;
+        if self.dd != 0.0 || self.td != 0.0 {
+            let (dd, td) = crate::scoring::tens(line);
+            v += self.dd * dd + self.td * td;
+        }
+        if self.offset != 0.0 {
+            v += self.offset;
+        }
         v.max(0.0)
     }
 }
@@ -174,6 +206,17 @@ impl Source for EngineSource<'_> {
             }),
             per_game,
         })
+    }
+
+    fn pool(&self) -> Vec<Line> {
+        // one who plays no minutes when he plays is no one's measure
+        self.state.projections.values().filter(|p| p.minutes > 0.0).map(|p| p.per_game).collect()
+    }
+
+    fn line_on(&self, player_id: i64, day: NaiveDate) -> Option<NightLine> {
+        self.state.projections.get(&player_id)?;
+        let priced = priced_on(self.state.rows.get(&player_id)?, day);
+        Some(NightLine { line: priced.line, chance: priced.chance })
     }
 }
 

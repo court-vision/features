@@ -54,6 +54,12 @@ const PHI: [(&str, f64); 10] = [
 const DEFAULT_PHI_COUNTING: f64 = 1.0;
 const DEFAULT_PHI_RATE: f64 = 0.23;
 
+/// A counting stat's per-game variance over its mean (`PHI`; 1 for one it doesn't measure): how far a
+/// game strays from the line (`scoring::tens`).
+pub(crate) fn counting_phi(key: &str) -> f64 {
+    PHI.iter().find(|(k, _)| *k == key).map_or(DEFAULT_PHI_COUNTING, |(_, v)| *v)
+}
+
 const COHORT_ITERATIONS: usize = 3;
 pub const DEFAULT_LEAGUE_SIZE: i64 = 12;
 pub const DEFAULT_ROSTER_SIZE: i64 = 13;

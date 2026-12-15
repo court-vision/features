@@ -21,7 +21,17 @@
 //! - the chance the matchup is won before and after (`points_chance` over `odds::win_chance`).
 //!
 //! Without the engine every player counts his stored average, so the figures are the backend's own,
-//! to the cent. A category league sends no weights and isn't asked.
+//! to the cent.
+//!
+//! **A category league** (step 7b) sends its categories, each side's totals so far (`base`) and each
+//! player's stored line per game. Every counting player's games add to his side's totals: each game
+//! day the engine prices is his line that night times the chance he plays it (a double-double and a
+//! triple-double as the line's chance of one, `scoring::tens`); a player it doesn't price on every
+//! game day adds his stored line for each game, and one without a line adds nothing, as the
+//! backend's `category_projection`. The answer's `categories` holds each side's projected totals,
+//! yours before and after the moves, and the records; the win chance is the categories' races
+//! (`categories::chance`). The points figures are then category value (`scoring::category_weights`),
+//! the scale the streamer list orders by.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -29,9 +39,12 @@ use chrono::{Duration, NaiveDate};
 use engine::pyfloat;
 use serde::{Deserialize, Serialize};
 
+use crate::categories::{self, Base, Record};
 use crate::odds::win_chance;
 use crate::price::{Source, Weights};
+use crate::scoring::{check_categories, tens, weights_for};
 use crate::stream::{game_day_prices, REACH_DAYS};
+use crate::valuation::Category;
 use crate::{round, Refused};
 
 pub const BAD: &str = "MATCHUP_BAD_REQUEST";
@@ -39,6 +52,8 @@ pub const BAD: &str = "MATCHUP_BAD_REQUEST";
 pub const MAX_PLAYERS: usize = 64;
 /// The most moves (and players added) one what-if carries.
 pub const MAX_MOVES: usize = 32;
+/// The most categories a league scores (ESPN and Yahoo allow about 20).
+pub const MAX_CATEGORIES: usize = 32;
 /// The most days a matchup spans (two-week playoff rounds, the merged All-Star week).
 pub const MAX_DAYS: i64 = 31;
 
@@ -60,6 +75,10 @@ pub struct SidePlayer {
     /// Off IR and not injured: counts toward the projection.
     #[serde(default = "yes")]
     pub counts: bool,
+    /// A category league: our stored line per game (stat key -> per game), what each of his games
+    /// adds when the engine doesn't price them. None adds nothing.
+    #[serde(default)]
+    pub line: Option<BTreeMap<String, f64>>,
 }
 
 /// One roster move: from `day` on, `add` (one of the request's `adds`) is on the roster and `drop`
@@ -81,7 +100,14 @@ pub struct MatchupRequest {
     pub today: NaiveDate,
     /// The matchup's last day, as a day index.
     pub last_day: i64,
+    /// A points league's weights (empty for a category league).
     pub weights: BTreeMap<String, f64>,
+    /// A category league's categories (see the module docstring).
+    #[serde(default)]
+    pub categories: Option<Vec<Category>>,
+    /// A category league: each side's totals so far, yours and the opponent's.
+    #[serde(default)]
+    pub base: Option<[Base; 2]>,
     /// The scores so far: yours, the opponent's.
     pub current: [f64; 2],
     pub you: Vec<SidePlayer>,
@@ -135,6 +161,26 @@ pub struct MatchupAnswer {
     /// How many players (both sides and the adds) the engine priced.
     pub priced: usize,
     pub players: usize,
+    /// A category league's totals and records; None in a points league.
+    pub categories: Option<CategoryFigures>,
+}
+
+/// One category's projected totals: yours before and after the moves, the opponent's.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CategoryRow {
+    pub key: String,
+    pub you_before: f64,
+    pub you_after: f64,
+    pub opponent: f64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CategoryFigures {
+    /// In the request's order.
+    pub rows: Vec<CategoryRow>,
+    /// Your record against the opponent's projected totals, before and after the moves.
+    pub before: Record,
+    pub after: Record,
 }
 
 // ------------------------------------------------------------------ the check
@@ -155,6 +201,19 @@ pub fn check(req: &MatchupRequest) -> Result<(), Refused> {
     if req.weights.values().any(|w| !w.is_finite()) || req.current.iter().any(|c| !c.is_finite()) {
         return bad("every weight and score is a number".into());
     }
+    if let Some(cats) = &req.categories {
+        check_categories(cats, BAD)?;
+        if cats.len() > MAX_CATEGORIES {
+            return bad(format!("at most {MAX_CATEGORIES} categories"));
+        }
+        let Some(base) = &req.base else {
+            return bad("a category matchup needs each side's totals so far".into());
+        };
+        let numbers = base.iter().flat_map(|b| b.totals.values().chain(b.raw.iter().flat_map(|r| r.values())));
+        if numbers.into_iter().any(|x| !x.is_finite()) {
+            return bad("every total so far is a number".into());
+        }
+    }
     if req.you.len() > MAX_PLAYERS || req.opponent.len() > MAX_PLAYERS {
         return bad(format!("at most {MAX_PLAYERS} players a side"));
     }
@@ -167,7 +226,7 @@ pub fn check(req: &MatchupRequest) -> Result<(), Refused> {
             if p.player_id.is_some_and(|id| !ids.insert(id)) {
                 return bad(format!("{} is listed twice among {side} players", p.name));
             }
-            if !p.value.is_finite() {
+            if !p.value.is_finite() || p.line.iter().flat_map(|l| l.values()).any(|x| !x.is_finite()) {
                 return bad(format!("{}'s value is not a number", p.name));
             }
             // the game days left: from today (a game already played is in the score so far)
@@ -214,10 +273,12 @@ struct Holding {
     end: Option<i64>,
 }
 
-/// A player and his priced game days (None: his stored average for each game).
+/// A player and his priced game days (None: his stored average for each game), and in a category
+/// league what each of them adds (None: his stored line for each game).
 struct Priced<'a> {
     player: &'a SidePlayer,
     nights: Option<Vec<f64>>,
+    lines: Option<Vec<BTreeMap<String, f64>>>,
 }
 
 impl Priced<'_> {
@@ -237,11 +298,57 @@ impl Priced<'_> {
             None => self.player.value * days.len() as f64,
         }
     }
+
+    /// What those game days add to his side's totals (stat key -> count): the engine's nights, or
+    /// his stored line for each.
+    fn adds(&self, days: &[usize], into: &mut BTreeMap<String, f64>) {
+        match (&self.lines, &self.player.line) {
+            (Some(lines), _) => {
+                for &i in days {
+                    for (k, v) in &lines[i] {
+                        *into.entry(k.clone()).or_default() += v;
+                    }
+                }
+            }
+            (None, Some(line)) => {
+                for (k, v) in line {
+                    *into.entry(k.clone()).or_default() += v * days.len() as f64;
+                }
+            }
+            (None, None) => {}
+        }
+    }
+}
+
+/// What each of his game days adds in a category league: the night's line times the chance he
+/// plays it, a double-double and a triple-double as its chance of one. None unless the engine prices
+/// every game day (`nights`, the points rule).
+fn game_day_lines(p: &SidePlayer, req: &MatchupRequest, source: &dyn Source) -> Option<Vec<BTreeMap<String, f64>>> {
+    let id = p.player_id?;
+    p.game_days
+        .iter()
+        .map(|&d| {
+            let night = source.line_on(id, req.start.checked_add_signed(Duration::days(d))?)?;
+            let (dd, td) = tens(&night.line);
+            let mut out: BTreeMap<String, f64> = engine::model::LINE_KEYS
+                .iter()
+                .zip(night.line.iter())
+                .map(|(k, v)| (k.to_string(), v * night.chance))
+                .collect();
+            out.insert("dd".into(), dd * night.chance);
+            out.insert("td".into(), td * night.chance);
+            out.values().all(|v| v.is_finite()).then_some(out)
+        })
+        .collect()
 }
 
 fn price<'a>(p: &'a SidePlayer, req: &MatchupRequest, source: Option<&dyn Source>, w: &Weights) -> Priced<'a> {
     let nights = source.and_then(|s| game_day_prices(p.player_id, &p.game_days, req.start, req.today, s, w));
-    Priced { player: p, nights }
+    let lines = match (source, &nights, &req.categories) {
+        (Some(s), Some(_), Some(_)) => game_day_lines(p, req, s),
+        _ => None,
+    };
+    Priced { player: p, nights, lines }
 }
 
 /// A side's projected final: the score so far plus every counting player's points
@@ -269,7 +376,7 @@ pub fn points_chance(
 /// The what-if (see the module docstring).
 pub fn answer(req: &MatchupRequest, source: Option<&dyn Source>) -> Result<MatchupAnswer, Refused> {
     check(req)?;
-    let w = Weights::of(&req.weights);
+    let w = weights_for(&req.weights, req.categories.as_deref(), source, BAD)?;
     let yours: Vec<Priced> = req.you.iter().map(|p| price(p, req, source, &w)).collect();
     let theirs: Vec<Priced> = req.opponent.iter().map(|p| price(p, req, source, &w)).collect();
     let adds: Vec<Priced> = req.adds.iter().map(|p| price(p, req, source, &w)).collect();
@@ -329,10 +436,60 @@ pub fn answer(req: &MatchupRequest, source: Option<&dyn Source>) -> Result<Match
     let before: Vec<(&Priced, f64)> = yours.iter().map(|p| (p, p.points(&p.days(None, end)))).collect();
     let opponent: Vec<(&Priced, f64)> = theirs.iter().map(|p| (p, p.points(&p.days(None, end)))).collect();
 
+    let figures = match (&req.categories, &req.base) {
+        (Some(cats), Some(base)) => {
+            let totals = |players: &[(&Priced, Vec<usize>)], base: &Base| {
+                let mut future = BTreeMap::new();
+                for (p, days) in players.iter().filter(|(p, _)| p.player.counts) {
+                    p.adds(days, &mut future);
+                }
+                categories::overlay(cats, base, &future)
+            };
+            let after_days: Vec<(&Priced, Vec<usize>)> = merged.iter().map(|(who, d)| (of(*who), d.clone())).collect();
+            let before_days: Vec<(&Priced, Vec<usize>)> = yours.iter().map(|p| (p, p.days(None, end))).collect();
+            let theirs_days: Vec<(&Priced, Vec<usize>)> = theirs.iter().map(|p| (p, p.days(None, end))).collect();
+            Some((totals(&before_days, &base[0]), totals(&after_days, &base[0]), totals(&theirs_days, &base[1])))
+        }
+        _ => None,
+    };
+
     let you = Yours { before: projection(req.current[0], &before), after: projection(req.current[0], &after) };
     let opponent = projection(req.current[1], &opponent);
-    let chance = |yours: f64| points_chance(req.current[0], req.current[1], yours, opponent);
-    let win_chance = Chance { before: chance(you.before), after: chance(you.after) };
+    let (win_chance, categories) = match (&figures, &req.categories, &req.base) {
+        (Some((before, after, theirs)), Some(cats), Some(base)) => {
+            let chance =
+                |yours: &BTreeMap<String, f64>| categories::chance(&categories::races(cats, base, [yours, theirs]));
+            let rows = cats
+                .iter()
+                .map(|c| {
+                    let at = |m: &BTreeMap<String, f64>| round(m.get(&c.key).copied().unwrap_or(0.0), 4);
+                    CategoryRow {
+                        key: c.key.clone(),
+                        you_before: at(before),
+                        you_after: at(after),
+                        opponent: at(theirs),
+                    }
+                })
+                .collect();
+            let figures = CategoryFigures {
+                rows,
+                before: categories::compare(cats, before, theirs),
+                after: categories::compare(cats, after, theirs),
+            };
+            (Chance { before: chance(before), after: chance(after) }, Some(figures))
+        }
+        _ => {
+            let chance = |yours: f64| points_chance(req.current[0], req.current[1], yours, opponent);
+            (Chance { before: chance(you.before), after: chance(you.after) }, None)
+        }
+    };
+    if categories
+        .iter()
+        .flat_map(|f| f.rows.iter())
+        .any(|r| ![r.you_before, r.you_after, r.opponent].iter().all(|x| x.is_finite()))
+    {
+        return Err(Refused::new(BAD, "a projected category total is not a number (lines or totals too large)"));
+    }
     // a value or score near f64's limit can overflow in a sum or product: refused, never sent as null
     let numbers = [you.before, you.after, opponent]
         .into_iter()
@@ -348,5 +505,6 @@ pub fn answer(req: &MatchupRequest, source: Option<&dyn Source>) -> Result<Match
         moves: applied,
         priced: all.clone().filter(|p| p.nights.is_some()).count(),
         players: all.count(),
+        categories,
     })
 }

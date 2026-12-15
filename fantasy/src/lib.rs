@@ -15,6 +15,7 @@
 //! the inputs, and the same inputs give the same answer.
 
 pub mod boards;
+pub mod categories;
 pub mod day;
 pub mod ledger;
 pub mod matchup;
@@ -23,6 +24,7 @@ pub mod odds;
 pub mod price;
 pub mod projection;
 pub mod request;
+pub mod scoring;
 pub mod seat;
 pub mod stream;
 pub mod valuation;

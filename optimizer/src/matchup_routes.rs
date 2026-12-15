@@ -6,7 +6,9 @@
 //!   finals, yours before and after the moves, each move's games and points, and the chance the
 //!   matchup is won before and after (`fantasy::matchup::answer`). Every game a player's engine prices
 //!   counts its expected points. Dime's what-if tool reads it, and the Home desk's guess at a win
-//!   chance (no moves) where the league projection has none.
+//!   chance (no moves) where the league projection has none. A category matchup (step 7b) also sends
+//!   its categories and each side's totals so far, and gets each category's projected totals and
+//!   records, with the categories' win chance.
 //!
 //! The answer carries `engine` and `ms`. Without an engine state every player counts his stored
 //! average and `engine` is null, and the backend answers in Python. A request the backend never
