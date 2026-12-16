@@ -6,10 +6,10 @@
 //!   every snapshot in the request's order (null where an in-play clock can't be read). The Scout game
 //!   sheet's margin chart reads it.
 //!
-//! The work is a formula per snapshot (a game keeps a few hundred), so it runs on the request's own
-//! thread with no permit. The answer carries `ms`. A body the backend never sends (a negative score, a
-//! record no real games could add up to) answers 400 `GAME_CHANCE_BAD_REQUEST`, and the sheet shows
-//! no chance.
+//! The work is a formula per snapshot (a game keeps up to about 2,000 on a 5 s night), so it runs on
+//! the request's own thread with no permit. The answer carries `ms`. A body the backend never sends
+//! (a negative score, a record no real games could add up to) answers 400 `GAME_CHANCE_BAD_REQUEST`,
+//! and the sheet shows no chance.
 
 use std::time::Instant;
 
