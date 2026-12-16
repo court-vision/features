@@ -36,6 +36,8 @@ pub const LAST_SEASON_SHARE: f64 = 0.4;
 pub const PRIOR_WEIGHT: f64 = 1.5;
 /// The spread of a whole game's margin still to come, in points.
 pub const SPREAD: f64 = 20.5;
+/// The most a record may average a game, either way; a record past it is not a real one.
+pub const MAX_GAME_MARGIN: f64 = 100.0;
 
 /// Seconds in regulation, in a quarter and in an overtime.
 const REGULATION: f64 = 2_880.0;
@@ -63,8 +65,8 @@ pub struct Side {
 pub struct Moment {
     pub period: Option<u32>,
     pub clock: Option<String>,
-    pub home_score: i32,
-    pub away_score: i32,
+    pub home_score: u32,
+    pub away_score: u32,
     pub status: u8,
 }
 
@@ -121,7 +123,7 @@ pub fn chance(lead: f64, left: f64, expected: f64) -> f64 {
 
 /// The home side's chance at one moment; None when an in-play moment's clock can't be read.
 pub fn chance_at(moment: &Moment, expected: f64) -> Option<f64> {
-    let lead = (moment.home_score - moment.away_score) as f64;
+    let lead = moment.home_score as f64 - moment.away_score as f64;
     match moment.status {
         3 => Some(if lead > 0.0 {
             1.0
@@ -142,6 +144,23 @@ pub fn chance_at(moment: &Moment, expected: f64) -> Option<f64> {
         }
         _ => Some(chance(0.0, 1.0, expected)),
     }
+}
+
+/// Why a request can't be answered: a record whose margin no run of real games could add up to
+/// (more than `MAX_GAME_MARGIN` a game, or any at all over no games). Scores can't go below zero (the
+/// request's types refuse them), so every chance of a checked request is a number.
+pub fn check(req: &ChanceRequest) -> Result<(), String> {
+    let sides = [("home", &req.home), ("away", &req.away)];
+    for (name, side) in sides {
+        let records = [("season", Some(&side.season)), ("last_season", side.last_season.as_ref())];
+        for (which, record) in records {
+            let Some(r) = record else { continue };
+            if !r.margin.is_finite() || r.margin.abs() > MAX_GAME_MARGIN * r.games as f64 {
+                return Err(format!("{name}.{which}: a margin of {} over {} games", r.margin, r.games));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Every moment's chance, and the tip's.
@@ -178,7 +197,7 @@ mod tests {
         Side { season: Record { games, margin }, last_season: None }
     }
 
-    fn moment(period: u32, clock: &str, home: i32, away: i32) -> Moment {
+    fn moment(period: u32, clock: &str, home: u32, away: u32) -> Moment {
         Moment { period: Some(period), clock: Some(clock.into()), home_score: home, away_score: away, status: 2 }
     }
 
@@ -189,6 +208,26 @@ mod tests {
         assert_eq!(clock_seconds("PT00M04.30S"), Some(4.3));
         assert_eq!(clock_seconds("5:12"), None);
         assert_eq!(clock_seconds(""), None);
+    }
+
+    #[test]
+    fn a_record_no_games_could_make_is_refused() {
+        let req = |home: Side| ChanceRequest { home, away: side(10, -20.0), moments: vec![] };
+        assert!(check(&req(side(10, 50.0))).is_ok());
+        assert!(check(&req(side(0, 0.0))).is_ok());
+        assert!(check(&req(side(0, 5.0))).is_err());
+        assert!(check(&req(side(10, 1e308))).is_err());
+        let last =
+            Side { season: Record { games: 0, margin: 0.0 }, last_season: Some(Record { games: 82, margin: -1e9 }) };
+        assert!(check(&req(last)).is_err());
+    }
+
+    #[test]
+    fn the_widest_scores_give_a_number() {
+        let last = Moment { status: 3, ..moment(4, "PT00M00.00S", u32::MAX, 0) };
+        assert_eq!(chance_at(&last, 0.0), Some(1.0));
+        let c = chance_at(&moment(2, "PT06M00.00S", 0, u32::MAX), 5.0).unwrap();
+        assert!(c.is_finite() && c < 1e-6, "{c}");
     }
 
     #[test]

@@ -7,8 +7,9 @@
 //!   sheet's margin chart reads it.
 //!
 //! The work is a formula per snapshot (a game keeps a few hundred), so it runs on the request's own
-//! thread with no permit. The answer carries `ms`. A body the backend never sends answers 400
-//! `GAME_CHANCE_BAD_REQUEST`, and the sheet shows no chance.
+//! thread with no permit. The answer carries `ms`. A body the backend never sends (a negative score, a
+//! record no real games could add up to) answers 400 `GAME_CHANCE_BAD_REQUEST`, and the sheet shows
+//! no chance.
 
 use std::time::Instant;
 
@@ -16,7 +17,7 @@ use axum::extract::rejection::JsonRejection;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use engine::game_chance::{answer, ChanceRequest};
+use engine::game_chance::{answer, check, ChanceRequest};
 use serde_json::json;
 
 use crate::board_routes::error;
@@ -29,6 +30,9 @@ pub async fn game_chance(req: Result<Json<ChanceRequest>, JsonRejection>) -> Res
         Ok(Json(req)) => req,
         Err(e) => return error(StatusCode::BAD_REQUEST, &e.body_text(), Some(BAD)),
     };
+    if let Err(why) = check(&req) {
+        return error(StatusCode::BAD_REQUEST, &why, Some(BAD));
+    }
     let started = Instant::now();
     let answered = answer(&req);
     let ms = started.elapsed().as_secs_f64() * 1000.0;

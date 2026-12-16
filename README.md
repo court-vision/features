@@ -245,6 +245,9 @@ they were fitted; a refit changes them there.
 |---|---|---|
 | `POST /v1/games/chance` | `{home: {season: {games, margin}, last_season: {games, margin} or null}, away: {...}, moments: [{period, clock, home_score, away_score, status}]}` | `expected_margin` (the home side's, before the tip), `pregame` (its chance then), `chances` (its chance at each moment in the request's order; null where an in-play clock can't be read), `ms` |
 
+A negative score, or a record past 100 points a game either way (any margin over no games), answers
+400 `GAME_CHANCE_BAD_REQUEST`, so every chance in a 200 is a number.
+
 A formula per snapshot, so it runs on the request's own thread with no permit. A body the backend never
 sends is a 400 `GAME_CHANCE_BAD_REQUEST`, and the sheet shows no chance (the backend never works one out
 itself). Log: `game_chance` (`ms`, moments, unread, expected_margin).

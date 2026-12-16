@@ -496,4 +496,16 @@ async fn a_game_chance_needs_the_token_and_its_body() {
     let (status, body) = call(app(Some("t0ken")), "POST", "/v1/games/chance", Some("t0ken"), json!({"home": {}})).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(body["code"], "GAME_CHANCE_BAD_REQUEST");
+
+    let mut negative = game_chance_request();
+    negative["moments"][1]["away_score"] = json!(-75);
+    let (status, body) = call(app(Some("t0ken")), "POST", "/v1/games/chance", Some("t0ken"), negative).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["code"], "GAME_CHANCE_BAD_REQUEST");
+
+    let mut unreal = game_chance_request();
+    unreal["home"]["last_season"]["margin"] = json!(1e308);
+    let (status, body) = call(app(Some("t0ken")), "POST", "/v1/games/chance", Some("t0ken"), unreal).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["code"], "GAME_CHANCE_BAD_REQUEST");
 }
