@@ -179,6 +179,13 @@ fn a_board_s_players_are_priced_on_each_day_asked() {
     // without days the nights are left out of the answer
     let plain = serde_json::to_value(ask(json!([])).unwrap()).unwrap();
     assert!(plain["players"][0].get("nights").is_none());
+    // no night left this season: unpriced, so no nights either, as the answer says of an unpriced player
+    let after: SeasonRequest = serde_json::from_value(json!({
+        "today": "2027-01-21", "weights": {"pts": 1.0}, "players": [1641705], "days": ["2027-01-21"],
+    }))
+    .unwrap();
+    let done = season_prices(&after, Some(&source)).unwrap();
+    assert_eq!((done.players[0].per_game, done.players[0].nights.clone(), done.priced), (None, None, 0));
     // days out of order, twice, or more than a matchup's
     assert_eq!(ask(json!(["2026-12-17", "2026-12-15"])).unwrap_err().code, BAD);
     assert_eq!(ask(json!(["2026-12-15", "2026-12-15"])).unwrap_err().code, BAD);

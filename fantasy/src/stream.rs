@@ -544,13 +544,17 @@ pub fn season_prices(req: &SeasonRequest, source: Option<&dyn Source>) -> Result
     let players: Vec<SeasonPrice> = req
         .players
         .iter()
-        .map(|&id| SeasonPrice {
-            nba_id: id,
-            per_game: source.and_then(|s| season(Some(id), req.today, s, &w)),
-            nights: match source {
-                Some(s) if !req.days.is_empty() => nights_on(id, &req.days, req.today, s, &w),
-                _ => None,
-            },
+        .map(|&id| {
+            let per_game = source.and_then(|s| season(Some(id), req.today, s, &w));
+            SeasonPrice {
+                nba_id: id,
+                per_game,
+                // only a priced player's: one with no night left this season is unpriced, nights too
+                nights: match source {
+                    Some(s) if per_game.is_some() && !req.days.is_empty() => nights_on(id, &req.days, req.today, s, &w),
+                    _ => None,
+                },
+            }
         })
         .collect();
     let priced = players.iter().filter(|p| p.per_game.is_some()).count();
