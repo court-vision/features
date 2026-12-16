@@ -181,6 +181,26 @@ fn the_engine_prices_each_game_its_expected_points() {
 }
 
 #[test]
+fn a_game_in_progress_counts_for_what_is_left_of_it() {
+    // today is day 2: players 1 and 3 play tonight; player 1's game is a quarter left, 3's half
+    let mut req = request();
+    req["you"][0]["tonight_left"] = json!(0.25);
+    req["you"][2]["tonight_left"] = json!(0.5);
+    req["opponent"][0]["tonight_left"] = json!(0.0);
+    let req: MatchupRequest = serde_json::from_value(req).unwrap();
+    let got = answer(&req, Some(&source(0.5))).unwrap();
+    // player 1: tonight 20 x 0.25 + 2 games at 20; player 2: 2 at 10; player 3 (unpriced, 10 a game):
+    // tonight half of one + 2 games, of which only tonight's before his drop on day 3
+    assert_eq!(got.you.before, 210.5 + 5.0 + 40.0 + 20.0 + 5.0 + 20.0);
+    assert_eq!(got.you.after, 210.5 + 5.0 + 40.0 + 20.0 + 5.0 + 36.0);
+    // the opponent's player 11 (unpriced, 25 a game): tonight's game over in all but the box score
+    assert_eq!(got.opponent, 190.0 + 50.0 + 44.0);
+    // an untouched request counts tonight's games in full
+    let full: MatchupRequest = serde_json::from_value(request()).unwrap();
+    assert!(answer(&full, Some(&source(0.5))).unwrap().you.before > got.you.before);
+}
+
+#[test]
 fn dropping_a_player_who_doesn_t_count_takes_no_points() {
     let mut req = request();
     req["you"][2]["counts"] = json!(false);
@@ -249,6 +269,9 @@ fn a_request_the_backend_never_sends_is_refused() {
     assert_eq!(bad(&|r| r["you"][0]["game_days"] = json!([0, 2])), BAD);
     // the opponent's player added: he would count for both sides
     assert_eq!(bad(&|r| r["adds"][0]["player_id"] = json!(11)), BAD);
+    // a share of tonight's game left that isn't one
+    assert_eq!(bad(&|r| r["you"][0]["tonight_left"] = json!(1.5)), BAD);
+    assert_eq!(bad(&|r| r["you"][0]["tonight_left"] = json!(-0.1)), BAD);
     // values that overflow a projection
     assert_eq!(bad(&|r| r["you"][0]["value"] = json!(1e308)), BAD);
     assert_eq!(bad(&|r| r["opponent"][0]["value"] = json!(1e308)), BAD);

@@ -384,10 +384,11 @@ is priced at category value (see "A league's scoring" below).
 | Route | Body | Answer |
 |---|---|---|
 | `POST /v1/streamers/rank` | `{mode, start, today, on_day, target_day, weights, categories, players: [{espn_id, nba_id, game_days, value, free_agent, default_position}], swap: {open_seat, drops: [{espn_id, nba_id, name, value, source, games, projected, default_position}], roster, limits, held, ratio, evidence, min_games}}` | `players` in the list's order (`projected`, `live_values`, `live_week`, `live_day`, `score`), `priced`, `swap` (`pickup`, `drop`, `drop_value`, `drop_basis`; null: no swap); `engine` (null when it has no state) |
-| `POST /v1/players/season` | `{today, weights, categories, players: [nba_id]}` | `players` in the request's order (`nba_id`, `per_game`; null: not priced), `priced`; `engine` (null when it has no state, and nobody is priced) |
+| `POST /v1/players/season` | `{today, weights, categories, players: [nba_id], days: [date]}` | `players` in the request's order (`nba_id`, `per_game`; null: not priced; with `days`, `nights`: his expected points on each day, null on a day his team is off, before `today` or past 21 days from it, the field left out when he isn't priced), `priced`; `engine` (null when it has no state, and nobody is priced) |
 
-A request the backend never sends is a 400 `STREAM_BAD_REQUEST`, and the backend answers in Python as
-before. Logs: `streamers_rank` (`ms`, `waited_ms`, players, projected, swapped), `players_season`
+`days` (at most 32, in order; step 7d) prices a stream lane's nights and Dime's roster on a day, which
+the backend's Python price reader answered before. A request the backend never sends is a 400
+`STREAM_BAD_REQUEST`, which the backend shows as an error (step 7c). Logs: `streamers_rank` (`ms`, `waited_ms`, players, projected, swapped), `players_season`
 (`ms`, `waited_ms`, players, projected). **Parity** (`fantasy/tests/stream.rs`): 600 seeded matchups
 (calendar days that now and then differ from the engine's nights, unpriced and waived free agents,
 position limits, open and full rosters, drops with and without their evidence) priced by the
@@ -449,10 +450,13 @@ opponent's) and both records (`compare`), and `win_chance` is the categories' ra
 
 | Route | Body | Answer |
 |---|---|---|
-| `POST /v1/matchup/whatif` | `{start, today, last_day, weights, categories, base: [{totals, raw}, {totals, raw}], current: [yours, theirs], you, opponent, adds: [{player_id, name, value, game_days, counts, line}], moves: [{day, add, drop}]}` | `you` (`before`, `after`), `opponent`, `win_chance` (`before`, `after`; null with nothing scored or projected), `moves` in day order (`add`, `add_games`, `add_points`, `drop`, `drop_games`, `drop_points`), `priced`, `players`, `categories` (`rows`: `key`, `you_before`, `you_after`, `opponent`; `before`, `after`: `wins`, `losses`, `ties`; null in a points league); `engine` (null when it has no state: everyone at his stored average) |
+| `POST /v1/matchup/whatif` | `{start, today, last_day, weights, categories, base: [{totals, raw}, {totals, raw}], current: [yours, theirs], you, opponent, adds: [{player_id, name, value, game_days, counts, line, tonight_left}], moves: [{day, add, drop}]}` | `you` (`before`, `after`), `opponent`, `win_chance` (`before`, `after`; null with nothing scored or projected), `moves` in day order (`add`, `add_games`, `add_points`, `drop`, `drop_games`, `drop_points`), `priced`, `players`, `categories` (`rows`: `key`, `you_before`, `you_after`, `opponent`; `before`, `after`: `wins`, `losses`, `ties`; null in a points league); `engine` (null when it has no state: everyone at his stored average) |
 
 A request the backend never sends (a drop of a player not on the roster that day, an add already on it)
-is a 400 `MATCHUP_BAD_REQUEST`, and the backend answers in Python. Log: `matchup_whatif` (`ms`,
+is a 400 `MATCHUP_BAD_REQUEST`, which the backend shows as an error. A player whose game on the
+fantasy day is in progress sends `tonight_left`, the share of it still to play (0 to 1, off its period
+and clock): that game counts for that share, its points so far being in the score (step 7d), so the
+Home desk's live chance reads a game night. Log: `matchup_whatif` (`ms`,
 `waited_ms`, players, projected, moves). **Parity** (`fantasy/tests/matchup.rs`): 800 seeded matchups
 (moves in any order, re-adds, unmapped players, a few the backend refuses; `gen_matchup.py`). Without
 the engine every figure is the backend's own `apply_moves`, `points_projection` and `points_chance` to

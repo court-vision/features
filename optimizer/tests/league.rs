@@ -433,6 +433,16 @@ async fn a_board_s_season_prices_come_from_the_engine() {
     assert!(body["players"][0]["per_game"].as_f64().unwrap() > 0.0);
     assert_eq!(body["players"][1], json!({"nba_id": 424242, "per_game": null})); // one the engine doesn't carry
 
+    // asked with days, each priced player's nights come too: one a day, null on a night his team is off
+    let mut days = ask.clone();
+    days["days"] = json!(["2026-12-06", "2026-12-07", "2026-12-08"]);
+    let (status, body) = call(app(Some(engine())), "/v1/players/season", days).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let nights = body["players"][0]["nights"].as_array().expect("his nights");
+    assert_eq!(nights.len(), 3);
+    assert!(nights.iter().any(|n| n.as_f64().is_some_and(|v| v > 0.0)), "{body}");
+    assert_eq!(body["players"][1], json!({"nba_id": 424242, "per_game": null}));
+
     // without an engine nobody is priced; one asked twice is refused
     let (status, body) = call(app(None), "/v1/players/season", ask).await;
     assert_eq!(status, StatusCode::OK, "{body}");

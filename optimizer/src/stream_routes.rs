@@ -9,12 +9,13 @@
 //!
 //! - `POST /v1/players/season`: a board's players (NBA ids) and the league's weights -> each one's
 //!   rest-of-season price per game (`fantasy::stream::season_prices`), the Week grid's figure beside
-//!   a roster player.
+//!   a roster player; with `days`, each one's expected points on each of them (`nights`), what the
+//!   stream lanes and Dime's roster reads price a night at.
 //!
 //! Without an engine state every free agent keeps the stored average the backend sent, so the list
 //! still answers, with `engine: null` (and a board's players go unpriced). The answers carry `ms`.
-//! A request the backend never sends answers 400 `STREAM_BAD_REQUEST`, and the backend answers in
-//! Python.
+//! A request the backend never sends answers 400 `STREAM_BAD_REQUEST`, which the backend shows as an
+//! error (it has no Python answer since step 7c).
 
 use std::sync::Arc;
 use std::time::Instant;

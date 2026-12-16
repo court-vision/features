@@ -147,6 +147,69 @@ fn a_board_s_season_prices_need_the_engine_and_one_ask_each() {
     assert_eq!(season_prices(&twice, None).unwrap_err().code, BAD);
 }
 
+#[test]
+fn a_board_s_players_are_priced_on_each_day_asked() {
+    let day = |d: u32| NaiveDate::from_ymd_opt(2026, 12, d).unwrap();
+    let jan = |d: u32| NaiveDate::from_ymd_opt(2027, 1, d).unwrap();
+    let nights = vec![day(15), day(17), jan(5), jan(20)];
+    let source = FixtureSource {
+        known_from: day(15),
+        nights: BTreeMap::from([("SAS".to_string(), nights.clone())]),
+        players: HashMap::from([(
+            1641705,
+            FixturePlayer {
+                team: "SAS".into(),
+                value: 50.0,
+                chance: nights.iter().map(|&d| (d, if d == day(17) { 0.5 } else { 0.9 })).collect(),
+            },
+        )]),
+    };
+    let ask = |days: Value| {
+        let req: SeasonRequest = serde_json::from_value(json!({
+            "today": "2026-12-15", "weights": {"pts": 1.0}, "players": [1641705, 2], "days": days,
+        }))
+        .unwrap();
+        season_prices(&req, Some(&source))
+    };
+    // yesterday, tonight, an off night, a half chance, the reach's last day, past the reach
+    let got = ask(json!(["2026-12-14", "2026-12-15", "2026-12-16", "2026-12-17", "2027-01-05", "2027-01-20"])).unwrap();
+    assert_eq!(got.players[0].nights, Some(vec![None, Some(45.0), None, Some(25.0), Some(45.0), None]));
+    assert_eq!(got.players[1].nights, None, "the engine doesn't price him");
+    assert_eq!(got.players[0].per_game, Some(round2((45.0 + 25.0 + 45.0 + 45.0) / 4.0)));
+    // without days the nights are left out of the answer
+    let plain = serde_json::to_value(ask(json!([])).unwrap()).unwrap();
+    assert!(plain["players"][0].get("nights").is_none());
+    // days out of order, twice, or more than a matchup's
+    assert_eq!(ask(json!(["2026-12-17", "2026-12-15"])).unwrap_err().code, BAD);
+    assert_eq!(ask(json!(["2026-12-15", "2026-12-15"])).unwrap_err().code, BAD);
+    let many: Vec<String> = (0..33).map(|i| (day(1) + chrono::Duration::days(i)).to_string()).collect();
+    assert_eq!(ask(json!(many)).unwrap_err().code, BAD);
+}
+
+#[test]
+fn the_reach_s_last_day_is_priced() {
+    let day = |d: u32| NaiveDate::from_ymd_opt(2026, 12, d).unwrap();
+    let jan = |d: u32| NaiveDate::from_ymd_opt(2027, 1, d).unwrap();
+    let source = FixtureSource {
+        known_from: day(15),
+        nights: BTreeMap::from([("SAS".to_string(), vec![jan(5), jan(6)])]),
+        players: HashMap::from([(
+            7,
+            FixturePlayer { team: "SAS".into(), value: 10.0, chance: BTreeMap::from([(jan(5), 1.0), (jan(6), 1.0)]) },
+        )]),
+    };
+    let req: SeasonRequest = serde_json::from_value(json!({
+        "today": "2026-12-15", "weights": {"pts": 1.0}, "players": [7], "days": ["2027-01-05", "2027-01-06"],
+    }))
+    .unwrap();
+    // Dec 15 + 21 days is Jan 5
+    assert_eq!(season_prices(&req, Some(&source)).unwrap().players[0].nights, Some(vec![Some(10.0), None]));
+}
+
+fn round2(x: f64) -> f64 {
+    (x * 100.0).round() / 100.0
+}
+
 fn list(mode: &str, target: Option<i64>) -> Value {
     json!({
         "mode": mode, "start": "2026-12-14", "today": "2026-12-15", "on_day": "2026-12-15", "target_day": target,
