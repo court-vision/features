@@ -15,10 +15,13 @@
 //! prices; the streamer list (`stream_routes`) prices and orders a matchup's free agents, picks
 //! the day's swap and prices a board's players over the rest of the season; and the matchup's
 //! what-if (`matchup_routes`) projects both sides with Dime's moves and the chance the week is won.
+//! An NBA game's win chance at each of its score snapshots (`game_routes`) is a formula of the
+//! engine's (`engine::game_chance`), from the records and snapshots the backend sends.
 
 pub mod board_routes;
 pub mod day_routes;
 pub mod engine_routes;
+pub mod game_routes;
 pub mod league_line;
 pub mod league_routes;
 pub mod league_trades;
