@@ -20,6 +20,11 @@
 //!   player's games, yours before and after the moves, the opponent's as its roster stands;
 //! - the chance the matchup is won before and after (`points_chance` over `odds::win_chance`).
 //!
+//! A game in progress on the fantasy day (step 7d) counts for the share of it still to play
+//! (`SidePlayer::tonight_left`, off the game's period and clock): its points so far are in the score
+//! already. The Home desk's chance reads a live score this way during a game night, where the backend
+//! guessed it from the matchup read's own projections before.
+//!
 //! Without the engine every player counts his stored average, so the figures are the backend's own,
 //! to the cent.
 //!
@@ -79,6 +84,11 @@ pub struct SidePlayer {
     /// adds when the engine doesn't price them. None adds nothing.
     #[serde(default)]
     pub line: Option<BTreeMap<String, f64>>,
+    /// His game on the fantasy day is in progress: the share of it still to play (0 to 1). That game
+    /// counts for this share of it (what he has scored so far is in the score). None: it counts in
+    /// full.
+    #[serde(default)]
+    pub tonight_left: Option<f64>,
 }
 
 /// One roster move: from `day` on, `add` (one of the request's `adds`) is on the roster and `drop`
@@ -229,6 +239,9 @@ pub fn check(req: &MatchupRequest) -> Result<(), Refused> {
             if !p.value.is_finite() || p.line.iter().flat_map(|l| l.values()).any(|x| !x.is_finite()) {
                 return bad(format!("{}'s value is not a number", p.name));
             }
+            if p.tonight_left.is_some_and(|x| !(0.0..=1.0).contains(&x)) {
+                return bad(format!("{}'s share of tonight's game left is 0 to 1", p.name));
+            }
             // the game days left: from today (a game already played is in the score so far)
             if p.game_days.iter().any(|d| !(today..=MAX_DAYS).contains(d))
                 || p.game_days.windows(2).any(|w| w[0] >= w[1])
@@ -274,11 +287,13 @@ struct Holding {
 }
 
 /// A player and his priced game days (None: his stored average for each game), and in a category
-/// league what each of them adds (None: his stored line for each game).
+/// league what each of them adds (None: his stored line for each game). `share` is how much of each
+/// game day is still to play: 1, but a game in progress on the fantasy day (`tonight_left`).
 struct Priced<'a> {
     player: &'a SidePlayer,
     nights: Option<Vec<f64>>,
     lines: Option<Vec<BTreeMap<String, f64>>>,
+    share: Vec<f64>,
 }
 
 impl Priced<'_> {
@@ -290,12 +305,17 @@ impl Priced<'_> {
             .collect()
     }
 
+    /// The games those game days still hold: one each, a game in progress its share left.
+    fn games(&self, days: &[usize]) -> f64 {
+        days.iter().map(|&i| self.share[i]).sum()
+    }
+
     /// What those game days are expected to score: the engine's nights, or his stored average for
-    /// each (one product, as the backend's `value * games`).
+    /// each (one product, as the backend's `value * games`), each at its share still to play.
     fn points(&self, days: &[usize]) -> f64 {
         match &self.nights {
-            Some(n) => pyfloat::sum(days.iter().map(|&i| n[i])),
-            None => self.player.value * days.len() as f64,
+            Some(n) => pyfloat::sum(days.iter().map(|&i| n[i] * self.share[i])),
+            None => self.player.value * self.games(days),
         }
     }
 
@@ -306,13 +326,14 @@ impl Priced<'_> {
             (Some(lines), _) => {
                 for &i in days {
                     for (k, v) in &lines[i] {
-                        *into.entry(k.clone()).or_default() += v;
+                        *into.entry(k.clone()).or_default() += v * self.share[i];
                     }
                 }
             }
             (None, Some(line)) => {
+                let games = self.games(days);
                 for (k, v) in line {
-                    *into.entry(k.clone()).or_default() += v * days.len() as f64;
+                    *into.entry(k.clone()).or_default() += v * games;
                 }
             }
             (None, None) => {}
@@ -353,7 +374,9 @@ fn price<'a>(p: &'a SidePlayer, req: &MatchupRequest, source: Option<&dyn Source
         (Some(s), Some(_), Some(_)) => game_day_lines(p, req, s),
         _ => None,
     };
-    Priced { player: p, nights, lines }
+    let today = (req.today - req.start).num_days();
+    let share = p.game_days.iter().map(|&d| if d == today { p.tonight_left.unwrap_or(1.0) } else { 1.0 }).collect();
+    Priced { player: p, nights, lines, share }
 }
 
 /// A side's projected final: the score so far plus every counting player's points
