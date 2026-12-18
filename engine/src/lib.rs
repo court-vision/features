@@ -11,10 +11,14 @@
 //! contract's types settled (`contract`). Step 2 runs it in shadow: it reads its inputs from
 //! Postgres (`load`), builds beside every snapshot the data platform stores and compares the rows
 //! (`service`), and the features server answers the contract from the state it built.
+//!
+//! One estimate is about games rather than players: `game_chance`, an NBA game's win chance from
+//! its score and clock, which the Scout game sheet shows beside its margin chart.
 
 pub mod coefficients;
 pub mod compare;
 pub mod contract;
+pub mod game_chance;
 pub mod load;
 pub mod model;
 pub mod notes;

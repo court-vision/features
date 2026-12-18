@@ -457,3 +457,55 @@ async fn a_ledger_the_data_platform_never_sends_is_refused() {
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(answer["code"], "LEDGER_BAD_REQUEST");
 }
+
+/// A game three quarters in: the favoured home side trails by 15 with six minutes left in the third.
+fn game_chance_request() -> Value {
+    json!({
+        "home": {"season": {"games": 10, "margin": 50.0}, "last_season": {"games": 82, "margin": 164.0}},
+        "away": {"season": {"games": 10, "margin": -50.0}, "last_season": null},
+        "moments": [
+            {"period": 1, "clock": "PT12M00.00S", "home_score": 0, "away_score": 0, "status": 2},
+            {"period": 3, "clock": "PT06M00.00S", "home_score": 60, "away_score": 75, "status": 2},
+            {"period": 3, "clock": null, "home_score": 60, "away_score": 75, "status": 2},
+            {"period": 4, "clock": "PT00M00.00S", "home_score": 99, "away_score": 101, "status": 3}
+        ]
+    })
+}
+
+#[tokio::test]
+async fn a_game_s_chances_come_back_in_its_snapshots_order() {
+    let (status, body) =
+        call(app(Some("t0ken")), "POST", "/v1/games/chance", Some("t0ken"), game_chance_request()).await;
+    assert_eq!(status, StatusCode::OK);
+    let pregame = body["pregame"].as_f64().unwrap();
+    assert!(pregame > 0.6 && pregame < 0.8, "{pregame}");
+    assert!(body["expected_margin"].as_f64().unwrap() > 1.7);
+    let chances = body["chances"].as_array().unwrap();
+    assert_eq!(chances.len(), 4);
+    assert_eq!(chances[0].as_f64(), Some(pregame));
+    assert!(chances[1].as_f64().unwrap() < 0.3);
+    assert!(chances[2].is_null());
+    assert_eq!(chances[3].as_f64(), Some(0.0));
+    assert!(body["ms"].is_number());
+}
+
+#[tokio::test]
+async fn a_game_chance_needs_the_token_and_its_body() {
+    let (status, _) = call(app(Some("t0ken")), "POST", "/v1/games/chance", None, game_chance_request()).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, body) = call(app(Some("t0ken")), "POST", "/v1/games/chance", Some("t0ken"), json!({"home": {}})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["code"], "GAME_CHANCE_BAD_REQUEST");
+
+    let mut negative = game_chance_request();
+    negative["moments"][1]["away_score"] = json!(-75);
+    let (status, body) = call(app(Some("t0ken")), "POST", "/v1/games/chance", Some("t0ken"), negative).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["code"], "GAME_CHANCE_BAD_REQUEST");
+
+    let mut unreal = game_chance_request();
+    unreal["home"]["last_season"]["margin"] = json!(1e308);
+    let (status, body) = call(app(Some("t0ken")), "POST", "/v1/games/chance", Some("t0ken"), unreal).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["code"], "GAME_CHANCE_BAD_REQUEST");
+}

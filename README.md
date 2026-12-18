@@ -223,6 +223,35 @@ cd data-platform
 python scripts/dump_engine_corpus.py ../features/engine/tests/corpus/
 ```
 
+### A game's win chance (`engine/src/game_chance.rs`)
+
+The one estimate about games rather than players: the home side's chance to win an NBA game at each of
+its score snapshots, which the Scout game sheet shows with its margin chart (the chance now, and at
+any point the chart is dragged to). It is Stern's random walk: before the tip the home side is
+expected to win by `1.7 + 1.1 x (its strength - the visitors')`, a team's strength being its average
+margin this season with 15 games of 40% of last season's average mixed in; with a share `r` of
+regulation left (an overtime's seconds count the same way) it wins with chance
+`Phi((lead + 1.5 x expected x r) / (20.5 x sqrt(r)))`. A final is won or lost; level at the buzzer
+is an overtime to come.
+
+Fitted 2026-12-16: the expected margin on the finals of 2025-26 and 2026-27 to date (1,612 games, each
+rated on the games before it; residual spread 14.6 points), the in-game weight and spread on every
+in-play snapshot of 2026-27's 381 finished games to date (56,702 moments, each game weighted the same;
+log loss 0.462). The spread is wider than the finals' because leads shrink, and the weight on what was
+expected keeps the tip's chance where the finals put it. The constants are in the module with how
+they were fitted; a refit changes them there.
+
+| Route | Body | Answer |
+|---|---|---|
+| `POST /v1/games/chance` | `{home: {season: {games, margin}, last_season: {games, margin} or null}, away: {...}, moments: [{period, clock, home_score, away_score, status}]}` | `expected_margin` (the home side's, before the tip), `pregame` (its chance then), `chances` (its chance at each moment in the request's order; null where an in-play clock can't be read), `ms` |
+
+A negative score, or a record past 100 points a game either way (any margin over no games), answers
+400 `GAME_CHANCE_BAD_REQUEST`, so every chance in a 200 is a number.
+
+A formula per snapshot, so it runs on the request's own thread with no permit. A body the backend never
+sends is a 400 `GAME_CHANCE_BAD_REQUEST`, and the sheet shows no chance (the backend never works one out
+itself). Log: `game_chance` (`ms`, moments, unread, expected_margin).
+
 ---
 
 ## The league math (`fantasy/`)
