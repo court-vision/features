@@ -607,6 +607,11 @@ fn build_pool(req: &DraftRequest, live: Option<&Live>, people: &BTreeMap<i64, &P
         })
         .collect();
     check_categories(&categories).map_err(|e| bad(e.message))?;
+    // one column per key: a key sent twice would be summed twice and kept once
+    let mut keys: BTreeSet<&str> = BTreeSet::new();
+    if let Some(twice) = categories.iter().find(|c| !keys.insert(c.key.as_str())) {
+        return Err(bad(format!("the category {:?} is sent twice", twice.key)));
+    }
     if by_category && categories.is_empty() {
         return Err(bad("a category board needs its categories"));
     }
@@ -1456,13 +1461,14 @@ pub fn board(req: &DraftRequest, live: Option<&Live>) -> Result<DraftAnswer, Ref
         .collect();
 
     let in_season = req.first_day.is_some();
-    let parts: BTreeMap<i64, &Value> = live
+    // the explanation of the row that priced him: the last one sent for a player sent twice
+    let mut parts: BTreeMap<i64, &Value> = live
         .filter(|_| !pool.live.is_empty())
         .into_iter()
         .flat_map(|l| l.rows.iter())
-        .filter(|r| r.parts.as_object().is_some_and(|p| !p.is_empty()))
         .map(|r| (r.player_id, &r.parts))
         .collect();
+    parts.retain(|_, p| p.as_object().is_some_and(|o| !o.is_empty()));
     let players: Vec<PlayerOut> = pool
         .entries
         .iter()

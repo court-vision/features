@@ -32,6 +32,10 @@ from types import SimpleNamespace
 
 BACKEND = Path(os.environ.get("BACKEND", Path(__file__).resolve().parents[4] / "backend")).resolve()
 sys.path.insert(0, str(BACKEND))
+SEASON = "2026-27"
+# The rooms are of this season whatever day they are regenerated: the backend's settings would
+# otherwise take today's season (or a developer's own NBA_SEASON)
+os.environ["NBA_SEASON"] = SEASON
 for _key, _value in (("DATABASE_URL", "postgresql://parity@localhost/parity"), ("CLERK_JWKS_URL", "https://x.invalid"),
                      ("CLERK_SECRET_KEY", "sk_parity"), ("PIPELINE_API_TOKEN", "parity")):
     os.environ.setdefault(_key, _value)
@@ -50,7 +54,6 @@ from services.scoring.vocab import DEFAULT_POINT_WEIGHTS  # noqa: E402
 OUT = Path(__file__).resolve().parent
 NBA = [f"T{i:02d}" for i in range(30)]
 ROW_KEYS = StatLine.ROW_KEYS
-SEASON = "2026-27"
 TODAY = date(2026, 12, 11)
 INJURIES = ["OUT", "INJURY_RESERVE", "SUSPENSION", "DOUBTFUL", "QUESTIONABLE", "DAY_TO_DAY", "ACTIVE", "NORMAL"]
 # ESPN's lineup slot ids a player of each primary position may carry (0-based; 12 BE, 13 IR, 14 nothing)

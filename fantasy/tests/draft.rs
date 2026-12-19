@@ -289,6 +289,29 @@ fn the_live_rows_are_left_out_of_a_board_that_counts_from_another_day() {
 }
 
 #[test]
+fn a_player_sent_twice_is_explained_by_the_row_that_priced_him() {
+    let case = load("draft_points_live");
+    let req: DraftRequest = serde_json::from_value(case["request"].clone()).expect("request");
+    let mut live = case["live"].clone();
+    let rows = live["rows"].as_array_mut().expect("live rows");
+    let explained = rows
+        .iter()
+        .find(|r| r["parts"].as_object().is_some_and(|p| !p.is_empty()))
+        .cloned()
+        .expect("a live row with its parts");
+    let id = explained["player_id"].as_i64().expect("an id");
+    // the same player again with no explanation: this row prices him, so he has none
+    let mut again = explained;
+    again["parts"] = json!({});
+    rows.push(again);
+    let live: Live = serde_json::from_value(live).expect("live");
+    let answer = board(&req, Some(&live)).expect("an answer");
+    let player = answer.players.iter().find(|p| p.player_id == id).expect("on the board");
+    assert_eq!(player.value_source, "live");
+    assert!(player.live_parts.is_none());
+}
+
+#[test]
 fn a_request_the_backend_never_sends_is_refused() {
     let case = load("draft_empty_room");
     let mut body = case["request"].clone();
@@ -305,4 +328,14 @@ fn a_request_the_backend_never_sends_is_refused() {
     body["league"]["weights"] = json!([["ejections", -3.0]]);
     let req: DraftRequest = serde_json::from_value(body).expect("request");
     assert_eq!(board(&req, None).unwrap_err().code, "DRAFT_BAD_REQUEST");
+
+    // a category sent twice would be summed twice and kept once
+    let case = load("draft_categories_punts");
+    let mut body = case["request"].clone();
+    let first = body["league"]["categories"][0].clone();
+    body["league"]["categories"].as_array_mut().expect("categories").push(first);
+    let req: DraftRequest = serde_json::from_value(body).expect("request");
+    let refused = board(&req, None).unwrap_err();
+    assert_eq!(refused.code, "DRAFT_BAD_REQUEST");
+    assert!(refused.message.contains("sent twice"), "{}", refused.message);
 }
