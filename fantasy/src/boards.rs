@@ -271,13 +271,13 @@ pub struct StandardAnswer {
 
 /// The calendar as it is read: weeks in order, each day's teams a set.
 #[derive(Clone, Debug, PartialEq)]
-struct Week {
-    number: i64,
-    start: NaiveDate,
-    days: Vec<Vec<String>>,
+pub(crate) struct Week {
+    pub(crate) number: i64,
+    pub(crate) start: NaiveDate,
+    pub(crate) days: Vec<Vec<String>>,
 }
 
-fn calendar_of(weeks: &[CalendarWeek]) -> Result<Vec<Week>, Refused> {
+pub(crate) fn calendar_of(weeks: &[CalendarWeek]) -> Result<Vec<Week>, Refused> {
     if weeks.len() > MAX_WEEKS {
         return Err(Refused::new(BAD, format!("a calendar of {} weeks is more than a season", weeks.len())));
     }
@@ -317,7 +317,7 @@ fn calendar_of(weeks: &[CalendarWeek]) -> Result<Vec<Week>, Refused> {
 
 /// The calendar from `first_day` on: a day before it is dropped, and a week already played keeps
 /// its number with no days left, so week numbers still place the playoffs.
-fn trimmed(weeks: &[Week], first_day: NaiveDate) -> Vec<Week> {
+pub(crate) fn trimmed(weeks: &[Week], first_day: NaiveDate) -> Vec<Week> {
     weeks
         .iter()
         .map(|w| Week {
@@ -335,7 +335,7 @@ fn trimmed(weeks: &[Week], first_day: NaiveDate) -> Vec<Week> {
 }
 
 /// Each team's games over `weeks`.
-fn team_games(weeks: &[Week]) -> BTreeMap<String, i64> {
+pub(crate) fn team_games(weeks: &[Week]) -> BTreeMap<String, i64> {
     let mut out = BTreeMap::new();
     for w in weeks {
         for day in &w.days {
@@ -350,7 +350,7 @@ fn team_games(weeks: &[Week]) -> BTreeMap<String, i64> {
 /// Each team's game days from `first_day` on, each with the number of its week. A team the
 /// calendar carries keeps its entry when it has no days left, so it counts no games rather than
 /// falling back to the timeline's own count (which is only for a team the calendar never names).
-fn team_days(weeks: &[Week], first_day: NaiveDate) -> BTreeMap<String, Vec<(NaiveDate, i64)>> {
+pub(crate) fn team_days(weeks: &[Week], first_day: NaiveDate) -> BTreeMap<String, Vec<(NaiveDate, i64)>> {
     let mut out: BTreeMap<String, Vec<(NaiveDate, i64)>> = BTreeMap::new();
     for w in weeks {
         for (i, teams) in w.days.iter().enumerate() {
@@ -379,7 +379,7 @@ pub fn default_playoff_weeks(count: usize) -> Vec<i64> {
 
 /// Each team's games before, inside and after the playoff weeks, and the scored season's length in
 /// 7-day weeks (`DraftBoardService._team_weeks`).
-fn team_weeks(weeks: &[Week], playoff: &[i64]) -> (BTreeMap<String, TeamWeeks>, f64) {
+pub(crate) fn team_weeks(weeks: &[Week], playoff: &[i64]) -> (BTreeMap<String, TeamWeeks>, f64) {
     if weeks.is_empty() {
         return (BTreeMap::new(), 0.0);
     }
@@ -434,7 +434,7 @@ pub fn playoff_weight_of(raw: Option<f64>) -> f64 {
 
 /// A stretch of his team's games he is expected to play alike.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Run {
+pub(crate) struct Run {
     first: NaiveDate,
     last: NaiveDate,
     games: i64,
@@ -445,7 +445,7 @@ fn date_of(v: &serde_json::Value) -> Option<NaiveDate> {
     v.as_str().and_then(|s| NaiveDate::parse_from_str(s, "%Y-%m-%d").ok())
 }
 
-fn int_of(v: &serde_json::Value) -> Option<i64> {
+pub(crate) fn int_of(v: &serde_json::Value) -> Option<i64> {
     match v {
         serde_json::Value::Number(n) => {
             n.as_i64().or_else(|| n.as_f64().filter(|f| f.is_finite()).map(|f| f.trunc() as i64))
@@ -466,7 +466,7 @@ fn float_of(v: &serde_json::Value) -> Option<f64> {
 }
 
 /// A stored timeline as runs, oldest first (`live_projection.parse_timeline`).
-fn timeline_of(raw: &serde_json::Value) -> Vec<Run> {
+pub(crate) fn timeline_of(raw: &serde_json::Value) -> Vec<Run> {
     let mut runs: Vec<Run> = Vec::new();
     for entry in raw.as_array().map(Vec::as_slice).unwrap_or(&[]) {
         let Some(parts) = entry.as_array() else { continue };
@@ -501,7 +501,7 @@ fn chance_on(timeline: &[Run], day: NaiveDate) -> f64 {
 }
 
 /// His expected games in each fantasy week over his team's game days.
-fn games_by_week(timeline: &[Run], days: &[(NaiveDate, i64)]) -> BTreeMap<i64, f64> {
+pub(crate) fn games_by_week(timeline: &[Run], days: &[(NaiveDate, i64)]) -> BTreeMap<i64, f64> {
     let mut out = BTreeMap::new();
     if timeline.is_empty() {
         return out;
@@ -514,7 +514,7 @@ fn games_by_week(timeline: &[Run], days: &[(NaiveDate, i64)]) -> BTreeMap<i64, f
 
 /// His expected games from `first_day` on by the timeline's own count, for a team the calendar
 /// doesn't carry: a run under way counted by the share of its days left.
-fn games_from(timeline: &[Run], first_day: NaiveDate) -> f64 {
+pub(crate) fn games_from(timeline: &[Run], first_day: NaiveDate) -> f64 {
     let mut total = 0.0;
     for run in timeline {
         if run.last < first_day {
@@ -529,7 +529,7 @@ fn games_from(timeline: &[Run], first_day: NaiveDate) -> f64 {
 
 /// A live player's games before, inside and after the playoff weeks; None when the projection
 /// didn't place them by week (the valuation then spreads them evenly).
-fn phase_games(by_week: &BTreeMap<i64, f64>, playoff: &[i64]) -> Option<(f64, f64, f64)> {
+pub(crate) fn phase_games(by_week: &BTreeMap<i64, f64>, playoff: &[i64]) -> Option<(f64, f64, f64)> {
     if by_week.is_empty() {
         return None;
     }
@@ -556,19 +556,19 @@ fn phase_games(by_week: &BTreeMap<i64, f64>, playoff: &[i64]) -> Option<(f64, f6
 
 /// One player in the board's pool.
 #[derive(Clone, Debug, PartialEq)]
-struct Row {
-    id: i64,
-    line: StatLine,
-    fpts_avg: f64,
-    team: Option<String>,
-    source: &'static str,
+pub(crate) struct Row {
+    pub(crate) id: i64,
+    pub(crate) line: StatLine,
+    pub(crate) fpts_avg: f64,
+    pub(crate) team: Option<String>,
+    pub(crate) source: &'static str,
 }
 
-fn named(team: &Option<String>) -> Option<String> {
+pub(crate) fn named(team: &Option<String>) -> Option<String> {
     team.as_ref().map(|t| t.trim().to_string()).filter(|t| !t.is_empty())
 }
 
-fn check_line(id: i64, line: &BTreeMap<String, f64>) -> Result<(), Refused> {
+pub(crate) fn check_line(id: i64, line: &BTreeMap<String, f64>) -> Result<(), Refused> {
     if let Some((k, _)) = line.iter().find(|(_, v)| !v.is_finite()) {
         return Err(Refused::new(BAD, format!("player {id}'s {k:?} is not a number")));
     }
@@ -576,7 +576,7 @@ fn check_line(id: i64, line: &BTreeMap<String, f64>) -> Result<(), Refused> {
 }
 
 /// A stored row's line: the stats a stat table carries, one game (`StatLine.from_row`).
-fn row_line(map: &BTreeMap<String, f64>) -> StatLine {
+pub(crate) fn row_line(map: &BTreeMap<String, f64>) -> StatLine {
     const ROW_KEYS: [&str; 13] =
         ["pts", "reb", "ast", "stl", "blk", "tov", "fgm", "fga", "fg3m", "fg3a", "ftm", "fta", "min"];
     let mut line = StatLine::default();
@@ -590,12 +590,12 @@ fn row_line(map: &BTreeMap<String, f64>) -> StatLine {
 }
 
 /// Fantasy points per game under `weights`, as `PointsScoring.score` adds them (Python's `sum`).
-fn points_of(line: &StatLine, weights: &Weights) -> f64 {
+pub(crate) fn points_of(line: &StatLine, weights: &Weights) -> f64 {
     engine::pyfloat::sum(weights.iter().filter(|(_, w)| *w != 0.0).map(|(k, w)| w * line.get(k)))
 }
 
 /// `prior` with this season's per-game line folded in by games played (`blend_line`).
-fn blend(prior: &Row, season: &Row, gp: i64) -> Row {
+pub(crate) fn blend(prior: &Row, season: &Row, gp: i64) -> Row {
     let n = gp.max(0);
     if n <= 0 {
         return prior.clone();
@@ -613,7 +613,7 @@ fn blend(prior: &Row, season: &Row, gp: i64) -> Row {
 }
 
 /// His expected games from here off a full season's share (`draft_in_season.games_left`).
-fn share_left(
+pub(crate) fn share_left(
     projected: Option<i64>,
     team: Option<&String>,
     full: &BTreeMap<String, i64>,
@@ -711,7 +711,7 @@ fn rank_both(
 
 /// Every number a board would send for `v` is a number (a line or weight near f64's limit can
 /// overflow in a product).
-fn finite(v: &Valued) -> bool {
+pub(crate) fn finite(v: &Valued) -> bool {
     let all = [v.value, v.season_value, v.games, v.expected_games, v.share];
     all.iter().all(|x| x.is_finite())
         && v.z_sum.is_none_or(f64::is_finite)

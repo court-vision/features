@@ -3,7 +3,7 @@
 //! (`board_routes`), the move ledger's scoring (`ledger_routes`), the day's lineup (`day_routes`),
 //! the streamer list, the day's swap and a board's season prices (`stream_routes`), the matchup's
 //! what-if and win chance (`matchup_routes`), an NBA game's win chance as it ran (`game_routes`), the
-//! pricing engine's contract (`engine_routes`), and a 410 where the Go lineup generator answered.
+//! Draft lab's board (`draft_routes`), the pricing engine's contract (`engine_routes`), and a 410 where the Go lineup generator answered.
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -22,6 +22,7 @@ use engine::service::Engine;
 
 use crate::board_routes;
 use crate::day_routes;
+use crate::draft_routes;
 use crate::engine_routes;
 use crate::game_routes;
 use crate::league_routes;
@@ -74,6 +75,7 @@ pub fn router(config: Config) -> Router {
         .route("/v1/boards/standard", post(board_routes::standard_ranks))
         .route("/v1/ledger/score", post(ledger_routes::ledger_score))
         .route("/v1/day/plan", post(day_routes::day_plan))
+        .route("/v1/draft/board", post(draft_routes::draft_board))
         .route("/v1/streamers/rank", post(stream_routes::streamers_rank))
         .route("/v1/players/season", post(stream_routes::players_season))
         .route("/v1/matchup/whatif", post(matchup_routes::matchup_whatif))

@@ -347,7 +347,7 @@ pub fn fmean(values: &[f64]) -> f64 {
 
 /// `statistics.pvariance(values, mean)`: each squared deviation (rounded as Python rounds it)
 /// summed exactly, over the count. With the mean given, Python applies no correction.
-fn pvariance(values: &[f64], mean: f64) -> f64 {
+pub(crate) fn pvariance(values: &[f64], mean: f64) -> f64 {
     let ss = fsum(values.iter().map(|x| {
         let d = x - mean;
         d * d

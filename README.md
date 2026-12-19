@@ -498,6 +498,56 @@ BACKEND=../../backend python tests/fixtures/gen_matchup.py   # from fantasy/, th
 cargo test --release --test matchup
 ```
 
+### The Draft lab's board (`fantasy/src/draft.rs`, `playoffs.rs`, `fit.rs`, `congestion.rs`)
+
+Step 5a: every number on the Draft lab's board (the backend's `DraftBoardService._build_board` with the
+pool work of its `_fetch_inputs`). The backend sends one room's facts: the league's scoring and
+lineup, the pool before this season's games (a projection where one exists, each player's last season
+otherwise), this season's rows, what ESPN's market snapshot says of each player (rank, ADP, primary
+position, lineup slots, injury flag), the dated calendar, and the room (who is drafted, by which seat,
+whose pick is next, the punts, what orders the cards). The port builds the pool the way `boards.rs`
+does (the blend with this season, a player nothing projects valued off this season alone, the live
+projection's line and chance for every game left over both), values it on the ladder for this league
+(`valuation.rs`: its format, categories or weights, size, the playoff weeks its settings name and the
+drafter's playoff weight; `playoffs.rs` places the weeks and counts each team's games in them), and
+then scores the room:
+
+- **Fit** (`fit.rs`, a category league): what this roster holds in each category against the pace of
+  the seats drafted so far (the draftable tier's average before three seats have picked), punts at
+  zero, and each player's value to this roster.
+- **Congestion** (`congestion.rs`): the roster seated on every game night the league scores (greedy
+  with augmenting paths, as the backend's), and what each candidate would bench.
+- **The room score**: value over replacement (the league's last starter still to be filled, lower only
+  at a position whose own seats the league can't fill) + punts + injury (only where nothing projects
+  his games) + congestion, one currency. It places every undrafted player the caps allow
+  (`room_rank`), and the five best are the pick cards, each term with the sentence the room shows.
+
+In season (`first_day`) the route reads the live projection off the engine's state in process
+(`draft::live_from`): its rows when the state is this season's and no more than two days older than
+the board's day, else the board stands on the blend, as it always did on a morning with no projection.
+Before opening night the request carries every fact and the route answers with the engine off.
+
+| Route | Body | Answer |
+|---|---|---|
+| `POST /v1/draft/board` | `{season, first_day, calendar: [{number, start, days: [[teams]]}], league: {format, weights, default_weights, categories, league_size, rounds, roster_slots, position_limits, provider, matchup_periods, playoff_weight}, players: [{player_id, line, source, projected_gp, fpts_avg, dd_rate, td_rate, team}], season_rows: [{player_id, gp, line, fpts_avg, team}], people: [{player_id, current_team, coarse, in_market, rank, snapshot_rank, adp, primary, slots, injury}], live_injury, room: {my_slot, punts, rank_source, has_market, front, my_next_pick, picked, mine, seats}}` | `players` in big-board order (`cv_rank`, `available`, `value`, `season_value`, `value_source`, `team`, `season_games`, `playoff`, `fit_value`, `fit_rank`, `availability`, `cap_blocked`, `room_rank`, `room_score`, `injury_status`, the category fields, `live_parts`), `market_only` (ranked players nothing values), `recommendations` (the cards: every term and its sentence, the reason without his name), `fit`, `congestion`, `playoffs`, `in_season`, `counts`; `engine` (null unless its rows priced the board) |
+
+The backend keeps the reads, names and ESPN ids, ESPN's ranks and the stored boards' moves, the
+reason beside a rank (read from `live_parts`) and the order of the rows. A request it never sends is
+a 400 `DRAFT_BAD_REQUEST`; an in-season board with no engine state at all is a 503. On either the
+backend works the board out in its own Python, which goes in step 5d. Log: `draft_board` (`ms`,
+`waited_ms`, players, valued, the state's version). **Parity** (`fantasy/tests/draft.rs`): seven
+made-up rooms run through the backend's own `_fetch_inputs` and `_build_board` with their reads swapped
+for the facts (`gen_draft.py`): points, categories with punts and roto; before opening night, on the
+blend and on the live projection; ESPN, Yahoo, a league that never synced and no league at all. Every
+player in the same place on the big board and in the room, every number the same, every card's
+sentences word for word; the request in each fixture is the one the backend's own `request_of` builds.
+`optimizer/tests/draft.rs` runs the route against a morning the engine built.
+
+```bash
+BACKEND=../../backend python tests/fixtures/gen_draft.py   # from fantasy/, the backend's virtualenv
+cargo test --release --test draft
+```
+
 ---
 
 # The Go lineup generator (retired)

@@ -17,9 +17,12 @@
 //! what-if (`matchup_routes`) projects both sides with Dime's moves and the chance the week is won.
 //! An NBA game's win chance at each of its score snapshots (`game_routes`) is a formula of the
 //! engine's (`engine::game_chance`), from the records and snapshots the backend sends.
+//! The Draft lab's board (`draft_routes`) values a room's pool the way its league scores and scores
+//! every pick for one roster; in season it is priced from the engine's state in process.
 
 pub mod board_routes;
 pub mod day_routes;
+pub mod draft_routes;
 pub mod engine_routes;
 pub mod game_routes;
 pub mod league_line;
