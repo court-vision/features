@@ -48,6 +48,11 @@ pub struct Coefficients {
     pub near_slope: Option<f64>,
     /// Games ahead after which the near slope's extra over the season's counts half (0: none).
     pub near_half_life: f64,
+    /// The projection's weight on minutes for his team's next game (`None`: the season's for every
+    /// game).
+    pub near_prior_games: Option<f64>,
+    /// Games ahead after which half of the gap to the season's weight is closed (0: no near weight).
+    pub near_prior_half_life: f64,
     /// Share of the offense gained per vacated possession.
     pub usage_slope: f64,
     /// Extra weight of a vacated minute per unit of position overlap (`model::Positions`).
@@ -83,6 +88,10 @@ struct MinutesDoc {
     near_slope: Option<f64>,
     #[serde(default)]
     near_half_life: f64,
+    #[serde(default)]
+    near_prior_games: Option<f64>,
+    #[serde(default)]
+    near_prior_half_life: f64,
 }
 
 #[derive(Deserialize)]
@@ -114,6 +123,15 @@ impl Coefficients {
         let half = doc.minutes.near_half_life;
         if half.is_nan() || half < 0.0 {
             return Err(format!("coefficients: near_half_life {half} is below 0"));
+        }
+        if let Some(near) = doc.minutes.near_prior_games {
+            if near.is_nan() || near < 0.0 {
+                return Err(format!("coefficients: near_prior_games {near} is below 0"));
+            }
+        }
+        let half = doc.minutes.near_prior_half_life;
+        if half.is_nan() || half < 0.0 {
+            return Err(format!("coefficients: near_prior_half_life {half} is below 0"));
         }
         if g.plays.len() != BUCKETS || g.played_once_back.len() != BUCKETS {
             return Err(format!("coefficients: {BUCKETS} return curves expected, got {}", g.plays.len()));
@@ -160,6 +178,8 @@ impl Coefficients {
             own_slope_ridge: doc.minutes.own_slope_ridge,
             near_slope: doc.minutes.near_slope,
             near_half_life: doc.minutes.near_half_life,
+            near_prior_games: doc.minutes.near_prior_games,
+            near_prior_half_life: doc.minutes.near_prior_half_life,
             usage_slope: doc.usage_slope,
             position_lift: lift,
             development: doc.development.unwrap_or_default(),
@@ -173,7 +193,7 @@ impl Coefficients {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::game_slope;
+    use crate::model::{game_prior_games, game_slope};
 
     fn doc() -> serde_json::Value {
         serde_json::from_str(BUNDLED).unwrap()
@@ -210,5 +230,45 @@ mod tests {
         let mut d = doc();
         d["minutes"]["near_half_life"] = (-1.0).into();
         assert!(Coefficients::from_json(&d).unwrap_err().contains("near_half_life"));
+    }
+
+    #[test]
+    fn the_projections_near_weight_is_read_and_grows_back_to_the_seasons() {
+        let mut d = doc();
+        d["minutes"]["prior_games"] = 3.0.into();
+        d["minutes"]["near_prior_games"] = 0.25.into();
+        d["minutes"]["near_prior_half_life"] = 5.0.into();
+        let c = Coefficients::from_json(&d).unwrap();
+        assert_eq!(game_prior_games(&c, None), 3.0);
+        assert_eq!(game_prior_games(&c, Some(0)), 0.25);
+        assert!((game_prior_games(&c, Some(5)) - 1.625).abs() < 1e-12);
+        assert!((game_prior_games(&c, Some(10)) - 2.3125).abs() < 1e-12);
+        assert!((game_prior_games(&c, Some(60)) - 3.0).abs() < 1e-3);
+        // no weight at all for the next game is a weight
+        d["minutes"]["near_prior_games"] = 0.0.into();
+        assert_eq!(game_prior_games(&Coefficients::from_json(&d).unwrap(), Some(0)), 0.0);
+        // no half-life: the season's for every game
+        d["minutes"]["near_prior_half_life"] = 0.0.into();
+        assert_eq!(game_prior_games(&Coefficients::from_json(&d).unwrap(), Some(0)), 3.0);
+    }
+
+    #[test]
+    fn without_a_near_weight_every_game_reads_the_seasons() {
+        let mut d = doc();
+        d["minutes"].as_object_mut().unwrap().remove("near_prior_games");
+        d["minutes"].as_object_mut().unwrap().remove("near_prior_half_life");
+        let c = Coefficients::from_json(&d).unwrap();
+        assert_eq!(c.near_prior_games, None);
+        assert_eq!(game_prior_games(&c, Some(0)), c.minutes_prior_games);
+    }
+
+    #[test]
+    fn a_negative_near_weight_is_refused() {
+        let mut d = doc();
+        d["minutes"]["near_prior_games"] = (-0.25).into();
+        assert!(Coefficients::from_json(&d).unwrap_err().contains("near_prior_games"));
+        let mut d = doc();
+        d["minutes"]["near_prior_half_life"] = (-1.0).into();
+        assert!(Coefficients::from_json(&d).unwrap_err().contains("near_prior_half_life"));
     }
 }
