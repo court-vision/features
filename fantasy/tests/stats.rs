@@ -7,7 +7,7 @@
 
 use std::io::Read;
 
-use fantasy::stats::{scores, StatsRequest, MAX_CATEGORIES, MAX_ROWS};
+use fantasy::stats::{scores, StatsRequest, MAX_CATEGORIES, MAX_KEY_LEN, MAX_ROWS};
 use flate2::read::GzDecoder;
 use serde_json::{json, Value};
 
@@ -162,6 +162,18 @@ fn a_request_the_backend_never_sends_is_refused() {
                                            {"key": "blk", "you": 1.0, "opp": 2.0}], "games": 1.0}}));
     refused(json!({"categories": [{"key": "pts"}], "rows": rows(),
                    "matchup": {"margins": [{"key": "pts", "you": 1.0, "opp": 2.0}], "games": -1.0}}));
+    // a stat under a name no line carries, which would score as zero
+    assert!(refused(json!({"categories": [{"key": "pts"}],
+                           "rows": [{"id": 1, "line": {"pts": 1.0}}, {"id": 2, "line": {"points": 30.0}}]}))
+    .contains("points"));
+    // a rate under a key longer than any category's (it would be written into every row, twice)
+    let long = json!({"key": "x".repeat(MAX_KEY_LEN + 1), "numerator": "fgm", "denominator": "fga"});
+    refused(json!({"categories": [long], "rows": rows()}));
+    // figures that are each a number and sum past what a float holds
+    let huge = json!([{"id": 1, "line": {"pts": 1e308, "blk": 1.0}}, {"id": 2, "line": {"pts": 1e308, "blk": 2.0}}]);
+    assert!(refused(json!({"categories": [{"key": "pts"}, {"key": "blk"}], "rows": huge})).contains("too large"));
+    refused(json!({"categories": [{"key": "blk"}], "rows": rows(),
+                   "matchup": {"margins": [{"key": "blk", "you": 1e308, "opp": -1e308}], "games": 1.0}}));
     // more than a pool holds, or a league scores
     let many: Vec<Value> = (0..=MAX_ROWS as i64).map(|id| json!({"id": id, "line": {"pts": 1.0}})).collect();
     refused(json!({"categories": [{"key": "pts"}], "rows": many}));

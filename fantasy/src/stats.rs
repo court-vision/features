@@ -19,9 +19,10 @@
 //!   for a category league: `max(0, 25 + 5 * score)`, a pool-average player 25.
 //! - With a `matchup`, each category is weighed by how close its projected margin is against what
 //!   one streamed spot can swing over the games left (two pool standard deviations of the stat
-//!   per game): `1 / (1 + (margin / swing)^2)`, 1 at a dead heat, 1/2 at one swing. The weights
-//!   are scaled to sum to the number of categories, and `matchup_value` is the value with the
-//!   player's z-scores weighed so. With nothing in play it is the pool average for everyone.
+//!   per game): `1 / (1 + (margin / swing)^2)`, 1 at a dead heat, 1/2 at one swing. Those are
+//!   the answer's `weights`, each category's own. Inside `matchup_value` they are scaled to sum
+//!   to the number of categories, and the player's z-scores are weighed so. With nothing in play
+//!   it is the pool average for everyone.
 //!
 //! Every figure is rounded as the backend's Python rounded it (a value shown to 2 decimals, a rate
 //! to 4, a z-score and a score to 3, a value to 1), with the same sums. Pure.
@@ -38,6 +39,8 @@ const BAD: &str = "STATS_BAD_REQUEST";
 /// More rows than any pool holds, and more categories than any league scores.
 pub const MAX_ROWS: usize = 5_000;
 pub const MAX_CATEGORIES: usize = 32;
+/// Longer than any category's key: the key is written into every row of the answer, twice.
+pub const MAX_KEY_LEN: usize = 32;
 
 const Z_DECIMALS: usize = 3;
 const VALUE_DECIMALS: usize = 2;
@@ -156,6 +159,9 @@ fn check(req: &StatsRequest) -> Result<(), Refused> {
     }
     let mut seen = BTreeSet::new();
     for c in &req.categories {
+        if c.key.len() > MAX_KEY_LEN {
+            return Err(bad("a category's key is longer than any category's"));
+        }
         let parts: Vec<&str> = match (&c.numerator, &c.denominator) {
             (Some(n), Some(d)) => vec![n, d],
             (None, None) => vec![&c.key],
@@ -175,6 +181,10 @@ fn check(req: &StatsRequest) -> Result<(), Refused> {
         }
         if !row.tiebreak.is_finite() || row.line.values().any(|x| !x.is_finite()) {
             return Err(bad(format!("player {} has a figure that is not a number", row.id)));
+        }
+        // a stat under another name would be dropped and score as zero
+        if let Some(stat) = row.line.keys().find(|k| !LINE_FIELDS.contains(&k.as_str())) {
+            return Err(bad(format!("no stat line carries {stat:?} (player {})", row.id)));
         }
     }
     if let Some(m) = &req.matchup {
@@ -314,5 +324,22 @@ pub fn scores(req: &StatsRequest) -> Result<StatsAnswer, Refused> {
             })
             .collect()
     });
-    Ok(StatsAnswer { rows, weights })
+    let answer = StatsAnswer { rows, weights };
+    if !all_finite(&answer) {
+        return Err(bad("the pool's figures are too large to score"));
+    }
+    Ok(answer)
+}
+
+/// Whether every figure of the answer is a number: figures that are each finite can still sum past
+/// what a float holds, and a score worked out from that would be no score.
+fn all_finite(answer: &StatsAnswer) -> bool {
+    let rows = answer.rows.iter().all(|r| {
+        r.values.values().flatten().all(|x| x.is_finite())
+            && r.z.values().all(|x| x.is_finite())
+            && r.score.is_finite()
+            && r.value.is_finite()
+            && r.matchup_value.is_none_or(f64::is_finite)
+    });
+    rows && answer.weights.iter().flatten().all(|w| w.margin.is_finite() && w.weight.is_finite())
 }

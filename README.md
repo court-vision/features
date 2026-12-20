@@ -615,8 +615,9 @@ lean the value toward the categories a matchup is close in.
   `max(0, 25 + 5 * score)`.
 - **The matchup weighting** (`stream_value.matchup_weights`, `weighted_category_value`): each counting
   category weighed `1 / (1 + (margin / swing)^2)`, the swing two pool standard deviations of the stat
-  per game over the games a streamed spot plays; the weights scaled to sum to the number of
-  categories, and `matchup_value` the value with the z-scores weighed so.
+  per game over the games a streamed spot plays. Those are the `weights` the answer carries, each
+  category's own (1 at a dead heat, 1/2 at one swing; they need not sum to anything). Only inside
+  `matchup_value` are they scaled to sum to the number of categories, and the z-scores weighed so.
 
 | Route | Body | Answer |
 |---|---|---|
@@ -625,8 +626,9 @@ lean the value toward the categories a matchup is close in.
 It reads nothing but the request: no engine state, and the answer carries no `engine`. The backend
 keeps the reads (a rolling window's lines, the season's, last season's before a window has games),
 the games-played cut, names and the layout. A request it never sends (a stat no line carries, half a
-rate, a player or a category twice, a matchup over a rate or without every category's margin) is a
-400 `STATS_BAD_REQUEST`; on that, or with the service away, the backend scores the pool in its own
+rate, a player or a category twice, a line with a stat under another name, a key longer than any
+category's, figures too large to score, a matchup over a rate or without every category's margin) is
+a 400 `STATS_BAD_REQUEST`; on that, or with the service away, the backend scores the pool in its own
 Python, which goes in step 5d. Log: `stats_categories` (`ms`, `waited_ms`, players). **Parity**
 (`fantasy/tests/stats.rs`): 21 made-up cases through the backend's own Python (`gen_stats.py`).
 Thirteen pools scored: the nine categories and odd sets of them, pools of none, one, two and five
