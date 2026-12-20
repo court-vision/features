@@ -4,6 +4,11 @@
 //! the engine's state (`gen_draft.py`). The port gives the same board: every player in the same
 //! place on the big board and in the room, every number the same to the rounding the board shows,
 //! every sentence on a pick card word for word.
+//!
+//! The fixtures are frozen. Step 5d deleted that Python (backend commit `fa0fdd3` is the last
+//! that has it), so `gen_draft.py` runs only against a checkout of that commit and nothing makes
+//! new cases: they pin these boards as the Python built them. The rules behind the numbers are
+//! worked by hand in `draft_rules.rs`, which is where a rule changed on purpose is stated.
 
 use std::collections::BTreeMap;
 use std::io::Read;

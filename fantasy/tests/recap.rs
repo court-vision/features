@@ -3,6 +3,10 @@
 //! `draft_recap.build_recap`), written with the request the backend sends for the same facts
 //! (`gen_draft.py`). The port gives the same recap: every pick's value and place on both boards,
 //! every seat's totals, grade and position, every standing.
+//!
+//! The fixtures are frozen. Step 5d deleted that Python (backend commit `fa0fdd3` is the last
+//! that has it), so `gen_draft.py` runs only against a checkout of that commit and nothing makes
+//! new cases: they pin these recaps as the Python built them.
 
 use std::io::Read;
 

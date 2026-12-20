@@ -4,6 +4,10 @@
 //! with the request the backend sends for the same pool (`gen_stats.py`). The port gives the same
 //! rows in the same order: every display value, z-score, score, value and matchup value, and
 //! every category's margin and weight.
+//!
+//! The fixtures are frozen. Step 5d deleted the scorer and the matchup weighting's caller (backend
+//! commit `fa0fdd3` is the last that has them), so `gen_stats.py` runs only against a checkout of
+//! that commit and nothing makes new cases: they pin these scores as the Python gave them.
 
 use std::io::Read;
 

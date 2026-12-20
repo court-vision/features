@@ -3,6 +3,16 @@ Parity fixtures for the stats rankings' category scores (step 5c): made-up pools
 run through the backend's Python, written with the request the backend sends the features service
 for the same pool, so the Rust tests (`tests/stats.rs`) can check the port against the Python.
 
+FROZEN since step 5d, which deleted the Python this runs (the scorer, the value and the matchup
+weighting's caller). Backend commit fa0fdd3 is the last that has it, so this script runs only
+against a checkout of that commit, and makes the same cases again:
+
+    git -C ../../backend worktree add /tmp/backend-fa0fdd3 fa0fdd3
+    BACKEND=/tmp/backend-fa0fdd3 python tests/fixtures/gen_stats.py        # from features/fantasy/
+
+The fixtures in the repository pin those answers as the Python gave them. What follows describes
+the script as it ran.
+
 - The scores: `services.scoring.category_rank.compute_category_scores` (each row's display values,
   z-scores and score, best first) and `category_value.category_values` (the value they make).
 - The matchup weighting: `services.ai.fantasy._weigh_matchup` (the weights of
