@@ -20,6 +20,10 @@
 //! was worth seat by seat (`recap`), and the picks a mock room's empty seats make (`mock`), drawn
 //! exactly as the backend's Python drew them so a room replays pick for pick.
 //!
+//! Step 5c adds the category scores of a pool of stat lines (`stats`): the stats rankings'
+//! z-scores, the category value they make, and that value leaned toward a matchup's close
+//! categories. It reads no engine state at all: the backend sends the lines.
+//!
 //! The wall: this crate depends on the engine, never the reverse, and the engine never sees a
 //! league. Nothing here reads a database, ESPN or a clock: the engine's state and the request are
 //! the inputs, and the same inputs give the same answer.
@@ -42,6 +46,7 @@ pub mod recap;
 pub mod request;
 pub mod scoring;
 pub mod seat;
+pub mod stats;
 pub mod stream;
 pub mod valuation;
 pub mod values;

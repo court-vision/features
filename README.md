@@ -598,6 +598,49 @@ BACKEND=../../backend python tests/fixtures/gen_draft.py recap mock   # from fan
 cargo test --release --test recap --test mock
 ```
 
+### The stats rankings' category scores (`fantasy/src/stats.rs`)
+
+Step 5c: the z-scores behind every category number the backend still worked out itself, as one
+stateless question. Three readers ask it: the stats rankings (Scout's stats boards and a league's own
+rankings), a category league's recent value on the streamer list, and Dime's stream plans, which
+lean the value toward the categories a matchup is close in.
+
+- **The scores** (the backend's `category_rank.compute_category_scores`). A counting category is
+  z-scored on its per-game value; a rate on impact, the extra makes per game over a pool-average
+  shooter at the player's own volume, the pool's rate being all makes over all attempts. More is
+  always better once signed (turnovers turned over), a pool with no spread scores 0, the score is the
+  sum, and the rows come back ranked by it (equal scores by the `tiebreak` sent, fantasy points per
+  game, then in the order sent).
+- **The value** (`category_value.category_value`): the score on a fantasy-points-like scale,
+  `max(0, 25 + 5 * score)`.
+- **The matchup weighting** (`stream_value.matchup_weights`, `weighted_category_value`): each counting
+  category weighed `1 / (1 + (margin / swing)^2)`, the swing two pool standard deviations of the stat
+  per game over the games a streamed spot plays; the weights scaled to sum to the number of
+  categories, and `matchup_value` the value with the z-scores weighed so.
+
+| Route | Body | Answer |
+|---|---|---|
+| `POST /v1/stats/categories` | `{categories: [{key, higher_is_better, numerator, denominator}], rows: [{id, line: {stat: per game}, tiebreak}], matchup: {margins: [{key, you, opp}], games} \| absent}` | `rows` best first (`id`, `values` as shown: a count to 2 decimals, a rate to 4 or null with no attempts; `z`, `score`, `value`, `matchup_value` or null), `weights: [{key, margin, weight}]` or null |
+
+It reads nothing but the request: no engine state, and the answer carries no `engine`. The backend
+keeps the reads (a rolling window's lines, the season's, last season's before a window has games),
+the games-played cut, names and the layout. A request it never sends (a stat no line carries, half a
+rate, a player or a category twice, a matchup over a rate or without every category's margin) is a
+400 `STATS_BAD_REQUEST`; on that, or with the service away, the backend scores the pool in its own
+Python, which goes in step 5d. Log: `stats_categories` (`ms`, `waited_ms`, players). **Parity**
+(`fantasy/tests/stats.rs`): 21 made-up cases through the backend's own Python (`gen_stats.py`).
+Thirteen pools scored: the nine categories and odd sets of them, pools of none, one, two and five
+hundred, lines to one decimal and lines with every decimal a division leaves, a category with no
+spread and a rate nobody attempts, a direction flipped, equal scores. Eight matchups weighed, from a
+dead heat everywhere to every category long decided, one with no games left. Every figure the same,
+every row in the same place; the request in each fixture is the one the backend's own `request_of`
+builds. `optimizer/tests/stats.rs` runs the route.
+
+```bash
+BACKEND=../../backend python tests/fixtures/gen_stats.py   # from fantasy/, the backend's virtualenv
+cargo test --release --test stats
+```
+
 ---
 
 # The Go lineup generator (retired)
