@@ -171,4 +171,25 @@ fn a_recap_the_backend_never_sends_is_refused() {
     body["board"]["league"]["format"] = json!("auction");
     let req: RecapRequest = serde_json::from_value(body).unwrap();
     assert_eq!(recap(&req, None).unwrap_err().code, "DRAFT_BAD_REQUEST");
+
+    // a draft is a snake or an auction
+    let mut body = case["request"].clone();
+    body["draft_type"] = json!("vibes");
+    let req: RecapRequest = serde_json::from_value(body).unwrap();
+    assert_eq!(recap(&req, None).unwrap_err().code, "DRAFT_BAD_REQUEST");
+}
+
+#[test]
+fn a_recap_seats_no_more_than_a_league_holds() {
+    // every pick in a seat of its own: the standings would compare each seat with every other
+    let case = load("recap_points");
+    let seats = |n: i64| {
+        let mut body = case["request"].clone();
+        body["picks"] = (1..=n).map(|k| json!({"overall_pick": k, "slot": k, "player_id": null})).collect();
+        serde_json::from_value::<RecapRequest>(body).unwrap()
+    };
+    assert!(recap(&seats(64), None).is_ok());
+    let refused = recap(&seats(65), None).unwrap_err();
+    assert_eq!(refused.code, "DRAFT_BAD_REQUEST");
+    assert!(refused.message.contains("seats"), "{}", refused.message);
 }

@@ -20,13 +20,13 @@
 //! Ties take the average of the positions they occupy everywhere here. Nothing drops a pick: one
 //! whose player nothing values is carried with no value and counted in `unscored`. Pure.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::NaiveDate;
 use engine::pyfloat;
 use serde::{Deserialize, Serialize};
 
-use crate::draft::{bad, build_pool, check, format_of, DraftRequest, Live, PersonIn, MAX_PICKS};
+use crate::draft::{bad, build_pool, check, format_of, DraftRequest, Live, PersonIn, MAX_PICKS, MAX_TEAMS};
 use crate::valuation::Format;
 use crate::{round, Refused};
 
@@ -207,6 +207,11 @@ pub fn recap(req: &RecapRequest, live: Option<&Live>) -> Result<RecapAnswer, Ref
     if req.picks.len() > MAX_PICKS {
         return Err(bad("more picks than a draft makes"));
     }
+    // the seats are the picks' own slots, and the standings compare every seat with every other
+    let seated: BTreeSet<i64> = req.picks.iter().filter_map(|p| p.slot).collect();
+    if seated.len() > MAX_TEAMS as usize {
+        return Err(bad("more seats than a league has"));
+    }
     if req.picks.iter().any(|p| p.bid.is_some_and(|b| !b.is_finite())) {
         return Err(bad("a bid is not a number"));
     }
@@ -218,7 +223,11 @@ pub fn recap(req: &RecapRequest, live: Option<&Live>) -> Result<RecapAnswer, Ref
     let people: BTreeMap<i64, &PersonIn> = board.people.iter().map(|p| (p.player_id, p)).collect();
     let pool = build_pool(board, live, &people)?;
     let by_category = format_of(&board.league)? != Format::Points;
-    let priced_by_slot = req.draft_type != "auction";
+    let priced_by_slot = match req.draft_type.as_str() {
+        "snake" => true,
+        "auction" => false,
+        other => return Err(bad(format!("no draft called {other:?}"))),
+    };
 
     // our ladder, best first: the player ranked at pick k is rung k whether or not anybody drafted him
     let cv_rank: BTreeMap<i64, usize> = pool.entries.iter().enumerate().map(|(i, v)| (v.id, i + 1)).collect();

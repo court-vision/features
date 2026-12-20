@@ -90,13 +90,13 @@ async fn worked<F>(
     event: &'static str,
     state: Option<Arc<contract::State>>,
     work: F,
-) -> Result<Worked, Response>
+) -> Result<Worked, Box<Response>>
 where
     F: FnOnce(Option<&contract::State>) -> Result<(Value, bool), Refused> + Send + 'static,
 {
     let queued = Instant::now();
     let Ok(permit) = config.permits.clone().acquire_owned().await else {
-        return Err(error(StatusCode::SERVICE_UNAVAILABLE, "shutting down", None));
+        return Err(Box::new(error(StatusCode::SERVICE_UNAVAILABLE, "shutting down", None)));
     };
     let waited_ms = queued.elapsed().as_secs_f64() * 1000.0;
     let started = Instant::now();
@@ -116,11 +116,11 @@ where
         }
         Ok(Err(refused)) => {
             tracing::warn!(event = format!("{event}_refused"), code = %refused.code, reason = %refused.message);
-            Err(error(StatusCode::BAD_REQUEST, &refused.message, Some(&refused.code)))
+            Err(Box::new(error(StatusCode::BAD_REQUEST, &refused.message, Some(&refused.code))))
         }
         Err(e) => {
             tracing::error!(event = format!("{event}_failed"), error = %e);
-            Err(error(StatusCode::INTERNAL_SERVER_ERROR, "the draft question failed", None))
+            Err(Box::new(error(StatusCode::INTERNAL_SERVER_ERROR, "the draft question failed", None)))
         }
     }
 }
@@ -159,7 +159,7 @@ pub async fn draft_board(State(config): State<Config>, req: Result<Json<DraftReq
             );
             Json(body).into_response()
         }
-        Err(response) => response,
+        Err(response) => *response,
     }
 }
 
@@ -195,7 +195,7 @@ pub async fn draft_recap(State(config): State<Config>, req: Result<Json<RecapReq
             );
             Json(body).into_response()
         }
-        Err(response) => response,
+        Err(response) => *response,
     }
 }
 
@@ -234,6 +234,6 @@ pub async fn draft_mock(State(config): State<Config>, req: Result<Json<MockReque
             );
             Json(body).into_response()
         }
-        Err(response) => response,
+        Err(response) => *response,
     }
 }

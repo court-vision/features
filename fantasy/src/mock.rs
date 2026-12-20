@@ -69,8 +69,8 @@ const BLAKE2B_SIGMA: [[usize; 16]; 12] = [
 
 fn blake2b_compress(h: &mut [u64; 8], block: &[u8; 128], counted: u128, last: bool) {
     let mut m = [0u64; 16];
-    for (word, bytes) in m.iter_mut().zip(block.chunks_exact(8)) {
-        *word = u64::from_le_bytes(bytes.try_into().expect("eight bytes"));
+    for (word, bytes) in m.iter_mut().zip(block.as_chunks::<8>().0) {
+        *word = u64::from_le_bytes(*bytes);
     }
     let mut v = [0u64; 16];
     v[..8].copy_from_slice(h);
