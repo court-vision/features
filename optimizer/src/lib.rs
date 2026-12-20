@@ -21,6 +21,8 @@
 //! every pick for one roster; in season it is priced from the engine's state in process.
 //! The same module grades a finished draft seat by seat (the recap) and makes the picks of a mock
 //! room's empty seats, each on the board's own ladder.
+//! The stats rankings' category scores (`stats_routes`) z-score the pool of stat lines the backend
+//! sends, from the request alone.
 
 pub mod board_routes;
 pub mod day_routes;
@@ -35,6 +37,7 @@ pub mod lineup;
 pub mod matchup_routes;
 pub mod milp;
 pub mod server;
+pub mod stats_routes;
 pub mod stream_line;
 pub mod stream_plan;
 pub mod stream_routes;
