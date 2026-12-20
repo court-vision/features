@@ -16,6 +16,10 @@
 //! pick cards over them. In season it is priced from the engine's rows, which the route reads in
 //! process.
 //!
+//! Step 5b adds the rest of the Draft lab's arithmetic over the same ladder: what a finished draft
+//! was worth seat by seat (`recap`), and the picks a mock room's empty seats make (`mock`), drawn
+//! exactly as the backend's Python drew them so a room replays pick for pick.
+//!
 //! The wall: this crate depends on the engine, never the reverse, and the engine never sees a
 //! league. Nothing here reads a database, ESPN or a clock: the engine's state and the request are
 //! the inputs, and the same inputs give the same answer.
@@ -28,11 +32,13 @@ pub mod draft;
 pub mod fit;
 pub mod ledger;
 pub mod matchup;
+pub mod mock;
 pub mod moves;
 pub mod odds;
 pub mod playoffs;
 pub mod price;
 pub mod projection;
+pub mod recap;
 pub mod request;
 pub mod scoring;
 pub mod seat;

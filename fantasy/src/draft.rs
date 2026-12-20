@@ -65,9 +65,9 @@ const CATEGORY_VALUE_OFFSET: f64 = 25.0;
 const CATEGORY_VALUE_SCALE: f64 = 5.0;
 /// The most seats a lineup may carry and the most teams a room may seat.
 const MAX_SEATS: i64 = 64;
-const MAX_TEAMS: i64 = 64;
+pub(crate) const MAX_TEAMS: i64 = 64;
 /// The most players a room's picks may name.
-const MAX_PICKS: usize = 4_000;
+pub(crate) const MAX_PICKS: usize = 4_000;
 
 /// The share of his value in this room a flagged player is discounted by when nothing projects his
 /// games (a projection that does has already priced the ones he will miss).
@@ -197,6 +197,9 @@ pub struct PersonIn {
     pub snapshot_rank: Option<i64>,
     #[serde(default)]
     pub adp: Option<f64>,
+    /// The snapshot's auction value on this league's board: what the recap prices a pick on.
+    #[serde(default)]
+    pub auction: Option<f64>,
     /// His ESPN primary position (PG ... C).
     #[serde(default)]
     pub primary: Option<String>,
@@ -506,10 +509,11 @@ pub struct DraftAnswer {
 // ---- the pool ----------------------------------------------------------------------------------
 
 /// The pool valued, and what the rest of the board reads about how it was built.
-struct Pool {
+pub(crate) struct Pool {
     /// In the order the valuation was handed them.
-    rows: BTreeMap<i64, Row>,
-    entries: Vec<Valued>,
+    pub(crate) rows: BTreeMap<i64, Row>,
+    /// Best first: the order `cv_rank` counts.
+    pub(crate) entries: Vec<Valued>,
     /// The calendar the board counts on: what is left of it in season.
     weeks: Vec<Week>,
     /// None for roto, which has no playoffs, and with no calendar.
@@ -518,18 +522,18 @@ struct Pool {
     projected_gp: BTreeMap<i64, Option<i64>>,
     /// The players the live projection priced.
     live: BTreeSet<i64>,
-    live_meta: Option<(NaiveDate, Option<String>)>,
+    pub(crate) live_meta: Option<(NaiveDate, Option<String>)>,
     season_gp: BTreeMap<i64, i64>,
     season_fpts: BTreeMap<i64, f64>,
     blended: usize,
     season_only: usize,
 }
 
-fn bad(message: impl Into<String>) -> Refused {
+pub(crate) fn bad(message: impl Into<String>) -> Refused {
     Refused::new(BAD, message)
 }
 
-fn format_of(league: &LeagueIn) -> Result<Format, Refused> {
+pub(crate) fn format_of(league: &LeagueIn) -> Result<Format, Refused> {
     match league.format.as_str() {
         "points" => Ok(Format::Points),
         "categories" => Ok(Format::Categories),
@@ -538,7 +542,7 @@ fn format_of(league: &LeagueIn) -> Result<Format, Refused> {
     }
 }
 
-fn check(req: &DraftRequest, live: Option<&Live>) -> Result<(), Refused> {
+pub(crate) fn check(req: &DraftRequest, live: Option<&Live>) -> Result<(), Refused> {
     let league = &req.league;
     if league.categories.len() > MAX_CATEGORIES {
         return Err(bad(format!("{} categories is more than a board values", league.categories.len())));
@@ -579,6 +583,9 @@ fn check(req: &DraftRequest, live: Option<&Live>) -> Result<(), Refused> {
     if req.people.iter().any(|p| p.adp.is_some_and(|a| !a.is_finite())) {
         return Err(bad("an ADP is not a number"));
     }
+    if req.people.iter().any(|p| p.auction.is_some_and(|a| !a.is_finite())) {
+        return Err(bad("an auction value is not a number"));
+    }
     Ok(())
 }
 
@@ -590,7 +597,11 @@ fn number(id: i64, what: &str, value: Option<f64>) -> Result<(), Refused> {
 }
 
 /// The pool as the Draft lab builds it for this league, valued.
-fn build_pool(req: &DraftRequest, live: Option<&Live>, people: &BTreeMap<i64, &PersonIn>) -> Result<Pool, Refused> {
+pub(crate) fn build_pool(
+    req: &DraftRequest,
+    live: Option<&Live>,
+    people: &BTreeMap<i64, &PersonIn>,
+) -> Result<Pool, Refused> {
     let league = &req.league;
     let format = format_of(league)?;
     let by_category = format != Format::Points;
@@ -1164,7 +1175,7 @@ fn coarse_group(position: Option<&str>) -> Option<&'static str> {
 /// player's primary position; when it doesn't, the check falls back to coarse position groups, and
 /// a group is enforceable only when every ESPN position in it is capped. A candidate whose own
 /// position the league doesn't cap is answered outright.
-struct Caps<'a> {
+pub(crate) struct Caps<'a> {
     limits: &'a BTreeMap<String, i64>,
     roster_known: bool,
     exact: BTreeMap<&'a str, i64>,
@@ -1173,7 +1184,11 @@ struct Caps<'a> {
 }
 
 impl<'a> Caps<'a> {
-    fn new(limits: &'a BTreeMap<String, i64>, mine: &BTreeSet<i64>, people: &BTreeMap<i64, &'a PersonIn>) -> Self {
+    pub(crate) fn new(
+        limits: &'a BTreeMap<String, i64>,
+        mine: &BTreeSet<i64>,
+        people: &BTreeMap<i64, &'a PersonIn>,
+    ) -> Self {
         let primary = |id: &i64| people.get(id).and_then(|p| p.primary.as_deref()).filter(|p| !p.is_empty());
         let mut exact: BTreeMap<&str, i64> = BTreeMap::new();
         let mut coarse: BTreeMap<&'static str, i64> = BTreeMap::new();
@@ -1204,7 +1219,7 @@ impl<'a> Caps<'a> {
         Caps { limits, roster_known: mine.iter().all(|id| primary(id).is_some()), exact, coarse_caps, coarse }
     }
 
-    fn blocked(&self, person: Option<&PersonIn>) -> bool {
+    pub(crate) fn blocked(&self, person: Option<&PersonIn>) -> bool {
         if self.limits.is_empty() {
             return false;
         }

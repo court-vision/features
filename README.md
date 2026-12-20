@@ -544,8 +544,58 @@ sentences word for word; the request in each fixture is the one the backend's ow
 `optimizer/tests/draft.rs` runs the route against a morning the engine built.
 
 ```bash
-BACKEND=../../backend python tests/fixtures/gen_draft.py   # from fantasy/, the backend's virtualenv
+BACKEND=../../backend python tests/fixtures/gen_draft.py board   # from fantasy/, the backend's virtualenv
 cargo test --release --test draft
+```
+
+### The draft recap and the mock seats (`fantasy/src/recap.rs`, `mock.rs`)
+
+Step 5b: the rest of the Draft lab's arithmetic, over the board's own ladder (`draft::build_pool`), so
+a recap, a mock and their room can never disagree about what a player is worth.
+
+- **The recap** (the backend's `draft_recap.build_recap` over `DraftBoardService.rank_pool`). The
+  backend sends the room's board facts as it does for the board, each ranked player's auction value
+  added, and the picks as recorded. The port prices every pick against our board and against ESPN's
+  (its value over the player ranked at that pick number; in an auction, ESPN's value over the bid),
+  grades each seat A to F on the sum of one quantity (`graded_by`: whose board grades is the
+  backend's rule, sent as `grade_basis`), and projects where the drafted rosters would finish: each
+  seat's z-sum by category ranked into roto points with the head-to-head line they imply, or season
+  value in a points league. Ties share the average of the positions they occupy. A pick nothing
+  values is carried unscored, never dropped or charged as a loss.
+- **The mock seats** (the backend's `draft_mock_service.simulate`). The backend sends the turns to play
+  (it owns the draft's geometry: whose pick each number is, which are spent, where my next turn is),
+  what each seat holds, the caps, and the queue: the market's (`candidates`, by ADP else ESPN's rank),
+  or with no market snapshot the room's board facts, which the port ranks itself. Each seat takes one
+  of the top five names its caps allow, by one draw per pick. **The draw is the Python's own**: the
+  first `random()` of CPython's Mersenne Twister seeded with the 64-bit BLAKE2b digest of
+  `"court-vision/draft-mock/v1:{session}:{pick}"`, the reach weights summed as Python sums them. So a
+  room drafts the same picks whichever side answers, advancing turn by turn makes the draft one call
+  makes, and a mock drafted before this module replays pick for pick. A run stops, and says so,
+  where every player left would break the caps of the seat on the clock, or the queue runs out.
+
+| Route | Body | Answer |
+|---|---|---|
+| `POST /v1/draft/recap` | `{board: <the board's request, people[].auction added>, picks: [{overall_pick, slot, by_me, player_id, espn_team_id, bid}], draft_type, grade_basis: cv \| espn}` | `picks` in pick order (`team`, `value`, `cv_rank`, `market_rank`, `adp`, `surplus_cv`, `surplus_market`, `value_over_slot`, `market_value`, `surplus_espn`, `market_value_over_slot`, `market_value_over_bid`), `seats` (totals, `grade`, `position`, best and worst pick), `standings`, `graded_by`, `unscored`, `unattributed`, `live_as_of`; `engine` |
+| `POST /v1/draft/mock` | `{session_id, turns: [{overall_pick, seat}], seats: {seat: [player ids]}, position_limits, drafted, people: [{player_id, primary, coarse}], candidates: [{player_id, order_key}] \| null, board: <the board's request, sent with no candidates>}` | `picks: [{overall_pick, player_id}]`, `stopped: {at, reason: cap_blocked \| pool_exhausted, seat}` (null when every turn was played), `by_value`, `live_as_of`; `engine` |
+
+The backend keeps the reads, the names, the picks' own columns, the rule about whose board grades a
+room, the draft's geometry and the writes: a mock's picks are decided outside any transaction and
+written in one that first checks the room is still as it was read. Only a question that ranks an
+in-season board reads the engine's state (a recap held in season; a mock with no market), and with no
+state it answers 503. On a 503, a 400 `DRAFT_BAD_REQUEST` or an answer it can't lay out, the backend
+works the answer out in its own Python, which goes in step 5d. Logs: `draft_recap` (picks, seats,
+unscored, `graded_by`), `draft_mock` (session, turns, picks, why it stopped, `by_value`). **Parity**
+(`fantasy/tests/recap.rs`, `mock.rs`): six drafted rooms through the backend's own
+`DraftRecapService._build` (graded on each of the four quantities; snake and auction; points,
+categories and roto; with and without a market; in season on the live projection; no pick made) and
+eighteen advances through `simulate` (the market's queue to the end and turn by turn in two rooms,
+keepers, seats at their caps, a queue that runs out, our own board before and in season). Every
+pick's numbers, every seat and standing the same; every mock pick the same player.
+`optimizer/tests/draft.rs` runs both routes.
+
+```bash
+BACKEND=../../backend python tests/fixtures/gen_draft.py recap mock   # from fantasy/, the backend's virtualenv
+cargo test --release --test recap --test mock
 ```
 
 ---

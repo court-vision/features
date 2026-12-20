@@ -1,21 +1,31 @@
 """
-Parity fixtures for the Draft lab's board (step 5a): made-up rooms run through the backend's
-Python (`DraftBoardService._fetch_inputs` and `_build_board`), written with the request the
-backend sends the features service for the same facts (`services.draft_board_engine.fetch_facts`
-and `request_of`), so `tests/draft.rs` can check the port against the Python.
+Parity fixtures for the Draft lab (steps 5a and 5b): made-up rooms run through the backend's
+Python, written with the request the backend sends the features service for the same facts, so the
+Rust tests can check the port against the Python.
+
+- The board (`draft_*`, checked by `tests/draft.rs`): `DraftBoardService._fetch_inputs` and
+  `_build_board`, against `services.draft_board_engine.fetch_facts` and `request_of`.
+- The recap (`recap_*`, `tests/recap.rs`): `DraftRecapService._build`, against
+  `services.draft_recap_engine.request_of`.
+- The mock seats (`mock_*`, `tests/mock.rs`): `services.draft_mock_service.simulate` over the pool
+  the service read (`_market_pool`, or `_value_pool` with no market snapshot), against that
+  module's `request_of`.
 
 Run from the backend's virtualenv, with the backend checkout on the path:
 
-    BACKEND=../../backend python tests/fixtures/gen_draft.py   # from features/fantasy/
+    BACKEND=../../backend python tests/fixtures/gen_draft.py                # from features/fantasy/
+    BACKEND=../../backend python tests/fixtures/gen_draft.py recap mock     # only those
 
 Both paths run as they are, with their reads swapped for the made-up facts: the projection, the
 baseline, this season's rows, the morning's live projection, ESPN's market snapshot, each player's
 team and position, the room's picks and the calendar. Nothing reaches a database. The players are
 made up (teams T00..T29, players named by number).
 
-A fixture holds `request` (what the backend posts), `live` (the live projection's rows as the
+A board fixture holds `request` (what the backend posts), `live` (the live projection's rows as the
 route reads them off the engine's state; null where a board stands without one) and `expected`
-(the Python board: `DraftBoardResp` as JSON).
+(the Python board: `DraftBoardResp` as JSON). A recap fixture holds the same three for the recap
+(`DraftRecapResp`). A mock fixture holds `live` and `cases`: each a `request` for one advance and
+the picks the Python made (`expected`).
 """
 
 from __future__ import annotations
@@ -42,10 +52,16 @@ for _key, _value in (("DATABASE_URL", "postgresql://parity@localhost/parity"), (
 
 from db.models.nba.daily_rankings import BOARD_CATEGORIES, BOARD_POINTS  # noqa: E402
 from services import draft_board_engine, draft_live, live_projection  # noqa: E402
+from services import draft_mock_service as dms  # noqa: E402
+from services import draft_recap_engine  # noqa: E402
 from services import draft_board_service as dbs  # noqa: E402
 from services.draft_board_service import BoardSession, DraftBoardService, _Picks, _SeasonReads  # noqa: E402
 from services.draft_congestion import SampleWeek  # noqa: E402
 from services.draft_in_season import DatedWeek  # noqa: E402
+from services.draft_market import rank_type_for  # noqa: E402
+from services.draft_recap import RecapPick  # noqa: E402
+from services.draft_recap_service import DraftRecapService  # noqa: E402
+from services.draft_service import draft_front, pick_placement  # noqa: E402
 from services.scoring import pool as scoring_pool  # noqa: E402
 from services.scoring.models import StatLine  # noqa: E402
 from services.scoring.resolver import resolve_scoring_for_room  # noqa: E402
@@ -149,6 +165,9 @@ def league_of(kind: str, fmt: str, rnd: random.Random):
         base["matchup_periods"] = {"playoff_start_week": 21, "end_week": 23}
         base["roster_slots"] = {"PG": 1, "SG": 1, "G": 1, "SF": 1, "PF": 1, "F": 1, "C": 2, "UT": 2, "BE": 4, "IR": 2}
         base["position_limits"] = {"PG": 3, "SG": 3, "SF": 3, "PF": 3, "C": 3}
+    elif kind == "tight":
+        # one of each position: a seat is capped out a few picks in
+        base["position_limits"] = {"PG": 1, "SG": 1, "SF": 1, "PF": 1, "C": 1}
     elif kind == "unsynced":
         base["roster_slots"] = {}
         base["draft_settings"] = {}
@@ -160,7 +179,7 @@ def room_case(seed: int, *, fmt: str, league: str, in_season: bool = False, live
               market: bool = True, schedule: bool = True, projection: str = "cv", picks: int = 0, my_slot=3,
               punts=(),
               rank_source: str = "cv", board_source: str = "espn", playoff_weight: float = 2.0,
-              stateless=False, note: str = "") -> dict:
+              stateless=False, note: str = "", hook=None) -> dict:
     rnd = random.Random(seed)
     dated, last = calendar(rnd)
     if not schedule:
@@ -347,6 +366,8 @@ def room_case(seed: int, *, fmt: str, league: str, in_season: bool = False, live
         (dbs, "PlayerProfile"): SimpleNamespace(select=lambda *a: _Query(profiles, lambda r: r.player_id),
                                                 player=_Ids(), team=None),
         (live_projection, "carried"): lambda season, day: frozenset(snapshot.players) if snapshot else frozenset(),
+        (dms, "Player"): SimpleNamespace(select=lambda *a: _Query(names, lambda r: r.id), id=_Ids(), name=None,
+                                         position=None, espn_id=None),
     }
     scoring = resolve_scoring_for_room(league_of(league, fmt, rnd), "categories" if fmt != "points" else None)
     saved = {}
@@ -362,23 +383,182 @@ def room_case(seed: int, *, fmt: str, league: str, in_season: bool = False, live
         facts = draft_board_engine.fetch_facts(my_ids, session.session_id)
         request = draft_board_engine.request_of(scoring, picked_ids, my_ids, facts,
                                                 DraftBoardService._with_geometry(session, facts.picks))
+        # what else is asked about the same room (the recap, the mock seats), on the same reads
+        extra = hook(SimpleNamespace(rnd=rnd, scoring=scoring, pool_ids=pool_ids, market_recs=market_recs,
+                                     teams=teams)) if hook else None
     finally:
         for (owner, name), value in saved.items():
             setattr(owner, name, value)
     assert request["season"] == SEASON
+    if hook:
+        return {"note": note, "live": wire_live if in_season else None, **extra}
     return {"note": note, "request": request, "live": wire_live if in_season else None,
             "expected": expected.model_dump(mode="json")}
+
+
+# ---- the recap and the mock seats (step 5b) ---------------------------------------------------------
+
+
+def pick_row(overall: int, teams: int, draft_type: str, player_id, *, my_slot=None, source="manual",
+             slot="geometry", bid=None, name=None, espn_team_id=None) -> SimpleNamespace:
+    """One recorded pick as `usr.draft_picks` holds it."""
+    rnd_no, seat = pick_placement(overall, teams, draft_type)
+    if slot != "geometry":
+        seat = slot
+    return SimpleNamespace(
+        overall_pick=overall, round=rnd_no, slot=seat, by_me=seat is not None and seat == my_slot, source=source,
+        player_id=player_id, espn_player_id=(player_id + 50000) if player_id is not None else 99000 + overall,
+        espn_team_id=espn_team_id, player_name=name, bid=bid)
+
+
+def read_as(rows) -> None:
+    """Make the board's own read of the room's picks return `rows` (`DraftBoardService._read_picks`).
+    Called inside `room_case`'s swapped reads, which put the real one back."""
+    seats: dict[int, set[int]] = {}
+    for row in rows:
+        if row.player_id is not None and row.slot is not None:
+            seats.setdefault(int(row.slot), set()).add(row.player_id)
+    picks = _Picks(
+        session_picked=frozenset(r.player_id for r in rows if r.player_id is not None),
+        session_mine=frozenset(r.player_id for r in rows if r.player_id is not None and r.by_me),
+        used_picks=tuple(sorted(r.overall_pick for r in rows)),
+        keeper_picks=tuple(sorted(r.overall_pick for r in rows if r.source == "keeper")),
+        seat_players={seat: frozenset(ids) for seat, ids in seats.items()})
+    DraftBoardService._read_picks = staticmethod(lambda session_id: picks)
+
+
+def context(scoring, *, teams: int, rounds: int, draft_type: str, my_slot, espn_league_id=None,
+            status: str = "completed", punts=()):
+    """The room as the recap's route hands it over (`api.deps.OwnedDraftSessionContext`)."""
+    from api.deps import OwnedDraftSessionContext
+    return OwnedDraftSessionContext(
+        session_id=7, user_id=1, team_id=None, league_id=3 if scoring.league is not None else None,
+        league=scoring.league, kind="manual", status=status, draft_type=draft_type,
+        pick_order=tuple(range(1, teams + 1)), my_slot=my_slot, rounds=rounds, punts=tuple(punts),
+        scoring_format=None, espn_league_id=espn_league_id)
+
+
+def recap_case(seed: int, *, teams: int = 10, rounds: int = 13, made=None, draft_type: str = "snake", my_slot=3,
+               espn_league_id=None, status: str = "completed", punts=(), note: str = "", **room) -> dict:
+    """A drafted room read back: the picks made up, `DraftRecapService._build` over them."""
+
+    def hook(ctx) -> dict:
+        rnd = ctx.rnd
+        count = teams * rounds if made is None else made
+        drafted = rnd.sample(ctx.pool_ids, count)
+        rows = []
+        for overall, pid in enumerate(drafted, start=1):
+            r = rnd.random()
+            extra = {}
+            if draft_type == "auction":
+                # an auction's seat is the team that won the nomination; some rows carry no bid
+                extra = {"slot": rnd.randint(1, teams), "bid": None if rnd.random() < 0.1 else float(rnd.randint(1, 80))}
+            if r < 0.03:
+                # a player who never resolved: named by the pick alone
+                rows.append(pick_row(overall, teams, draft_type, None, my_slot=my_slot, name=f"Unresolved {overall}",
+                                     **extra))
+            elif r < 0.06:
+                # a room that never learned whose pick this was
+                rows.append(pick_row(overall, teams, draft_type, pid, my_slot=my_slot,
+                                     **{**extra, "slot": None}))
+            else:
+                rows.append(pick_row(overall, teams, draft_type, pid, my_slot=my_slot, name=f"Pick {overall}",
+                                     espn_team_id=None if rnd.random() < 0.5 else rnd.randint(1, teams), **extra))
+        if my_slot is None and rows:
+            # no seat confirmed: my picks are the ones marked mine
+            for row in rows[::teams]:
+                row.by_me = True
+        rnd.shuffle(rows)       # the recap orders them itself
+        read_as(rows)
+        session = context(ctx.scoring, teams=teams, rounds=rounds, draft_type=draft_type, my_slot=my_slot,
+                          espn_league_id=espn_league_id, status=status, punts=punts)
+        picks = [RecapPick(overall_pick=r.overall_pick, round=r.round, slot=r.slot, by_me=r.by_me, source=r.source,
+                           player_id=r.player_id, espn_player_id=r.espn_player_id, espn_team_id=r.espn_team_id,
+                           player_name=r.player_name, bid=r.bid) for r in rows]
+        expected = DraftRecapService._build(ctx.scoring, session, DraftBoardService._fetch_inputs(frozenset(), 7), picks)
+        request = draft_recap_engine.request_of(ctx.scoring, session, draft_board_engine.fetch_facts(frozenset(), 7), picks)
+        return {"request": request, "expected": expected.model_dump(mode="json")}
+
+    return room_case(seed, picks=0, my_slot=my_slot, note=note, hook=hook, **room)
+
+
+def mock_case(seed: int, *, teams: int = 10, rounds: int = 13, my_slot=3, runs=(("end", 0),), keepers: int = 0,
+              sessions=(7,), note: str = "", **room) -> dict:
+    """A mock room advanced: for each run `(until, picks already made)` and each room id, the picks
+    `simulate` makes from that point, with the request the backend sends for the same advance."""
+
+    def hook(ctx) -> dict:
+        rnd, scoring = ctx.rnd, ctx.scoring
+        total = teams * rounds
+        kept = sorted(rnd.sample(range(teams + 1, total + 1), keepers))
+        keeper_ids = rnd.sample(ctx.pool_ids, keepers)
+        market = {rec.player_id: rec for rec in ctx.market_recs}
+        limits = DraftBoardService._position_limits(scoring)
+        cases = []
+        for session_id in sessions:
+            for until, already in runs:
+                # the room so far: its keepers, and the first picks as some earlier advance made them
+                rows = [pick_row(k, teams, "snake", pid, my_slot=my_slot, source="keeper")
+                        for k, pid in zip(kept, keeper_ids)]
+                free = [k for k in range(1, total + 1) if k not in kept][:already]
+                others = [p for p in ctx.pool_ids if p not in keeper_ids]
+                for k, pid in zip(free, rnd.sample(others, len(free))):
+                    # one pick whose player never resolved holds a number and nobody's roster
+                    rows.append(pick_row(k, teams, "snake", None if rnd.random() < 0.02 else pid, my_slot=my_slot,
+                                         source="mock"))
+                read_as(rows)
+                drafted = frozenset(r.player_id for r in rows if r.player_id is not None)
+                geometry = dms.MockGeometry(
+                    session_id=session_id, league_size=teams, draft_type="snake", total_picks=total,
+                    front=draft_front([r.overall_pick for r in rows], kept), my_slot=my_slot,
+                    used=frozenset(r.overall_pick for r in rows), keeper_picks=frozenset(kept))
+                seat_rosters = dms.DraftMockService._seat_rosters(rows)
+                if market:
+                    old = sent = dms.DraftMockService._market_pool(market, drafted, rank_type_for(scoring.is_categories))
+                else:
+                    old = dms.DraftMockService._value_pool(session_id, scoring, drafted)
+                    sent = dms.MockPool(candidates=[], primary={}, coarse={}, fallback=True,
+                                        facts=draft_board_engine.fetch_facts(frozenset(), session_id))
+                plan = dms.MockPlan(session_id=session_id, scoring=scoring, limits=limits, geometry=geometry,
+                                    seat_rosters=seat_rosters, drafted=drafted, pool=sent)
+
+                def cap_check_for(roster, pool=old):
+                    return DraftBoardService._cap_check(limits, roster, pool.primary, pool.coarse)
+
+                result = dms.simulate(geometry, [c for c in old.candidates if c.player_id not in drafted],
+                                      seat_rosters, cap_check_for, until)
+                cases.append({
+                    "until": until, "already": already,
+                    "request": dms.request_of(plan, until),
+                    "expected": {
+                        "picks": [{"overall_pick": p.overall_pick, "player_id": p.candidate.player_id,
+                                   "slot": p.slot, "by_me": p.by_me} for p in result.picks],
+                        "stopped_at": result.stopped_at, "stopped_reason": result.stopped_reason,
+                        "blocked_slot": result.blocked_slot, "by_value": old.fallback,
+                    },
+                })
+        return {"cases": cases}
+
+    return room_case(seed, picks=0, my_slot=my_slot, note=note, hook=hook, **room)
 
 
 def write(name: str, case: dict) -> None:
     with gzip.open(OUT / f"{name}.json.gz", "wt") as f:
         json.dump(case, f, separators=(",", ":"), allow_nan=False)
+    if "cases" in case:
+        print(name, ", ".join(f"{len(c['expected']['picks'])} picks to {c['expected']['stopped_reason']}"
+                              for c in case["cases"]))
+        return
     board = case["expected"]
+    if "seats" in board:
+        print(name, len(board["data"]), "picks,", len(board["seats"]), "seats, graded by", board["meta"]["graded_by"],
+              "on", board["meta"]["grade_basis"] + ",", board["meta"]["unscored"], "unscored")
+        return
     print(name, len(board["data"]), "rows,", board["meta"]["pool_size"], "valued,",
           len(board["recommendations"]), "cards,", len(board["roster"]), "on my roster")
 
 
-if __name__ == "__main__":
+def boards() -> None:
     write("draft_points_preseason", room_case(
         51, fmt="points", league="espn", projection="espn", picks=47, my_slot=3,
         note="an ESPN points league with its own weights, caps and playoff weeks, on ESPN's projection over "
@@ -403,3 +583,53 @@ if __name__ == "__main__":
     write("draft_empty_room", room_case(
         57, fmt="points", league="none", picks=0, my_slot=None, board_source="cv",
         note="a room with no league and no pick made"))
+
+
+def recaps() -> None:
+    write("recap_points", recap_case(
+        61, fmt="points", league="yahoo", projection="espn", my_slot=3,
+        note="a finished Yahoo points draft, ten seats by thirteen rounds: graded on our board, ESPN's shown beside it"))
+    write("recap_categories_espn", recap_case(
+        62, fmt="categories", league="espn", my_slot=8, espn_league_id=424242, made=97, status="active",
+        punts=("tov",), note="a 9-cat room following an ESPN draft, stopped at 97 picks: graded on ESPN's board"))
+    write("recap_auction", recap_case(
+        63, fmt="points", league="espn", draft_type="auction", my_slot=2, espn_league_id=424242, teams=8, rounds=12,
+        note="an auction: nothing priced by slot, each pick against its bid"))
+    write("recap_roto_live", recap_case(
+        64, fmt="roto", league="eight", in_season=True, live=True, my_slot=None, teams=4, rounds=9,
+        note="four seats of a roto league drafted in season on the live projection, no seat confirmed"))
+    write("recap_no_market", recap_case(
+        65, fmt="categories", league="yahoo", market=False, draft_type="auction", my_slot=1, teams=12, rounds=13,
+        made=40, note="a Yahoo 9-cat auction with no market snapshot: nothing ESPN prices, graded on our value"))
+    write("recap_empty", recap_case(
+        66, fmt="points", league="none", my_slot=None, made=0, status="active", note="a room with no pick made"))
+
+
+def mocks() -> None:
+    write("mock_market", mock_case(
+        71, fmt="points", league="espn", my_slot=3, keepers=2, sessions=(7, 8),
+        runs=(("end", 0), ("my_turn", 0), ("my_turn", 3), ("my_turn", 44), ("end", 101)),
+        note="an ESPN points room with caps and two keepers, two room ids: the market's queue to the end and "
+             "turn by turn"))
+    write("mock_caps", mock_case(
+        72, fmt="categories", league="tight", my_slot=5, runs=(("end", 0), ("my_turn", 30), ("end", 58)),
+        note="one of each position allowed: the seats run into their caps"))
+    write("mock_exhausted", mock_case(
+        73, fmt="points", league="none", my_slot=None, teams=12, rounds=40, runs=(("end", 0), ("end", 200)),
+        note="more picks than the market ranks: the queue runs out"))
+    write("mock_by_value", mock_case(
+        74, fmt="categories", league="espn", market=False, my_slot=4, runs=(("end", 0), ("my_turn", 26)),
+        note="no market snapshot: the seats draft by our own board"))
+    write("mock_by_value_live", mock_case(
+        75, fmt="points", league="espn", market=False, in_season=True, live=True, my_slot=9, keepers=1,
+        runs=(("my_turn", 12),), note="no market snapshot, in season: our board on the live projection"))
+
+
+if __name__ == "__main__":
+    wanted = set(sys.argv[1:]) or {"board", "recap", "mock"}
+    if "board" in wanted:
+        boards()
+    if "recap" in wanted:
+        recaps()
+    if "mock" in wanted:
+        mocks()

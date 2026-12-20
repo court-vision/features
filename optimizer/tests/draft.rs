@@ -1,5 +1,6 @@
-//! The Draft lab's board route end to end: a small room valued from its request alone before
-//! opening night, and priced from a morning the engine built in process once the season is on.
+//! The Draft lab's routes end to end: a small room's board valued from its request alone before
+//! opening night, and priced from a morning the engine built in process once the season is on;
+//! the same room's recap, and its mock seats' picks.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -95,7 +96,11 @@ fn app(engine: Option<Arc<Engine>>) -> axum::Router {
 }
 
 async fn call(app: axum::Router, token: Option<&str>, body: Value) -> (StatusCode, Value) {
-    let mut req = Request::builder().method("POST").uri("/v1/draft/board").header("content-type", "application/json");
+    post(app, "/v1/draft/board", token, body).await
+}
+
+async fn post(app: axum::Router, path: &str, token: Option<&str>, body: Value) -> (StatusCode, Value) {
+    let mut req = Request::builder().method("POST").uri(path).header("content-type", "application/json");
     if let Some(token) = token {
         req = req.header("authorization", format!("Bearer {token}"));
     }
@@ -241,6 +246,185 @@ async fn a_board_the_backend_never_sends_is_refused() {
     assert_eq!(answer["code"], json!("DRAFT_BAD_REQUEST"));
 
     let (status, answer) = call(app(None), Some("t"), json!({"season": "2026-27"})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
+    assert_eq!(answer["code"], json!("DRAFT_BAD_REQUEST"));
+}
+
+// ---- the recap ---------------------------------------------------------------------------------
+
+/// The room drafted: three picks, the second by a seat that took a player nothing values.
+fn drafted(first_day: Option<&str>) -> Value {
+    json!({
+        "board": room(first_day),
+        "picks": [
+            {"overall_pick": 1, "slot": 1, "by_me": true, "player_id": 1},
+            {"overall_pick": 2, "slot": 2, "player_id": 9, "espn_team_id": 4},
+            {"overall_pick": 3, "slot": 2, "player_id": 3}
+        ],
+        "draft_type": "snake",
+        "grade_basis": "cv"
+    })
+}
+
+#[tokio::test]
+async fn a_recap_prices_every_pick_and_grades_the_seats() {
+    let (status, answer) = post(app(None), "/v1/draft/recap", Some("t"), drafted(None)).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert!(answer["engine"].is_null());
+    assert!(answer["ms"].as_f64().is_some());
+    assert_eq!(answer["graded_by"], json!("value_over_slot"));
+    assert!(answer["live_as_of"].is_null());
+    let picks = answer["picks"].as_array().unwrap();
+    assert_eq!(picks.len(), 3);
+    // Wemby went first and the board ranked him second: one rung of value given up
+    assert_eq!(picks[0]["cv_rank"], json!(2));
+    assert_eq!(picks[0]["surplus_cv"], json!(1));
+    assert!(picks[0]["value_over_slot"].as_f64().unwrap() < 0.0);
+    assert_eq!(picks[0]["team"], json!("SAS"));
+    assert_eq!(picks[0]["market_rank"], json!(2));
+    // a player nothing values is carried unscored, never dropped
+    assert!(picks[1]["value"].is_null());
+    assert_eq!(picks[1]["market_rank"], json!(3));
+    assert_eq!(answer["unscored"], json!(1));
+    // the best player on the board, taken third
+    assert_eq!(picks[2]["cv_rank"], json!(1));
+    assert_eq!(picks[2]["surplus_cv"], json!(-2));
+    let seats = answer["seats"].as_array().unwrap();
+    assert_eq!(seats.len(), 2);
+    assert_eq!(seats[0]["is_me"], json!(true));
+    assert_eq!(seats[1]["espn_team_id"], json!(4));
+    assert_eq!(seats[1]["unscored"], json!(1));
+    assert_eq!(seats[1]["grade"], json!("A"));
+    assert_eq!(seats[0]["grade"], json!("C"));
+    // a points league stands on season value
+    assert!(answer["standings"][0]["value_rank"].as_f64().is_some());
+    assert!(answer["standings"][0]["categories"].as_array().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_recap_in_season_stands_on_the_engine_s_morning() {
+    let (status, answer) = post(app(Some(engine())), "/v1/draft/recap", Some("t"), drafted(Some("2026-12-06"))).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(answer["engine"]["version"], json!(7));
+    assert_eq!(answer["live_as_of"], json!("2026-12-06"));
+    // the same ladder as the room's board
+    let (_, board) = call(app(Some(engine())), Some("t"), room(Some("2026-12-06"))).await;
+    let players = by_id(&board);
+    for pick in answer["picks"].as_array().unwrap().iter().filter(|p| !p["value"].is_null()) {
+        let id = pick["player_id"].as_i64().unwrap();
+        assert_eq!(pick["value"], players[&id]["value"], "player {id}");
+        assert_eq!(pick["cv_rank"], players[&id]["cv_rank"], "player {id}");
+    }
+
+    // with no state an in-season recap is the backend's own to work out
+    let (status, answer) = post(app(None), "/v1/draft/recap", Some("t"), drafted(Some("2026-12-06"))).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{answer}");
+}
+
+#[tokio::test]
+async fn a_recap_the_backend_never_sends_is_refused() {
+    let (status, _) = post(app(None), "/v1/draft/recap", None, drafted(None)).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    let mut body = drafted(None);
+    body["grade_basis"] = json!("vibes");
+    let (status, answer) = post(app(None), "/v1/draft/recap", Some("t"), body).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
+    assert_eq!(answer["code"], json!("DRAFT_BAD_REQUEST"));
+
+    let (status, answer) = post(app(None), "/v1/draft/recap", Some("t"), json!({"picks": []})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
+    assert_eq!(answer["code"], json!("DRAFT_BAD_REQUEST"));
+}
+
+// ---- the mock seats ------------------------------------------------------------------------------
+
+/// Room 7 after my first pick: seat 2 is on the clock for picks 2 and 3, drafting off the market.
+fn advance() -> Value {
+    json!({
+        "session_id": 7,
+        "turns": [{"overall_pick": 2, "seat": 2}, {"overall_pick": 3, "seat": 2}],
+        "seats": {"1": [1]},
+        "position_limits": {"PG": 1},
+        "drafted": [1],
+        "people": [
+            {"player_id": 1, "primary": "C", "coarse": "C"},
+            {"player_id": 3, "primary": "PG", "coarse": "G"},
+            {"player_id": 5, "primary": "PG", "coarse": "G"},
+            {"player_id": 9, "primary": "SF", "coarse": "F"}
+        ],
+        "candidates": [
+            {"player_id": 5, "order_key": 2.4},
+            {"player_id": 9, "order_key": 3.0},
+            {"player_id": 3, "order_key": 1.3}
+        ]
+    })
+}
+
+#[tokio::test]
+async fn the_mock_seats_draft_off_the_market_s_queue() {
+    let (status, answer) = post(app(None), "/v1/draft/mock", Some("t"), advance()).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert!(answer["engine"].is_null());
+    assert!(answer["ms"].as_f64().is_some());
+    assert_eq!(answer["by_value"], json!(false));
+    assert!(answer["stopped"].is_null());
+    // room 7's draws for picks 2 and 3 both take the top of the window; the second point guard
+    // is past seat 2's cap, so its second pick is the forward behind him
+    assert_eq!(answer["picks"], json!([{"overall_pick": 2, "player_id": 3}, {"overall_pick": 3, "player_id": 9}]));
+
+    // a third turn finds only a player the seat can't draft
+    let mut body = advance();
+    body["turns"].as_array_mut().unwrap().push(json!({"overall_pick": 6, "seat": 2}));
+    let (status, answer) = post(app(None), "/v1/draft/mock", Some("t"), body).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(answer["picks"].as_array().unwrap().len(), 2);
+    assert_eq!(answer["stopped"], json!({"at": 6, "reason": "cap_blocked", "seat": 2}));
+}
+
+#[tokio::test]
+async fn with_no_market_the_mock_seats_draft_by_the_room_s_own_board() {
+    let mut body = advance();
+    body["candidates"] = Value::Null;
+    body["position_limits"] = json!({});
+    body["board"] = room(Some("2026-12-06"));
+    let (status, answer) = post(app(Some(engine())), "/v1/draft/mock", Some("t"), body.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(answer["by_value"], json!(true));
+    assert_eq!(answer["engine"]["version"], json!(7));
+    assert_eq!(answer["live_as_of"], json!("2026-12-06"));
+    // the board's own order with Wemby off it: the best player left, then the next
+    let (_, board) = call(app(Some(engine())), Some("t"), room(Some("2026-12-06"))).await;
+    let mut left: Vec<(i64, i64)> =
+        by_id(&board).iter().filter(|(id, _)| **id != 1).map(|(id, p)| (p["cv_rank"].as_i64().unwrap(), *id)).collect();
+    left.sort();
+    assert_eq!(
+        answer["picks"],
+        json!([{"overall_pick": 2, "player_id": left[0].1}, {"overall_pick": 3, "player_id": left[1].1}])
+    );
+
+    // an in-season board with no state is the backend's own to rank
+    let (status, answer) = post(app(None), "/v1/draft/mock", Some("t"), body.clone()).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{answer}");
+    // the market's queue never reads the engine, whatever board rides along
+    body["candidates"] = advance()["candidates"].clone();
+    let (status, answer) = post(app(None), "/v1/draft/mock", Some("t"), body).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert!(answer["engine"].is_null());
+}
+
+#[tokio::test]
+async fn a_mock_the_backend_never_sends_is_refused() {
+    let (status, _) = post(app(None), "/v1/draft/mock", None, advance()).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    let mut body = advance();
+    body["candidates"] = Value::Null;
+    let (status, answer) = post(app(None), "/v1/draft/mock", Some("t"), body).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
+    assert_eq!(answer["code"], json!("DRAFT_BAD_REQUEST"));
+
+    let (status, answer) = post(app(None), "/v1/draft/mock", Some("t"), json!({"turns": []})).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
     assert_eq!(answer["code"], json!("DRAFT_BAD_REQUEST"));
 }
