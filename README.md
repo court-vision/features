@@ -627,7 +627,8 @@ It reads nothing but the request: no engine state, and the answer carries no `en
 keeps the reads (a rolling window's lines, the season's, last season's before a window has games),
 the games-played cut, names and the layout. A request it never sends (a stat no line carries, half a
 rate, a player or a category twice, a line with a stat under another name, a key longer than any
-category's, figures too large to score, a matchup over a rate or without every category's margin) is
+category's, a figure larger than any stat, total or count of games, a rate over next to no
+attempts, a matchup over a rate or without every category's margin) is
 a 400 `STATS_BAD_REQUEST`; on that, or with the service away, the backend scores the pool in its own
 Python, which goes in step 5d. Log: `stats_categories` (`ms`, `waited_ms`, players). **Parity**
 (`fantasy/tests/stats.rs`): 21 made-up cases through the backend's own Python (`gen_stats.py`).

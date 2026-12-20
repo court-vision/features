@@ -41,6 +41,9 @@ pub const MAX_ROWS: usize = 5_000;
 pub const MAX_CATEGORIES: usize = 32;
 /// Longer than any category's key: the key is written into every row of the answer, twice.
 pub const MAX_KEY_LEN: usize = 32;
+/// Larger than any stat, matchup total or count of games. Past it a spread or a swing can run past
+/// what a float holds part of the way through and still leave an answer of plain, wrong numbers.
+pub const MAX_FIGURE: f64 = 1e9;
 
 const Z_DECIMALS: usize = 3;
 const VALUE_DECIMALS: usize = 2;
@@ -174,13 +177,14 @@ fn check(req: &StatsRequest) -> Result<(), Refused> {
             return Err(bad(format!("{:?} is named twice", c.key)));
         }
     }
+    let fits = |x: f64| x.is_finite() && x.abs() <= MAX_FIGURE;
     let mut ids = BTreeSet::new();
     for row in &req.rows {
         if !ids.insert(row.id) {
             return Err(bad(format!("player {} is in the pool twice", row.id)));
         }
-        if !row.tiebreak.is_finite() || row.line.values().any(|x| !x.is_finite()) {
-            return Err(bad(format!("player {} has a figure that is not a number", row.id)));
+        if !fits(row.tiebreak) || row.line.values().any(|x| !fits(*x)) {
+            return Err(bad(format!("player {} has a figure that is not a number, or larger than any stat", row.id)));
         }
         // a stat under another name would be dropped and score as zero
         if let Some(stat) = row.line.keys().find(|k| !LINE_FIELDS.contains(&k.as_str())) {
@@ -188,16 +192,19 @@ fn check(req: &StatsRequest) -> Result<(), Refused> {
         }
     }
     if let Some(m) = &req.matchup {
-        if !m.games.is_finite() || m.games < 0.0 {
-            return Err(bad("the games a spot plays must be a number, zero or more"));
+        if !fits(m.games) || m.games < 0.0 {
+            return Err(bad("the games a spot plays must be a number from zero to a count of games"));
         }
         if req.categories.iter().any(Category::is_rate) {
             return Err(bad("a matchup weighs counting categories only"));
         }
         let mut named = BTreeSet::new();
         for margin in &m.margins {
-            if !margin.you.is_finite() || !margin.opp.is_finite() {
-                return Err(bad(format!("the matchup's {:?} totals must be numbers", margin.key)));
+            if !fits(margin.you) || !fits(margin.opp) {
+                return Err(bad(format!(
+                    "the matchup's {:?} totals must be numbers, no larger than any total",
+                    margin.key
+                )));
             }
             if !named.insert(margin.key.as_str()) {
                 return Err(bad(format!("the matchup names {:?} twice", margin.key)));
@@ -331,8 +338,9 @@ pub fn scores(req: &StatsRequest) -> Result<StatsAnswer, Refused> {
     Ok(answer)
 }
 
-/// Whether every figure of the answer is a number: figures that are each finite can still sum past
-/// what a float holds, and a score worked out from that would be no score.
+/// Whether every figure of the answer is a number. `check` keeps every figure sent small enough
+/// that no sum, spread or swing runs past what a float holds; what is left is a rate over next to
+/// no attempts, and a score worked out from that would be no score.
 fn all_finite(answer: &StatsAnswer) -> bool {
     let rows = answer.rows.iter().all(|r| {
         r.values.values().flatten().all(|x| x.is_finite())

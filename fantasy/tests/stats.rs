@@ -7,7 +7,7 @@
 
 use std::io::Read;
 
-use fantasy::stats::{scores, StatsRequest, MAX_CATEGORIES, MAX_KEY_LEN, MAX_ROWS};
+use fantasy::stats::{scores, StatsRequest, MAX_CATEGORIES, MAX_FIGURE, MAX_KEY_LEN, MAX_ROWS};
 use flate2::read::GzDecoder;
 use serde_json::{json, Value};
 
@@ -169,11 +169,25 @@ fn a_request_the_backend_never_sends_is_refused() {
     // a rate under a key longer than any category's (it would be written into every row, twice)
     let long = json!({"key": "x".repeat(MAX_KEY_LEN + 1), "numerator": "fgm", "denominator": "fga"});
     refused(json!({"categories": [long], "rows": rows()}));
-    // figures that are each a number and sum past what a float holds
+    // figures larger than any stat, total or count of games: a spread or a swing could run past
+    // what a float holds part of the way through and still leave plain, wrong numbers
     let huge = json!([{"id": 1, "line": {"pts": 1e308, "blk": 1.0}}, {"id": 2, "line": {"pts": 1e308, "blk": 2.0}}]);
-    assert!(refused(json!({"categories": [{"key": "pts"}, {"key": "blk"}], "rows": huge})).contains("too large"));
+    assert!(refused(json!({"categories": [{"key": "pts"}, {"key": "blk"}], "rows": huge})).contains("larger"));
+    let over = json!([{"id": 1, "line": {"pts": 0.0}}, {"id": 2, "line": {"pts": MAX_FIGURE * 2.0}}]);
+    assert!(refused(json!({"categories": [{"key": "pts"}], "rows": over})).contains("larger"));
+    let tied = json!([{"id": 1, "line": {"pts": 1.0}, "tiebreak": -1e300}, {"id": 2, "line": {"pts": 2.0}}]);
+    refused(json!({"categories": [{"key": "pts"}], "rows": tied}));
     refused(json!({"categories": [{"key": "blk"}], "rows": rows(),
                    "matchup": {"margins": [{"key": "blk", "you": 1e308, "opp": -1e308}], "games": 1.0}}));
+    // a swing past a float would weigh the category 1 where it is 0.8
+    let pair = json!([{"id": 1, "line": {"pts": 0.0}}, {"id": 2, "line": {"pts": 2.0}}]);
+    assert!(refused(json!({"categories": [{"key": "pts"}], "rows": pair,
+                           "matchup": {"margins": [{"key": "pts", "you": 1.0, "opp": 0.0}], "games": 1e308}}))
+    .contains("games"));
+    // a rate over next to no attempts is no number
+    let rate = json!({"key": "fg_pct", "numerator": "fgm", "denominator": "fga"});
+    let thin = json!([{"id": 1, "line": {"fgm": 1.0, "fga": 1e-320}}, {"id": 2, "line": {"fgm": 4.0, "fga": 9.0}}]);
+    assert!(refused(json!({"categories": [rate], "rows": thin})).contains("too large"));
     // more than a pool holds, or a league scores
     let many: Vec<Value> = (0..=MAX_ROWS as i64).map(|id| json!({"id": id, "line": {"pts": 1.0}})).collect();
     refused(json!({"categories": [{"key": "pts"}], "rows": many}));
