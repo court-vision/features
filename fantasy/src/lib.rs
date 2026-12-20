@@ -10,17 +10,27 @@
 //! tests a move (`moves`). The answers carry the same fields as the backend's Python functions they
 //! replace (`services/league_projection.py`, `league_values.py`, `league_moves.move_test`).
 //!
+//! Step 5a adds the Draft lab's board (`draft`): a room's pool valued the way its league scores
+//! (`valuation`, on the playoff weeks `playoffs` places), what each player is worth to one roster
+//! (`fit`), what the roster would bench on its game nights (`congestion`), and the room score and
+//! pick cards over them. In season it is priced from the engine's rows, which the route reads in
+//! process.
+//!
 //! The wall: this crate depends on the engine, never the reverse, and the engine never sees a
 //! league. Nothing here reads a database, ESPN or a clock: the engine's state and the request are
 //! the inputs, and the same inputs give the same answer.
 
 pub mod boards;
 pub mod categories;
+pub mod congestion;
 pub mod day;
+pub mod draft;
+pub mod fit;
 pub mod ledger;
 pub mod matchup;
 pub mod moves;
 pub mod odds;
+pub mod playoffs;
 pub mod price;
 pub mod projection;
 pub mod request;
