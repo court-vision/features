@@ -651,6 +651,19 @@ pub fn game_slope(coeffs: &Coefficients, game: Option<usize>) -> f64 {
     }
 }
 
+/// The projection's weight on minutes, in games, for his team's `game`-th remaining game (0: the
+/// next; `None`: the season's): the near weight, growing back to the season's, half of the gap
+/// closing every `near_prior_half_life` games (the data platform's `game_prior_games`).
+pub fn game_prior_games(coeffs: &Coefficients, game: Option<usize>) -> f64 {
+    let k = coeffs.minutes_prior_games;
+    match (game, coeffs.near_prior_games) {
+        (Some(game), Some(near)) if coeffs.near_prior_half_life != 0.0 => {
+            k + (near - k) * pyfloat::pow(0.5, game as f64 / coeffs.near_prior_half_life)
+        }
+        _ => k,
+    }
+}
+
 /// His minutes this season, as the role part reads them.
 #[derive(Clone, Debug)]
 pub struct Role {
@@ -728,7 +741,8 @@ pub fn role_of(state: &PlayerState, coeffs: &Coefficients) -> Option<Role> {
 /// His minutes in a game where `missing` minutes of the team's other regulars are expected to be
 /// out (net of the league-wide drift; `None` for "as in his games so far"). `game` is which of his
 /// team's remaining games it is (0: the next), for the slope that fades from the near one
-/// (`game_slope`); `None` reads the season's.
+/// (`game_slope`) and the projection's weight that grows back from the near one
+/// (`game_prior_games`); `None` reads the season's of both.
 pub fn minutes_for(
     role: Option<&Role>,
     state: &PlayerState,
@@ -747,7 +761,7 @@ pub fn minutes_for(
         Some(m) if slope != 0.0 => slope * (m - role.seen),
         _ => 0.0,
     };
-    let k = coeffs.minutes_prior_games;
+    let k = game_prior_games(coeffs, game);
     clamp(((role.base + moved) * role.weight + k * role.prior) / (role.weight + k), 0.0, MAX_MINUTES)
 }
 
