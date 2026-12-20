@@ -19,6 +19,8 @@
 //! engine's (`engine::game_chance`), from the records and snapshots the backend sends.
 //! The Draft lab's board (`draft_routes`) values a room's pool the way its league scores and scores
 //! every pick for one roster; in season it is priced from the engine's state in process.
+//! The same module grades a finished draft seat by seat (the recap) and makes the picks of a mock
+//! room's empty seats, each on the board's own ladder.
 
 pub mod board_routes;
 pub mod day_routes;
