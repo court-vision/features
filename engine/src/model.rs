@@ -638,6 +638,19 @@ fn situation_slope(minutes: f64, slope: f64) -> f64 {
     slope * clamp((34.0 - minutes) / 16.0, 0.15, 1.0)
 }
 
+/// The situation slope for his team's `game`-th remaining game (0: the next; `None`: the
+/// season's): the near slope, fading to the season's, its extra counting half every
+/// `near_half_life` games (the data platform's `game_slope`).
+pub fn game_slope(coeffs: &Coefficients, game: Option<usize>) -> f64 {
+    let s = coeffs.situation_slope;
+    match (game, coeffs.near_slope) {
+        (Some(game), Some(near)) if coeffs.near_half_life != 0.0 => {
+            s + (near - s) * pyfloat::pow(0.5, game as f64 / coeffs.near_half_life)
+        }
+        _ => s,
+    }
+}
+
 /// His minutes this season, as the role part reads them.
 #[derive(Clone, Debug)]
 pub struct Role {
@@ -647,10 +660,30 @@ pub struct Role {
     pub weight: f64,
     /// Vacated minutes in the games it came from, weighted the same.
     pub seen: f64,
-    /// Minutes gained per vacated minute.
+    /// Minutes gained per vacated minute, at the season's slope.
     pub slope: f64,
     /// The projection's minutes.
     pub prior: f64,
+    /// His share of the pooled slope (`situation_slope` at 1).
+    pub shape: f64,
+    /// His own games' covariance and variance, when they count.
+    pub own: Option<(f64, f64)>,
+    /// How long the pooled slope outweighs them.
+    pub ridge: f64,
+}
+
+impl Role {
+    /// His slope at a pooled slope of `pooled` (`game_slope`): the season's gives `slope`.
+    pub fn slope_at(&self, pooled: f64) -> f64 {
+        if pooled == 0.0 {
+            return 0.0;
+        }
+        let slope = pooled * self.shape;
+        match self.own {
+            Some((cov, var)) => (cov + self.ridge * slope) / (var + self.ridge),
+            None => slope,
+        }
+    }
 }
 
 /// `None` for a player with no game this season.
@@ -672,14 +705,12 @@ pub fn role_of(state: &PlayerState, coeffs: &Coefficients) -> Option<Role> {
         .filter(|(_, &c)| c)
         .map(|((&w, &v), _)| (w, v))
         .collect();
-    if here.is_empty() || coeffs.situation_slope == 0.0 {
-        return Some(Role { base, weight, seen: 0.0, slope: 0.0, prior });
+    if here.is_empty() || (coeffs.situation_slope == 0.0 && coeffs.near_slope.unwrap_or(0.0) == 0.0) {
+        return Some(Role { base, weight, seen: 0.0, slope: 0.0, prior, shape: 0.0, own: None, ridge: 0.0 });
     }
     let seen = pyfloat::sum(here.iter().map(|(w, v)| w * v)) / pyfloat::sum(here.iter().map(|(w, _)| *w));
-    let mut slope = situation_slope(
-        (base * weight + ESTABLISHED_GAMES * prior) / (weight + ESTABLISHED_GAMES),
-        coeffs.situation_slope,
-    );
+    let shape = situation_slope((base * weight + ESTABLISHED_GAMES * prior) / (weight + ESTABLISHED_GAMES), 1.0);
+    let mut own = None;
     if coeffs.own_slope_ridge != 0.0 && here.len() >= 6 {
         let vs: Vec<f64> = state.vacated.iter().zip(&state.current).filter(|(_, &c)| c).map(|(&v, _)| v).collect();
         let ms: Vec<f64> = state.minutes.iter().zip(&state.current).filter(|(_, &c)| c).map(|(&m, _)| m).collect();
@@ -687,19 +718,33 @@ pub fn role_of(state: &PlayerState, coeffs: &Coefficients) -> Option<Role> {
         let m_mean = pyfloat::sum(ms.iter().copied()) / ms.len() as f64;
         let cov = pyfloat::sum(vs.iter().zip(&ms).map(|(v, m)| (v - v_mean) * (m - m_mean)));
         let var = pyfloat::sum(vs.iter().map(|v| pyfloat::pow(v - v_mean, 2.0)));
-        slope = (cov + coeffs.own_slope_ridge * slope) / (var + coeffs.own_slope_ridge);
+        own = Some((cov, var));
     }
-    Some(Role { base, weight, seen, slope, prior })
+    let mut role = Role { base, weight, seen, slope: 0.0, prior, shape, own, ridge: coeffs.own_slope_ridge };
+    role.slope = role.slope_at(coeffs.situation_slope);
+    Some(role)
 }
 
 /// His minutes in a game where `missing` minutes of the team's other regulars are expected to be
-/// out (net of the league-wide drift; `None` for "as in his games so far").
-pub fn minutes_for(role: Option<&Role>, state: &PlayerState, missing: Option<f64>, coeffs: &Coefficients) -> f64 {
+/// out (net of the league-wide drift; `None` for "as in his games so far"). `game` is which of his
+/// team's remaining games it is (0: the next), for the slope that fades from the near one
+/// (`game_slope`); `None` reads the season's.
+pub fn minutes_for(
+    role: Option<&Role>,
+    state: &PlayerState,
+    missing: Option<f64>,
+    coeffs: &Coefficients,
+    game: Option<usize>,
+) -> f64 {
     let Some(role) = role else {
         return state.prior.as_ref().map_or(0.0, |p| p.minutes);
     };
+    let slope = match game {
+        Some(_) => role.slope_at(game_slope(coeffs, game)),
+        None => role.slope,
+    };
     let moved = match missing {
-        Some(m) if role.slope != 0.0 => role.slope * (m - role.seen),
+        Some(m) if slope != 0.0 => slope * (m - role.seen),
         _ => 0.0,
     };
     let k = coeffs.minutes_prior_games;
@@ -1184,13 +1229,15 @@ pub fn project_player(
         .map(|i| GameAhead {
             day: days[i],
             chance: outlook.chances[i],
-            minutes: minutes_for(role.as_ref(), state, Some(outlook.missing[i]), coeffs),
+            minutes: minutes_for(role.as_ref(), state, Some(outlook.missing[i]), coeffs, Some(i)),
             usage: usage_factor(state, Some(outlook.missing_usage[i]), coeffs),
         })
         .collect();
-    // with every regular of his team available, `missing` reads minus the drift
-    let full = minutes_for(role.as_ref(), state, Some(-outlook.drift), coeffs);
-    let mut available_minutes = vec![full; n];
+    // with every regular of his team available, `missing` reads minus the drift (game by game, as
+    // the slope fades)
+    let full: Vec<f64> =
+        (0..n).map(|i| minutes_for(role.as_ref(), state, Some(-outlook.drift), coeffs, Some(i))).collect();
+    let mut available_minutes = full.clone();
     let mut noted_gain = None;
     let mut held: Vec<f64> = Vec::new();
     if let Some(note) = note {
@@ -1205,7 +1252,7 @@ pub fn project_player(
                     let gain = with_note.iter().zip(&ahead).map(|(w, g)| w.minutes - g.minutes).collect();
                     noted_gain = Some((teammate, gain));
                 }
-                _ => available_minutes = held.iter().map(|&h| h * m + (1.0 - h) * full).collect(),
+                _ => available_minutes = held.iter().zip(&full).map(|(&h, &f)| h * m + (1.0 - h) * f).collect(),
             }
         }
         ahead = with_note;
@@ -1247,7 +1294,7 @@ pub fn project_player(
         }
     } else {
         // no game left on the calendar: his line as it stands
-        out.minutes = minutes_for(role.as_ref(), state, None, coeffs);
+        out.minutes = minutes_for(role.as_ref(), state, None, coeffs, None);
         out.per_game = rates.map(|r| r * out.minutes);
     }
     let seen = vacated_seen(state);

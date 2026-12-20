@@ -44,6 +44,10 @@ pub struct Coefficients {
     pub situation_slope: f64,
     /// How long the pooled slope outweighs his own games.
     pub own_slope_ridge: f64,
+    /// The situation slope for his team's next game (`None`: the season's for every game).
+    pub near_slope: Option<f64>,
+    /// Games ahead after which the near slope's extra over the season's counts half (0: none).
+    pub near_half_life: f64,
     /// Share of the offense gained per vacated possession.
     pub usage_slope: f64,
     /// Extra weight of a vacated minute per unit of position overlap (`model::Positions`).
@@ -75,6 +79,10 @@ struct MinutesDoc {
     own_slope_ridge: f64,
     #[serde(default)]
     position_lift: f64,
+    #[serde(default)]
+    near_slope: Option<f64>,
+    #[serde(default)]
+    near_half_life: f64,
 }
 
 #[derive(Deserialize)]
@@ -97,6 +105,15 @@ impl Coefficients {
         let lift = doc.minutes.position_lift;
         if !(0.0..=MAX_POSITION_LIFT).contains(&lift) {
             return Err(format!("coefficients: position_lift {lift} is outside 0 to {MAX_POSITION_LIFT:.3}"));
+        }
+        if let Some(near) = doc.minutes.near_slope {
+            if near.is_nan() || near < 0.0 {
+                return Err(format!("coefficients: near_slope {near} is below 0"));
+            }
+        }
+        let half = doc.minutes.near_half_life;
+        if half.is_nan() || half < 0.0 {
+            return Err(format!("coefficients: near_half_life {half} is below 0"));
         }
         if g.plays.len() != BUCKETS || g.played_once_back.len() != BUCKETS {
             return Err(format!("coefficients: {BUCKETS} return curves expected, got {}", g.plays.len()));
@@ -141,6 +158,8 @@ impl Coefficients {
             minutes_half_life: doc.minutes.half_life,
             situation_slope: doc.minutes.situation_slope,
             own_slope_ridge: doc.minutes.own_slope_ridge,
+            near_slope: doc.minutes.near_slope,
+            near_half_life: doc.minutes.near_half_life,
             usage_slope: doc.usage_slope,
             position_lift: lift,
             development: doc.development.unwrap_or_default(),
@@ -148,5 +167,48 @@ impl Coefficients {
             shooting_weights,
             version: doc.version.unwrap_or_else(|| "unversioned".to_string()),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::game_slope;
+
+    fn doc() -> serde_json::Value {
+        serde_json::from_str(BUNDLED).unwrap()
+    }
+
+    #[test]
+    fn the_near_slope_is_read_and_fades_to_the_seasons() {
+        let mut d = doc();
+        d["minutes"]["situation_slope"] = 0.04.into();
+        d["minutes"]["near_slope"] = 0.10.into();
+        d["minutes"]["near_half_life"] = 2.0.into();
+        let c = Coefficients::from_json(&d).unwrap();
+        assert_eq!(game_slope(&c, None), 0.04);
+        assert!((game_slope(&c, Some(0)) - 0.10).abs() < 1e-12);
+        assert!((game_slope(&c, Some(2)) - 0.07).abs() < 1e-12);
+        assert!((game_slope(&c, Some(40)) - 0.04).abs() < 1e-6);
+    }
+
+    #[test]
+    fn without_a_near_slope_every_game_reads_the_seasons() {
+        let mut d = doc();
+        d["minutes"].as_object_mut().unwrap().remove("near_slope");
+        d["minutes"].as_object_mut().unwrap().remove("near_half_life");
+        let c = Coefficients::from_json(&d).unwrap();
+        assert_eq!(c.near_slope, None);
+        assert_eq!(game_slope(&c, Some(0)), c.situation_slope);
+    }
+
+    #[test]
+    fn a_negative_near_slope_is_refused() {
+        let mut d = doc();
+        d["minutes"]["near_slope"] = (-0.1).into();
+        assert!(Coefficients::from_json(&d).unwrap_err().contains("near_slope"));
+        let mut d = doc();
+        d["minutes"]["near_half_life"] = (-1.0).into();
+        assert!(Coefficients::from_json(&d).unwrap_err().contains("near_half_life"));
     }
 }
