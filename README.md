@@ -150,6 +150,19 @@ turned past it), and the state is published whatever the comparison says: `morni
 check on the port, not a gate. The backend prices from the engine whenever it answers on a day no
 older than the stored snapshot's.
 
+**A morning built to order (step 6a of "Facts in Python, processing in Rust"):** two routes for the
+data platform, so that the morning it stores is the engine's own instead of one built by its Python
+model. They are here first: nothing calls them until the data platform's side of the step is live,
+and until then it still builds and stores its own. `POST /v1/morning` reads what the tables hold when
+it is asked (the reads the engine's own state is made from) and answers with every player's row for
+the day it names, on the notes written by hand, with the analyst's under them, or both from the one
+read: the rows the morning pipeline stores under `cv_live` and the analyst as its pair.
+`POST /v1/morning/try` prices one player as he stands and as a note would leave him, for the
+projections editor's preview. Neither stores anything or moves the state the other routes answer
+from: a stored snapshot still reaches that state through `POST /v1/rerun`, where it is then the engine
+beside its own rows of a moment before. There is no Python answer behind either: without the engine
+the data platform's run fails and the next one asks again.
+
 With `"owed": true` a `lines` night also names, teammate by teammate, the minutes each regular's expected
 absence adds to the player's (`owed`), and his minutes with every regular available
 (`available_minutes`): the role part is linear in the missing minutes before its clamp, so the shares
@@ -175,6 +188,8 @@ with no position (so his minutes count as before). The lift is `position_lift` i
 | `GET /v1/changes?since=N` | Who moved between two kept states |
 | `GET /v1/rows` | Every player's row as `nba.player_projections` stores it, from the state answering, with that state |
 | `POST /v1/rerun` | cron-runner's events: rebuild, and answer once the new state is published (503 when Postgres can't be read) |
+| `POST /v1/morning` | The data platform's morning: `{season, as_of, notes: ["hand"], ["analyst"] or both}` -> every player's stored-shape row per build, and what was read (400 for a request it can't build, 503 when Postgres can't be read) |
+| `POST /v1/morning/try` | One player as he stands and as a note would leave him: `{season, as_of, analyst_notes, player_id, note}` -> `before`, `after` (line, games, timeline) and how the note stands; both sides null when he is not projected |
 
 | Module | What it holds |
 |---|---|
@@ -182,6 +197,7 @@ with no position (so his minutes count as before). The lift is `position_lift` i
 | `notes` | What a season note means on a morning; the analyst's notes under the ones written by hand |
 | `snapshot` | A morning's build, and each player's row as `nba.player_projections` stores it (`cv_live`) |
 | `contract` | `lines`, `explain`, `state` and `changes`: what a caller asks and what comes back |
+| `morning` | A morning built to order for the data platform (its rows, by hand and with the analyst's notes), and a note tried on a player |
 | `coefficients` | The fitted coefficients: the data platform's file, bundled (`coefficients/`) |
 | `load` | A morning's inputs and the stored rows, read from Postgres as the data platform reads them |
 | `service` | Refresh on request: a new stored morning is built and compared, anything else reruns on the day as it stands; keep the states |

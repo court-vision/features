@@ -92,6 +92,8 @@ pub fn router(config: Config) -> Router {
         .route("/v1/changes", get(engine_routes::changes))
         .route("/v1/rows", get(engine_routes::rows))
         .route("/v1/rerun", post(engine_routes::rerun))
+        .route("/v1/morning", post(engine_routes::morning))
+        .route("/v1/morning/try", post(engine_routes::morning_try))
         .route_layer(middleware::from_fn_with_state(config.clone(), require_token));
     Router::new()
         .route("/health", get(health))

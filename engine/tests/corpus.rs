@@ -7,6 +7,10 @@
 //! the same float to the last bit.
 //!
 //! `cargo test --release --test corpus -- --nocapture` prints each morning's count and time.
+//!
+//! The same mornings stand in for the database under a morning built to order (`engine::morning`,
+//! step 6a): the builds it answers with are that parity build and the one on the notes by hand
+//! alone, and a note tried on a player prices him as the morning would with the note saved.
 
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read};
@@ -20,8 +24,9 @@ use serde_json::Value;
 use engine::coefficients::Coefficients;
 use engine::compare::{first_difference, same};
 use engine::model::{Availability, BoxLine, Line, Prior};
+use engine::morning::{morning, tried, Notes, Side, TriedNote};
 use engine::notes::Note;
-use engine::snapshot::{build, build_rows, Inputs};
+use engine::snapshot::{build, build_rows, noted, Inputs};
 
 const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/corpus");
 
@@ -180,22 +185,29 @@ fn inputs(case: &Value, s: &Season) -> Inputs {
     }
 }
 
-#[test]
-fn every_player_matches_on_every_morning() {
+/// The coefficients the mornings were priced with, by name.
+fn coefficients() -> HashMap<String, Coefficients> {
     let docs: Value =
         serde_json::from_str(&std::fs::read_to_string(format!("{DIR}/coefficients.json")).unwrap()).unwrap();
-    let coeffs: HashMap<String, Coefficients> = docs
-        .as_object()
-        .unwrap()
-        .iter()
-        .map(|(name, doc)| (name.clone(), Coefficients::from_json(doc).unwrap()))
-        .collect();
+    docs.as_object().unwrap().iter().map(|(name, doc)| (name.clone(), Coefficients::from_json(doc).unwrap())).collect()
+}
+
+/// Every recorded morning, as the Python wrote it down.
+fn cases() -> Vec<Value> {
+    BufReader::new(gz("mornings.jsonl.gz").as_bytes())
+        .lines()
+        .map(|raw| serde_json::from_str(&raw.unwrap()).unwrap())
+        .collect()
+}
+
+#[test]
+fn every_player_matches_on_every_morning() {
+    let coeffs = coefficients();
     let mut seasons: HashMap<String, Season> = HashMap::new();
 
     let (mut mornings, mut players, mut differ) = (0, 0, 0);
     let mut report: Vec<String> = Vec::new();
-    for raw in BufReader::new(gz("mornings.jsonl.gz").as_bytes()).lines() {
-        let case: Value = serde_json::from_str(&raw.unwrap()).unwrap();
+    for case in cases() {
         let name = case["name"].as_str().unwrap();
         let s = seasons.entry(case["season"].as_str().unwrap().to_string()).or_insert_with_key(|k| season(k));
         let coeffs = &coeffs[case["coefficients"].as_str().unwrap()];
@@ -245,4 +257,168 @@ fn every_player_matches_on_every_morning() {
     }
     assert!(mornings > 0, "the corpus is empty");
     assert_eq!(differ, 0, "{differ} of {players} player snapshots differ from the Python's");
+}
+
+// ---- a morning built to order (step 6a) -----------------------------------------------------------
+
+/// One recorded morning's facts, and the coefficients it was priced with.
+fn recorded(name: &str) -> (Inputs, Coefficients) {
+    let case = cases().into_iter().find(|c| c["name"] == name).expect("a recorded morning of that name");
+    let coeffs = coefficients().remove(case["coefficients"].as_str().unwrap()).unwrap();
+    (inputs(&case, &season(case["season"].as_str().unwrap())), coeffs)
+}
+
+#[test]
+fn a_morning_built_to_order_is_the_parity_build_and_the_one_by_hand() {
+    let coeffs = coefficients();
+    let mut seasons: HashMap<String, Season> = HashMap::new();
+    // mornings the analyst's notes moved a row on
+    let (mut with_analyst, mut moved) = (0, 0);
+    for case in cases() {
+        let name = case["name"].as_str().unwrap();
+        let s = seasons.entry(case["season"].as_str().unwrap().to_string()).or_insert_with_key(|k| season(k));
+        let coeffs = &coeffs[case["coefficients"].as_str().unwrap()];
+        let inputs = inputs(&case, s);
+
+        let answer = morning(&inputs, coeffs, &[Notes::Analyst, Notes::Hand]);
+        let analyst = answer.builds.analyst.as_ref().expect("the build with the analyst's notes");
+        let hand = answer.builds.hand.as_ref().expect("the build on the notes by hand");
+        // with the analyst's notes: the rows the Python stored that morning (the test above)
+        assert_eq!(analyst.rows, build_rows(&inputs, &build(&inputs, coeffs), coeffs), "{name}");
+        // on the notes by hand alone: the morning as it reads with no analyst
+        let by_hand = Inputs { analyst_notes: None, ..inputs.clone() };
+        assert_eq!(hand.rows, build_rows(&by_hand, &build(&by_hand, coeffs), coeffs), "{name}");
+        assert_eq!((hand.notes, hand.analyst_notes), (inputs.notes.len(), 0), "{name}");
+        match &inputs.analyst_notes {
+            None => assert_eq!(analyst, hand, "{name}: no analyst that morning, so one build"),
+            Some(theirs) => {
+                // every one of the analyst's notes is read, but for the players with a note by hand
+                // in force; a note by hand that has ended gives way, so the count is between the two
+                assert!(analyst.analyst_notes <= theirs.len(), "{name}");
+                assert!(analyst.notes >= hand.notes && analyst.notes <= hand.notes + analyst.analyst_notes, "{name}");
+                with_analyst += 1;
+                moved += usize::from(analyst.rows != hand.rows);
+            }
+        }
+        // what it says it read and built
+        assert_eq!((answer.season.as_str(), answer.as_of), (inputs.season.as_str(), inputs.as_of), "{name}");
+        assert_eq!(answer.read.lines, inputs.lines.len(), "{name}");
+        assert_eq!(answer.read.newest_line, inputs.lines.iter().map(|l| l.game_date).max(), "{name}");
+        assert_eq!(answer.read.projected, inputs.priors.len(), "{name}");
+        assert_eq!(answer.read.status_table, inputs.status_table, "{name}");
+        assert_eq!(answer.coefficients, coeffs.version, "{name}");
+        assert!(analyst.rows.iter().chain(&hand.rows).all(|r| r.raw.version == answer.version), "{name}");
+
+        // asked for one, it answers with one
+        let one = morning(&inputs, coeffs, &[Notes::Hand]);
+        assert!(one.builds.analyst.is_none(), "{name}");
+        assert_eq!(one.builds.hand.as_ref(), Some(hand), "{name}");
+    }
+    assert!(with_analyst > 0 && moved > 0, "the analyst's notes moved no row on any of {with_analyst} mornings");
+}
+
+/// A note as the editor would save it on the morning of `as_of`, stating nothing yet.
+fn saved(as_of: NaiveDate) -> TriedNote {
+    serde_json::from_value(serde_json::json!({
+        "written": format!("{as_of}T09:00:00"),
+        "review_date": (as_of + chrono::Duration::days(14)).to_string(),
+    }))
+    .unwrap()
+}
+
+#[test]
+fn a_note_tried_on_a_player_prices_him_as_the_morning_would_with_it_saved() {
+    let (inputs, coeffs) = recorded("a/2026-12-06/live");
+    let standing = build(&inputs, &coeffs);
+    let (read, _) = noted(&inputs);
+    let side = |pid: i64| standing.projections.get(&pid).map(|p| morning_side(&inputs, &coeffs, pid, p.games));
+
+    // a healthy regular with no note of either kind and nothing known about an absence
+    let free = standing
+        .projections
+        .values()
+        .filter(|p| !read.notes.contains_key(&p.player_id) && !inputs.known.contains_key(&p.player_id))
+        .filter(|p| p.games_ahead.len() > 20 && p.minutes > 25.0)
+        .map(|p| p.player_id)
+        .min()
+        .expect("a healthy regular with no note");
+
+    // no note tried on him: he stands as he stood
+    let none = tried(&inputs, &coeffs, free, None);
+    assert_eq!((none.player_id, none.as_of), (free, inputs.as_of));
+    assert_eq!(none.before, side(free));
+    assert_eq!(none.after, none.before);
+    assert!(none.standing.is_none());
+
+    // his season written off: every game left is one he does not play
+    let out = TriedNote { out_for_season: true, ..saved(inputs.as_of) };
+    let answer = tried(&inputs, &coeffs, free, Some(&out));
+    assert_eq!(answer.before, none.before, "trying a note does not move how he stands");
+    let after = answer.after.as_ref().expect("he is still projected");
+    assert_eq!(after.games, 0.0);
+    assert!(after.timeline.iter().all(|run| run.3 == 0.0), "a game he may still play: {:?}", after.timeline);
+    let found = answer.standing.as_ref().expect("how the note stands");
+    assert_eq!((found.state, found.games, found.role), ("in_force", true, false));
+    assert!(found.reasons.is_empty());
+
+    // twelve minutes a game through the next ten days: his games hold, his minutes in them drop
+    // to the note's and come back after it
+    let until = inputs.as_of + chrono::Duration::days(10);
+    let bench = TriedNote { minutes: Some(12.0), until_date: Some(until), ..saved(inputs.as_of) };
+    let answer = tried(&inputs, &coeffs, free, Some(&bench));
+    let (before, after) = (answer.before.as_ref().unwrap(), answer.after.as_ref().unwrap());
+    let found = answer.standing.as_ref().expect("how the note stands");
+    assert_eq!((found.state, found.games, found.role), ("in_force", false, true));
+    assert_eq!(after.games, before.games);
+    for run in &after.timeline {
+        if run.1 <= until {
+            assert_eq!(run.4, 12.0, "a game the note holds in: {run:?}");
+        } else if run.0 > until {
+            assert!(run.4 > 20.0, "a game after the note: {run:?}");
+        }
+    }
+    assert!(after.timeline.iter().any(|run| run.1 <= until) && after.timeline.iter().any(|run| run.0 > until));
+    assert!(after.line.min < before.line.min);
+
+    // a note already past its review date says nothing: he stands as he stood
+    let stale = TriedNote { review_date: inputs.as_of - chrono::Duration::days(1), ..out.clone() };
+    let answer = tried(&inputs, &coeffs, free, Some(&stale));
+    assert_eq!(answer.after, answer.before);
+    assert_eq!(answer.standing.as_ref().map(|s| (s.state, s.games, s.role)), Some(("review_due", false, false)));
+
+    // a player the analyst's note is read for: with no note at all he is priced as the morning
+    // would with that note retired, and a note tried takes its place
+    let theirs = inputs.analyst_notes.as_ref().expect("the analyst was live that morning");
+    let noted_by_analyst = theirs
+        .iter()
+        .map(|n| n.player_id)
+        .filter(|pid| !inputs.notes.contains_key(pid) && standing.projections.contains_key(pid))
+        .find(|pid| read.standings[pid].in_force())
+        .expect("a player read off the analyst's note");
+    let without = Inputs {
+        analyst_notes: Some(theirs.iter().filter(|n| n.player_id != noted_by_analyst).cloned().collect()),
+        ..inputs.clone()
+    };
+    let retired = build(&without, &coeffs);
+    let answer = tried(&inputs, &coeffs, noted_by_analyst, None);
+    assert_eq!(answer.before, side(noted_by_analyst));
+    assert_eq!(
+        answer.after,
+        retired.projections.get(&noted_by_analyst).map(|p| morning_side(&without, &coeffs, noted_by_analyst, p.games))
+    );
+    assert_ne!(answer.after, answer.before, "the analyst's note said nothing about him");
+    let answer = tried(&inputs, &coeffs, noted_by_analyst, Some(&out));
+    assert_eq!(answer.after.as_ref().map(|s| s.games), Some(0.0));
+
+    // a player the model does not project has no side to show
+    let nobody = tried(&inputs, &coeffs, -1, None);
+    assert!(nobody.before.is_none() && nobody.after.is_none() && nobody.standing.is_none());
+}
+
+/// One player's side of a preview, read off the morning's own row: the stored line and timeline,
+/// with the games unrounded.
+fn morning_side(inputs: &Inputs, coeffs: &Coefficients, player_id: i64, games: f64) -> Side {
+    let rows = build_rows(inputs, &build(inputs, coeffs), coeffs);
+    let row = rows.into_iter().find(|r| r.player == player_id).expect("his row");
+    Side { line: row.line, games, timeline: row.raw.timeline }
 }

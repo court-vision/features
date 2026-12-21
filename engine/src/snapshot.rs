@@ -80,13 +80,49 @@ pub struct Build {
     pub projections: IndexMap<i64, Projection>,
 }
 
+/// The season's notes as a morning reads them: the ones written by hand, and under them the
+/// analyst's when the inputs carry them. With them, how many of the analyst's are read.
+pub fn noted(inputs: &Inputs) -> (Noted, usize) {
+    noted_reading(inputs, true)
+}
+
+/// `noted`, or with `analyst` false the notes written by hand alone, whatever the inputs carry.
+pub fn noted_reading(inputs: &Inputs, analyst: bool) -> (Noted, usize) {
+    let noted = noted_inputs(&inputs.known, inputs.notes.clone(), inputs.as_of, &inputs.last_played);
+    match &inputs.analyst_notes {
+        Some(theirs) if analyst => with_analyst_notes(&noted, theirs, &inputs.known, inputs.as_of, &inputs.last_played),
+        _ => (noted, 0),
+    }
+}
+
 /// Build the morning: what `LiveProjectionPipeline.execute` does after its reads.
 pub fn build(inputs: &Inputs, coeffs: &Coefficients) -> Build {
-    let mut noted = noted_inputs(&inputs.known, inputs.notes.clone(), inputs.as_of, &inputs.last_played);
-    let mut analyst_notes = 0;
-    if let Some(analyst) = &inputs.analyst_notes {
-        (noted, analyst_notes) = with_analyst_notes(&noted, analyst, &inputs.known, inputs.as_of, &inputs.last_played);
+    build_reading(inputs, coeffs, true)
+}
+
+/// `build`, or with `analyst` false the same morning on the notes written by hand alone: the two
+/// projections the data platform's analyst stores side by side.
+pub fn build_reading(inputs: &Inputs, coeffs: &Coefficients, analyst: bool) -> Build {
+    let (noted, analyst_notes) = noted_reading(inputs, analyst);
+    build_noted(inputs, coeffs, noted, analyst_notes)
+}
+
+/// The morning with one player's note replaced by `note`, or taken away (`None`): whichever note
+/// he has, by hand or the analyst's, gives way to it, and every other player keeps his. What the
+/// projections editor's preview prices (`LiveInputs.with_note` in the data platform).
+pub fn build_trying(inputs: &Inputs, coeffs: &Coefficients, player_id: i64, note: Option<Note>) -> Build {
+    let (standing, analyst_notes) = noted(inputs);
+    let mut notes = standing.notes;
+    notes.remove(&player_id);
+    if let Some(note) = note {
+        notes.insert(player_id, note);
     }
+    let tried = noted_inputs(&inputs.known, notes, inputs.as_of, &inputs.last_played);
+    build_noted(inputs, coeffs, tried, analyst_notes)
+}
+
+/// The morning under the notes as `noted` has them.
+fn build_noted(inputs: &Inputs, coeffs: &Coefficients, noted: Noted, analyst_notes: usize) -> Build {
     let positions = Positions { of: inputs.positions.clone(), lift: coeffs.position_lift };
     let morning = build_morning(
         &inputs.lines,
