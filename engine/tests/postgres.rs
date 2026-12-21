@@ -9,8 +9,10 @@ use std::time::Duration;
 
 use chrono::NaiveDate;
 use engine::coefficients::bundled;
+use engine::compare::{first_difference, same};
 use engine::contract::Basis;
-use engine::load::newest_stored;
+use engine::load::{newest_stored, stored_rows};
+use engine::morning::{morning, tried, Notes, TriedNote};
 use engine::service::{check, refresh_with, Checked, Engine, Refreshed, Settings};
 use engine::snapshot::Row;
 use tokio_postgres::{Client, NoTls};
@@ -293,4 +295,64 @@ async fn a_status_table_adopted_after_the_build_is_served_on_the_next_rerun() {
     refresh_with(&engine, &client, &settings, &mut seen).await.expect("refresh");
     let after = engine.current().expect("a state");
     assert_eq!((after.coefficients.as_str(), &after.rows), (morning.coefficients.as_str(), &morning.rows));
+}
+
+/// A morning built to order (step 6a) reads the tables as the engine's own state does: asked for
+/// the stored morning's day with the analyst's notes, it answers with the rows the data platform
+/// stored, and it leaves the engine's state alone.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn a_morning_built_to_order_is_the_one_the_data_platform_stored() {
+    let _db = DB.lock().await;
+    let (client, settings, day) = connect().await;
+    let stored = newest_stored(&client).await.expect("read").expect("a stored morning");
+    let python = stored_rows(&client, &stored).await.expect("the stored rows");
+    let engine = Engine::reading(bundled().expect("bundled coefficients"), settings);
+
+    let inputs = engine.read(&stored.season, day, true).await.expect("the morning's reads");
+    let answer = morning(&inputs, &engine.coefficients, &[Notes::Analyst, Notes::Hand]);
+    let analyst = answer.builds.analyst.as_ref().expect("the build with the analyst's notes");
+    let hand = answer.builds.hand.as_ref().expect("the build on the notes by hand");
+    assert_eq!(analyst.rows.len(), python.len(), "not as many players as were stored");
+    for row in &analyst.rows {
+        let ours = serde_json::to_value(row).expect("a row serializes");
+        let theirs = python.get(&row.player).unwrap_or_else(|| panic!("{}: only the engine has a row", row.player));
+        assert!(same(theirs, &ours), "{}: {:?}", row.player, first_difference("row", theirs, &ours));
+    }
+    // the seed's analyst has notes that are read, so the build by hand is another morning
+    assert!(analyst.analyst_notes > 0 && hand.analyst_notes == 0);
+    assert_ne!(hand.rows, analyst.rows);
+    assert_eq!((answer.read.newest_line, answer.read.status_table.is_some()), (Some(day), true));
+    println!(
+        "{day}: {} players, {} lines, {} notes ({} the analyst's), {} known absences",
+        analyst.rows.len(),
+        answer.read.lines,
+        analyst.notes,
+        analyst.analyst_notes,
+        analyst.known_absences
+    );
+
+    // read without the analyst's notes, the same build by hand, and no other
+    let by_hand = engine.read(&stored.season, day, false).await.expect("the morning's reads");
+    assert!(by_hand.analyst_notes.is_none());
+    let alone = morning(&by_hand, &engine.coefficients, &[Notes::Hand]);
+    assert_eq!(alone.builds.hand.as_ref(), Some(hand));
+
+    // a note tried on a player the morning plays: as he stands is his stored row, and with his
+    // season written off he plays no game
+    let plays = analyst.rows.iter().find(|r| r.raw.games > 10.0 && !inputs.notes.contains_key(&r.player)).expect("one");
+    let out: TriedNote = serde_json::from_value(serde_json::json!({
+        "written": format!("{day}T09:00:00"),
+        "review_date": (day + chrono::Duration::days(14)).to_string(),
+        "out_for_season": true,
+    }))
+    .unwrap();
+    let preview = tried(&inputs, &engine.coefficients, plays.player, Some(&out));
+    let before = preview.before.expect("as he stands");
+    assert_eq!((&before.line, &before.timeline), (&plays.line, &plays.raw.timeline));
+    assert_eq!(preview.after.expect("with the note").games, 0.0);
+    assert_eq!(preview.standing.expect("how it stands").state, "in_force");
+
+    // none of it is a state: the engine still has to be told to build one
+    assert!(engine.current().is_none() && engine.shadow().is_none());
 }

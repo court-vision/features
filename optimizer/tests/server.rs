@@ -322,6 +322,80 @@ async fn a_rerun_that_cannot_read_is_refused_for_a_retry() {
     assert!(answer["error"].as_str().unwrap().contains("reads no database"));
 }
 
+/// A morning built to order, and a note tried on a player: the data platform's two questions. A
+/// request it never sends is refused (400) whatever the engine's state. With the engine off, an
+/// engine that reads no database, or a database that can't be reached, the answer is 503, so the
+/// data platform's run fails and the next one asks again.
+#[tokio::test]
+async fn a_morning_built_to_order_needs_a_request_it_can_read_and_a_database() {
+    let morning = json!({"season": "2026-27", "as_of": "2026-12-06", "notes": ["analyst", "hand"]});
+    let note = json!({"written": "2026-12-06T09:30:00", "review_date": "2026-12-20", "minutes": 24.0});
+    let tried = json!({"season": "2026-27", "as_of": "2026-12-06", "player_id": 1641705, "note": note});
+    let asks = [("/v1/morning", &morning), ("/v1/morning/try", &tried)];
+
+    for (path, body) in asks {
+        let (status, _) = call(app(Some("t")), "POST", path, None, body.clone()).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{path}");
+        let (status, answer) = call(app(Some("t")), "POST", path, Some("t"), body.clone()).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{path}");
+        assert!(answer["error"].as_str().unwrap().contains("DATABASE_URL"), "{path}");
+    }
+
+    // refused before anything is read
+    let refused = [
+        ("/v1/morning", json!({"season": "2026", "as_of": "2026-12-06"}), "not a season"),
+        ("/v1/morning", json!({"season": "2026-27", "as_of": "2026-12-06", "notes": []}), "names no build"),
+        ("/v1/morning", json!({"season": "2026-27", "as_of": "2026-12-06", "notes": ["hand", "hand"]}), "twice"),
+        ("/v1/morning", json!({"season": "2026-27", "as_of": "2026-12-06", "source": "cv_live"}), "unknown field"),
+        ("/v1/morning", json!({"season": "2026-27"}), "as_of"),
+        ("/v1/morning/try", json!({"season": "2026-27", "as_of": "2026-12-06"}), "player_id"),
+        (
+            "/v1/morning/try",
+            json!({"season": "2026-27", "as_of": "2026-12-06", "player_id": 1, "note": {
+                "written": "2026-12-06T09:30:00", "review_date": "2026-12-20", "minutes": 60.0,
+            }}),
+            "note.minutes",
+        ),
+        (
+            "/v1/morning/try",
+            json!({"season": "2026-27", "as_of": "2026-12-06", "player_id": 1, "note": {
+                "written": "2026-12-06T09:30:00", "review_date": "2026-12-20", "games": 40,
+            }}),
+            "unknown field",
+        ),
+    ];
+    for (path, body, why) in refused {
+        let (status, answer) = call(app(Some("t")), "POST", path, Some("t"), body.clone()).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{path} {body}");
+        assert!(answer["error"].as_str().unwrap().contains(why), "{path} {body}: {answer}");
+    }
+
+    // an engine fed by hand has nothing to read a morning from
+    let by_hand = Arc::new(engine::service::Engine::new(engine::coefficients::bundled().unwrap()));
+    // and one whose database is not there says so: nothing listens on port 1
+    let unreachable = Arc::new(engine::service::Engine::reading(
+        engine::coefficients::bundled().unwrap(),
+        engine::service::Settings {
+            database_url: "postgresql://nobody@127.0.0.1:1/nothing".into(),
+            analyst_live: false,
+            retry: std::time::Duration::from_secs(60),
+            today: None,
+        },
+    ));
+    for (engine, why) in [(by_hand, "reads no database"), (unreachable, "database unreachable")] {
+        for (path, body) in asks {
+            let config =
+                Config { token: Some("t".into()), permits: Arc::new(Semaphore::new(2)), engine: Some(engine.clone()) };
+            let (status, answer) = call(router(config), "POST", path, Some("t"), body.clone()).await;
+            assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{path}");
+            assert!(answer["error"].as_str().unwrap().contains(why), "{path}: {answer}");
+        }
+        // asking changed nothing the other routes answer from
+        assert!(engine.current().is_none());
+        assert_eq!(engine.problem().as_deref(), Some("starting: no state built yet"));
+    }
+}
+
 /// The standard league's scoring, as the data platform sends it from cv-core.
 fn board_scoring() -> Value {
     json!({

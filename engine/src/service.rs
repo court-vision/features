@@ -16,6 +16,12 @@
 //! is the check, not the gate. Each new one is built beside and compared (`engine_shadow`, and
 //! `MorningRef::matched` on the states that stand on it), and the state is published whatever the
 //! comparison says. It writes nothing and calls nothing but Postgres.
+//!
+//! The data platform asks for a morning built to order (`Engine::read`, then `morning`): the same
+//! reads for the day it names, answered with the rows, which it stores. That changes nothing here.
+//! Once it stores those rows as the morning's snapshot, the comparison above is the engine beside
+//! its own rows of a moment before, and a difference says the tables moved between the two reads or
+//! the two were not asked alike (the analyst's notes).
 
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
@@ -30,7 +36,7 @@ use crate::coefficients::Coefficients;
 use crate::compare::{first_difference, same};
 use crate::contract::{Basis, MorningRef, State};
 use crate::load::{eastern, load_inputs, newest_stored, stored_rows, LoadError, Stored};
-use crate::snapshot::{build, projection_version};
+use crate::snapshot::{build, projection_version, Inputs};
 
 /// States kept for `changes`, newest last.
 const KEPT: usize = 8;
@@ -137,6 +143,28 @@ pub struct Engine {
     link: tokio::sync::Mutex<Link>,
 }
 
+/// Connect `link`, or reconnect it when its connection has closed.
+async fn connect(link: &mut Link, settings: &Settings) -> Result<(), String> {
+    if link.client.as_ref().is_some_and(|client| !client.is_closed()) {
+        return Ok(());
+    }
+    match tokio_postgres::connect(&settings.database_url, NoTls).await {
+        Ok((client, connection)) => {
+            tokio::spawn(async move {
+                if let Err(e) = connection.await {
+                    tracing::warn!(event = "engine_db_connection_lost", error = %e);
+                }
+            });
+            link.client = Some(client);
+            Ok(())
+        }
+        Err(e) => {
+            tracing::warn!(event = "engine_db_unreachable", error = %e);
+            Err(format!("database unreachable: {e}"))
+        }
+    }
+}
+
 impl Engine {
     pub fn new(coefficients: Coefficients) -> Self {
         Engine {
@@ -161,23 +189,9 @@ impl Engine {
             return Err("this engine reads no database".into());
         };
         let mut link = self.link.lock().await;
-        if link.client.as_ref().is_none_or(Client::is_closed) {
-            match tokio_postgres::connect(&settings.database_url, NoTls).await {
-                Ok((client, connection)) => {
-                    tokio::spawn(async move {
-                        if let Err(e) = connection.await {
-                            tracing::warn!(event = "engine_db_connection_lost", error = %e);
-                        }
-                    });
-                    link.client = Some(client);
-                }
-                Err(e) => {
-                    tracing::warn!(event = "engine_db_unreachable", error = %e);
-                    let why = format!("database unreachable: {e}");
-                    self.set_problem(Some(why.clone()));
-                    return Err(why);
-                }
-            }
+        if let Err(why) = connect(&mut link, settings).await {
+            self.set_problem(Some(why.clone()));
+            return Err(why);
         }
         let Link { client, seen } = &mut *link;
         let client = client.as_ref().expect("connected above");
@@ -188,6 +202,26 @@ impl Engine {
                 let why = format!("last check failed: {e}");
                 self.set_problem(Some(why.clone()));
                 Err(why)
+            }
+        }
+    }
+
+    /// What a morning of `season` priced from `as_of` reads, from what the tables hold now, with
+    /// the analyst's notes when `analyst` asks for them: the reads behind a morning built to order
+    /// (`morning`). It takes its turn with `refresh` on the one connection, and leaves the state
+    /// answered from, and what is known about it, as they are.
+    pub async fn read(&self, season: &str, as_of: NaiveDate, analyst: bool) -> Result<Inputs, String> {
+        let Some(settings) = &self.settings else {
+            return Err("this engine reads no database".into());
+        };
+        let mut link = self.link.lock().await;
+        connect(&mut link, settings).await?;
+        let client = link.client.as_ref().expect("connected above");
+        match load_inputs(client, season, as_of, analyst).await {
+            Ok((inputs, _games)) => Ok(inputs),
+            Err(e) => {
+                tracing::warn!(event = "engine_read_failed", season, as_of = %as_of, error = %e);
+                Err(format!("the morning's reads failed: {e}"))
             }
         }
     }
