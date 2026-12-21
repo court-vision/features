@@ -3,7 +3,9 @@
 //! expected misses), each planned by `services/lineup_planner.py` and `services/steering.py` as the
 //! backend's callers plan them (`gen_day.py`). With no weights every player keeps the value the
 //! request sends, as Python did, so the port gives the same fill, IR actions and reaction: every
-//! move, note, unfilled player and summary the same.
+//! move, note, unfilled player and summary the same, with one departure: where Python's fill moved
+//! a player in two chains (9 of the 900 boards), the port sends him once, from where he stood to
+//! where he ends (`netted`), since ESPN's writer refuses a player in two moves.
 
 use std::io::Read;
 
@@ -30,7 +32,10 @@ fn every_board_plans_as_python_does() {
         let got = serde_json::to_value(answer(&req, None).expect("an answer")).unwrap();
         let want = &case["expected"];
         for part in ["fill", "ir", "reaction"] {
-            let w = want.get(part).cloned().unwrap_or(Value::Null);
+            let mut w = want.get(part).cloned().unwrap_or(Value::Null);
+            if part == "fill" && !w.is_null() {
+                w = netted(w);
+            }
             if got[part] != w {
                 wrong.push(format!("seed {seed} {part}:\n  got  {}\n  want {}", got[part], w));
             }
@@ -48,4 +53,44 @@ fn every_board_plans_as_python_does() {
         cases.len(),
         wrong[..wrong.len().min(5)].join("\n")
     );
+}
+
+/// Python's fill as one transaction: each player once, from his first move's slot to his last
+/// move's, in the order he first moved; one who ends where he stood drops out. The role follows the
+/// net move (from the bench: start; to it: bench; else shift) and the note the last move that had
+/// one. The summary names the same starts and benches, so only its count of moves changes.
+fn netted(mut fill: Value) -> Value {
+    const BENCH: i64 = 12;
+    let moves = fill["moves"].as_array().expect("moves").clone();
+    let mut out: Vec<Value> = Vec::new();
+    for m in moves {
+        match out.iter_mut().find(|n| n["player_id"] == m["player_id"]) {
+            Some(n) => {
+                n["to_slot_id"] = m["to_slot_id"].clone();
+                if !m["note"].is_null() {
+                    n["note"] = m["note"].clone();
+                }
+            }
+            None => out.push(m),
+        }
+    }
+    out.retain(|m| m["from_slot_id"] != m["to_slot_id"]);
+    for m in &mut out {
+        let (from, to) = (m["from_slot_id"].as_i64().unwrap(), m["to_slot_id"].as_i64().unwrap());
+        m["role"] = Value::from(if from == BENCH {
+            "start"
+        } else if to == BENCH {
+            "bench"
+        } else {
+            "shift"
+        });
+    }
+    let before = fill["moves"].as_array().unwrap().len();
+    if out.len() != before {
+        let summary = fill["summary"].as_str().unwrap().to_string();
+        let rest = summary.strip_prefix(&format!("{before} move(s)")).expect("a summary that counts its moves");
+        fill["summary"] = Value::from(format!("{} move(s){rest}", out.len()));
+    }
+    fill["moves"] = Value::from(out);
+    fill
 }
