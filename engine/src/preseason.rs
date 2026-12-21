@@ -1,8 +1,9 @@
 //! The preseason projection, built to order for the data platform (step 6b of "Facts in Python,
 //! processing in Rust"): a line per game and the games expected of every rostered player for the
-//! season ahead. Until the step the data platform worked it out with its own Python model
-//! (`services/projection_model.py`). This is that model rule for rule, and its numbers to the last
-//! bit (`tests/preseason.rs`), so nothing stored moves when the data platform asks here instead.
+//! season ahead. Until the step the data platform worked it out with its own Python model (kept
+//! there since step 6c as `fits/projection_model.py`, outside the service, for the offline fits).
+//! This is that model rule for rule, and its numbers to the last bit (`tests/preseason.rs`), so
+//! nothing stored moves when the data platform asks here instead.
 //!
 //! It reads nothing. The data platform sends the facts it read (three seasons of history, ESPN's
 //! line, the live adjustments already resolved to numbers, who is in the league now) with the
@@ -36,6 +37,8 @@
 //!
 //! The fits stay in Python (`scripts/fit_cv_projection.py`): retuning a number is a new
 //! coefficients file in the data platform, which travels in every request, never a change here.
+//! A fit measures the Python copy of this model by running it, so a rule changed here is changed
+//! in the copy with it, and the recorded leagues (`tests/preseason/gen.py`) are remade.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 

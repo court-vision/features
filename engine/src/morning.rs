@@ -9,12 +9,17 @@
 //! - `tried`: one player as he stands and as a note would leave him, for the projections editor's
 //!   preview. Nothing is stored.
 //!
+//! Since step 6c a morning can also answer with the season as the model reads it (`Reading`: what
+//! each player usually plays, how many of his team's games he has missed in a row, each team's
+//! regulars, the games it has left). The data platform's analyst shows a read those, and until the
+//! step built them with its own copy of the model.
+//!
 //! Both are built from what the tables hold when asked, and neither touches the state the service
 //! answers its other calls from: the data platform stores what it gets, and a stored snapshot
 //! reaches that state the way it always has (`service::check`). The reads are `load::load_inputs`,
 //! the build is `snapshot::build`: what the engine's own state is made of.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use chrono::{Datelike, NaiveDate, NaiveDateTime};
 use serde::{Deserialize, Serialize};
@@ -25,7 +30,10 @@ use crate::snapshot::{
     build_reading, build_rows, build_trying, compress, projection_version, Build, Inputs, Row, Run, StatLine,
     StoredLine,
 };
-use crate::{model::Projection, pyfloat};
+use crate::{
+    model::{Morning, Projection},
+    pyfloat,
+};
 
 /// The most minutes a note can give a player in a game, and the largest share of his usual offense:
 /// the bounds the projections editor holds a note to.
@@ -87,6 +95,10 @@ pub struct MorningRequest {
     /// The builds to answer with, each at most once. Left out: the notes written by hand alone.
     #[serde(default = "hand_alone")]
     pub notes: Vec<Notes>,
+    /// Whether to answer with the season as the model reads it (`Reading`). Left out: no, and the
+    /// answer is the one it was before there was such a thing.
+    #[serde(default)]
+    pub reading: bool,
 }
 
 impl MorningRequest {
@@ -138,6 +150,88 @@ pub struct Built {
     pub known_absences: usize,
 }
 
+/// The games a player's recent minutes are read over.
+pub const RECENT_GAMES: usize = 5;
+
+/// One player as the model reads him on the morning.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct PlayerRead {
+    pub player_id: i64,
+    /// The team the model projects him under.
+    pub team: Option<String>,
+    /// His games this season.
+    pub games_played: usize,
+    /// His established minutes a game: this season's, with his preseason projection counted as
+    /// five games more. What makes a regular, and what a teammate's absence is weighed by.
+    pub usual_minutes: f64,
+    /// The minutes of his last games this season, five at most, oldest first.
+    pub last_minutes: Vec<f64>,
+    /// His team's games he has missed in a row (0: he played its last one).
+    pub missed_in_a_row: i64,
+    /// Projected, and yet to play this season.
+    pub not_yet_played: bool,
+}
+
+/// One of a team's regulars: a player established at twenty minutes a game or more. He is one of
+/// `Reading::players`, read under this team, and says of him what that record says: the data
+/// platform refuses a reading where the two differ.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Regular {
+    pub player_id: i64,
+    pub usual_minutes: f64,
+    pub missed_in_a_row: i64,
+    pub not_yet_played: bool,
+}
+
+/// The season as the model reads it on the morning, before any note: the same whichever builds
+/// are asked for.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Reading {
+    /// Every player the model holds, in its order: first appearance in the box scores, then the
+    /// projected players still waiting for a first game.
+    pub players: Vec<PlayerRead>,
+    /// Each team's regulars, the ones who played its last game first.
+    pub regulars: BTreeMap<String, Vec<Regular>>,
+    /// The games each team has left from the day on, the day's own included unless it is over.
+    pub games_left: BTreeMap<String, usize>,
+}
+
+impl Reading {
+    pub fn of(morning: &Morning) -> Reading {
+        let players = morning
+            .players
+            .values()
+            .map(|state| PlayerRead {
+                player_id: state.player_id,
+                team: state.team.clone(),
+                games_played: state.n(),
+                usual_minutes: state.established(),
+                last_minutes: state.minutes[state.n().saturating_sub(RECENT_GAMES)..].to_vec(),
+                missed_in_a_row: state.streak,
+                not_yet_played: state.pre,
+            })
+            .collect();
+        let regulars = morning
+            .rosters
+            .iter()
+            .map(|(team, members)| {
+                let members = members
+                    .iter()
+                    .map(|m| Regular {
+                        player_id: m.player_id,
+                        usual_minutes: m.established,
+                        missed_in_a_row: m.streak,
+                        not_yet_played: m.pre,
+                    })
+                    .collect();
+                (team.clone(), members)
+            })
+            .collect();
+        let games_left = morning.ahead.iter().map(|(team, days)| (team.clone(), days.len())).collect();
+        Reading { players, regulars, games_left }
+    }
+}
+
 /// The builds asked for.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct Builds {
@@ -156,29 +250,39 @@ pub struct MorningAnswer {
     pub version: String,
     pub coefficients: String,
     pub read: Read,
+    /// The season as the model reads it, when asked for (`MorningRequest::reading`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reading: Option<Reading>,
     pub builds: Builds,
 }
 
-fn built(inputs: &Inputs, coeffs: &Coefficients, analyst: bool) -> Built {
+/// One build, and the season it was built on.
+fn built(inputs: &Inputs, coeffs: &Coefficients, analyst: bool) -> (Built, Morning) {
     let build: Build = build_reading(inputs, coeffs, analyst);
-    Built {
+    let built = Built {
         rows: build_rows(inputs, &build, coeffs),
         notes: build.noted.notes.len(),
         notes_in_force: build.noted.standings.values().filter(|s| s.in_force()).count(),
         analyst_notes: build.analyst_notes,
         known_absences: build.noted.known.len(),
-    }
+    };
+    (built, build.morning)
 }
 
-/// The builds `kinds` names, from one read. `inputs` carries the analyst's notes when one of them
-/// reads them (`MorningRequest::reads_analyst`).
-pub fn morning(inputs: &Inputs, coeffs: &Coefficients, kinds: &[Notes]) -> MorningAnswer {
+/// The builds `kinds` names, from one read, and with `reading` the season as the model reads it.
+/// `inputs` carries the analyst's notes when one of the builds reads them
+/// (`MorningRequest::reads_analyst`).
+pub fn morning(inputs: &Inputs, coeffs: &Coefficients, kinds: &[Notes], reading: bool) -> MorningAnswer {
     let mut builds = Builds::default();
+    // the season is read before the notes are, so every build stands on the same one
+    let mut season = None;
     for kind in kinds {
+        let (built, on) = built(inputs, coeffs, *kind == Notes::Analyst);
         match kind {
-            Notes::Hand => builds.hand = Some(built(inputs, coeffs, false)),
-            Notes::Analyst => builds.analyst = Some(built(inputs, coeffs, true)),
+            Notes::Hand => builds.hand = Some(built),
+            Notes::Analyst => builds.analyst = Some(built),
         }
+        season.get_or_insert(on);
     }
     MorningAnswer {
         season: inputs.season.clone(),
@@ -194,6 +298,7 @@ pub fn morning(inputs: &Inputs, coeffs: &Coefficients, kinds: &[Notes]) -> Morni
             status_table: inputs.status_table,
             teams_ahead: inputs.ahead.values().filter(|days| !days.is_empty()).count(),
         },
+        reading: season.as_ref().filter(|_| reading).map(Reading::of),
         builds,
     }
 }
@@ -353,9 +458,13 @@ pub fn tried(inputs: &Inputs, coeffs: &Coefficients, player_id: i64, note: Optio
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
+
+    use indexmap::IndexMap;
     use serde_json::json;
 
     use super::*;
+    use crate::model::{Member, PlayerState, Positions, Prior};
 
     fn asked(body: serde_json::Value) -> Result<MorningRequest, String> {
         serde_json::from_value::<MorningRequest>(body).map_err(|e| e.to_string())
@@ -374,6 +483,89 @@ mod tests {
         let req = asked(json!({"season": "2026-27", "as_of": "2026-12-06", "notes": ["analyst", "hand"]})).unwrap();
         assert_eq!(req.notes, vec![Notes::Analyst, Notes::Hand]);
         assert!(req.check().is_ok() && req.reads_analyst());
+    }
+
+    #[test]
+    fn the_season_as_read_is_answered_only_when_asked_for() {
+        let plain = asked(json!({"season": "2026-27", "as_of": "2026-12-06"})).unwrap();
+        assert!(!plain.reading);
+        let with = asked(json!({"season": "2026-27", "as_of": "2026-12-06", "reading": true})).unwrap();
+        assert!(with.reading && with.check().is_ok() && !with.reads_analyst());
+        // a yes or a no, nothing else
+        assert!(asked(json!({"season": "2026-27", "as_of": "2026-12-06", "reading": "yes"})).is_err());
+        assert!(asked(json!({"season": "2026-27", "as_of": "2026-12-06", "reading": null})).is_err());
+    }
+
+    fn state(player_id: i64, minutes: &[f64], prior: Option<f64>, streak: i64, pre: bool) -> PlayerState {
+        PlayerState {
+            player_id,
+            team: Some("SAS".into()),
+            minutes: minutes.to_vec(),
+            vacated: vec![0.0; minutes.len()],
+            vacated_usage: vec![0.0; minutes.len()],
+            current: vec![true; minutes.len()],
+            totals: [0.0; 12],
+            total_minutes: minutes.iter().sum(),
+            streak,
+            pre,
+            team_played: 6,
+            prior: prior.map(|minutes| Prior { minutes, games: Some(70.0), per_game: [0.0; 12] }),
+            age: None,
+        }
+    }
+
+    #[test]
+    fn the_season_as_read_is_each_player_s_minutes_streak_and_team() {
+        const WEMBY: i64 = 1641705;
+        let (bench, rookie) = (2, 3);
+        let day = |d: u32| NaiveDate::from_ymd_opt(2026, 12, d).unwrap();
+        let mut players = IndexMap::new();
+        // six games on a projection of 32 minutes: (193 + 5 x 32) / (6 + 5)
+        players.insert(WEMBY, state(WEMBY, &[30.0, 34.0, 32.0, 36.0, 28.0, 33.0], Some(32.0), 0, false));
+        // two games and no projection: what he has played, and he sat the last two
+        players.insert(bench, state(bench, &[10.0, 14.0], None, 2, false));
+        // projected at 22 and yet to play: the projection, and every game of his team missed
+        players.insert(rookie, state(rookie, &[], Some(22.0), 6, true));
+        let mut rosters = IndexMap::new();
+        rosters.insert(
+            "SAS".to_string(),
+            vec![
+                Member { player_id: WEMBY, established: 353.0 / 11.0, usage: 30.0, streak: 0, pre: false },
+                Member { player_id: rookie, established: 22.0, usage: 15.0, streak: 6, pre: true },
+            ],
+        );
+        rosters.insert("DAL".to_string(), Vec::new());
+        let ahead = HashMap::from([("SAS".to_string(), vec![day(6), day(8), day(9)]), ("DAL".to_string(), vec![])]);
+        let morning = Morning { as_of: day(6), players, rosters, ahead, positions: Positions::default() };
+
+        let read = Reading::of(&morning);
+        let of = |pid: i64| read.players.iter().find(|p| p.player_id == pid).unwrap();
+        assert_eq!(read.players.iter().map(|p| p.player_id).collect::<Vec<_>>(), vec![WEMBY, bench, rookie]);
+        assert_eq!(of(WEMBY).usual_minutes, 353.0 / 11.0);
+        assert_eq!(of(WEMBY).last_minutes, vec![34.0, 32.0, 36.0, 28.0, 33.0]);
+        assert_eq!((of(WEMBY).games_played, of(WEMBY).missed_in_a_row, of(WEMBY).not_yet_played), (6, 0, false));
+        assert_eq!(of(WEMBY).team.as_deref(), Some("SAS"));
+        assert_eq!((of(bench).usual_minutes, of(bench).last_minutes.clone()), (12.0, vec![10.0, 14.0]));
+        assert_eq!((of(bench).games_played, of(bench).missed_in_a_row), (2, 2));
+        assert_eq!((of(rookie).usual_minutes, of(rookie).last_minutes.is_empty()), (22.0, true));
+        assert_eq!((of(rookie).games_played, of(rookie).missed_in_a_row, of(rookie).not_yet_played), (0, 6, true));
+        // a team's regulars as the model holds them, and a team with none is still a team
+        let regulars: Vec<_> = read.regulars["SAS"].iter().map(|r| (r.player_id, r.missed_in_a_row)).collect();
+        assert_eq!(regulars, vec![(WEMBY, 0), (rookie, 6)]);
+        assert_eq!(read.regulars["SAS"][0].usual_minutes, of(WEMBY).usual_minutes);
+        assert!(read.regulars["SAS"][1].not_yet_played && read.regulars["DAL"].is_empty());
+        assert_eq!(read.games_left, BTreeMap::from([("DAL".to_string(), 0), ("SAS".to_string(), 3)]));
+        // as the wire carries it
+        let sent = serde_json::to_value(&read).unwrap();
+        assert_eq!(
+            sent["players"][0],
+            json!({
+                "player_id": WEMBY, "team": "SAS", "games_played": 6, "usual_minutes": 353.0 / 11.0,
+                "last_minutes": [34.0, 32.0, 36.0, 28.0, 33.0], "missed_in_a_row": 0, "not_yet_played": false,
+            })
+        );
+        assert_eq!(sent["regulars"]["SAS"][1]["player_id"], json!(rookie));
+        assert_eq!(sent["games_left"], json!({"DAL": 0, "SAS": 3}));
     }
 
     #[test]
@@ -411,7 +603,7 @@ mod tests {
     #[test]
     fn a_day_outside_the_season_it_names_is_refused() {
         let morning = |season: &str, as_of: NaiveDate| {
-            MorningRequest { season: season.into(), as_of, notes: hand_alone() }.check()
+            MorningRequest { season: season.into(), as_of, notes: hand_alone(), reading: false }.check()
         };
         let tried = |season: &str, as_of: NaiveDate| {
             TryRequest { season: season.into(), as_of, analyst_notes: false, player_id: 1, note: None }.check()

@@ -310,7 +310,7 @@ async fn a_morning_built_to_order_is_the_one_the_data_platform_stored() {
     let engine = Engine::reading(bundled().expect("bundled coefficients"), settings);
 
     let inputs = engine.read(&stored.season, day, true).await.expect("the morning's reads");
-    let answer = morning(&inputs, &engine.coefficients, &[Notes::Analyst, Notes::Hand]);
+    let answer = morning(&inputs, &engine.coefficients, &[Notes::Analyst, Notes::Hand], true);
     let analyst = answer.builds.analyst.as_ref().expect("the build with the analyst's notes");
     let hand = answer.builds.hand.as_ref().expect("the build on the notes by hand");
     assert_eq!(analyst.rows.len(), python.len(), "not as many players as were stored");
@@ -335,8 +335,20 @@ async fn a_morning_built_to_order_is_the_one_the_data_platform_stored() {
     // read without the analyst's notes, the same build by hand, and no other
     let by_hand = engine.read(&stored.season, day, false).await.expect("the morning's reads");
     assert!(by_hand.analyst_notes.is_none());
-    let alone = morning(&by_hand, &engine.coefficients, &[Notes::Hand]);
+    let alone = morning(&by_hand, &engine.coefficients, &[Notes::Hand], false);
     assert_eq!(alone.builds.hand.as_ref(), Some(hand));
+
+    // the season as read, asked for with the builds: every stored player is in it as his row has him
+    let read = answer.reading.as_ref().expect("the season as read");
+    assert!(alone.reading.is_none());
+    for row in &analyst.rows {
+        let p = read.players.iter().find(|p| p.player_id == row.player).expect("read");
+        assert_eq!((&p.team, p.games_played), (&row.raw.team, row.raw.parts.games_played), "{}", row.player);
+        assert_eq!((p.missed_in_a_row, p.not_yet_played), (row.raw.parts.streak, row.raw.parts.not_yet_played));
+        assert!(p.last_minutes.len() == p.games_played.min(5));
+    }
+    assert!(read.regulars.values().flatten().all(|m| m.usual_minutes >= 20.0));
+    assert!(read.regulars.values().any(|members| !members.is_empty()) && !read.games_left.is_empty());
 
     // a note tried on a player the morning plays: as he stands is his stored row, and with his
     // season written off he plays no game

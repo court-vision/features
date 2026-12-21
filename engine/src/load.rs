@@ -1,6 +1,7 @@
 //! The morning's reads from Postgres: a port of the data platform's
-//! `services/live_projection_inputs.py` (`load_inputs`, and the analyst's notes `with_analyst_notes`
-//! reads), the adopted status table (`services/status_table.py`), and the stored snapshot the
+//! `services/live_projection_inputs.py` (`load_inputs`; the analyst's notes its Python copy of the
+//! model reads with `with_analyst_notes`, `fits/live_projection_rows.py` there since step 6c), the
+//! adopted status table (`services/status_table.py`), and the stored snapshot the
 //! shadow compares with.
 //!
 //! Every query is the one the Python issues, with numbers cast to `float8` in SQL: a `numeric`

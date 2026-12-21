@@ -1,6 +1,7 @@
 //! The live projection: every player's line for each game his team has left, as of a morning.
 //!
-//! A port of the data platform's `services/live_projection_model.py`, which documents the model
+//! A port of the data platform's Python live model (`fits/live_projection_model.py` there since
+//! step 6c of "Facts in Python, processing in Rust"), which documents the model
 //! (skill per minute, role by who is missing, games from the return curves). The port keeps the
 //! Python's order of operations everywhere, including the order players and teams are visited in,
 //! so it gives the same numbers to the last bit; `pyfloat` holds the few places Python's float
@@ -183,6 +184,11 @@ impl PlayerState {
     /// Games played this season.
     pub fn n(&self) -> usize {
         self.minutes.len()
+    }
+
+    /// His established minutes a game: this season's games, with the projection worth five more.
+    pub fn established(&self) -> f64 {
+        established(self.total_minutes, self.n(), self.prior.as_ref().map(|p| p.minutes))
     }
 }
 

@@ -1,6 +1,6 @@
 //! The fitted coefficients: `static/live_projection_coefficients.json` in the data platform, fitted
-//! in Python (`scripts/fit_live_projection.py`) and only ever loaded here. Retuning a number is a
-//! new file, never a Rust change.
+//! in Python (`scripts/fit_live_projection.py`, on its Python copy of the model in `fits/`) and
+//! only ever loaded here. Retuning a number is a new file, never a Rust change.
 
 use std::collections::HashMap;
 
