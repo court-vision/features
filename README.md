@@ -177,6 +177,12 @@ platform's analyst makes its screen and its reads' packets from it, and until th
 with a Python copy of the model, the last place a model ran in that service. Left out, nothing is
 added: the morning pipeline's answer is byte for byte what it was.
 
+A reading agrees with itself, and the data platform refuses a morning whose reading does not: a
+player is read once; a regular is listed once, under the team his own record names, with the same
+absence and the same usual minutes as that record (to the last bit, or the one before it for a
+regular yet to play); and a player a build expects to play is on a team with a game left. The corpus
+test holds every recorded morning to that.
+
 The Python copy itself is not deleted. The offline coefficient fits measure the model by running it,
 and fitting stays in Python, so the copy moved out of the data platform's service into a folder its
 image does not carry (`fits/` there). It publishes nothing; what holds it to this crate is the parity

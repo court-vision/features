@@ -358,6 +358,9 @@ fn the_season_as_read_agrees_with_every_row_and_the_box_scores() {
             assert_eq!(p.not_yet_played, parts.not_yet_played, "{name}: {pid}");
             let left = p.team.as_ref().and_then(|t| read.games_left.get(t)).copied().unwrap_or(0);
             assert_eq!(left, parts.team_games_left, "{name}: {pid}");
+            // nobody is expected to play for a team with no game left: the data platform
+            // refuses a morning that says so
+            assert!(row.raw.games <= 0.0 || left > 0, "{name}: {pid}: {} games, none left", row.raw.games);
             // his last games, five at most
             let mut played = minutes.remove(&pid).unwrap_or_default();
             played.sort_by(|a, b| (a.0, a.1).cmp(&(b.0, b.1)));
@@ -375,8 +378,12 @@ fn the_season_as_read_agrees_with_every_row_and_the_box_scores() {
             assert!((p.usual_minutes - expected).abs() < 0.0501, "{name}: {pid}: {} vs {expected}", p.usual_minutes);
             players += 1;
         }
+        // a regular is one team's, once, and agrees with his own record: the data platform
+        // refuses a reading where he does not
+        let mut listed: HashSet<i64> = HashSet::new();
         for (team, members) in &read.regulars {
             for m in members {
+                assert!(listed.insert(m.player_id), "{name}: {} is a regular twice", m.player_id);
                 let p = by_id[&m.player_id];
                 assert_eq!(p.team.as_ref(), Some(team), "{name}: {}", m.player_id);
                 // the same level, to the last bit or the one before it: a regular yet to play is

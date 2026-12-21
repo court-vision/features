@@ -172,7 +172,9 @@ pub struct PlayerRead {
     pub not_yet_played: bool,
 }
 
-/// One of a team's regulars: a player established at twenty minutes a game or more.
+/// One of a team's regulars: a player established at twenty minutes a game or more. He is one of
+/// `Reading::players`, read under this team, and says of him what that record says: the data
+/// platform refuses a reading where the two differ.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Regular {
     pub player_id: i64,
