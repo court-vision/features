@@ -6,7 +6,7 @@ Views drawn with [ratatui](https://ratatui.rs), in two homes from one crate:
   escape codes that redraw it; the pane writes them into [xterm.js](https://xtermjs.org), a real
   terminal emulator. `view wemby` in the pane opens the stats view.
 - **`cv`, a command line.** Built natively, the same view draws in your own terminal through
-  crossterm: `cargo run --release --features cli -- stats wemby`. It reads the public API
+  crossterm: `cargo run --release --features cli -- stats wembanyama`. It reads the public API
   (`CV_API` to point it elsewhere), so it needs no sign-in.
 
 A view only draws and answers keys. The host reads the API and hands it the answer, so a view has no
@@ -35,7 +35,7 @@ gray), so the pane's theme, or your terminal's, decides how it looks.
 
 ```bash
 cargo test                                   # the view drawn into ratatui's test backend
-cargo run --release --features cli -- stats wemby
+cargo run --release --features cli -- stats wembanyama
 
 # The web app's copy (commit the frontend's changes it makes):
 rustup target add wasm32-unknown-unknown

@@ -2,14 +2,15 @@
 //! pane draws from Wasm, built natively and drawn through crossterm.
 //!
 //! ```text
-//! cargo run --release --features cli -- stats wemby
+//! cargo run --release --features cli -- stats wembanyama
 //! cargo run --release --features cli -- stats 1641705      # an NBA player id
-//! CV_API=http://localhost:8000 cargo run --features cli -- stats wemby
+//! CV_API=http://localhost:8000 cargo run --features cli -- stats wembanyama
 //! ```
 //!
 //! It reads only the public API (no sign-in), so it shows what Scout shows signed out.
 
 use std::process::ExitCode;
+use std::time::Duration;
 
 use cv_terminal::{Flow, Key, PlayerStats, StatsView, ViewInput};
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
@@ -30,7 +31,7 @@ fn main() -> ExitCode {
     let input = match read(rest.trim()) {
         Ok(i) => i,
         Err(e) => {
-            eprintln!("cv: {e}");
+            eprintln!("cv: {}", printable(&e.to_string()));
             return ExitCode::FAILURE;
         }
     };
@@ -39,7 +40,7 @@ fn main() -> ExitCode {
     match run(&mut view) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("cv: {e}");
+            eprintln!("cv: {}", printable(&e.to_string()));
             ExitCode::FAILURE
         }
     }
@@ -102,8 +103,15 @@ fn api() -> String {
     std::env::var("CV_API").unwrap_or_else(|_| "https://api.courtvision.dev".into())
 }
 
+/// An answer that stalls (a connection that opens and then says nothing) ends as an error.
+const API_TIMEOUT: Duration = Duration::from_secs(20);
+
 fn get<T: for<'de> Deserialize<'de>>(path: &str, query: &[(&str, &str)]) -> Result<T, String> {
-    let mut req = ureq::get(format!("{}{path}", api()));
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(API_TIMEOUT))
+        .build()
+        .into();
+    let mut req = agent.get(format!("{}{path}", api()));
     for (k, v) in query {
         req = req.query(*k, *v);
     }
@@ -116,6 +124,20 @@ fn get<T: for<'de> Deserialize<'de>>(path: &str, query: &[(&str, &str)]) -> Resu
     answer
         .data
         .ok_or_else(|| answer.message.unwrap_or_else(|| "no answer".into()))
+}
+
+/// Text from the API, safe to print: control characters (an escape sequence in an error message
+/// from a `CV_API` you pointed it at) are shown escaped instead of reaching your terminal.
+fn printable(s: &str) -> String {
+    s.chars()
+        .map(|c| {
+            if c.is_control() {
+                c.escape_default().to_string()
+            } else {
+                c.to_string()
+            }
+        })
+        .collect()
 }
 
 /// The player a name (or NBA id) names, and his season.

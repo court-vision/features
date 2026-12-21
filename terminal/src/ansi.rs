@@ -64,6 +64,13 @@ impl Backend for AnsiBackend {
             }
             self.out.push_str(cell.symbol());
         }
+        // The emulator's cursor now rests just past the last cell written (the last column holds it).
+        if let Some(p) = last {
+            self.cursor = Position {
+                x: (p.x + 1).min(self.size.width.saturating_sub(1)),
+                y: p.y,
+            };
+        }
         self.out.push_str("\x1b[0m");
         Ok(())
     }
@@ -205,6 +212,11 @@ mod tests {
         let out = term.backend_mut().take();
         assert!(out.contains("\x1b[1;3H"), "{out:?}");
         assert!(out.contains('d') && !out.contains('a'), "{out:?}");
+        // The cursor is where the emulator's is: just past the d.
+        assert_eq!(
+            term.backend_mut().get_cursor_position().unwrap(),
+            Position::new(3, 0)
+        );
     }
 
     #[test]

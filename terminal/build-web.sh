@@ -31,18 +31,35 @@ fi
 
 if command -v sha256sum >/dev/null; then sum=sha256sum; else sum="shasum -a 256"; fi
 hash=$($sum "$out/cv_terminal_bg.wasm" | cut -c1-12)
-mkdir -p "$web/public/wasm" "$web/src/lib/cv-terminal"
-rm -f "$web"/public/wasm/cv_terminal_bg.*.wasm
-cp "$out/cv_terminal_bg.wasm" "$web/public/wasm/cv_terminal_bg.$hash.wasm"
+module="cv_terminal_bg.$hash.wasm"
+
+# Everything the app gets is made and checked here first; nothing in the app changes until then.
 # The bindings' fallback path points beside them, where a bundler would look for the module and
 # not find it: it points at the served copy instead (the app passes that path anyway).
-sed "s|new URL('cv_terminal_bg.wasm', import.meta.url)|'/wasm/cv_terminal_bg.$hash.wasm'|" \
-  "$out/cv_terminal.js" > "$web/src/lib/cv-terminal/cv_terminal.js"
-grep -q "import.meta.url" "$web/src/lib/cv-terminal/cv_terminal.js" && { echo "the bindings still name a file beside them" >&2; exit 1; }
-cp "$out/cv_terminal.d.ts" "$web/src/lib/cv-terminal/"
-cat > "$web/src/lib/cv-terminal/wasm.ts" <<TS
+sed "s|new URL('cv_terminal_bg.wasm', import.meta.url)|'/wasm/$module'|" \
+  "$out/cv_terminal.js" > "$out/web.js"
+grep -q "import.meta.url" "$out/web.js" && { echo "the bindings still name a file beside them" >&2; exit 1; }
+grep -q "/wasm/$module" "$out/web.js" || { echo "the bindings don't name /wasm/$module" >&2; exit 1; }
+cat > "$out/wasm.ts" <<TS
 // Written by features/terminal/build-web.sh: where the Wasm module this build of the bindings
 // goes with is served. Named by its content, so a new build never meets an old module.
-export const CV_TERMINAL_WASM = "/wasm/cv_terminal_bg.$hash.wasm";
+export const CV_TERMINAL_WASM = "/wasm/$module";
 TS
-echo "cv_terminal_bg.$hash.wasm: $(wc -c < "$out/cv_terminal_bg.wasm") bytes"
+
+# One writer at a time into an app checkout.
+mkdir -p "$web/public/wasm" "$web/src/lib/cv-terminal"
+lock="$web/src/lib/cv-terminal/.build-web.lock"
+mkdir "$lock" 2>/dev/null || { echo "another build-web.sh is writing into $web (or one died: remove $lock)" >&2; exit 1; }
+trap 'rm -rf "$out"; rmdir "$lock" 2>/dev/null || true' EXIT
+
+# Each file lands whole (copied beside its place, then renamed over it). The new module goes in
+# first and the old ones leave last, so the loader never names a module that isn't there.
+put() { cp "$1" "$2.tmp" && mv -f "$2.tmp" "$2"; }
+put "$out/cv_terminal_bg.wasm" "$web/public/wasm/$module"
+put "$out/web.js" "$web/src/lib/cv-terminal/cv_terminal.js"
+put "$out/cv_terminal.d.ts" "$web/src/lib/cv-terminal/cv_terminal.d.ts"
+put "$out/wasm.ts" "$web/src/lib/cv-terminal/wasm.ts"
+for old in "$web"/public/wasm/cv_terminal_bg.*.wasm; do
+  [ "$old" = "$web/public/wasm/$module" ] || rm -f "$old"
+done
+echo "$module: $(wc -c < "$out/cv_terminal_bg.wasm") bytes"

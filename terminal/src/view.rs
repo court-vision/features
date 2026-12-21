@@ -224,23 +224,22 @@ impl StatsView {
         .flatten()
         .collect::<Vec<_>>()
         .join(" · ");
-        f.render_widget(
-            Line::from(vec![
-                Span::raw(" "),
-                Span::styled(s.name.to_uppercase(), Style::new().fg(TEXT).bold()),
-                Span::raw("  "),
-                Span::styled(what, Style::new().fg(SOFT)),
-            ]),
-            area,
-        );
+        let name = vec![
+            Span::raw(" "),
+            Span::styled(s.name.to_uppercase(), Style::new().fg(TEXT).bold()),
+        ];
+        let mut with_what = name.clone();
+        with_what.extend([Span::raw("  "), Span::styled(what, Style::new().fg(SOFT))]);
         let m = self.metric();
         let avg = (m.season)(&s.avg_stats);
         let vals = self.values(m);
-        let mut right = vec![
+        let avg_only = vec![
             Span::styled(format!("{} ", m.label), Style::new().fg(SOFT)),
             Span::styled(format!("{avg:.1}"), Style::new().fg(TEXT).bold()),
-            Span::styled(" avg", Style::new().fg(SOFT)),
+            Span::styled(" avg ", Style::new().fg(SOFT)),
         ];
+        let mut right = avg_only[..2].to_vec();
+        right.push(Span::styled(" avg", Style::new().fg(SOFT)));
         if vals.len() >= FORM_GAMES {
             let last = mean(&vals[vals.len() - FORM_GAMES..]);
             let (arrow, color) = if last >= avg {
@@ -254,6 +253,19 @@ impl StatsView {
             ]);
         }
         right.push(Span::raw(" "));
+        // A narrow screen gives up the form, then the team and games, then the average: the two
+        // sides never draw over each other.
+        let (left, right) = fit_sides(
+            area.width,
+            &[
+                (&with_what, &right),
+                (&with_what, &avg_only),
+                (&name, &right),
+                (&name, &avg_only),
+                (&name, &[]),
+            ],
+        );
+        f.render_widget(Line::from(left), area);
         f.render_widget(Line::from(right).alignment(Alignment::Right), area);
     }
 
@@ -278,32 +290,31 @@ impl StatsView {
     fn draw_keys(&self, f: &mut Frame, area: Rect) {
         let key = |k: &'static str| Span::styled(k, Style::new().fg(TEXT).bold());
         let say = |s: &'static str| Span::styled(s, Style::new().fg(MUTED));
-        f.render_widget(
-            Line::from(vec![
-                Span::raw(" "),
-                key("←→"),
-                say(" game   "),
-                key("⇥"),
-                say(" or "),
-                key("1-8"),
-                say(" stat   "),
-                key("home end"),
-                say(" first, last   "),
-                key("q"),
-                say(" close"),
-            ]),
-            area,
-        );
-        if !self.credit.is_empty() {
-            f.render_widget(
-                Line::from(Span::styled(
-                    format!("{} ", self.credit),
-                    Style::new().fg(MUTED),
-                ))
-                .alignment(Alignment::Right),
-                area,
-            );
-        }
+        let keys = vec![
+            Span::raw(" "),
+            key("←→"),
+            say(" game   "),
+            key("⇥"),
+            say(" or "),
+            key("1-8"),
+            say(" stat   "),
+            key("home end"),
+            say(" first, last   "),
+            key("q"),
+            say(" close"),
+        ];
+        let credit = if self.credit.is_empty() {
+            vec![]
+        } else {
+            vec![Span::styled(
+                format!("{} ", self.credit),
+                Style::new().fg(MUTED),
+            )]
+        };
+        // The credit goes first when the line is short: the keys stay readable.
+        let (left, right) = fit_sides(area.width, &[(&keys, &credit), (&keys, &[])]);
+        f.render_widget(Line::from(left), area);
+        f.render_widget(Line::from(right).alignment(Alignment::Right), area);
     }
 
     /// The stat game by game, his five-game form over it, the season's average under both, and
@@ -314,6 +325,9 @@ impl StatsView {
         let n = vals.len();
         let avg = (m.season)(&self.stats.avg_stats);
         let top = nice_ceiling(vals.iter().copied().fold(avg, f64::max) * 1.08);
+        // Fantasy points can go below zero (a short night of misses and turnovers).
+        let low = vals.iter().copied().fold(0.0, f64::min);
+        let bottom = if low < 0.0 { -nice_ceiling(-low) } else { 0.0 };
         let x_max = (n.max(2) - 1) as f64;
 
         let points: Vec<(f64, f64)> = vals
@@ -326,7 +340,7 @@ impl StatsView {
             .collect();
         let season = [(0.0, avg), (x_max, avg)];
         let at = self.sel as f64;
-        let rule = [(at, 0.0), (at, top)];
+        let rule = [(at, bottom), (at, top)];
         let here = [(at, vals[self.sel])];
 
         let datasets = vec![
@@ -367,7 +381,7 @@ impl StatsView {
         } else {
             self.games.iter().map(GameLog::short_date).collect()
         };
-        let y_labels = [0.0, top / 2.0, top].map(|v| format!("{v:>3.0}"));
+        let y_labels = [bottom, (bottom + top) / 2.0, top].map(|v| format!("{v:>3.0}"));
 
         let legend = Line::from(vec![
             Span::styled("━ game ", Style::new().fg(ACCENT)),
@@ -400,7 +414,7 @@ impl StatsView {
             )
             .y_axis(
                 Axis::default()
-                    .bounds([0.0, top])
+                    .bounds([bottom, top])
                     .labels(y_labels)
                     .style(Style::new().fg(MUTED)),
             );
@@ -672,6 +686,22 @@ impl StatsView {
     }
 }
 
+/// The first pair of left and right spans that fit in `width` side by side, a column apart; the
+/// last pair when none does.
+fn fit_sides(
+    width: u16,
+    pairs: &[(&[Span<'static>], &[Span<'static>])],
+) -> (Vec<Span<'static>>, Vec<Span<'static>>) {
+    let w = |spans: &[Span]| spans.iter().map(Span::width).sum::<usize>();
+    let (l, r) = pairs
+        .iter()
+        .find(|(l, r)| w(l) + w(r) < width as usize)
+        .or(pairs.last())
+        .copied()
+        .unwrap_or((&[], &[]));
+    (l.to_vec(), r.to_vec())
+}
+
 /// `rows` rows across the middle of `area`.
 fn middle(area: Rect, rows: u16) -> Rect {
     let [_, mid, _] = Layout::vertical([
@@ -878,6 +908,31 @@ mod tests {
         assert_eq!(even_rows(8, 9), 8);
         assert_eq!(even_rows(4, 3), 2);
         assert_eq!(even_rows(3, 0), 1);
+    }
+
+    #[test]
+    fn narrow_lines_never_overlap() {
+        let v = wemby();
+        let s = screen(&v, 60, 20);
+        let lines: Vec<&str> = s.lines().collect();
+        // The name stays whole; the five-game form gives way to the average.
+        assert!(lines[0].starts_with(" VICTOR WEMBANYAMA"), "{s}");
+        assert!(lines[0].contains("FPTS 67.7 avg"), "{s}");
+        // The keys stay whole; the credit gives way.
+        let keys = lines.last().unwrap();
+        assert!(keys.contains("q close"), "{s}");
+        let mut v = wemby();
+        v.credit = "ratatui · Rust → Wasm".into();
+        assert!(!screen(&v, 60, 20).lines().last().unwrap().contains("Wasm"));
+        assert!(screen(&v, 120, 20).lines().last().unwrap().contains("Wasm"));
+    }
+
+    #[test]
+    fn a_night_below_zero_stays_on_the_chart() {
+        let mut v = wemby();
+        v.games[0].fpts = -4.0;
+        let s = screen(&v, 120, 30);
+        assert!(s.contains(" -4 │"), "{s}");
     }
 
     #[test]
