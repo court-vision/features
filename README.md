@@ -167,6 +167,19 @@ from: a stored snapshot still reaches that state through `POST /v1/rerun`, where
 beside its own rows of a moment before. There is no Python answer behind either: without the engine
 the data platform's run fails and the next one asks again.
 
+**The preseason projection (step 6b of "Facts in Python, processing in Rust"):** `POST /v1/preseason`
+works out the line and the games expected of every rostered player for the season ahead, the model
+the data platform ran in Python until this step (`services/projection_model.py` there): three seasons
+of history aged through the fitted curve and regressed toward the player's role, blended with ESPN's
+projection, with the curated adjustments applied last. Unlike a morning it reads nothing. The data
+platform sends the facts it read (the seasons, ESPN's line, the adjustments resolved to numbers, who
+is in the league now) and the coefficients it fitted, so a refit is a new file there and never a
+change here. The answer is every player's line at each stage, unrounded, and the rostered players
+there is nothing to project from, so a caller can tell a whole answer from a part of one. It is here
+first: nothing calls it until the data platform's side of the step is live. From then the preseason
+pipeline (Aug 15 to Oct 31) stores the final lines under `cv`, and the projections editor, which is
+open all year, shows the stages and tries an adjustment by asking again with it in place.
+
 With `"owed": true` a `lines` night also names, teammate by teammate, the minutes each regular's expected
 absence adds to the player's (`owed`), and his minutes with every regular available
 (`available_minutes`): the role part is linear in the missing minutes before its clamp, so the shares
@@ -202,6 +215,7 @@ with no position (so his minutes count as before). The lift is `position_lift` i
 | `snapshot` | A morning's build, and each player's row as `nba.player_projections` stores it (`cv_live`) |
 | `contract` | `lines`, `explain`, `state` and `changes`: what a caller asks and what comes back |
 | `morning` | A morning built to order for the data platform (its rows, by hand and with the analyst's notes), and a note tried on a player |
+| `preseason` | The preseason projection, from the request alone: the statistical line, the blend with ESPN's, the adjustments |
 | `coefficients` | The fitted coefficients: the data platform's file, bundled (`coefficients/`) |
 | `load` | A morning's inputs and the stored rows, read from Postgres as the data platform reads them |
 | `service` | Refresh on request: a new stored morning is built and compared, anything else reruns on the day as it stands; keep the states |
@@ -214,6 +228,13 @@ injuries, trades, late signings, verdicts and notes of every kind, from the seco
 the day after its last game, under the fitted coefficients and with their switches off. Every player's
 stored row must be the same, and his unrounded expected games, minutes and line the same float to the
 last bit. Real mornings are compared in the shadow deploy (step 2).
+
+The preseason projection is held the same way: `tests/preseason.rs` asks for every league in
+`tests/preseason/leagues.json.gz`, 15 made-up leagues (veterans, rookies ESPN alone projects, players
+ESPN skips, retired players, the short seasons, adjustments of every kind, coefficients with their
+parts switched off) answered by the data platform's Python model (`tests/preseason/gen.py` records
+them), and every figure of every stage must be the same float to the last bit. The Python model goes
+at step 6c; from then on the file is the only record of what it answered and is not recorded again.
 
 ```bash
 cd engine

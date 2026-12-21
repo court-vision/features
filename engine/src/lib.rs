@@ -12,7 +12,9 @@
 //! Postgres (`load`), builds beside every snapshot the data platform stores and compares the rows
 //! (`service`), and the features server answers the contract from the state it built. Step 6a of
 //! "Facts in Python, processing in Rust" adds a morning built to order (`morning`): once the data
-//! platform stores what that answers, the snapshot of each morning is the engine's own build.
+//! platform stores what that answers, the snapshot of each morning is the engine's own build. Step 6b
+//! adds the preseason projection (`preseason`), built from a request alone: the data platform sends
+//! the seasons, ESPN's line and the adjustments it read, and stores the answer.
 //!
 //! One estimate is about games rather than players: `game_chance`, an NBA game's win chance from
 //! its score and clock, which the Scout game sheet shows beside its margin chart.
@@ -25,6 +27,7 @@ pub mod load;
 pub mod model;
 pub mod morning;
 pub mod notes;
+pub mod preseason;
 pub mod pyfloat;
 pub mod service;
 pub mod snapshot;
