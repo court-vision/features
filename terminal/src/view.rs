@@ -375,14 +375,19 @@ impl StatsView {
             Span::styled("━ season ", Style::new().fg(SOFT)),
         ])
         .alignment(Alignment::Right);
+        let mut title = vec![
+            Span::raw(" "),
+            Span::styled(m.label, Style::new().fg(ACCENT).bold()),
+            Span::styled(" game by game ", Style::new().fg(SOFT)),
+        ];
+        // A narrow chart keeps the stat's name and the legend; the words would run into it.
+        if area.width < (title.iter().map(Span::width).sum::<usize>() + legend.width() + 3) as u16 {
+            title[2] = Span::raw(" ");
+        }
         let block = Block::bordered()
             .border_type(BorderType::Rounded)
             .border_style(Style::new().fg(MUTED))
-            .title(Line::from(vec![
-                Span::raw(" "),
-                Span::styled(m.label, Style::new().fg(ACCENT).bold()),
-                Span::styled(" game by game ", Style::new().fg(SOFT)),
-            ]))
+            .title(Line::from(title))
             .title(legend);
         let chart = Chart::new(datasets)
             .block(block)
@@ -476,22 +481,31 @@ impl StatsView {
 
     /// The season's line, the cursor's game in full, then the games newest first with a bar each.
     fn draw_side(&self, f: &mut Frame, area: Rect) {
-        let game_rows = if area.height >= 5 + 4 + 5 { 4 } else { 0 };
+        // The boxes wrap their stats to the side's width (36 to 50 columns), so their heights
+        // follow it: a narrow side gives the season and the game more rows and the log fewer.
+        let inner = area.width.saturating_sub(2);
+        let season_lines = self.season_lines(inner);
+        let season_rows = season_lines.len() as u16 + 2;
+        let game_lines = self.game_lines(inner);
+        let game_rows = if area.height >= season_rows + game_lines.len() as u16 + 2 + 5 {
+            game_lines.len() as u16 + 2
+        } else {
+            0
+        };
         let [season, game, log] = Layout::vertical([
-            Constraint::Length(5),
+            Constraint::Length(season_rows),
             Constraint::Length(game_rows),
             Constraint::Fill(1),
         ])
         .areas(area);
-        self.draw_season(f, season);
+        self.draw_season(f, season, season_lines);
         if game_rows > 0 {
-            self.draw_game(f, game);
+            self.draw_game(f, game, game_lines);
         }
         self.draw_log(f, log);
     }
 
-    fn draw_season(&self, f: &mut Frame, area: Rect) {
-        let a = &self.stats.avg_stats;
+    fn draw_season(&self, f: &mut Frame, area: Rect, lines: Vec<Line<'static>>) {
         let block = Block::bordered()
             .border_type(BorderType::Rounded)
             .border_style(Style::new().fg(MUTED))
@@ -500,6 +514,13 @@ impl StatsView {
                 Span::styled("Season", Style::new().fg(TEXT).bold()),
                 Span::styled(" per game ", Style::new().fg(SOFT)),
             ]));
+        f.render_widget(Paragraph::new(lines).block(block), area);
+    }
+
+    /// The season's averages as a table (a row of names over a row of numbers, five columns a
+    /// stat) and its percentages, each wrapped into as few even rows as `width` allows.
+    fn season_lines(&self, width: u16) -> Vec<Line<'static>> {
+        let a = &self.stats.avg_stats;
         let cols = [
             ("MIN", a.avg_minutes),
             ("PTS", a.avg_points),
@@ -510,14 +531,15 @@ impl StatsView {
             ("TO", a.avg_turnovers),
             ("3PM", a.avg_fg3m),
         ];
-        let head: Vec<Span> = cols
-            .iter()
-            .map(|(k, _)| Span::styled(format!("{k:>5}"), Style::new().fg(MUTED)))
-            .collect();
-        let vals: Vec<Span> = cols
-            .iter()
-            .map(|(_, v)| Span::styled(format!("{v:>5.1}"), Style::new().fg(TEXT)))
-            .collect();
+        let mut lines = Vec::new();
+        for row in cols.chunks(even_rows(cols.len(), width / 5)) {
+            lines.push(Line::from_iter(row.iter().map(|(k, _)| {
+                Span::styled(format!("{k:>5}"), Style::new().fg(MUTED))
+            })));
+            lines.push(Line::from_iter(row.iter().map(|(_, v)| {
+                Span::styled(format!("{v:>5.1}"), Style::new().fg(TEXT))
+            })));
+        }
         let mut pct = vec![
             pct_span("FG", a.avg_fg_pct),
             pct_span("FT", a.avg_ft_pct),
@@ -526,14 +548,13 @@ impl StatsView {
         if let Some(u) = self.stats.advanced_stats.as_ref().and_then(|x| x.usg_pct) {
             pct.push(pct_span("USG", u));
         }
-        let pct: Vec<Span> = pct.into_iter().flatten().collect();
-        f.render_widget(
-            Paragraph::new(vec![Line::from(head), Line::from(vals), Line::from(pct)]).block(block),
-            area,
-        );
+        for row in pct.chunks(even_rows(pct.len(), width / PCT_W)) {
+            lines.push(Line::from_iter(row.iter().flatten().cloned()));
+        }
+        lines
     }
 
-    fn draw_game(&self, f: &mut Frame, area: Rect) {
+    fn draw_game(&self, f: &mut Frame, area: Rect, lines: Vec<Line<'static>>) {
         let g = &self.games[self.sel];
         let score = match (g.team_score, g.opp_score) {
             (Some(a), Some(b)) => format!(" {a}-{b}"),
@@ -564,47 +585,32 @@ impl StatsView {
                 ])
                 .alignment(Alignment::Right),
             );
-        let stat = |v: f64, k: &'static str| {
-            [
-                Span::styled(num(v), Style::new().fg(TEXT)),
-                Span::styled(format!(" {k}  "), Style::new().fg(MUTED)),
+        f.render_widget(Paragraph::new(lines).block(block), area);
+    }
+
+    /// The cursor's game line, wrapped to `width`: each stat stays whole on one row.
+    fn game_lines(&self, width: u16) -> Vec<Line<'static>> {
+        let Some(g) = self.games.get(self.sel) else {
+            return Vec::new();
+        };
+        let stat = |v: String, k: &'static str| {
+            vec![
+                Span::styled(v, Style::new().fg(TEXT)),
+                Span::styled(format!(" {k}"), Style::new().fg(MUTED)),
             ]
         };
-        let line1: Vec<Span> = [
-            stat(g.min, "min"),
-            stat(g.pts, "pts"),
-            stat(g.reb, "reb"),
-            stat(g.ast, "ast"),
-            stat(g.stl, "stl"),
-        ]
-        .into_iter()
-        .flatten()
-        .collect();
-        let line2: Vec<Span> = [
-            stat(g.blk, "blk"),
-            stat(g.tov, "to"),
-            [
-                Span::styled(
-                    format!("{}/{}", num(g.fgm), num(g.fga)),
-                    Style::new().fg(TEXT),
-                ),
-                Span::styled(" fg  ", Style::new().fg(MUTED)),
-            ],
-            [
-                Span::styled(
-                    format!("{}/{}", num(g.ftm), num(g.fta)),
-                    Style::new().fg(TEXT),
-                ),
-                Span::styled(" ft", Style::new().fg(MUTED)),
-            ],
-        ]
-        .into_iter()
-        .flatten()
-        .collect();
-        f.render_widget(
-            Paragraph::new(vec![Line::from(line1), Line::from(line2)]).block(block),
-            area,
-        );
+        let cells = vec![
+            stat(num(g.min), "min"),
+            stat(num(g.pts), "pts"),
+            stat(num(g.reb), "reb"),
+            stat(num(g.ast), "ast"),
+            stat(num(g.stl), "stl"),
+            stat(num(g.blk), "blk"),
+            stat(num(g.tov), "to"),
+            stat(format!("{}/{}", num(g.fgm), num(g.fga)), "fg"),
+            stat(format!("{}/{}", num(g.ftm), num(g.fta)), "ft"),
+        ];
+        wrap(cells, width, 2)
     }
 
     fn draw_log(&self, f: &mut Frame, area: Rect) {
@@ -677,11 +683,60 @@ fn middle(area: Rect, rows: u16) -> Rect {
     mid
 }
 
+/// Columns a percentage takes in the season box: `  FG 47.1%`, or ` USG 100.0%` at most.
+const PCT_W: u16 = 11;
+
 fn pct_span(k: &'static str, v: f64) -> [Span<'static>; 2] {
     [
-        Span::styled(format!("{k:>5} "), Style::new().fg(MUTED)),
-        Span::styled(format!("{v:.1}%"), Style::new().fg(TEXT)),
+        Span::styled(format!("{k:>4} "), Style::new().fg(MUTED)),
+        Span::styled(format!("{:<6}", format!("{v:.1}%")), Style::new().fg(TEXT)),
     ]
+}
+
+/// How many of `n` items go on a row when at most `fit` do: as few rows as possible, kept even
+/// (8 stats in 6 columns make two rows of 4, not 6 and 2).
+fn even_rows(n: usize, fit: u16) -> usize {
+    let fit = (fit as usize).max(1);
+    let rows = n.div_ceil(fit);
+    n.div_ceil(rows.max(1)).max(1)
+}
+
+/// Lays cells out left to right, `gap` columns apart, in as few rows as fit in `width`, with
+/// the rows kept about even (no lone cell on the last row when the rows above could share).
+fn wrap(cells: Vec<Vec<Span<'static>>>, width: u16, gap: u16) -> Vec<Line<'static>> {
+    let widths: Vec<usize> = cells
+        .iter()
+        .map(|c| c.iter().map(Span::width).sum())
+        .collect();
+    // Where each row starts, filling every row as far as `w` allows.
+    let breaks = |w: usize| {
+        let mut starts = vec![0];
+        let mut used = 0;
+        for (i, &cw) in widths.iter().enumerate() {
+            if i > 0 && used + gap as usize + cw > w {
+                starts.push(i);
+                used = cw;
+            } else {
+                used += if i > 0 { gap as usize } else { 0 } + cw;
+            }
+        }
+        starts
+    };
+    let rows = breaks(width as usize).len();
+    // The narrowest width that still needs no more rows spreads the cells most evenly.
+    let w = (1..=width as usize)
+        .find(|&w| breaks(w).len() == rows)
+        .unwrap_or(width as usize);
+    let starts = breaks(w);
+    let mut lines: Vec<Line> = vec![Line::default(); starts.len()];
+    for (i, cell) in cells.into_iter().enumerate() {
+        let row = starts.iter().rposition(|&s| s <= i).unwrap_or(0);
+        if starts[row] != i {
+            lines[row].push_span(Span::raw(" ".repeat(gap as usize)));
+        }
+        lines[row].spans.extend(cell);
+    }
+    lines
 }
 
 fn mean(v: &[f64]) -> f64 {
@@ -810,6 +865,22 @@ mod tests {
     }
 
     #[test]
+    fn a_narrow_side_wraps_its_stats() {
+        let v = wemby();
+        // 80 columns leaves the side its narrowest (36): every stat still shows whole.
+        let s = screen(&v, 80, 30);
+        for k in [
+            "MIN", "AST", "STL", "TO", "3PM", "FG", "USG", "min", "stl", "blk", "fg", "ft",
+        ] {
+            assert!(s.contains(k), "{k} missing:\n{s}");
+        }
+        assert_eq!(even_rows(8, 6), 4);
+        assert_eq!(even_rows(8, 9), 8);
+        assert_eq!(even_rows(4, 3), 2);
+        assert_eq!(even_rows(3, 0), 1);
+    }
+
+    #[test]
     fn no_games() {
         let v = StatsView::new(ViewInput {
             stats: PlayerStats {
@@ -827,7 +898,13 @@ mod tests {
         let mut v = wemby();
         v.key(Key::Left);
         v.key(Key::Left);
-        println!("{}", screen(&v, 150, 34));
+        // CV_SIZE=80x24 picks another size.
+        let size = std::env::var("CV_SIZE").unwrap_or_else(|_| "150x34".into());
+        let (w, h) = size.split_once('x').expect("WxH");
+        println!(
+            "{}",
+            screen(&v, w.parse().expect("W"), h.parse().expect("H"))
+        );
     }
 
     #[test]

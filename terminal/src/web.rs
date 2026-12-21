@@ -29,12 +29,11 @@ impl WebStatsView {
         let input: ViewInput = serde_json::from_str(input)?;
         let mut view = StatsView::new(input);
         view.credit = credit.to_string();
-        let mut term = Terminal::new(AnsiBackend::new(cols, rows))
-            .map_err(|e| JsError::new(&e.to_string()))?;
+        // The string backend cannot fail (its error is `Infallible`), so these patterns always match.
+        let Ok(mut term) = Terminal::new(AnsiBackend::new(cols, rows));
         // Start from a blank screen with no cursor showing.
-        term.clear().map_err(|e| JsError::new(&e.to_string()))?;
-        term.hide_cursor()
-            .map_err(|e| JsError::new(&e.to_string()))?;
+        let Ok(()) = term.clear();
+        let Ok(()) = term.hide_cursor();
         Ok(WebStatsView { term, view })
     }
 
