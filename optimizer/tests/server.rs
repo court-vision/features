@@ -348,7 +348,15 @@ async fn a_morning_built_to_order_needs_a_request_it_can_read_and_a_database() {
         ("/v1/morning", json!({"season": "2026-27", "as_of": "2026-12-06", "notes": ["hand", "hand"]}), "twice"),
         ("/v1/morning", json!({"season": "2026-27", "as_of": "2026-12-06", "source": "cv_live"}), "unknown field"),
         ("/v1/morning", json!({"season": "2026-27"}), "as_of"),
+        ("/v1/morning", json!({"season": "+026-27", "as_of": "2026-12-06"}), "not a season"),
+        ("/v1/morning", json!({"season": "2026-27", "as_of": "2028-01-01"}), "not a day of 2026-27"),
+        ("/v1/morning", json!({"season": "2026-27", "as_of": "+262142-12-31"}), "not a day of 2026-27"),
         ("/v1/morning/try", json!({"season": "2026-27", "as_of": "2026-12-06"}), "player_id"),
+        (
+            "/v1/morning/try",
+            json!({"season": "2026-27", "as_of": "+262142-12-31", "player_id": 1}),
+            "not a day of 2026-27",
+        ),
         (
             "/v1/morning/try",
             json!({"season": "2026-27", "as_of": "2026-12-06", "player_id": 1, "note": {

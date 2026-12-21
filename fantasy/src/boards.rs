@@ -19,8 +19,9 @@
 //!
 //! The live rows are the stored morning's (`cv_live`, or the analyst's `cv_live_shadow` pair), sent
 //! by the data platform, rather than the engine's state: the board is built in the same call that
-//! stores that morning, before the engine has rerun on it. They are the engine's own rows all the
-//! same: the data platform stores the morning the engine built to order (`engine::morning`).
+//! stores that morning, before the engine has rerun on it. Once the data platform stores the morning
+//! the engine built to order (`engine::morning`, step 6a), they are the engine's own rows all the
+//! same.
 //!
 //! Pure: the request is the only input, and the same request gives the same answer.
 

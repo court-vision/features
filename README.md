@@ -150,17 +150,18 @@ turned past it), and the state is published whatever the comparison says: `morni
 check on the port, not a gate. The backend prices from the engine whenever it answers on a day no
 older than the stored snapshot's.
 
-**The stored morning is the engine's (step 6a of "Facts in Python, processing in Rust"):** the data
-platform asks for a morning built to order instead of building one with its own Python model.
-`POST /v1/morning` reads what the tables hold when it is asked (the reads the engine's own state is
-made from) and answers with every player's row for the day it names, on the notes written by hand,
-with the analyst's under them, or both from the one read; the morning pipeline stores them under
-`cv_live` and the analyst stores its pair. `POST /v1/morning/try` prices one player as he stands and
-as a note would leave him, for the projections editor's preview. Neither stores anything or moves the
-state the other routes answer from: a stored snapshot still reaches that state through
-`POST /v1/rerun`, where it is now the engine beside its own rows of a moment before. There is no
-Python answer behind either: without the engine the data platform's run fails and the next one asks
-again.
+**A morning built to order (step 6a of "Facts in Python, processing in Rust"):** two routes for the
+data platform, so that the morning it stores is the engine's own instead of one built by its Python
+model. They are here first: nothing calls them until the data platform's side of the step is live,
+and until then it still builds and stores its own. `POST /v1/morning` reads what the tables hold when
+it is asked (the reads the engine's own state is made from) and answers with every player's row for
+the day it names, on the notes written by hand, with the analyst's under them, or both from the one
+read: the rows the morning pipeline stores under `cv_live` and the analyst as its pair.
+`POST /v1/morning/try` prices one player as he stands and as a note would leave him, for the
+projections editor's preview. Neither stores anything or moves the state the other routes answer
+from: a stored snapshot still reaches that state through `POST /v1/rerun`, where it is then the engine
+beside its own rows of a moment before. There is no Python answer behind either: without the engine
+the data platform's run fails and the next one asks again.
 
 With `"owed": true` a `lines` night also names, teammate by teammate, the minutes each regular's expected
 absence adds to the player's (`owed`), and his minutes with every regular available

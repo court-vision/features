@@ -1,6 +1,7 @@
 //! A morning built to order, for the data platform (step 6a of "Facts in Python, processing in
-//! Rust"). Until then the data platform built each morning's projection with its own Python model
-//! and the engine built the same morning beside it. Now it asks here:
+//! Rust"). Before the step the data platform builds each morning's projection with its own Python
+//! model and the engine builds the same morning beside it. With its side of the step live it asks
+//! here instead:
 //!
 //! - `morning`: every player's row for a day it names, as `nba.player_projections` stores it. The
 //!   morning pipeline stores them under `cv_live`. The analyst stores a pair, the same read built
@@ -15,7 +16,7 @@
 
 use std::collections::HashSet;
 
-use chrono::{NaiveDate, NaiveDateTime};
+use chrono::{Datelike, NaiveDate, NaiveDateTime};
 use serde::{Deserialize, Serialize};
 
 use crate::coefficients::Coefficients;
@@ -50,15 +51,29 @@ fn hand_alone() -> Vec<Notes> {
     vec![Notes::Hand]
 }
 
-/// `2026-27`: four digits, a dash, and the two digits of the year after.
-fn check_season(season: &str) -> Result<(), Refused> {
-    let fits = season.len() == 7
-        && season.is_char_boundary(4)
-        && season[..4].parse::<u32>().is_ok_and(|start| season[4..] == format!("-{:02}", (start + 1) % 100));
-    if fits {
+/// `2026-27`: four digits, a dash, and the two digits of the year after. Answers with the year it
+/// starts in.
+fn check_season(season: &str) -> Result<i32, Refused> {
+    let bytes = season.as_bytes();
+    let digits = |part: &[u8]| part.iter().all(u8::is_ascii_digit);
+    // digits and nothing else: a parse alone reads a sign too (`+026-27`)
+    let start = if bytes.len() == 7 && digits(&bytes[..4]) && bytes[4] == b'-' && digits(&bytes[5..]) {
+        season[..4].parse::<i32>().ok().filter(|start| season[5..] == format!("{:02}", (start + 1) % 100))
+    } else {
+        None
+    };
+    start.ok_or_else(|| Refused(format!("not a season: {season:?} (2026-27 is one)")))
+}
+
+/// The day is one of the season it is asked with: of the year it starts in or the year after. The
+/// reads count days back and ahead from it, so a day no calendar holds is refused here rather than
+/// met there.
+fn check_day(season: &str, as_of: NaiveDate) -> Result<(), Refused> {
+    let start = check_season(season)?;
+    if (start..=start + 1).contains(&as_of.year()) {
         Ok(())
     } else {
-        Err(Refused(format!("not a season: {season:?} (2026-27 is one)")))
+        Err(Refused(format!("as_of, {as_of}, is not a day of {season}")))
     }
 }
 
@@ -76,7 +91,7 @@ pub struct MorningRequest {
 
 impl MorningRequest {
     pub fn check(&self) -> Result<(), Refused> {
-        check_season(&self.season)?;
+        check_day(&self.season, self.as_of)?;
         if self.notes.is_empty() {
             return Err(Refused("notes names no build: hand, analyst or both".into()));
         }
@@ -259,7 +274,7 @@ pub struct TryRequest {
 
 impl TryRequest {
     pub fn check(&self) -> Result<(), Refused> {
-        check_season(&self.season)?;
+        check_day(&self.season, self.as_of)?;
         self.note.as_ref().map_or(Ok(()), TriedNote::check)
     }
 }
@@ -369,14 +384,52 @@ mod tests {
         assert!(refused(ask("2026-27", json!([]))).contains("names no build"));
         assert!(refused(ask("2026-27", json!(["hand", "hand"]))).contains("twice"));
         // a season is a year and the two digits of the next: the turn of a century too
-        assert!(ask("2099-00", json!(["hand"])).is_ok());
-        for season in ["2026", "2026-28", "26-27", "2026-027", "二〇二六-27", ""] {
+        assert!(asked(json!({"season": "2099-00", "as_of": "2099-12-06"})).unwrap().check().is_ok());
+        // digits and nothing else: no sign, no space, no other script's digits
+        let not_seasons = [
+            "2026",
+            "2026-28",
+            "26-27",
+            "2026-027",
+            "二〇二六-27",
+            "",
+            "+026-27",
+            "-026-27",
+            " 026-27",
+            "2026+27",
+            "2026-+7",
+        ];
+        for season in not_seasons {
             assert!(refused(ask(season, json!(["hand"]))).contains("not a season"), "{season:?}");
         }
         // a key or a build it does not know is not read past
         assert!(asked(json!({"season": "2026-27", "as_of": "2026-12-06", "source": "cv_live"})).is_err());
         assert!(asked(json!({"season": "2026-27", "as_of": "2026-12-06", "notes": ["flat"]})).is_err());
         assert!(asked(json!({"season": "2026-27", "as_of": "Dec 6"})).is_err());
+    }
+
+    #[test]
+    fn a_day_outside_the_season_it_names_is_refused() {
+        let morning = |season: &str, as_of: NaiveDate| {
+            MorningRequest { season: season.into(), as_of, notes: hand_alone() }.check()
+        };
+        let tried = |season: &str, as_of: NaiveDate| {
+            TryRequest { season: season.into(), as_of, analyst_notes: false, player_id: 1, note: None }.check()
+        };
+        let day = |text: &str| text.parse::<NaiveDate>().unwrap();
+        // the two years a season runs over, the summer after it included
+        for inside in ["2026-01-01", "2026-12-06", "2027-06-20", "2027-12-31"] {
+            assert!(morning("2026-27", day(inside)).is_ok() && tried("2026-27", day(inside)).is_ok(), "{inside}");
+        }
+        assert!(morning("2099-00", day("2100-02-01")).is_ok());
+        // another season's day, and the first and last days there are: the reads count days from it
+        for outside in [day("2025-12-31"), day("2028-01-01"), NaiveDate::MIN, NaiveDate::MAX] {
+            assert!(refused(morning("2026-27", outside)).contains("is not a day of 2026-27"), "{outside}");
+            assert!(refused(tried("2026-27", outside)).contains("is not a day of 2026-27"), "{outside}");
+        }
+        // the season is read first
+        assert!(refused(morning("+026-27", day("2026-12-06"))).contains("not a season"));
+        assert!(refused(tried("2026", NaiveDate::MAX)).contains("not a season"));
     }
 
     fn try_of(note: serde_json::Value) -> Result<TryRequest, String> {

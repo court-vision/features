@@ -10,9 +10,9 @@
 //! Rust and checked it offline against mornings priced by the Python (`tests/corpus.rs`), with the
 //! contract's types settled (`contract`). Step 2 runs it in shadow: it reads its inputs from
 //! Postgres (`load`), builds beside every snapshot the data platform stores and compares the rows
-//! (`service`), and the features server answers the contract from the state it built. Since step 6a
-//! of "Facts in Python, processing in Rust" the snapshot the data platform stores each morning is
-//! the engine's own build, asked for by the day (`morning`).
+//! (`service`), and the features server answers the contract from the state it built. Step 6a of
+//! "Facts in Python, processing in Rust" adds a morning built to order (`morning`): once the data
+//! platform stores what that answers, the snapshot of each morning is the engine's own build.
 //!
 //! One estimate is about games rather than players: `game_chance`, an NBA game's win chance from
 //! its score and clock, which the Scout game sheet shows beside its margin chart.
