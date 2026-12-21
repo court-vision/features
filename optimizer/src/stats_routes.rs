@@ -9,8 +9,8 @@
 //!   league and Dime's matchup-weighted stream plans stand on it; the backend lays the rows out.
 //!
 //! It reads nothing: the request carries every fact, so it answers with the engine off too. The
-//! answer carries `ms`. A request the backend never sends answers 400 `STATS_BAD_REQUEST`, and the
-//! backend answers from its own Python until that is deleted (step 5d).
+//! answer carries `ms`. A request the backend never sends answers 400 `STATS_BAD_REQUEST`, which
+//! the backend shows as an error: it has no Python scorer of its own since step 5d.
 
 use axum::extract::rejection::JsonRejection;
 use axum::extract::State;

@@ -18,8 +18,8 @@
 //! Each answer is priced from one engine state, named under `engine` (version, morning, build time,
 //! the stored snapshot it sat beside), and carries `ms`. A request the backend never sends answers
 //! 400; a window or move the league can't take answers 422 with its `code` (the backend's
-//! `WindowError` and `MoveError` codes); without an engine state, 503, and the backend answers from
-//! its own Python.
+//! `WindowError` and `MoveError` codes); without an engine state, 503, which the backend shows as
+//! an error (step 7c).
 
 use std::sync::Arc;
 use std::time::Instant;

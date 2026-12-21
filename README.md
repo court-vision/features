@@ -533,20 +533,41 @@ Before opening night the request carries every fact and the route answers with t
 
 The backend keeps the reads, names and ESPN ids, ESPN's ranks and the stored boards' moves, the
 reason beside a rank (read from `live_parts`) and the order of the rows. A request it never sends is
-a 400 `DRAFT_BAD_REQUEST`; an in-season board with no engine state at all is a 503. On either the
-backend works the board out in its own Python, which goes in step 5d. Log: `draft_board` (`ms`,
-`waited_ms`, players, valued, the state's version). **Parity** (`fantasy/tests/draft.rs`): seven
-made-up rooms run through the backend's own `_fetch_inputs` and `_build_board` with their reads swapped
-for the facts (`gen_draft.py`): points, categories with punts and roto; before opening night, on the
-blend and on the live projection; ESPN, Yahoo, a league that never synced and no league at all. Every
-player in the same place on the big board and in the room, every number the same, every card's
-sentences word for word; the request in each fixture is the one the backend's own `request_of` builds.
-`optimizer/tests/draft.rs` runs the route against a morning the engine built.
+a 400 `DRAFT_BAD_REQUEST`; an in-season board with no engine state at all is a 503. On either, or
+with this service away, the backend shows an error: step 5d deleted its own Python board. Log:
+`draft_board` (`ms`, `waited_ms`, players, valued, the state's version). **Parity**
+(`fantasy/tests/draft.rs`): seven made-up rooms that were run through the backend's own
+`_fetch_inputs` and `_build_board` with their reads swapped for the facts (`gen_draft.py`): points,
+categories with punts and roto; before opening night, on the blend and on the live projection; ESPN,
+Yahoo, a league that never synced and no league at all. Every player in the same place on the big
+board and in the room, every number the same, every card's sentences word for word; the request in
+each fixture is the one the backend's own `request_of` built. `optimizer/tests/draft.rs` runs the
+route against a morning the engine built. **The rules by hand** (`fantasy/tests/draft_rules.rs`): a
+room of six players small enough to work with a pencil, for what the fixtures pin without
+explaining: the league's formula over a line and his games, the replacement level (the first player
+past the league's starters, which doesn't fall as they are drafted), the caps (ESPN's primary
+position when the whole roster has one, coarse groups otherwise), the bands at my next pick, what a
+pick card adds up to, the injury discount charged once, this season's games against the prior's
+ten, and a punt as a term of its own.
 
 ```bash
-BACKEND=../../backend python tests/fixtures/gen_draft.py board   # from fantasy/, the backend's virtualenv
-cargo test --release --test draft
+cargo test --release --test draft --test draft_rules
 ```
+
+**The Draft lab's and the stats rankings' fixtures are frozen.** They are whole answers the
+backend's Python gave, and step 5d deleted that Python (the board, the recap, the mock seats'
+picker, the category scorer); backend commit `fa0fdd3` is the last that has it, and its own tests
+of those rules stay readable there (`git show fa0fdd3:tests/unit/test_draft_board_service.py`).
+`gen_draft.py` and `gen_stats.py` run only against a checkout of that commit:
+
+```bash
+git -C ../../backend worktree add /tmp/backend-fa0fdd3 fa0fdd3     # from fantasy/, the backend's virtualenv
+BACKEND=/tmp/backend-fa0fdd3 python tests/fixtures/gen_draft.py    # the same cases again, nothing new
+```
+
+So the fixtures pin these answers as the Python gave them and nothing makes new cases. A rule changed
+on purpose from here on is stated by hand (as in `draft_rules.rs`), and the fixture cases it moves are
+dropped or re-recorded in the same change.
 
 ### The draft recap and the mock seats (`fantasy/src/recap.rs`, `mock.rs`)
 
@@ -568,9 +589,9 @@ a recap, a mock and their room can never disagree about what a player is worth.
   or with no market snapshot the room's board facts, which the port ranks itself. Each seat takes one
   of the top five names its caps allow, by one draw per pick. **The draw is the Python's own**: the
   first `random()` of CPython's Mersenne Twister seeded with the 64-bit BLAKE2b digest of
-  `"court-vision/draft-mock/v1:{session}:{pick}"`, the reach weights summed as Python sums them. So a
-  room drafts the same picks whichever side answers, advancing turn by turn makes the draft one call
-  makes, and a mock drafted before this module replays pick for pick. A run stops, and says so,
+  `"court-vision/draft-mock/v1:{session}:{pick}"`, the reach weights summed as Python sums them. So
+  advancing turn by turn makes the draft one call makes, and a mock drafted before this module
+  replays pick for pick. A run stops, and says so,
   where every player left would break the caps of the seat on the clock, or the queue runs out.
 
 | Route | Body | Answer |
@@ -583,18 +604,17 @@ room, the draft's geometry and the writes: a mock's picks are decided outside an
 written in one that first checks the room is still as it was read. Only a question that ranks an
 in-season board reads the engine's state (a recap held in season; a mock with no market), and with no
 state it answers 503. On a 503, a 400 `DRAFT_BAD_REQUEST` or an answer it can't lay out, the backend
-works the answer out in its own Python, which goes in step 5d. Logs: `draft_recap` (picks, seats,
-unscored, `graded_by`), `draft_mock` (session, turns, picks, why it stopped, `by_value`). **Parity**
-(`fantasy/tests/recap.rs`, `mock.rs`): six drafted rooms through the backend's own
-`DraftRecapService._build` (graded on each of the four quantities; snake and auction; points,
-categories and roto; with and without a market; in season on the live projection; no pick made) and
-eighteen advances through `simulate` (the market's queue to the end and turn by turn in two rooms,
-keepers, seats at their caps, a queue that runs out, our own board before and in season). Every
-pick's numbers, every seat and standing the same; every mock pick the same player.
-`optimizer/tests/draft.rs` runs both routes.
+shows an error, and a mock room's seats make no pick: step 5d deleted its own Python recap and
+picker. Logs: `draft_recap` (picks, seats, unscored, `graded_by`), `draft_mock` (session, turns,
+picks, why it stopped, `by_value`). **Parity** (`fantasy/tests/recap.rs`, `mock.rs`; frozen, as the
+board's): six drafted rooms that were run through the backend's own `DraftRecapService._build`
+(graded on each of the four quantities; snake and auction; points, categories and roto; with and
+without a market; in season on the live projection; no pick made) and eighteen advances through
+`simulate` (the market's queue to the end and turn by turn in two rooms, keepers, seats at their
+caps, a queue that runs out, our own board before and in season). Every pick's numbers, every seat
+and standing the same; every mock pick the same player. `optimizer/tests/draft.rs` runs both routes.
 
 ```bash
-BACKEND=../../backend python tests/fixtures/gen_draft.py recap mock   # from fantasy/, the backend's virtualenv
 cargo test --release --test recap --test mock
 ```
 
@@ -629,18 +649,18 @@ the games-played cut, names and the layout. A request it never sends (a stat no 
 rate, a player or a category twice, a line with a stat under another name, a key longer than any
 category's, a figure larger than any stat, total or count of games, a rate over next to no
 attempts, a matchup over a rate or without every category's margin) is
-a 400 `STATS_BAD_REQUEST`; on that, or with the service away, the backend scores the pool in its own
-Python, which goes in step 5d. Log: `stats_categories` (`ms`, `waited_ms`, players). **Parity**
-(`fantasy/tests/stats.rs`): 21 made-up cases through the backend's own Python (`gen_stats.py`).
+a 400 `STATS_BAD_REQUEST`; on that, or with the service away, the backend shows an error: step 5d
+deleted its own Python scorer. Log: `stats_categories` (`ms`, `waited_ms`, players). **Parity**
+(`fantasy/tests/stats.rs`; frozen, as the Draft lab's): 21 made-up cases that were run through the
+backend's own Python (`gen_stats.py`).
 Thirteen pools scored: the nine categories and odd sets of them, pools of none, one, two and five
 hundred, lines to one decimal and lines with every decimal a division leaves, a category with no
 spread and a rate nobody attempts, a direction flipped, equal scores. Eight matchups weighed, from a
 dead heat everywhere to every category long decided, one with no games left. Every figure the same,
 every row in the same place; the request in each fixture is the one the backend's own `request_of`
-builds. `optimizer/tests/stats.rs` runs the route.
+built. `optimizer/tests/stats.rs` runs the route.
 
 ```bash
-BACKEND=../../backend python tests/fixtures/gen_stats.py   # from fantasy/, the backend's virtualenv
 cargo test --release --test stats
 ```
 

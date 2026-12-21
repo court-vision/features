@@ -3,6 +3,17 @@ Parity fixtures for the Draft lab (steps 5a and 5b): made-up rooms run through t
 Python, written with the request the backend sends the features service for the same facts, so the
 Rust tests can check the port against the Python.
 
+FROZEN since step 5d, which deleted the Python this runs (the board, the recap, the mock seats'
+picker). Backend commit fa0fdd3 is the last that has it, so this script runs only against a
+checkout of that commit, and makes the same cases again:
+
+    git -C ../../backend worktree add /tmp/backend-fa0fdd3 fa0fdd3
+    BACKEND=/tmp/backend-fa0fdd3 python tests/fixtures/gen_draft.py        # from features/fantasy/
+
+The fixtures in the repository pin those answers as the Python gave them. A rule changed on purpose
+from here on is stated by hand (`tests/draft_rules.rs`), and the cases it moves are dropped or
+re-recorded in the same change. What follows describes the script as it ran.
+
 - The board (`draft_*`, checked by `tests/draft.rs`): `DraftBoardService._fetch_inputs` and
   `_build_board`, against `services.draft_board_engine.fetch_facts` and `request_of`.
 - The recap (`recap_*`, `tests/recap.rs`): `DraftRecapService._build`, against

@@ -22,8 +22,9 @@
 //! process: its lines and each player's chance for every game left. A state that can't price the
 //! day (another season's, or more than two days old) leaves the board on the blend of projection
 //! and season, as a morning with no projection always did, with `engine: null`. With no state at
-//! all an in-season board answers 503, and the backend answers from its own Python. Every answer
-//! carries `ms`. A request the backend never sends answers 400 `DRAFT_BAD_REQUEST`.
+//! all an in-season board answers 503. Every answer carries `ms`. A request the backend never
+//! sends answers 400 `DRAFT_BAD_REQUEST`. The backend shows either as an error: it has no Python
+//! of its own for these since step 5d.
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -47,7 +48,7 @@ use crate::stream_routes::engine_json;
 const BAD: &str = "DRAFT_BAD_REQUEST";
 
 /// The engine's state for a question about `board`: only a board held in season reads it. Err is
-/// why there is none, for the 503 that sends the backend to its own Python.
+/// why there is none, for the 503 the backend shows as an error.
 fn state_for(config: &Config, board: Option<&DraftRequest>) -> Result<Option<Arc<contract::State>>, String> {
     if board.and_then(|b| b.first_day).is_none() {
         return Ok(None);

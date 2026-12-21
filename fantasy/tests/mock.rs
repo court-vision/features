@@ -4,6 +4,10 @@
 //! for the same advance (`gen_draft.py`). The port makes the same picks, one for one, and stops
 //! where the Python stopped. The draw is the Python's own (`mock::draw`), so a room drafted
 //! before this module replays.
+//!
+//! The fixtures are frozen. Step 5d deleted that Python (backend commit `fa0fdd3` is the last
+//! that has it), so `gen_draft.py` runs only against a checkout of that commit and nothing makes
+//! new cases: they pin these picks as the Python made them.
 
 use std::collections::BTreeSet;
 use std::io::Read;
