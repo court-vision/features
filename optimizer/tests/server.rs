@@ -591,3 +591,76 @@ async fn a_game_chance_needs_the_token_and_its_body() {
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(body["code"], "GAME_CHANCE_BAD_REQUEST");
 }
+
+/// Wembanyama's last season in round numbers and a rookie ESPN alone projects, on coefficients that
+/// leave a line as its history has it.
+fn preseason_request() -> Value {
+    json!({
+        "target": 2026,
+        "coefficients": {
+            "version": "plain", "curve": {}, "gp_beta": [0.1, 0.8], "weights": [1.0, 0.0, 0.0],
+            "reg_minutes": 0.0, "reg_games": 0.0, "gp_mean": 0.72, "gp_shrink": 0.0,
+            "espn_weight": 0.5, "rookie_gp_mean": 0.77
+        },
+        "history": [{
+            "player_id": 1641705, "season": 2025, "gp": 50, "minutes": 1000.0,
+            "totals": {"pts": 500.0, "reb": 250.0}, "age": 22.0, "from_year": 2023
+        }],
+        "espn": [{"player_id": 7, "per_game": {"pts": 14.0}, "minutes": 28.0, "games": 70.0}],
+        "adjustments": [{"player_id": 1641705, "id": 41, "minutes": 30.0}],
+        "roster": [1641705, 7, 99]
+    })
+}
+
+#[tokio::test]
+async fn the_preseason_projection_is_answered_from_the_request_alone() {
+    // no engine, no database: the request carries every fact
+    let (status, body) = call(app(Some("t0ken")), "POST", "/v1/preseason", Some("t0ken"), preseason_request()).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!((body["target"].as_i64(), body["version"].as_str()), (Some(2026), Some("plain")));
+    let players = body["players"].as_array().unwrap();
+    assert_eq!(players.iter().map(|p| p["player_id"].as_i64().unwrap()).collect::<Vec<_>>(), vec![7, 1641705]);
+    assert_eq!(body["skipped"], json!([99]));
+    let (rookie, wemby) = (&players[0], &players[1]);
+    assert!(rookie["statistical"].is_null());
+    assert_eq!(rookie["final"]["per_game"]["pts"].as_f64(), Some(14.0));
+    assert_eq!(rookie["espn_weight"].as_f64(), Some(1.0));
+    assert_eq!(wemby["statistical"]["minutes"].as_f64(), Some(20.0));
+    assert_eq!(wemby["blended"]["per_game"]["pts"].as_f64(), Some(10.0));
+    // his adjustment: 30 minutes at the same production a minute
+    assert_eq!(wemby["final"]["minutes"].as_f64(), Some(30.0));
+    assert_eq!(wemby["final"]["per_game"]["pts"].as_f64(), Some(15.0));
+    assert_eq!(wemby["adjustment_id"].as_i64(), Some(41));
+    assert!(body["ms"].is_number());
+}
+
+#[tokio::test]
+async fn a_preseason_request_the_data_platform_never_sends_is_refused() {
+    let (status, _) = call(app(Some("t0ken")), "POST", "/v1/preseason", None, preseason_request()).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    let refused = |body: Value| async move {
+        let (status, answer) = call(app(Some("t0ken")), "POST", "/v1/preseason", Some("t0ken"), body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
+        assert_eq!(answer["code"], "PRESEASON_BAD_REQUEST");
+        answer["error"].as_str().unwrap().to_string()
+    };
+    // not the request at all, a field nobody named, a total under an unknown name, a figure past any
+    // season's, and a season no calendar holds to project
+    refused(json!({"target": 2026})).await;
+    let mut named = preseason_request();
+    named["season"] = json!("2026-27");
+    refused(named).await;
+    let mut total = preseason_request();
+    total["history"][0]["totals"]["points"] = json!(1.0);
+    assert!(refused(total).await.contains("no total is called"));
+    let mut figure = preseason_request();
+    figure["espn"][0]["per_game"]["pts"] = json!(1e300);
+    assert!(refused(figure).await.contains("not a figure"));
+    let mut season = preseason_request();
+    season["target"] = json!(2_000_000_000);
+    assert!(refused(season).await.contains("not a year"));
+    let mut twice = preseason_request();
+    twice["adjustments"] = json!([{"player_id": 7, "games": 1.0}, {"player_id": 7, "games": 2.0}]);
+    assert_eq!(refused(twice).await, "two adjustments for player 7");
+}

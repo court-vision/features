@@ -23,6 +23,8 @@
 //! room's empty seats, each on the board's own ladder.
 //! The stats rankings' category scores (`stats_routes`) z-score the pool of stat lines the backend
 //! sends, from the request alone.
+//! The preseason projection (`preseason_routes`) is the engine's too (`engine::preseason`), worked
+//! out from the seasons, ESPN's line and the adjustments the data platform sends.
 
 pub mod board_routes;
 pub mod day_routes;
@@ -36,6 +38,7 @@ pub mod ledger_routes;
 pub mod lineup;
 pub mod matchup_routes;
 pub mod milp;
+pub mod preseason_routes;
 pub mod server;
 pub mod stats_routes;
 pub mod stream_line;
