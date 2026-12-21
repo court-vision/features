@@ -1,0 +1,35 @@
+name: Terminal
+
+# Court Vision's terminal views (terminal/): the views drawn into ratatui's test backend, the `cv`
+# command line, and the Wasm build the web app's terminal pane loads. Nothing here deploys: the
+# frontend carries its own copy of the Wasm (terminal/build-web.sh).
+on:
+  push:
+    branches: [main]
+    paths: ["terminal/**", ".github/workflows/terminal.yml"]
+  pull_request:
+    paths: ["terminal/**", ".github/workflows/terminal.yml"]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: terminal
+    steps:
+      - uses: actions/checkout@v4
+      - name: Wasm target
+        run: rustup target add wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: terminal
+      - name: Format
+        run: cargo fmt --check
+      - name: Lints (the library, and the command line)
+        run: |
+          cargo clippy --release --locked --all-targets -- -D warnings
+          cargo clippy --release --locked --all-targets --features cli -- -D warnings
+      - name: Tests
+        run: cargo test --release --locked
+      - name: The Wasm build
+        run: cargo clippy --profile wasm --locked --target wasm32-unknown-unknown -- -D warnings && cargo build --profile wasm --locked --target wasm32-unknown-unknown
