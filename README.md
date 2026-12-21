@@ -16,6 +16,10 @@ inside the same binary: it prices every player from what Postgres holds now (a g
 the moment it is final), rebuilds whenever cron-runner tells it something changed or the day turned,
 checks each morning the data platform stores against its own build, and serves the backend's prices.
 
+**`terminal/`** is not part of the service: Court Vision's terminal views in Rust (ratatui), compiled to
+Wasm for the web app's terminal pane and built natively as the `cv` command line. Nothing in it deploys
+here; see `terminal/README.md`.
+
 ---
 
 ## The optimizer (`optimizer/`)
