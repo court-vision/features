@@ -8,7 +8,9 @@
 //!   player takes an active slot only when it is empty or its holder is in a strictly worse tier,
 //!   directly or through a chain of shifts (the shortest chain wins; an empty slot beats an
 //!   eviction; the worst holder, then the lowest priced, sits). Locked players never move, and IR and
-//!   the unused slots are never touched by the fill.
+//!   the unused slots are never touched by the fill. The fill's chains come back netted, one move per
+//!   player, so the whole fill is one transaction ESPN takes (the Python sent a player twice when a
+//!   later chain shifted him, and ESPN's writer refused the lineup).
 //! - IR housekeeping (`plan_ir`) judges every action against the board as it stands: healthy players
 //!   leave IR while the roster has a spot, the most valuable first; injured players who sit today take
 //!   IR's open seats, starters first, then the least valuable. One expected to play stays off IR.
@@ -591,8 +593,43 @@ fn plan_fill(players: &[P], b: &Board) -> Plan {
             }
         }
     }
+    let moves = net(moves, v.bench);
     let summary = summary(&moves, &unfilled, players);
     Plan { moves, unfilled, summary }
+}
+
+/// The fill's chains as the one transaction they add up to: each player once, from the slot he
+/// stood in to the one he ends in, in the order he first moved. Chains are planned one after
+/// another, so a later chain can shift a player an earlier one started (RJ Barrett off the bench
+/// to UT, then UT to F to open UT for the next bench player). ESPN's writer takes a player in one
+/// item only and refused such a lineup whole, so nothing at all was set. A player who ends where
+/// he stood drops out. The role follows the net move and the note the last move that carried one
+/// (a start keeps its game, a benched player his reason).
+fn net(moves: Vec<Move>, bench: i64) -> Vec<Move> {
+    let mut out: Vec<Move> = Vec::with_capacity(moves.len());
+    for m in moves {
+        match out.iter_mut().find(|n| n.player_id == m.player_id) {
+            Some(n) => {
+                n.to_slot_id = m.to_slot_id;
+                if m.note.is_some() {
+                    n.note = m.note;
+                }
+            }
+            None => out.push(m),
+        }
+    }
+    out.retain(|m| m.from_slot_id != m.to_slot_id);
+    for m in &mut out {
+        m.role = if m.from_slot_id == bench {
+            "start"
+        } else if m.to_slot_id == bench {
+            "bench"
+        } else {
+            "shift"
+        }
+        .into();
+    }
+    out
 }
 
 fn plan_reaction(players: &[P], b: &Board, trigger_id: i64) -> Plan {
@@ -976,6 +1013,46 @@ mod tests {
         let roles: Vec<(&str, i64, i64, i64)> =
             plan.moves.iter().map(|m| (m.role.as_str(), m.player_id, m.from_slot_id, m.to_slot_id)).collect();
         assert_eq!(roles, vec![("start", 3, 12, 0), ("shift", 1, 0, 2), ("bench", 2, 2, 12)]);
+    }
+
+    #[test]
+    fn a_player_two_chains_move_is_sent_once() {
+        // yoyo mama's Friday (Dec 18): UT held by a guard with no game, F by a forward who is out.
+        // The wing fills first and takes UT (the worse holder sits); the guard can only reach UT, so
+        // the wing shifts to F for him. Planned chain by chain that moved the wing twice, and ESPN's
+        // writer refused the whole lineup ("player appears in more than one move").
+        let mut boozer = player(4, 6, &[3, 4, 6, 9, 10, 11, 12, 13], true, 20.0);
+        boozer.status = Some("OUT".into());
+        let req = request(
+            vec![
+                player(1, 11, &[0, 1, 5, 11, 12, 13], false, 40.0), // Maxey, no game
+                boozer,
+                player(2, 12, &[1, 2, 5, 6, 7, 8, 11, 12, 13], true, 35.0), // Barrett
+                player(3, 12, &[0, 1, 5, 11, 12, 13], true, 30.0),          // VanVleet
+            ],
+            &[(6, 1), (11, 1), (12, 3), (13, 1)],
+        );
+        let plan = answer(&req, None).unwrap().fill.unwrap();
+        let moves: Vec<(&str, i64, i64, i64)> =
+            plan.moves.iter().map(|m| (m.role.as_str(), m.player_id, m.from_slot_id, m.to_slot_id)).collect();
+        assert_eq!(moves, vec![("start", 2, 12, 6), ("bench", 1, 11, 12), ("start", 3, 12, 11), ("bench", 4, 6, 12)]);
+        assert_eq!(plan.moves[0].note.as_deref(), Some("vs LAL"));
+        assert_eq!(plan.moves[1].note.as_deref(), Some("no game today"));
+        assert_eq!(plan.moves[3].note.as_deref(), Some("OUT"));
+        assert_eq!(plan.summary, "4 move(s): start P2, start P3, bench P1 (no game today), bench P4 (OUT)");
+    }
+
+    #[test]
+    fn net_drops_a_player_who_ends_where_he_stood() {
+        let mv = |id: i64, from: i64, to: i64, role: &str| Move {
+            player_id: id,
+            from_slot_id: from,
+            to_slot_id: to,
+            role: role.into(),
+            note: None,
+        };
+        let netted = net(vec![mv(1, 0, 5, "shift"), mv(2, 12, 0, "start"), mv(1, 5, 0, "shift")], 12);
+        assert_eq!(netted, vec![mv(2, 12, 0, "start")]);
     }
 
     #[test]
