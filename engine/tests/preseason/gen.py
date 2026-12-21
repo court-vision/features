@@ -4,14 +4,17 @@ to hold the engine's preseason projection to (step 6b of "Facts in Python, proce
 
     DATA_PLATFORM=../../data-platform python3.12 engine/tests/preseason/gen.py
 
-It imports `services/projection_model.py` from that checkout and nothing else of it: the model is
-pure. Python 3.12 or newer, as the data platform runs: `sum()` of floats is compensated from 3.12
-on, and the engine adds the same way. Every case is a request as the data platform sends it and
-the answer as the engine gives it, the figures unrounded. The leagues are made up (seeded), the
+It imports the Python copy of the model from that checkout (`fits/projection_model.py`, and the
+shapes it reads, `services/projection_shapes.py`) and nothing else of it: the model is pure.
+Python 3.12 or newer, as the data platform runs: `sum()` of floats is compensated from 3.12 on,
+and the engine adds the same way. Every case is a request as the data platform sends it and the
+answer as the engine gives it, the figures unrounded. The leagues are made up (seeded), the
 coefficients of the first cases are the fitted file as it stands.
 
-Run it again only when the Python model changes on purpose before it is deleted (step 6c). After
-that the file is frozen: these answers are then the only record of what the Python gave.
+The Python copy is not deleted (step 6c found the offline coefficient fits measure it, so it
+moved out of the data platform's service into `fits/` instead). So this file is never frozen: a
+rule changed in the engine is changed in the copy too, and the leagues are recorded again, which
+is what keeps the fits measuring the model in use.
 """
 
 from __future__ import annotations
@@ -27,14 +30,14 @@ HERE = Path(__file__).resolve().parent
 DATA_PLATFORM = Path(os.environ.get("DATA_PLATFORM", HERE.parents[3] / "data-platform")).resolve()
 sys.path.insert(0, str(DATA_PLATFORM))
 
-from services.projection_model import (  # noqa: E402
+from fits.projection_model import project_breakdown  # noqa: E402
+from services.projection_shapes import (  # noqa: E402
     LINE_KEYS,
     RATE_KEYS,
     Adjustment,
     Coefficients,
     EspnLine,
     HistoryRow,
-    project_breakdown,
 )
 
 OUT = HERE / "leagues.json.gz"

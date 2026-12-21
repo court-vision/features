@@ -280,7 +280,7 @@ fn a_morning_built_to_order_is_the_parity_build_and_the_one_by_hand() {
         let coeffs = &coeffs[case["coefficients"].as_str().unwrap()];
         let inputs = inputs(&case, s);
 
-        let answer = morning(&inputs, coeffs, &[Notes::Analyst, Notes::Hand]);
+        let answer = morning(&inputs, coeffs, &[Notes::Analyst, Notes::Hand], false);
         let analyst = answer.builds.analyst.as_ref().expect("the build with the analyst's notes");
         let hand = answer.builds.hand.as_ref().expect("the build on the notes by hand");
         // with the analyst's notes: the rows the Python stored that morning (the test above)
@@ -309,12 +309,101 @@ fn a_morning_built_to_order_is_the_parity_build_and_the_one_by_hand() {
         assert_eq!(answer.coefficients, coeffs.version, "{name}");
         assert!(analyst.rows.iter().chain(&hand.rows).all(|r| r.raw.version == answer.version), "{name}");
 
-        // asked for one, it answers with one
-        let one = morning(&inputs, coeffs, &[Notes::Hand]);
+        // asked for one, it answers with one; and the season as read only when asked for
+        let one = morning(&inputs, coeffs, &[Notes::Hand], false);
         assert!(one.builds.analyst.is_none(), "{name}");
         assert_eq!(one.builds.hand.as_ref(), Some(hand), "{name}");
+        assert!(answer.reading.is_none() && one.reading.is_none(), "{name}");
     }
     assert!(with_analyst > 0 && moved > 0, "the analyst's notes moved no row on any of {with_analyst} mornings");
+}
+
+/// The season as the model reads it (step 6c), on every recorded morning: it is what the rows the
+/// Python stored say of each player (his team, his games, the games he has missed in a row, his
+/// team's games left, and his usual minutes as far as the rounded parts tell), his last games are
+/// the box scores' own, and the regulars are the players it says play twenty minutes or more.
+#[test]
+fn the_season_as_read_agrees_with_every_row_and_the_box_scores() {
+    let coeffs = coefficients();
+    let mut seasons: HashMap<String, Season> = HashMap::new();
+    let (mut mornings, mut players, mut regulars, mut sitting) = (0, 0, 0, 0);
+    for case in cases() {
+        let name = case["name"].as_str().unwrap();
+        let s = seasons.entry(case["season"].as_str().unwrap().to_string()).or_insert_with_key(|k| season(k));
+        let coeffs = &coeffs[case["coefficients"].as_str().unwrap()];
+        let inputs = inputs(&case, s);
+
+        let answer = morning(&inputs, coeffs, &[Notes::Hand], true);
+        let read = answer.reading.as_ref().expect("the season as read");
+        let hand = answer.builds.hand.as_ref().expect("the build on the notes by hand");
+        // the same season whichever builds are asked for, and the builds are not moved by asking
+        let both = morning(&inputs, coeffs, &[Notes::Analyst, Notes::Hand], true);
+        assert_eq!(both.reading.as_ref(), Some(read), "{name}");
+        assert_eq!(morning(&inputs, coeffs, &[Notes::Hand], false).builds.hand.as_ref(), Some(hand), "{name}");
+
+        let by_id: HashMap<i64, &engine::morning::PlayerRead> = read.players.iter().map(|p| (p.player_id, p)).collect();
+        assert_eq!(by_id.len(), read.players.len(), "{name}: a player read twice");
+        // each player's minutes in the box scores, in the order the games were played
+        let mut minutes: HashMap<i64, Vec<(NaiveDate, &str, f64)>> = HashMap::new();
+        for l in &inputs.lines {
+            minutes.entry(l.player_id).or_default().push((l.game_date, l.game_id.as_str(), l.minutes));
+        }
+        for row in &hand.rows {
+            let pid = row.player;
+            let p = by_id.get(&pid).unwrap_or_else(|| panic!("{name}: {pid} has a row and is not read"));
+            let parts = &row.raw.parts;
+            assert_eq!(p.team, row.raw.team, "{name}: {pid}");
+            assert_eq!(p.games_played, parts.games_played, "{name}: {pid}");
+            assert_eq!(p.missed_in_a_row, parts.streak, "{name}: {pid}");
+            assert_eq!(p.not_yet_played, parts.not_yet_played, "{name}: {pid}");
+            let left = p.team.as_ref().and_then(|t| read.games_left.get(t)).copied().unwrap_or(0);
+            assert_eq!(left, parts.team_games_left, "{name}: {pid}");
+            // his last games, five at most
+            let mut played = minutes.remove(&pid).unwrap_or_default();
+            played.sort_by(|a, b| (a.0, a.1).cmp(&(b.0, b.1)));
+            let last: Vec<f64> = played[played.len().saturating_sub(5)..].iter().map(|g| g.2).collect();
+            assert_eq!(p.last_minutes, last, "{name}: {pid}");
+            assert_eq!(p.games_played, played.len(), "{name}: {pid}");
+            // his usual minutes from the row's own parts, each rounded to a tenth there
+            let n = parts.games_played as f64;
+            let total = parts.season_minutes.map_or(0.0, |per_game| per_game * n);
+            let expected = match parts.prior_minutes {
+                Some(prior) => (total + 5.0 * prior) / (n + 5.0),
+                None if n > 0.0 => total / n,
+                None => 0.0,
+            };
+            assert!((p.usual_minutes - expected).abs() < 0.0501, "{name}: {pid}: {} vs {expected}", p.usual_minutes);
+            players += 1;
+        }
+        for (team, members) in &read.regulars {
+            for m in members {
+                let p = by_id[&m.player_id];
+                assert_eq!(p.team.as_ref(), Some(team), "{name}: {}", m.player_id);
+                // the same level, to the last bit or the one before it: a regular yet to play is
+                // filed at his projection's minutes, and as a player at five games of them over five
+                assert!(
+                    m.usual_minutes >= 20.0 && (m.usual_minutes - p.usual_minutes).abs() < 1e-9,
+                    "{name}: {}: {} as a regular, {} as a player",
+                    m.player_id,
+                    m.usual_minutes,
+                    p.usual_minutes
+                );
+                assert_eq!((m.missed_in_a_row, m.not_yet_played), (p.missed_in_a_row, p.not_yet_played), "{name}");
+                regulars += 1;
+                sitting += usize::from(m.missed_in_a_row > 0);
+            }
+        }
+        // and nobody who plays twenty minutes for a team with games is left out of its regulars
+        for p in &read.players {
+            let Some(members) = p.team.as_ref().and_then(|t| read.regulars.get(t)) else { continue };
+            if p.usual_minutes >= 20.0 {
+                assert!(members.iter().any(|m| m.player_id == p.player_id), "{name}: {} is no regular", p.player_id);
+            }
+        }
+        mornings += 1;
+    }
+    println!("{mornings} mornings: {players} players read, {regulars} regulars, {sitting} of them sitting");
+    assert!(mornings > 0 && players > 0 && sitting > 0);
 }
 
 /// A note as the editor would save it on the morning of `as_of`, stating nothing yet.

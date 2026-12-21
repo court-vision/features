@@ -331,7 +331,9 @@ async fn a_morning_built_to_order_needs_a_request_it_can_read_and_a_database() {
     let morning = json!({"season": "2026-27", "as_of": "2026-12-06", "notes": ["analyst", "hand"]});
     let note = json!({"written": "2026-12-06T09:30:00", "review_date": "2026-12-20", "minutes": 24.0});
     let tried = json!({"season": "2026-27", "as_of": "2026-12-06", "player_id": 1641705, "note": note});
-    let asks = [("/v1/morning", &morning), ("/v1/morning/try", &tried)];
+    // a morning with the season as the model reads it (step 6c) is the same question, read alike
+    let with_reading = json!({"season": "2026-27", "as_of": "2026-12-06", "notes": ["hand"], "reading": true});
+    let asks = [("/v1/morning", &morning), ("/v1/morning", &with_reading), ("/v1/morning/try", &tried)];
 
     for (path, body) in asks {
         let (status, _) = call(app(Some("t")), "POST", path, None, body.clone()).await;
@@ -348,6 +350,7 @@ async fn a_morning_built_to_order_needs_a_request_it_can_read_and_a_database() {
         ("/v1/morning", json!({"season": "2026-27", "as_of": "2026-12-06", "notes": ["hand", "hand"]}), "twice"),
         ("/v1/morning", json!({"season": "2026-27", "as_of": "2026-12-06", "source": "cv_live"}), "unknown field"),
         ("/v1/morning", json!({"season": "2026-27"}), "as_of"),
+        ("/v1/morning", json!({"season": "2026-27", "as_of": "2026-12-06", "reading": "yes"}), "boolean"),
         ("/v1/morning", json!({"season": "+026-27", "as_of": "2026-12-06"}), "not a season"),
         ("/v1/morning", json!({"season": "2026-27", "as_of": "2028-01-01"}), "not a day of 2026-27"),
         ("/v1/morning", json!({"season": "2026-27", "as_of": "+262142-12-31"}), "not a day of 2026-27"),

@@ -113,8 +113,9 @@ knows basketball and never fantasy: a league's scoring reaches it only as weight
 rosters, seats, replacement level and every rule about what a decision costs stay with the caller. The
 optimizer may depend on the engine, never the reverse.
 
-**Step 1:** the data platform's morning projection (`services/live_projection_model.py`, the notes in
-`services/live_notes.py` and `services/live_projection_inputs.py`, and the rows
+**Step 1:** the data platform's morning projection (its Python live model, which since step 6c of
+"Facts in Python, processing in Rust" is kept outside that service in `fits/live_projection_model.py`;
+the notes in `services/live_notes.py` and `services/live_projection_inputs.py`, and the rows
 `pipelines/live_projection.py` stores) ported to Rust, and the contract's types settled.
 
 **Step 2 (in shadow):** the engine reads Postgres and is served. For the newest `cv_live` snapshot the
@@ -167,9 +168,24 @@ from: a stored snapshot still reaches that state through `POST /v1/rerun`, where
 beside its own rows of a moment before. There is no Python answer behind either: without the engine
 the data platform's run fails and the next one asks again.
 
+**The season as the engine reads it (step 6c):** asked with `"reading": true`, `POST /v1/morning` also
+answers with `reading`: every player the model holds (the team it projects him under, his games, his
+established minutes a game, the minutes of his last five games, how many of his team's games he has
+missed in a row, whether he is yet to play), each team's regulars, and the games each team has left.
+It is the season before any note, so it is the same whichever builds are asked for. The data
+platform's analyst makes its screen and its reads' packets from it, and until this step worked it out
+with a Python copy of the model, the last place a model ran in that service. Left out, nothing is
+added: the morning pipeline's answer is byte for byte what it was.
+
+The Python copy itself is not deleted. The offline coefficient fits measure the model by running it,
+and fitting stays in Python, so the copy moved out of the data platform's service into a folder its
+image does not carry (`fits/` there). It publishes nothing; what holds it to this crate is the parity
+below, which is therefore never frozen: a rule changed here is changed in the copy with it, and the
+corpus and the leagues are recorded again.
+
 **The preseason projection (step 6b of "Facts in Python, processing in Rust"):** `POST /v1/preseason`
 works out the line and the games expected of every rostered player for the season ahead, the model
-the data platform ran in Python until this step (`services/projection_model.py` there): three seasons
+the data platform ran in Python until this step (kept there as `fits/projection_model.py`): three seasons
 of history aged through the fitted curve and regressed toward the player's role, blended with ESPN's
 projection, with the curated adjustments applied last. Unlike a morning it reads nothing. The data
 platform sends the facts it read (the seasons, ESPN's line, the adjustments resolved to numbers, who
@@ -205,7 +221,7 @@ with no position (so his minutes count as before). The lift is `position_lift` i
 | `GET /v1/changes?since=N` | Who moved between two kept states |
 | `GET /v1/rows` | Every player's row as `nba.player_projections` stores it, from the state answering, with that state |
 | `POST /v1/rerun` | cron-runner's events: rebuild, and answer once the new state is published (503 when Postgres can't be read) |
-| `POST /v1/morning` | The data platform's morning: `{season, as_of, notes: ["hand"], ["analyst"] or both}` -> every player's stored-shape row per build, and what was read (400 for a request it can't build, 503 when Postgres can't be read) |
+| `POST /v1/morning` | The data platform's morning: `{season, as_of, notes: ["hand"], ["analyst"] or both, reading?}` -> every player's stored-shape row per build, what was read, and with `"reading": true` the season as the model reads it (400 for a request it can't build, 503 when Postgres can't be read) |
 | `POST /v1/morning/try` | One player as he stands and as a note would leave him: `{season, as_of, analyst_notes, player_id, note}` -> `before`, `after` (line, games, timeline) and how the note stands; both sides null when he is not projected |
 
 | Module | What it holds |
@@ -214,7 +230,7 @@ with no position (so his minutes count as before). The lift is `position_lift` i
 | `notes` | What a season note means on a morning; the analyst's notes under the ones written by hand |
 | `snapshot` | A morning's build, and each player's row as `nba.player_projections` stores it (`cv_live`) |
 | `contract` | `lines`, `explain`, `state` and `changes`: what a caller asks and what comes back |
-| `morning` | A morning built to order for the data platform (its rows, by hand and with the analyst's notes), and a note tried on a player |
+| `morning` | A morning built to order for the data platform (its rows, by hand and with the analyst's notes; the season as the model reads it), and a note tried on a player |
 | `preseason` | The preseason projection, from the request alone: the statistical line, the blend with ESPN's, the adjustments |
 | `coefficients` | The fitted coefficients: the data platform's file, bundled (`coefficients/`) |
 | `load` | A morning's inputs and the stored rows, read from Postgres as the data platform reads them |
@@ -233,8 +249,14 @@ The preseason projection is held the same way: `tests/preseason.rs` asks for eve
 `tests/preseason/leagues.json.gz`, 15 made-up leagues (veterans, rookies ESPN alone projects, players
 ESPN skips, retired players, the short seasons, adjustments of every kind, coefficients with their
 parts switched off) answered by the data platform's Python model (`tests/preseason/gen.py` records
-them), and every figure of every stage must be the same float to the last bit. The Python model goes
-at step 6c; from then on the file is the only record of what it answered and is not recorded again.
+them), and every figure of every stage must be the same float to the last bit. The Python model stays
+(step 6c moved it out of the data platform's service, into `fits/` there, for the offline fits), so
+the leagues are recorded again whenever the model changes, as the corpus is.
+
+The season as the model reads it (`reading`) is held on the same mornings: every figure the Python
+recorded of a player's season (his team, games, streak, his team's games left) must be the reading's,
+his last minutes must be the box scores', and nobody established at twenty minutes may be missing
+from his team's regulars.
 
 ```bash
 cd engine
@@ -256,8 +278,8 @@ When the data platform refits the coefficients, copy its `static/live_projection
 `engine/coefficients/` in the same change; until then the shadow names the stored version as
 `coefficients_differ`.
 
-To refresh the corpus after a change to the Python model, run the dump from the data platform under
-Python 3.12 and commit the new files with the matching Rust change:
+To refresh the corpus after a change to the model (here and in the data platform's Python copy, together),
+run the dump from the data platform under Python 3.12 and commit the new files with the matching Rust change:
 
 ```bash
 cd data-platform

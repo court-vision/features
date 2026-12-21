@@ -242,8 +242,8 @@ pub async fn morning(State(config): State<Config>, req: Result<Json<MorningReque
         Ok(done) => done,
         Err(u) => return unanswered(u),
     };
-    let kinds = req.notes.clone();
-    let work = move |engine: &Engine| morning::morning(&inputs, &engine.coefficients, &kinds);
+    let (kinds, reading) = (req.notes.clone(), req.reading);
+    let work = move |engine: &Engine| morning::morning(&inputs, &engine.coefficients, &kinds, reading);
     let (answer, build_ms) = match built(&config, work).await {
         Ok(done) => done,
         Err(u) => return unanswered(u),
@@ -255,6 +255,7 @@ pub async fn morning(State(config): State<Config>, req: Result<Json<MorningReque
         season = %answer.season,
         as_of = %answer.as_of,
         notes = ?req.notes,
+        reading = req.reading,
         players = rows,
         projected = answer.read.projected,
         lines = answer.read.lines,
