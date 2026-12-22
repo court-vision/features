@@ -1,0 +1,169 @@
+//! Where a team's points come from over a window, against the league's other rosters (the Team
+//! desk's "Where your points come from" and the total over its tiers).
+//!
+//! Every roster's window is split the same way, from its players' prices (`values::price_league`):
+//!
+//! - `lineup`: what its lineup scores, every seat filled best first each day;
+//! - `guards`, `forwards`, `centers`: the lineup's points by position group, a player eligible at
+//!   two groups counting half to each;
+//! - `bench`: points its players score on days every seat is already full (fewer is better);
+//! - `depth`: what the three best players past the starters are worth;
+//! - `missed`: each player's points per game times the games he's expected to miss (fewer is
+//!   better).
+
+use std::collections::BTreeSet;
+
+use serde::Serialize;
+
+use crate::price::Player;
+use crate::projection::median;
+use crate::values::{Price, Tier};
+use crate::{r1, round};
+
+/// The tracks in the order they are drawn, and whether more is better.
+pub const TRACKS: [(&str, bool); 7] = [
+    ("lineup", true),
+    ("guards", true),
+    ("forwards", true),
+    ("centers", true),
+    ("bench", false),
+    ("depth", true),
+    ("missed", false),
+];
+
+/// How many players past the starters count as a roster's depth.
+const DEPTH: usize = 3;
+
+/// The seats a league fills when its slots aren't known: ESPN's standard ten.
+const STANDARD_SEATS: usize = 10;
+
+/// Two sums this close are the same (they are added up in different orders).
+const SAME: f64 = 1e-9;
+
+/// How many starters a league seats.
+pub fn starters(seats: &[String]) -> usize {
+    if seats.is_empty() {
+        STANDARD_SEATS
+    } else {
+        seats.len()
+    }
+}
+
+/// One track: your team's number among every roster's.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Track {
+    pub id: &'static str,
+    /// More is better; false for the bench and missed games, where fewer is.
+    pub higher: bool,
+    pub you: f64,
+    pub median: f64,
+    /// The playoff line: the Nth best, N the league's playoff spots.
+    pub line: f64,
+    pub best: f64,
+    pub worst: f64,
+    /// 1 = best; teams level with each other share the better rank.
+    pub rank: usize,
+    pub teams: usize,
+}
+
+/// Your number among every roster's (yours included).
+pub fn spread(id: &'static str, higher: bool, you: f64, all: &[f64], playoff_teams: usize) -> Track {
+    let mut order = all.to_vec();
+    order.sort_by(|a, b| {
+        let best_first = if higher { b.partial_cmp(a) } else { a.partial_cmp(b) };
+        best_first.unwrap_or(std::cmp::Ordering::Equal)
+    });
+    let n = order.len();
+    let spots = if playoff_teams == 0 { n.div_ceil(2) } else { playoff_teams };
+    let at = |i: usize| order.get(i).copied().unwrap_or(you);
+    let better = |v: f64| if higher { v > you + SAME } else { v < you - SAME };
+    Track {
+        id,
+        higher,
+        you: round(you, 2),
+        median: round(median(all), 2),
+        line: round(at(spots.min(n).max(1) - 1), 2),
+        best: round(at(0), 2),
+        worst: round(at(n.max(1) - 1), 2),
+        rank: 1 + all.iter().filter(|&&v| better(v)).count(),
+        teams: n,
+    }
+}
+
+/// His share of the guards, forwards and centers: split evenly over the groups he can start at.
+pub fn group_shares(slots: &BTreeSet<String>) -> [f64; 3] {
+    let plays = |positions: &[&str]| positions.iter().any(|p| slots.contains(*p));
+    let groups = [plays(&["PG", "SG"]), plays(&["SF", "PF"]), plays(&["C"])];
+    let n = groups.iter().filter(|&&g| g).count();
+    groups.map(|g| if g { 1.0 / n as f64 } else { 0.0 })
+}
+
+/// One roster's number on each of `TRACKS`, in their order.
+pub fn sums(players: &[Player], prices: &[Price], starters: usize) -> [f64; TRACKS.len()] {
+    let [mut lineup, mut guards, mut forwards, mut centers, mut bench, mut missed] = [0.0; 6];
+    for (p, price) in players.iter().zip(prices) {
+        let started = price.started.unwrap_or(0.0);
+        let [g, f, c] = group_shares(&p.slots);
+        lineup += started;
+        guards += started * g;
+        forwards += started * f;
+        centers += started * c;
+        bench += (price.value - started).max(0.0);
+        missed += price.per_game * (price.team_games as f64 - price.games).max(0.0);
+    }
+    let mut values: Vec<f64> = prices.iter().map(|p| p.value).collect();
+    values.sort_by(|a, b| b.partial_cmp(a).unwrap_or(std::cmp::Ordering::Equal));
+    let depth = values.iter().skip(starters).take(DEPTH).sum();
+    [lineup, guards, forwards, centers, bench, depth, missed]
+}
+
+/// Your team on each track, from every roster's sums (`mine` is yours among them).
+pub fn tracks(all: &[[f64; TRACKS.len()]], mine: usize, playoff_teams: usize) -> Vec<Track> {
+    TRACKS
+        .iter()
+        .enumerate()
+        .map(|(i, &(id, higher))| {
+            let league: Vec<f64> = all.iter().map(|s| s[i]).collect();
+            spread(id, higher, league[mine], &league, playoff_teams)
+        })
+        .collect()
+}
+
+/// Your starters' tiers against the league's average, added up.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct Edge {
+    /// Your Nth best less the league's average Nth best, over the tiers.
+    pub total: f64,
+    /// Tiers where you beat the average, of `tiers`.
+    pub ahead: usize,
+    pub tiers: usize,
+    /// The tier you lead the league by most, when you lead at any.
+    pub best: Option<usize>,
+    /// The tier you trail the league by most, when you trail at any.
+    pub worst: Option<usize>,
+}
+
+/// The edge over your first `starters` tiers; None when none of them holds a player of yours.
+pub fn edge(tiers: &[Tier], starters: usize) -> Option<Edge> {
+    let top: Vec<(usize, f64)> =
+        tiers.iter().filter(|t| t.tier <= starters).filter_map(|t| Some((t.tier, t.vs_average?))).collect();
+    if top.is_empty() {
+        return None;
+    }
+    let mut out = Edge { tiers: top.len(), ..Edge::default() };
+    let (mut most, mut least) = (0.0, 0.0);
+    for &(tier, diff) in &top {
+        out.total += diff;
+        if diff > 0.0 {
+            out.ahead += 1;
+        }
+        if diff > most {
+            (most, out.best) = (diff, Some(tier));
+        }
+        if diff < least {
+            (least, out.worst) = (diff, Some(tier));
+        }
+    }
+    out.total = r1(out.total);
+    Some(out)
+}

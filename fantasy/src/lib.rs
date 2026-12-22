@@ -59,6 +59,7 @@ pub mod scoring;
 pub mod seat;
 pub mod stats;
 pub mod stream;
+pub mod tracks;
 pub mod valuation;
 pub mod values;
 pub mod week;
