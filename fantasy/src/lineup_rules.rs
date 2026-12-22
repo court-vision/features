@@ -153,7 +153,9 @@ pub fn swap_partner<'a>(board: &'a LineupState, staged: &Staged, id: i64, target
 /// The staging with a player moved into a slot: into a spare place when there is one, else swapped
 /// with the first holder who can take his. The same staging when the move can't be made.
 pub fn stage(board: &LineupState, staged: &Staged, id: i64, target: i64) -> Staged {
-    let Some(mover) = player(board, id) else { return staged.clone() };
+    let Some(mover) = player(board, id).filter(|p| !p.locked && can_occupy(p, target)) else {
+        return staged.clone();
+    };
     let current = slot_of(mover, staged);
     let capacity = slot_capacity(board, target);
     if target == current || !is_editable(target) || !is_editable(current) || capacity <= 0 {

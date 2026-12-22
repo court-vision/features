@@ -173,6 +173,9 @@ mod staging {
         assert_eq!(stage(&board, &nothing(), 5, UT), nothing());
         assert_eq!(stage(&board, &nothing(), 6, SG), nothing());
         assert_eq!(stage(&board, &nothing(), 99, UT), nothing());
+        // A locked player, and a slot ESPN doesn't let him sit in, though its holder could take his.
+        assert_eq!(stage(&board, &nothing(), 2, BE), nothing());
+        assert_eq!(stage(&board, &nothing(), 4, PG), nothing());
     }
 
     #[test]
@@ -202,6 +205,11 @@ mod staging {
         assert_eq!(run, staged([(1, G), (8, PG)]));
         assert_eq!(unstage(&two, &run, 1), nothing());
         assert_eq!(unstage(&two, &run, 8), staged([(1, G)]));
+        // Moves made one on another: 1 to G swaps 3 to PG, then 3 to UT swaps 5 to PG.
+        let one = board(roster());
+        let swaps = stage(&one, &stage(&one, &nothing(), 1, G), 3, UT);
+        assert_eq!(swaps, staged([(1, G), (3, UT), (5, PG)]));
+        assert_eq!(unstage(&one, &swaps, 3), nothing());
         // Dropped instead, he leaves the slot to 8.
         assert_eq!(unstage_from(&[Some(two)], &BTreeMap::from([(0, run)]), 1, 0)[&0], staged([(8, PG)]));
     }
