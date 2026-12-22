@@ -28,6 +28,9 @@ use terminal::{team_week, TeamWeek, TerminalAsk};
 
 /// The code a request the backend never sends is refused with.
 pub const BAD: &str = "WEEK_BAD_REQUEST";
+/// The code an ask the week can't take is refused with (a day the week doesn't have): the caller's
+/// own question, which the backend hands back to it.
+pub const BAD_ASK: &str = "WEEK_BAD_ASK";
 
 /// The desk's what-ifs, kept apart from the facts so a caller holding the facts can ask again with
 /// new ones. All empty: the week as ESPN holds it.
@@ -91,7 +94,7 @@ fn anchor(boards: &[Option<LineupState>], today: Option<usize>) -> Option<&Lineu
 pub fn check(req: &WeekRequest) -> Result<(), Refused> {
     let n = req.facts.week.days.len();
     let ask = &req.ask;
-    let bad = |what: &str| Err(Refused::new(BAD, format!("{what} names a day the week doesn't have")));
+    let bad = |what: &str| Err(Refused::new(BAD_ASK, format!("{what} names a day the week doesn't have")));
     if n > 0 && ask.view_day.is_some_and(|d| d >= n) {
         return bad("view_day");
     }
@@ -102,7 +105,7 @@ pub fn check(req: &WeekRequest) -> Result<(), Refused> {
         return bad("a drop");
     }
     if ask.incoming.iter().any(|x| x.player.games.len() != n) {
-        return Err(Refused::new(BAD, "a previewed player's games must cover every day of the week"));
+        return Err(Refused::new(BAD_ASK, "a previewed player's games must cover every day of the week"));
     }
     Ok(())
 }
