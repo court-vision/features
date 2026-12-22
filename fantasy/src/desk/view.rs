@@ -1,0 +1,512 @@
+//! The Week desk as it is drawn, in one answer: the week with everything staged on it, and what each
+//! move left to make would do.
+//!
+//! The browser sends the user's choices, the press that changed something (`choices::Act`) and what they
+//! are looking at (`Look`). It gets the new choices back with the week they make, every move of every day
+//! still open with its gain (so a drag shows its answer with no wait), why a player can't be dropped or
+//! streamed, and the tray. It draws them and works nothing out.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+use chrono::{NaiveDate, NaiveDateTime};
+use serde::{Deserialize, Serialize};
+
+use super::choices::{apply, Act, Acted, AddPick, Choices};
+use super::duel::{duel_days, week_bars, week_summary, DuelDay, StatBar, WeekSummary};
+use super::lanes::{lane_cells, lane_stretches, projected_player, room_refusal, LaneCell};
+use super::market::FreeAgent;
+use super::race::{race, Race};
+use super::state::{anchor, Desk, DeskFacts};
+use super::today::stage_all;
+use crate::adds::{matchup_adds, MatchupAdds};
+use crate::lineup_rules::{can_occupy, occupants, slot_capacity, stage_moves, validate, Role};
+use crate::pickup_timing::{first_tip, pickup_timing, Leaving};
+use crate::roster_rules::{add_refusal, unstage_from, write_blocked, Add, Named};
+use crate::week::board::{slot_of, LineupState, Staged, IR_SLOT_ID, SLOT_ORDER};
+use crate::week::facts::Facts;
+use crate::week::grid::{round1, week_roster, Incoming, Leave, Mode, WeekGrid};
+use crate::week::source::{DayKind, SourcePlayer, WeekSource};
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct DeskRequest {
+    pub week: Facts,
+    pub desk: DeskFacts,
+    pub choices: Choices,
+    pub act: Option<Act>,
+    pub look: Look,
+}
+
+/// What the user is looking at: it changes what is previewed, never what is staged.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct Look {
+    /// The free agent under the pointer, previewed over the one kept in the tray.
+    pub add: Option<AddPick>,
+    /// The stream lane whose plan is previewed, with no free agent.
+    pub lane: Option<i64>,
+    /// The matchup view is open.
+    pub matchup: bool,
+    /// A free agent whose stats are open, laid out over the week's days.
+    pub stats: Option<i64>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeskView {
+    /// The choices after the act, for the browser to keep and send with the next ask.
+    pub choices: Choices,
+    /// The days autoslot changed: none, and there was nothing to change.
+    pub changed: Vec<usize>,
+    pub source: WeekSource,
+    /// The week on screen, its preview included, and the free agents that preview seats.
+    pub grid: WeekGrid,
+    pub previewed: Vec<SourcePlayer>,
+    pub stats: Option<SourcePlayer>,
+    pub gains: Gains,
+    /// The first day an add made now counts, once that is no longer today.
+    pub adds_from: Option<usize>,
+    /// Today's first tip, Eastern: past it, the desk asks again.
+    pub first_tip: Option<NaiveDateTime>,
+    /// Each day still open to moves -> each player who can move -> where to, and what it does.
+    pub moves: BTreeMap<usize, BTreeMap<i64, Vec<Target>>>,
+    pub roster: Vec<RosterMove>,
+    pub tray: Vec<TrayDay>,
+    /// Why nothing staged can be sent, when ESPN takes no changes for the team.
+    pub blocked: Option<&'static str>,
+    pub rows: Rows,
+    pub lanes: Vec<LaneDays>,
+    pub adds: Option<MatchupAdds>,
+    pub race: Race,
+    /// The matchup view, when it is open.
+    pub matchup: Option<MatchupView>,
+}
+
+/// What the desk's changes do to the projected week.
+#[derive(Clone, Copy, Debug, Serialize, PartialEq)]
+pub struct Gains {
+    /// Everything staged.
+    pub staged: f64,
+    /// Every day at its best, over the lineups as set.
+    pub best: f64,
+    /// What is previewed.
+    pub preview: Option<f64>,
+}
+
+/// One place a player can go.
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct Target {
+    pub slot: i64,
+    /// Who he trades places with; none into a spare spot.
+    pub with: Option<i64>,
+    pub moves: Vec<(i64, i64)>,
+    pub gain: f64,
+}
+
+/// What can be done with a roster player as a whole.
+#[derive(Clone, Debug, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct RosterMove {
+    pub id: i64,
+    /// Why he can't be dropped now; none when he can, or is staged to.
+    pub drop_refusal: Option<String>,
+    /// What dropping him now does.
+    pub drop_gain: Option<f64>,
+    /// Why his spot can't be streamed.
+    pub stream_refusal: Option<String>,
+}
+
+/// One column of the tray: what is staged for a day, sent together.
+#[derive(Clone, Debug, Default, Serialize, PartialEq)]
+pub struct TrayDay {
+    /// None: made now, with today not on the board.
+    pub day: Option<usize>,
+    pub moves: Vec<TrayMove>,
+    pub drops: Vec<Named>,
+    pub add: Option<TrayAdd>,
+    pub gain: f64,
+    /// Why it can't be sent as it stands.
+    pub problems: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct TrayMove {
+    pub player: Named,
+    pub from: i64,
+    pub to: i64,
+    pub role: Role,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct TrayAdd {
+    pub player: Named,
+    /// Who leaves for him, and whether that is a staged drop he rides on.
+    pub drop: Option<Named>,
+    pub rides: bool,
+    pub from: Option<usize>,
+    /// The day he joins, when that isn't today, and the games of his left from then.
+    pub lands: Option<usize>,
+    pub games: usize,
+    /// When a scheduled one is made, in words.
+    pub timing: Option<String>,
+    pub gain: f64,
+    /// Made now, then on each later day he plays.
+    pub timings: Vec<Timing>,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, PartialEq)]
+pub struct Timing {
+    pub day: Option<usize>,
+    pub gain: f64,
+}
+
+/// Today's moves: the rows staged, and those one press would stage together.
+#[derive(Clone, Debug, Default, Serialize, PartialEq)]
+pub struct Rows {
+    pub staged: Vec<String>,
+    pub together: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct LaneDays {
+    pub id: i64,
+    pub cells: Vec<Option<LaneCell>>,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct MatchupView {
+    pub days: Vec<DuelDay>,
+    /// The week so far, as ESPN holds it.
+    pub week: WeekSummary,
+    pub bars: Vec<StatBar>,
+}
+
+/// The desk for a request.
+pub fn view(req: &DeskRequest) -> DeskView {
+    let desk = Desk::new(&req.week, &req.desk, req.choices.clone());
+    let (desk, changed) = match &req.act {
+        Some(act) => {
+            let Acted { choices, changed } = apply(&desk, act);
+            (desk.with(choices), changed)
+        }
+        None => (desk, Vec::new()),
+    };
+    draw(desk, &req.look, changed)
+}
+
+fn draw(desk: Desk, look: &Look, changed: Vec<usize>) -> DeskView {
+    let days = &desk.source.days;
+    let base = desk.base();
+    let unstaged = desk.unstaged();
+    let now = base.projected.you;
+
+    let lanes: Vec<LaneDays> =
+        desk.facts.lanes.iter().map(|l| LaneDays { id: l.id, cells: lane_cells(l, days) }).collect();
+    let coming = previewed(&desk, look, &lanes);
+    let preview = (!coming.is_empty()).then(|| desk.grid_with(&coming));
+    let gains = Gains {
+        staged: round1(now - unstaged.projected.you),
+        best: if desk.choices.mode == Mode::Espn { round1(desk.at_best().projected.you - now) } else { 0.0 },
+        preview: preview.as_ref().map(|g| round1(g.projected.you - now)),
+    };
+    let moves = moves_left(&desk, &base);
+    let roster = roster_moves(&desk, now);
+    let tray = tray(&desk, now);
+    let staged_add = tray.iter().find_map(|t| t.add.as_ref());
+    let grid = preview.unwrap_or(base);
+    let previewed: Vec<SourcePlayer> = coming.into_iter().map(|c| c.player).collect();
+
+    let matchup = look.matchup.then(|| {
+        let shown = duel_days(&desk.source, &grid, &previewed);
+        MatchupView {
+            week: week_summary(&desk.source, &duel_days(&desk.source, &unstaged, &[])),
+            bars: week_bars(&desk.source, &grid, &shown),
+            days: shown,
+        }
+    });
+    DeskView {
+        changed,
+        adds_from: desk.adds_from,
+        first_tip: todays_tip(&desk),
+        blocked: blocked(&desk),
+        rows: rows(&desk),
+        adds: adds(&desk, staged_add),
+        race: race(&desk.source, &grid, &desk.facts.history, desk.facts.finished),
+        stats: look.stats.and_then(|id| desk.free_agent(id)).map(|fa| desk.coming(fa, None, None).player),
+        grid,
+        previewed,
+        gains,
+        moves,
+        roster,
+        tray,
+        lanes,
+        matchup,
+        choices: desk.choices,
+        source: desk.source,
+    }
+}
+
+/// The free agents to preview: the one under the pointer, else the one in the tray, else a lane's plan.
+fn previewed(desk: &Desk, look: &Look, lanes: &[LaneDays]) -> Vec<Incoming> {
+    if let Some((pick, fa)) = look.add.or(desk.choices.add).and_then(|p| Some((p, desk.free_agent(p.player)?))) {
+        return vec![desk.coming(fa, pick.drop, pick.from)];
+    }
+    let lane = desk.facts.lanes.iter().zip(lanes).find(|(l, _)| Some(l.id) == look.lane && l.status == "active");
+    // The lane replaces its holder, who must be on the roster the grid knows.
+    let Some((lane, shown)) = lane.filter(|(l, _)| desk.source.mine.iter().any(|p| p.id == l.holder.player_id)) else {
+        return Vec::new();
+    };
+    let Some(projection) = &lane.projection else { return Vec::new() };
+    let days = &desk.source.days;
+    lane_stretches(lane, &shown.cells, days, |p, from| match desk.free_agent(p.player_id) {
+        Some(fa) => fa.on_grid(days, &[], Some(from)),
+        None => projected_player(p, projection, days),
+    })
+}
+
+/// Every move left on every day still open, and what each does to the week.
+fn moves_left(desk: &Desk, base: &WeekGrid) -> BTreeMap<usize, BTreeMap<i64, Vec<Target>>> {
+    let held = desk.held();
+    let open = |&day: &usize| base.lineups.editable.get(day).copied().unwrap_or(false);
+    let day = |day: usize| {
+        let board = desk.board(day)?;
+        // Two players trading places is one lineup, whichever of them is moved.
+        let mut gains: HashMap<Staged, f64> = HashMap::new();
+        let mut gain = |moves: &[(i64, i64)]| {
+            let staged = stage_moves(board, desk.staging(day), moves);
+            let week = |s: &Staged| round1(desk.week_with_day(day, s, &held) - base.projected.you);
+            *gains.entry(staged).or_insert_with_key(week)
+        };
+        let mut player = |id: i64| -> Vec<Target> {
+            let targets = places(board, desk.staging(day), id).into_iter();
+            targets.map(|t| Target { gain: gain(&t.moves), ..t }).collect()
+        };
+        let free = board.players.iter().filter(|p| !p.locked);
+        Some((day, free.map(|p| (p.player_id, player(p.player_id))).filter(|(_, t)| !t.is_empty()).collect()))
+    };
+    (0..desk.boards.len()).filter(open).filter_map(day).collect()
+}
+
+/// Where a player may go: into a slot with a spare spot, or in place of each holder of a full one who
+/// can take his. Each with the moves it makes, its gain still to be worked out.
+fn places(board: &LineupState, staged: &Staged, id: i64) -> Vec<Target> {
+    let Some(mover) = board.players.iter().find(|p| p.player_id == id) else { return Vec::new() };
+    let own = slot_of(mover, staged);
+    let mut out = Vec::new();
+    if !SLOT_ORDER.contains(&own) {
+        return out;
+    }
+    for slot in SLOT_ORDER.into_iter().filter(|&s| s != own && can_occupy(mover, s)) {
+        let capacity = slot_capacity(board, slot);
+        let holders = occupants(board, staged, slot);
+        if capacity > holders.len() as i64 {
+            out.push(Target { slot, with: None, moves: vec![(id, slot)], gain: 0.0 });
+        } else if capacity > 0 {
+            let trades = holders.iter().filter(|h| !h.locked && can_occupy(h, own)).map(|h| h.player_id);
+            let trade = |with| Target { slot, with: Some(with), moves: vec![(id, slot), (with, own)], gain: 0.0 };
+            out.extend(trades.map(trade));
+        }
+    }
+    out
+}
+
+/// For each roster player, what dropping him now does or why he can't be, and why his spot can't be
+/// streamed.
+fn roster_moves(desk: &Desk, now: f64) -> Vec<RosterMove> {
+    let gain = |id: i64| {
+        let from = desk.drops_from?;
+        let leaves: Vec<Leave> = desk.leaves.iter().copied().chain([Leave { id, from }]).collect();
+        let staged = unstage_from(&desk.boards, &desk.choices.staged, id, from);
+        Some(round1(desk.week_with(&leaves, &staged, &[]) - now))
+    };
+    let player = |p: &SourcePlayer| {
+        let dropped = desk.choices.drops.contains(&p.id);
+        let drop_refusal = if dropped { None } else { desk.drop_refusal(p.id) };
+        let drop_gain = if dropped || drop_refusal.is_some() { None } else { gain(p.id) };
+        RosterMove { id: p.id, drop_refusal, drop_gain, stream_refusal: stream_refusal(desk, p.id) }
+    };
+    week_roster(&desk.source).into_iter().map(player).collect()
+}
+
+/// Why a player's spot can't be streamed; none when it can.
+fn stream_refusal(desk: &Desk, id: i64) -> Option<String> {
+    let say = |why: &str| Some(why.to_string());
+    if !desk.facts.sample && desk.espn_today().is_none() {
+        return say("Stream lanes need an ESPN team.");
+    }
+    if desk.choices.drops.contains(&id) {
+        return say("He's staged to drop.");
+    }
+    if desk.facts.protected.contains(&id) {
+        return say("He's protected, and a lane would drop him: unprotect him to stream his spot.");
+    }
+    let on_ir = |b: &LineupState| b.players.iter().any(|p| p.player_id == id && p.lineup_slot_id == IR_SLOT_ID);
+    room_refusal(&desk.facts.lanes, id).or_else(|| {
+        anchor(desk.raw, desk.today).filter(|b| on_ir(b)).and_then(|_| say("A player on IR holds no spot to stream."))
+    })
+}
+
+/// Everything staged, by the day it is sent on: the lineup moves, the drops made now, the add.
+fn tray(desk: &Desk, now: f64) -> Vec<TrayDay> {
+    let before = desk.before_send();
+    let mut columns: BTreeMap<Option<usize>, TrayDay> = BTreeMap::new();
+    for day in 0..desk.boards.len() {
+        let Some(board) = desk.board(day) else { continue };
+        let staged = desk.day_moves(day, &before);
+        if staged.is_empty() {
+            continue;
+        }
+        let moves = staged.iter().map(|m| TrayMove {
+            player: board
+                .players
+                .iter()
+                .find(|p| p.player_id == m.player_id)
+                .map_or_else(|| desk.named(m.player_id), |p| Named { id: p.player_id, name: p.name.clone() }),
+            from: m.from_slot_id,
+            to: m.to_slot_id,
+            role: m.role(),
+        });
+        let others: HashSet<usize> = desk.held().into_iter().filter(|&d| d != day).collect();
+        let column = TrayDay {
+            day: Some(day),
+            moves: moves.collect(),
+            gain: now - desk.week_with_day(day, &Staged::new(), &others),
+            problems: validate(board, desk.staging(day)).into_iter().map(|e| e.message).collect(),
+            ..TrayDay::default()
+        };
+        columns.insert(Some(day), column);
+    }
+
+    // The drops that go to ESPN on their own: the one an add rides on goes with the add.
+    let alone: Vec<i64> = desk.choices.drops.iter().copied().filter(|&id| Some(id) != desk.paired).collect();
+    if !alone.is_empty() {
+        let column = columns.entry(desk.today).or_insert_with(|| TrayDay { day: desk.today, ..TrayDay::default() });
+        let kept: Vec<Leave> = desk.leaves.iter().copied().filter(|l| !alone.contains(&l.id)).collect();
+        column.gain += now - desk.week_with(&kept, &desk.choices.staged, &[]);
+        column.problems.extend(alone.iter().filter_map(|&id| desk.drop_refusal(id)));
+        column.drops = alone.into_iter().map(|id| desk.named(id)).collect();
+    }
+
+    if let Some((add, refusal)) = staged_add(desk) {
+        // Made now it sits in today's column.
+        let day = add.from.or(desk.today);
+        let column = columns.entry(day).or_insert_with(|| TrayDay { day, ..TrayDay::default() });
+        column.gain += add.gain;
+        column.problems.extend(refusal);
+        column.add = Some(add);
+    }
+    columns.into_values().map(|c| TrayDay { gain: round1(c.gain), ..c }).collect()
+}
+
+/// The add in the tray, and why it can't be made as it stands.
+fn staged_add(desk: &Desk) -> Option<(TrayAdd, Option<String>)> {
+    let pick = desk.choices.add?;
+    let fa = desk.free_agent(pick.player)?;
+    let roster = week_roster(&desk.source);
+    let leaves = pick.drop.or(desk.paired);
+    let leaving = leaves.and_then(|id| roster.iter().find(|p| p.id == id));
+    if pick.drop.is_some() && leaving.is_none() {
+        return None;
+    }
+    let player = Named { id: fa.player_id, name: fa.name.clone() };
+    let drop = leaves.map(|id| desk.named(id));
+    let refusal = add_refusal(
+        &Add {
+            player: &player,
+            on_waivers: fa.acquisition_status.as_deref() == Some("waivers"),
+            drop: drop.as_ref(),
+            board: desk.espn_today(),
+            scheduled: pick.from.is_some(),
+            after_tip: desk.adds_from.is_some(),
+            sample: desk.facts.sample,
+        },
+        &desk.holds(),
+    );
+
+    let days = &desk.source.days;
+    let lands = pick.from.or(desk.adds_from);
+    let timing = pick.from.map(|day| {
+        let dows: Vec<String> = days.iter().map(|d| d.dow.clone()).collect();
+        let plays: Vec<bool> = leaving.map(|p| p.games.iter().map(Option::is_some).collect()).unwrap_or_default();
+        let leaving = leaving.map(|p| Leaving { name: &p.name, plays: &plays });
+        pickup_timing(&dows, day, leaving.as_ref(), desk.source.today_index, desk.adds_from)
+    });
+    let gain = |from: Option<usize>| add_gain(desk, fa, pick.drop, from);
+    let mut later: Vec<usize> =
+        fa.game_days.iter().copied().filter(|&d| schedulable(desk, d)).chain(pick.from).collect();
+    later.sort_unstable();
+    later.dedup();
+    let timings = std::iter::once(None).chain(later.into_iter().map(Some));
+    let add = TrayAdd {
+        player,
+        drop,
+        rides: pick.drop.is_none() && desk.paired.is_some(),
+        from: pick.from,
+        lands,
+        games: fa.game_days.iter().filter(|&&d| lands.is_none_or(|l| d >= l)).count(),
+        timing,
+        gain: gain(pick.from),
+        timings: timings.map(|day| Timing { day, gain: gain(day) }).collect(),
+    };
+    Some((add, refusal))
+}
+
+/// A day a pickup can be scheduled for: one ahead that ESPN numbers, and not the one an add made now
+/// lands on already.
+fn schedulable(desk: &Desk, day: usize) -> bool {
+    let numbered = desk.raw.iter().flatten().any(|b| b.scoring_period_id.is_some());
+    let ahead = desk.source.days.get(day).is_some_and(|d| d.kind == DayKind::Future);
+    ahead && numbered && !desk.facts.sample && Some(day) != desk.adds_from
+}
+
+/// What an add does to the week, made on a day (none: now). One riding on a staged drop counts that drop
+/// with it, leaving when he joins.
+fn add_gain(desk: &Desk, fa: &FreeAgent, drop: Option<i64>, from: Option<usize>) -> f64 {
+    let coming = [desk.coming(fa, drop, from)];
+    let (Some(paired), Some(today)) = (desk.paired, desk.today) else {
+        return round1(desk.grid_with(&coming).projected.you - desk.base().projected.you);
+    };
+    let staged = &desk.choices.staged;
+    let without: Vec<Leave> = desk.leaves.iter().copied().filter(|l| l.id != paired).collect();
+    let gone = Leave { id: paired, from: from.or(desk.adds_from).unwrap_or(today) };
+    let with: Vec<Leave> = without.iter().copied().chain([gone]).collect();
+    round1(desk.week_with(&with, staged, &coming) - desk.week_with(&without, staged, &[]))
+}
+
+fn blocked(desk: &Desk) -> Option<&'static str> {
+    let before = desk.before_send();
+    let sends = (0..desk.boards.len()).filter(|&d| !desk.day_moves(d, &before).is_empty());
+    let shut = sends.filter_map(|d| desk.board(d)).find(|b| !b.can_write && !desk.facts.sample)?;
+    Some(write_blocked(shut.write_blocked_reason.as_deref()))
+}
+
+fn rows(desk: &Desk) -> Rows {
+    let Some((day, board)) = desk.today_board() else { return Rows::default() };
+    let staged = desk.staging(day);
+    let kept = desk.choices.add.map(|a| AddPick { took: None, ..a });
+    let moves = &desk.facts.moves;
+    let on = moves.iter().filter(|r| r.is_staged(staged) || (kept.is_some() && r.add() == kept));
+    Rows {
+        staged: on.map(|r| r.id.clone()).collect(),
+        together: stage_all(board, staged, moves).1.into_iter().map(|r| r.id.clone()).collect(),
+    }
+}
+
+/// The matchup's adds, the pickups waiting and the tray's add counted beside ESPN's own count.
+fn adds(desk: &Desk, staged: Option<&TrayAdd>) -> Option<MatchupAdds> {
+    let limits = desk.facts.adds.as_ref()?;
+    let pending: Vec<NaiveDate> = desk.facts.pickups.iter().map(|p| p.date).collect();
+    let lands = |a: &TrayAdd| -> Option<NaiveDate> {
+        match a.lands {
+            Some(day) => desk.source.days.get(day)?.date.parse().ok(),
+            None => desk.espn_today()?.nba_date.as_deref()?.parse().ok(),
+        }
+    };
+    let staged: Vec<Option<NaiveDate>> = staged.map(lands).into_iter().collect();
+    Some(matchup_adds(limits, &pending, &staged))
+}
+
+fn todays_tip(desk: &Desk) -> Option<NaiveDateTime> {
+    let day = desk.source.days.get(desk.source.today_index?)?.date.parse().ok()?;
+    first_tip(anchor(desk.raw, desk.today)?, day)
+}

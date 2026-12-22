@@ -36,6 +36,18 @@ pub struct Lane {
     pub projection: Option<LaneProjection>,
 }
 
+/// A team streams up to this many spots at once, one lane each (the backend refuses a fifth).
+const MOST: usize = 4;
+
+/// Why the team's open lanes leave no room for one on this player's spot; none when they do.
+pub fn room_refusal(open: &[Lane], player: i64) -> Option<String> {
+    if open.iter().any(|l| l.holder.player_id == player) {
+        return Some("A stream lane is streaming this spot.".to_string());
+    }
+    let full = open.len() >= MOST;
+    full.then(|| format!("You're streaming {MOST} spots already: stop a lane to stream this one."))
+}
+
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
 #[serde(default)]
 pub struct LaneEvent {

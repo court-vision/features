@@ -6,7 +6,12 @@
 //! lanes (`lanes`), the matchup spot against spot (`duel`) and the race across the week (`race`).
 
 pub mod autoslot;
+pub mod choices;
 pub mod duel;
 pub mod lanes;
 pub mod market;
+pub mod pool;
 pub mod race;
+pub mod state;
+pub mod today;
+pub mod view;
