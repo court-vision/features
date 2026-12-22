@@ -276,6 +276,136 @@ mod the_lineups_sent {
     }
 }
 
+/// A move on a later day, which shows the lineup today's staged moves carry into it (James, 2026-12-22):
+/// it starts from that lineup, and the day sends only what is its own.
+mod a_later_day {
+    use super::*;
+    use fantasy::desk::choices::{apply, Act, Choices};
+    use fantasy::desk::state::{Desk, DeskFacts};
+    use fantasy::desk::view::{view, DeskRequest, DeskView, Look};
+    use fantasy::week::facts::{DailyMatchup, Facts, Matchup, MatchupPlayer, MatchupTeam, WeeklyMatchup};
+    use Act::{Clear, Move, Unmove};
+
+    const X: i64 = 1;
+    const Y: i64 = 2;
+    const Z: i64 = 3;
+    const W: i64 = 4;
+    const TODAY: usize = 0;
+    const LATER: usize = 2;
+
+    /// Every day on ESPN: Y starts at G and Z at UT, X and W sit.
+    fn facts() -> Facts {
+        let days = week(Some(TODAY)).into_iter().map(|d| DailyMatchup {
+            date: d.date,
+            day_type: if d.index == TODAY { "today" } else { "future" }.into(),
+            day_of_week: d.dow,
+            day_index: d.index as i64,
+            ..Default::default()
+        });
+        let seats = [(X, BE), (Y, G), (Z, UT), (W, BE)];
+        let board = |day: usize| {
+            let players = seats.iter().map(|&(id, slot)| seated(id, slot, &[G, UT], 20.0)).collect();
+            let nba_date = Some(format!("2026-11-{:02}", 9 + day));
+            LineupState { nba_date, ..super::board(&[(G, 1), (UT, 1), (BE, 3)], players) }
+        };
+        let roster = seats.iter().map(|&(id, _)| MatchupPlayer { player_id: id, ..Default::default() }).collect();
+        Facts {
+            week: WeeklyMatchup { days: days.collect(), ..Default::default() },
+            live: Some(Matchup { your_team: MatchupTeam { roster, ..Default::default() }, ..Default::default() }),
+            boards: Some((0..7).map(|day| Some(board(day))).collect()),
+            today_day: Some(TODAY),
+            ..Default::default()
+        }
+    }
+
+    /// The choices after these presses, one after another.
+    fn press(acts: &[Act]) -> Choices {
+        let (week, desk) = (facts(), DeskFacts::default());
+        acts.iter().fold(Choices::default(), |choices, act| apply(&Desk::new(&week, &desk, choices), act).choices)
+    }
+
+    fn seen(choices: Choices) -> DeskView {
+        let (week, desk) = (facts(), DeskFacts::default());
+        view(&DeskRequest { week, desk, choices, act: None, look: Look::default() }).expect("a desk")
+    }
+
+    /// Who starts on a day, at G and UT.
+    fn starters(view: &DeskView, day: usize) -> [Option<i64>; 2] {
+        let slots = &view.grid.lineups.slots;
+        let at =
+            |slot| slots.iter().position(|s| s.slot_id == slot).and_then(|i| view.grid.lineups.seats[day][i].as_ref());
+        [G, UT].map(|slot| at(slot).map(|s| s.player_id))
+    }
+
+    /// A move in the tray: who, from where, to where.
+    type Sent = (i64, i64, i64);
+
+    fn tray(view: &DeskView) -> Vec<(usize, Vec<Sent>)> {
+        let moves = |t: &fantasy::desk::view::TrayDay| {
+            let mut out: Vec<_> = t.moves.iter().map(|m| (m.player.id, m.from, m.to)).collect();
+            out.sort();
+            (t.day.unwrap(), out)
+        };
+        view.tray.iter().map(moves).collect()
+    }
+
+    fn x_for_y() -> Act {
+        Move { day: TODAY, moves: vec![(X, G), (Y, BE)] }
+    }
+
+    fn w_for_z() -> Act {
+        Move { day: LATER, moves: vec![(W, UT), (Z, BE)] }
+    }
+
+    #[test]
+    fn keeps_what_today_carried_in_and_sends_only_its_own_move() {
+        let desk = seen(press(&[x_for_y(), w_for_z()]));
+        assert_eq!(starters(&desk, LATER), [Some(X), Some(W)]);
+        assert_eq!(tray(&desk), [(TODAY, vec![(X, BE, G), (Y, G, BE)]), (LATER, vec![(Z, UT, BE), (W, BE, UT)])]);
+        // The day before it has only what today carries in, and the day after takes the new lineup.
+        assert_eq!([1, 3].map(|d| starters(&desk, d)), [[Some(X), Some(Z)], [Some(X), Some(W)]]);
+    }
+
+    #[test]
+    fn a_carried_player_can_go_back_to_his_own_spot_and_stays_there() {
+        let carried = seen(press(&[x_for_y()]));
+        let back = carried.moves[&LATER][&Y].iter().find(|t| t.slot == G).expect("Y may take G back");
+        assert_eq!((back.with, &back.moves), (Some(X), &vec![(Y, G), (X, BE)]));
+
+        let choices = press(&[x_for_y(), Move { day: LATER, moves: back.moves.clone() }]);
+        assert!(choices.held.contains(&LATER));
+        let desk = seen(choices);
+        assert_eq!([1, LATER, 3].map(|d| starters(&desk, d)[0]), [Some(X), Some(Y), Some(Y)]);
+        assert_eq!(tray(&desk)[1], (LATER, vec![(X, G, BE), (Y, BE, G)]));
+    }
+
+    #[test]
+    fn a_move_taken_back_leaves_it_following_today_again() {
+        for undo in [Unmove { day: LATER, player: W }, Clear { day: LATER }, {
+            Move { day: LATER, moves: vec![(Z, UT), (W, BE)] }
+        }] {
+            let choices = press(&[x_for_y(), w_for_z(), undo]);
+            assert!(choices.held.is_empty() && !choices.staged.contains_key(&LATER));
+        }
+        let desk = seen(press(&[x_for_y(), w_for_z(), Unmove { day: LATER, player: W }, Clear { day: TODAY }]));
+        assert_eq!((starters(&desk, LATER), desk.tray.len()), ([Some(Y), Some(Z)], 0));
+    }
+
+    #[test]
+    fn a_day_with_its_own_move_goes_as_shown_when_today_changes_after_it() {
+        let desk = seen(press(&[w_for_z(), x_for_y()]));
+        assert_eq!(starters(&desk, LATER), [Some(Y), Some(W)]);
+        assert_eq!(tray(&desk)[1], (LATER, vec![(X, G, BE), (Y, BE, G), (Z, UT, BE), (W, BE, UT)]));
+    }
+
+    #[test]
+    fn with_nothing_carried_in_its_moves_are_staged_as_they_are() {
+        let choices = press(&[w_for_z()]);
+        assert_eq!(choices.staged, BTreeMap::from([(LATER, Staged::from([(W, UT), (Z, BE)]))]));
+        assert!(choices.held.is_empty());
+    }
+}
+
 /// A board with these spots and players.
 fn board(slots: &[(i64, i64)], players: Vec<LineupPlayer>) -> LineupState {
     LineupState {

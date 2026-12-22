@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use super::autoslot::{best_day_staging, fill_open_spots, idle_today, plan_days, unstage_held, whole_lineup};
 use super::state::Desk;
 use super::today::{stage_all, stage_row, unstage_row};
-use crate::lineup_rules::{stage_moves, unstage};
+use crate::lineup_rules::stage_moves;
 use crate::roster_rules::unstage_from;
 use crate::week::board::{normalize, Staged};
 use crate::week::grid::Mode;
@@ -135,19 +135,12 @@ pub fn apply(desk: &Desk, act: &Act) -> Acted {
     match act {
         Act::Move { day, moves } => {
             if let Some(b) = desk.board(*day) {
-                set_day(desk, &mut next, *day, stage_moves(b, desk.staging(*day), moves));
+                set_day(desk, &mut next, *day, &stage_moves(b, &desk.shown(*day), moves));
             }
         }
         Act::Unmove { day, player } => {
             if let Some(b) = desk.board(*day) {
-                let staged = desk.staging(*day);
-                if next.held.contains(day) {
-                    let before = desk.before_send();
-                    let back = unstage_held(b, before.get(*day).and_then(Option::as_ref), staged, *player);
-                    next.staged.insert(*day, back);
-                } else {
-                    next.staged.insert(*day, unstage(b, staged, *player));
-                }
+                set_day(desk, &mut next, *day, &unstage_held(b, desk.before(*day), &desk.shown(*day), *player));
             }
         }
         Act::Clear { day } => clear(&mut next, *day),
@@ -158,15 +151,15 @@ pub fn apply(desk: &Desk, act: &Act) -> Acted {
                 if let Some(pick) = row.add() {
                     pick_up(desk, &mut next, on.then_some(pick));
                 } else if on && row.stages() {
-                    set_day(desk, &mut next, day, stage_row(b, staged, row));
+                    set_day(desk, &mut next, day, &stage_row(b, staged, row));
                 } else if row.stages() {
-                    set_day(desk, &mut next, day, unstage_row(b, staged, row, &desk.facts.moves));
+                    set_day(desk, &mut next, day, &unstage_row(b, staged, row, &desk.facts.moves));
                 }
             }
         }
         Act::Rows => {
             if let Some((day, b)) = desk.today_board() {
-                set_day(desk, &mut next, day, stage_all(b, desk.staging(day), &desk.facts.moves).0);
+                set_day(desk, &mut next, day, &stage_all(b, desk.staging(day), &desk.facts.moves).0);
             }
         }
         Act::Autoslot { days, today } => {
@@ -205,10 +198,21 @@ pub fn apply(desk: &Desk, act: &Act) -> Acted {
     Acted { choices: next, changed }
 }
 
-/// A day's new staging. A held day keeps its whole lineup: a move staged on it changes the plan.
-fn set_day(desk: &Desk, choices: &mut Choices, day: usize, staged: Staged) {
-    let whole = desk.board(day).filter(|_| choices.held.contains(&day)).map(|b| whole_lineup(b, &staged));
-    choices.staged.insert(day, whole.unwrap_or(staged));
+/// A day's new lineup, as staging on its board. One an earlier day's edit carries into is held, so the
+/// edit doesn't come back over it; left as that edit has it, it has nothing of its own and follows it.
+fn set_day(desk: &Desk, choices: &mut Choices, day: usize, staged: &Staged) {
+    clear(choices, day);
+    let Some(board) = desk.board(day) else { return };
+    let whole = whole_lineup(board, staged);
+    if desk.before(day) == Some(&whole) {
+        return;
+    }
+    if desk.choices.held.contains(&day) || desk.carried_into(day) {
+        choices.held.insert(day);
+        choices.staged.insert(day, whole);
+    } else {
+        choices.staged.insert(day, normalize(board, staged));
+    }
 }
 
 fn clear(choices: &mut Choices, day: usize) {

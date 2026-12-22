@@ -1,8 +1,10 @@
 // The desk parity fixture (desk_parity.json.gz): random weeks (gen_week.ts) with random choices on
 // them, worked out as the Week desk's component worked them out in the browser (WeekTerminal.tsx and
-// Market.tsx, their memos written out here as plain functions). Run from a frontend checkout:
-//   FRONTEND=$PWD bun ../features/fantasy/tests/fixtures/gen_week.ts 12 7 /tmp/week.json
-//   FRONTEND=$PWD bun ../features/fantasy/tests/fixtures/gen_desk.ts /tmp/week.json 7 /tmp/desk.json
+// Market.tsx, their memos written out here as plain functions). One rule is newer than the browser's
+// (James, 2026-12-22): a later day is planned from the lineup carried into it, and sent from it
+// (`hold`, `shown`, `setDay`). Run from a frontend checkout:
+//   FRONTEND=$PWD bun ../features/fantasy/tests/fixtures/gen_week.ts 12 23 /tmp/week.json
+//   FRONTEND=$PWD bun ../features/fantasy/tests/fixtures/gen_desk.ts /tmp/week.json 23 /tmp/desk.json
 //   gzip -9n < /tmp/desk.json > ../features/fantasy/tests/fixtures/desk_parity.json.gz
 const FE = process.env.FRONTEND ?? process.cwd();
 const lib = (name: string) => import(`${FE}/src/lib/${name}`);
@@ -60,6 +62,16 @@ function scenario(facts: any, ask: any) {
       result: "win", scoring_format: cats ? "categories" : "points", category_comparison: chance(0.9) ? cmp : null };
   }
   const open = kinds.flatMap((k, i) => (k === "past" ? [] : [i]));
+  // ESPN's own weeks: a later day has the lineup of the day before until it is edited, so an edit carries.
+  if (chance(0.7)) {
+    let last: any = null;
+    for (const b of facts.boards ?? []) {
+      if (!b) continue;
+      const edited = chance(0.2);
+      if (last && !edited) for (const p of b.players) p.lineup_slot_id = last.get(p.player_id) ?? p.lineup_slot_id;
+      last = new Map(b.players.map((p: any) => [p.player_id, p.lineup_slot_id]));
+    }
+  }
   const closed = chance(0.08);
   for (const b of facts.boards ?? []) {
     if (!b) continue;
@@ -139,7 +151,7 @@ function deskOf(facts: any, df: any, given: Choices) {
   let held = new Set(given.held.filter((d) => !!boards[d] && !played(d)));
   const derive = () => {
     const staging = boards.map((b, i) => (b ? L.normalize(b, stagedByDay[i] ?? {}) : {}));
-    const beforeSend = held.size ? A.lineupsBeforeSend({ boards, stagedByDay, held, played, leaves }) : null;
+    const beforeSend = A.lineupsBeforeSend({ boards, stagedByDay, held, played, leaves });
     const pending = boards.flatMap((b, day) => {
       if (!b) return [];
       const moves = held.has(day) ? A.heldMoves(b, beforeSend?.[day], staging[day]) : L.diff(b, staging[day]);
@@ -155,7 +167,17 @@ function deskOf(facts: any, df: any, given: Choices) {
     stagedByDay = Object.fromEntries(Object.entries(stagedByDay).filter(([x]) => !done.includes(Number(x))));
     d = derive();
   }
+  // Hold a day with moves of its own that an earlier day's edit would carry over: it goes as it is shown.
+  const isRaw = (b: any, lineup: any) => b.players.every((p: any) => lineup.get(p.player_id) === p.lineup_slot_id);
+  boards.forEach((b, day) => {
+    if (!b || played(day) || held.has(day) || !Object.keys(d.staging[day]).length || isRaw(b, d.beforeSend[day])) return;
+    stagedByDay = { ...stagedByDay, [day]: A.wholeLineup(b, d.staging[day]) };
+    held = new Set([...held, day]);
+    d = derive();
+  });
   const { staging, beforeSend, pending } = d;
+  /** The lineup a day shows, as staging: its own, else the one carried into it. */
+  const shown = boards.map((b, day) => (b && beforeSend[day] && !held.has(day) && !Object.keys(staging[day]).length ? L.normalize(b, Object.fromEntries(beforeSend[day])) : staging[day]));
   const board = (todayDay != null ? boards[todayDay] : undefined) ?? boards.find((b) => !!b) ?? null;
   const dayBoards = boards.map((b, i) => (b ? { board: b, staged: staging[i] } : null));
   const staged = todayDay != null ? staging[todayDay] ?? {} : {};
@@ -168,8 +190,8 @@ function deskOf(facts: any, df: any, given: Choices) {
     const dbs = bs.map((b, i) => (b ? { board: b, staged: L.normalize(b, st[i] ?? {}) } : null));
     return build({ board: (todayDay != null ? bs[todayDay] : undefined) ?? bs.find((b) => !!b) ?? null, staged: todayDay != null ? dbs[todayDay]?.staged ?? {} : {}, dayBoards: dbs, dropping: lv, incoming: inc }).projected.you;
   };
-  const weekWith = (day: number, next: any, unhold = false) =>
-    build({ dayBoards: dayBoards.map((db, i) => (i === day ? { board: boards[day], staged: next } : db)), staged: day === todayDay ? next : staged, held: unhold ? new Set([...held].filter((x) => x !== day)) : held }).projected.you;
+  const weekWith = (day: number, next: any, hold: boolean) =>
+    build({ dayBoards: dayBoards.map((db, i) => (i === day ? { board: boards[day], staged: next } : db)), staged: day === todayDay ? next : staged, held: new Set([...[...held].filter((x) => x !== day), ...(hold ? [day] : [])]) }).projected.you;
   const faById = new Map<number, any>(df.free_agents.map((f: any) => [f.player_id, f]));
   const coming = (fa: any, replaces: number, from: number | null) => incomingFor(sourceFromStreamer(fa, source.days, df.schedules[fa.team] ?? null, from ?? addFrom), replaces, from ?? addFrom);
   const now = base.projected.you;
@@ -183,7 +205,7 @@ function deskOf(facts: any, df: any, given: Choices) {
     return dropBlockedReason({ player: { id, name: nameOf(id) }, board: rawToday, laneHolders, protectedIds, scheduled: p ? { add: p.add.name, day: dayLabel(p.nba_date) } : null, pinnedDrops: pinned?.replaces === id, demo: df.sample, afterTip: addFrom != null, tomorrow: addFrom != null ? rawBoards[addFrom] ?? null : null });
   };
   const choices: Choices = { ...given, staged: stagedByDay, held: [...held].sort((a, b) => a - b) };
-  return { facts, df, choices, rawBoards, todayDay, rawToday, rawBoard, source, addFrom, roster, pinned, drops, mode, paired, dropFrom, leaves, boards, played, held, stagedByDay, staging, beforeSend, pending, board, build, base, unstaged, weekFor, weekWith, faById, coming, now, laneHolders, protectedIds, pendingPickups, nameOf, dayLabel, dropReason };
+  return { facts, df, choices, rawBoards, todayDay, rawToday, rawBoard, source, addFrom, roster, pinned, drops, mode, paired, dropFrom, leaves, boards, played, held, stagedByDay, staging, shown, isRaw, beforeSend, pending, board, build, base, unstaged, weekFor, weekWith, faById, coming, now, laneHolders, protectedIds, pendingPickups, nameOf, dayLabel, dropReason };
 }
 type Desk = ReturnType<typeof deskOf>;
 
@@ -201,7 +223,7 @@ const sourceOut = (x: any) => ({
 const canSit = (p: any, slot: number) => slot === BE || (p.eligible_slot_ids.includes(slot) && (slot !== IR || L.isInjured(p)));
 
 function viewOf(d: Desk, look: any) {
-  const { source, df, base, now, boards, staging } = d;
+  const { source, df, base, now, boards, staging, shown } = d;
   // ---- the preview ----
   const preview = look.add ? { faId: look.add.player, replaces: look.add.drop ?? NO_DROP, from: look.add.from } : d.pinned;
   const cellsOf = new Map<number, any>(df.lanes.map((l: any) => [l.id, LN.laneCells(l, source.days)]));
@@ -220,18 +242,18 @@ function viewOf(d: Desk, look: any) {
   const moves: any = {};
   boards.forEach((b, day) => {
     if (!b || !base.lineups.editable[day]) return;
-    const assign = L.assignment(b, staging[day]);
+    const assign = L.assignment(b, shown[day]);
     const out: any = {};
     for (const p of b.players) {
       if (p.locked) continue;
       const own = assign.get(p.player_id) ?? p.lineup_slot_id;
       const targets: any[] = [];
-      for (const slot of L.eligibleTargets(b, staging[day], p.player_id)) {
+      for (const slot of L.eligibleTargets(b, shown[day], p.player_id)) {
         const holders = b.players.filter((x: any) => assign.get(x.player_id) === slot);
         const plans = holders.length < L.slotCapacity(b, slot) ? [{ with: null, moves: [[p.player_id, slot]] }] : holders.filter((h: any) => !h.locked && canSit(h, own)).map((h: any) => ({ with: h.player_id, moves: [[p.player_id, slot], [h.player_id, own]] }));
-        const partner = L.swapPartner(b, staging[day], p.player_id, slot)?.player_id ?? null;
+        const partner = L.swapPartner(b, shown[day], p.player_id, slot)?.player_id ?? null;
         if (plans[0].with !== partner) throw new Error("the menu's partner is the first trade");
-        for (const plan of plans) targets.push({ slot, ...plan, gain: r1(d.weekWith(day, L.stageMoves(b, staging[day], plan.moves.map(([player_id, to_slot_id]: any) => ({ player_id, to_slot_id })))) - now) });
+        for (const plan of plans) targets.push({ slot, ...plan, gain: r1(d.weekWith(day, L.stageMoves(b, shown[day], plan.moves.map(([player_id, to_slot_id]: any) => ({ player_id, to_slot_id }))), true) - now) });
       }
       if (targets.length) out[p.player_id] = targets.sort((x, y) => x.slot - y.slot);
     }
@@ -260,7 +282,7 @@ function viewOf(d: Desk, look: any) {
   const column = (day: number) => columns.get(day) ?? { day: day < 0 ? null : day, moves: [], drops: [], add: null, gain: 0, problems: [] };
   for (const p of d.pending) {
     const name = (id: number) => boards[p.day].players.find((x: any) => x.player_id === id)?.name;
-    columns.set(p.day, { ...column(p.day), moves: p.moves.map((m: any) => ({ player: { id: m.player_id, name: name(m.player_id) }, from: m.from_slot_id, to: m.to_slot_id, role: L.moveRole(m) })), gain: now - d.weekWith(p.day, {}, true), problems: p.problems.map((e: any) => e.message) });
+    columns.set(p.day, { ...column(p.day), moves: p.moves.map((m: any) => ({ player: { id: m.player_id, name: name(m.player_id) }, from: m.from_slot_id, to: m.to_slot_id, role: L.moveRole(m) })), gain: now - d.weekWith(p.day, {}, false), problems: p.problems.map((e: any) => e.message) });
   }
   const nowColumn = d.todayDay ?? -1;
   const lone = d.drops.filter((id) => id !== d.paired);
@@ -371,7 +393,16 @@ function pressed(d: Desk, act: any): { choices: Choices; changed: number[] } {
   let pinned: any = d.pinned;
   let mode = d.mode;
   let changed: number[] = [];
-  const setDay = (day: number, next: any) => { staged[day] = held.has(day) ? A.wholeLineup(d.boards[day], next) : next; };
+  // Left as an earlier day's edit has it, a day follows that edit; else it keeps this, held if one carries in.
+  const setDay = (day: number, next: any) => {
+    const [b, before] = [d.boards[day], d.beforeSend[day]];
+    const whole = A.wholeLineup(b, next);
+    const holds = held.delete(day) || !d.isRaw(b, before);
+    delete staged[day];
+    if (b.players.every((p: any) => whole[p.player_id] === before.get(p.player_id))) return;
+    staged[day] = holds ? whole : L.normalize(b, next);
+    if (holds) held.add(day);
+  };
   const todayB = d.todayDay != null ? d.boards[d.todayDay] : null;
   const pin = (next: any) => {
     const back = pinned?.held;
@@ -388,8 +419,8 @@ function pressed(d: Desk, act: any): { choices: Choices; changed: number[] } {
     pinned = ref;
   };
   const b = act.day != null ? d.boards[act.day] : null;
-  if (act.do === "move" && b) setDay(act.day, L.stageMoves(b, d.staging[act.day], act.moves.map(([player_id, to_slot_id]: any) => ({ player_id, to_slot_id }))));
-  if (act.do === "unmove" && b) staged[act.day] = held.has(act.day) ? A.unstageHeld(b, d.beforeSend?.[act.day], d.staging[act.day], act.player) : L.unstage(b, d.staging[act.day], act.player);
+  if (act.do === "move" && b) setDay(act.day, L.stageMoves(b, d.shown[act.day], act.moves.map(([player_id, to_slot_id]: any) => ({ player_id, to_slot_id }))));
+  if (act.do === "unmove" && b) setDay(act.day, A.unstageHeld(b, d.beforeSend[act.day], d.shown[act.day], act.player));
   if (act.do === "clear") { delete staged[act.day]; held.delete(act.day); }
   const row = d.df.moves.find((r: any) => r.id === act.id);
   if ((act.do === "row" || act.do === "unrow") && row && todayB) {

@@ -270,19 +270,21 @@ fn previewed(desk: &Desk, look: &Look, lanes: &[LaneDays]) -> Vec<Incoming> {
 
 /// Every move left on every day still open, and what each does to the week.
 fn moves_left(desk: &Desk, base: &WeekGrid) -> BTreeMap<usize, BTreeMap<i64, Vec<Target>>> {
-    let held = desk.held();
     let open = |&day: &usize| base.lineups.editable.get(day).copied().unwrap_or(false);
     let day = |day: usize| {
         let board = desk.board(day)?;
+        // From the lineup on screen, to one that is the day's own.
+        let (shown, mut held) = (desk.shown(day), desk.held());
+        held.insert(day);
         // Two players trading places is one lineup, whichever of them is moved.
         let mut gains: HashMap<Staged, f64> = HashMap::new();
         let mut gain = |moves: &[(i64, i64)]| {
-            let staged = stage_moves(board, desk.staging(day), moves);
+            let staged = stage_moves(board, &shown, moves);
             let week = |s: &Staged| round1(desk.week_with_day(day, s, &held) - base.projected.you);
             *gains.entry(staged).or_insert_with_key(week)
         };
         let mut player = |id: i64| -> Vec<Target> {
-            let targets = places(board, desk.staging(day), id).into_iter();
+            let targets = places(board, &shown, id).into_iter();
             targets.map(|t| Target { gain: gain(&t.moves), ..t }).collect()
         };
         let free = board.players.iter().filter(|p| !p.locked);
@@ -352,11 +354,10 @@ fn stream_refusal(desk: &Desk, id: i64) -> Option<String> {
 
 /// Everything staged, by the day it is sent on: the lineup moves, the drops made now, the add.
 fn tray(desk: &Desk, now: f64) -> Vec<TrayDay> {
-    let before = desk.before_send();
     let mut columns: BTreeMap<Option<usize>, TrayDay> = BTreeMap::new();
     for day in 0..desk.boards.len() {
         let Some(board) = desk.board(day) else { continue };
-        let staged = desk.day_moves(day, &before);
+        let staged = desk.day_moves(day);
         if staged.is_empty() {
             continue;
         }
@@ -478,8 +479,7 @@ fn add_gain(desk: &Desk, fa: &FreeAgent, drop: Option<i64>, from: Option<usize>)
 }
 
 fn blocked(desk: &Desk) -> Option<&'static str> {
-    let before = desk.before_send();
-    let sends = (0..desk.boards.len()).filter(|&d| !desk.day_moves(d, &before).is_empty());
+    let sends = (0..desk.boards.len()).filter(|&d| !desk.day_moves(d).is_empty());
     let shut = sends.filter_map(|d| desk.board(d)).find(|b| !b.can_write && !desk.facts.sample)?;
     Some(write_blocked(shut.write_blocked_reason.as_deref()))
 }

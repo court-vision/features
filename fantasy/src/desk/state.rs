@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use chrono::{NaiveDate, NaiveDateTime};
 use serde::Deserialize;
 
-use super::autoslot::{held_moves, lineups_before_send, Carry, Lineup};
+use super::autoslot::{held_moves, lineups_before_send, whole_lineup, Carry, Lineup};
 use super::choices::Choices;
 use super::lanes::Lane;
 use super::market::{incoming, FreeAgent, TeamGame};
@@ -75,6 +75,8 @@ pub struct Desk<'a> {
     /// Each day's board without the players gone by then: what lineup moves are staged on.
     pub boards: Vec<Option<LineupState>>,
     staging: Vec<Staged>,
+    /// Each day's lineup on ESPN just before its send, the days before it sent.
+    before: Vec<Option<Lineup>>,
     names: HashMap<i64, String>,
 }
 
@@ -134,17 +136,38 @@ impl<'a> Desk<'a> {
             leaves,
             boards,
             staging,
+            before: Vec::new(),
             names,
         };
-        desk.release_held();
+        desk.settle();
         desk
+    }
+
+    /// Which days are held, once the boards or the choices are new.
+    fn settle(&mut self) {
+        self.before = lineups_before_send(&self.carry());
+        self.release_held();
+        for day in self.first_open..self.boards.len() {
+            self.hold_shown(day);
+        }
+    }
+
+    /// A day with moves of its own shows the lineup they make on ESPN's, and an earlier day's edit made
+    /// since doesn't change it. The send would carry that edit into the day, so the day is held.
+    fn hold_shown(&mut self, day: usize) {
+        if self.choices.held.contains(&day) || self.staging[day].is_empty() || !self.carried_into(day) {
+            return;
+        }
+        let Some(whole) = self.board(day).map(|b| whole_lineup(b, &self.staging[day])) else { return };
+        self.choices.staged.insert(day, whole);
+        self.choices.held.insert(day);
+        self.before = lineups_before_send(&self.carry());
     }
 
     /// A held day is done once ESPN has its lineup and no day before it waits to be sent: until then an
     /// earlier day's edit would still carry over it.
     fn release_held(&mut self) {
-        let before = self.before_send();
-        let waits = |&day: &usize| !self.day_moves(day, &before).is_empty();
+        let waits = |&day: &usize| !self.day_moves(day).is_empty();
         let first = (0..self.boards.len()).find(waits).unwrap_or(usize::MAX);
         let done: Vec<usize> =
             self.choices.held.iter().copied().filter(|&d| d < first && self.staging[d].is_empty()).collect();
@@ -182,20 +205,31 @@ impl<'a> Desk<'a> {
         }
     }
 
-    /// Each day's lineup on ESPN when a send gets to it.
-    pub fn before_send(&self) -> Vec<Option<Lineup>> {
-        if self.choices.held.is_empty() {
-            return Vec::new();
+    /// A day's lineup on ESPN when a send gets to it: an earlier day's edit carried in, or its own.
+    pub fn before(&self, day: usize) -> Option<&Lineup> {
+        self.before.get(day).and_then(Option::as_ref)
+    }
+
+    /// Whether an earlier day's staged edit carries into a day.
+    pub fn carried_into(&self, day: usize) -> bool {
+        let differs = |b: &LineupState| self.before(day).is_some_and(|before| !normalize(b, before).is_empty());
+        self.board(day).is_some_and(differs)
+    }
+
+    /// The lineup a day shows, as staging on its board: its own staged moves, else what is carried in.
+    pub fn shown(&self, day: usize) -> Staged {
+        if self.choices.held.contains(&day) || !self.staging[day].is_empty() {
+            return self.staging[day].clone();
         }
-        lineups_before_send(&self.carry())
+        self.board(day).zip(self.before(day)).map(|(b, before)| normalize(b, before)).unwrap_or_default()
     }
 
     /// The moves a day has to send. A held day's are made on the lineup carried into it, so it can have
     /// some with nothing staged.
-    pub fn day_moves(&self, day: usize, before: &[Option<Lineup>]) -> Vec<Move> {
+    pub fn day_moves(&self, day: usize) -> Vec<Move> {
         let Some(b) = self.board(day) else { return Vec::new() };
         if self.choices.held.contains(&day) {
-            held_moves(b, before.get(day).and_then(Option::as_ref), &self.staging[day])
+            held_moves(b, self.before(day), &self.staging[day])
         } else {
             moves(b, &self.staging[day])
         }
