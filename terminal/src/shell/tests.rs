@@ -1,0 +1,541 @@
+//! The shell end to end: keys in, a terminal model's screen out, and the calls it made of its host.
+
+use serde_json::{json, Value};
+
+use super::data::WorldIn;
+use super::testing::Term;
+use super::Failure;
+
+fn world() -> WorldIn {
+    serde_json::from_value(json!({
+        "teams": [{ "id": 7, "name": "Paint Beasts", "note": "League of Ours" }, { "id": 9, "name": "Minomjep" }],
+        "signedIn": true,
+        "user": "u1",
+        "page": { "label": "Week · Paint Beasts", "team": 7, "pending": false },
+    }))
+    .unwrap()
+}
+
+fn player(name: &str, nba: i64, espn: i64, r#where: &str) -> Value {
+    json!({ "name": name, "team": "SAS", "pos": "C", "nbaId": nba, "espnId": espn, "where": r#where })
+}
+
+fn week() -> Value {
+    json!({
+        "teamId": 7,
+        "label": "Paint Beasts · week 10",
+        "period": 10,
+        "range": "Dec 21 – 27",
+        "you": { "name": "Paint Beasts", "now": 412.5 },
+        "opp": { "name": "Lvl. 9 Ogres", "now": 398.0 },
+        "projected": { "you": 1034.5, "opp": 990.25 },
+        "days": [
+            { "key": "mon", "label": "Mon 12/21", "index": 0, "today": false, "date": "2026-12-21", "kind": "past", "starts": 0,
+              "you": { "actual": 201.5 }, "opp": { "actual": 190.0 }, "lineup": [] },
+            { "key": "tue", "label": "Tue 12/22", "index": 1, "today": true, "date": "2026-12-22", "kind": "today", "starts": 7,
+              "you": { "actual": 211.0, "projected": 230.0 }, "opp": { "actual": 208.0, "projected": 220.0 },
+              "dime": "Paint Beasts, week 10, Tue 12/22",
+              "lineup": [
+                { "slot": "C", "active": true, "player": { "name": "Victor Wembanyama", "nbaId": 1641705, "espnId": 5104157 },
+                  "game": { "state": "live", "text": "v LAL 3rd 4:12" }, "value": 41.5, "played": true, "notes": [] },
+                { "slot": "G", "active": true },
+                { "slot": "BE", "active": false, "player": { "name": "Tyrese Maxey", "nbaId": 1630178, "espnId": 4431678 },
+                  "game": { "state": "pre", "text": "@BOS 7:30P" }, "value": 38.0, "played": false, "notes": ["dtd"] }
+              ] }
+        ],
+        "players": [
+            player("Victor Wembanyama", 1641705, 5104157, "roster"),
+            player("Tyrese Maxey", 1630178, 4431678, "roster"),
+            player("Derrick White", 1628401, 3078576, "opp"),
+        ],
+        "marketReady": false,
+        "tonight": [],
+        "dime": "Paint Beasts, week 10",
+    })
+}
+
+fn term() -> Term {
+    let mut t = Term::new();
+    t.host.answer("week", |_| Ok(week()));
+    t.host.answer("market", |_| {
+        let mut w = week();
+        w["marketReady"] = json!(true);
+        w["players"]
+            .as_array_mut()
+            .unwrap()
+            .push(player("Coby White", 1629632, 4395651, "fa"));
+        Ok(w)
+    });
+    t.shell.set_world(world());
+    t.flush();
+    t
+}
+
+#[test]
+fn starts_where_the_page_is() {
+    let mut t = Term::new();
+    assert!(
+        t.screen()[0].starts_with("Court Vision terminal"),
+        "{:?}",
+        t.screen()
+    );
+    assert_eq!(
+        t.cursor_row().1,
+        "… ❯",
+        "no place yet: the page is still saying where it is"
+    );
+    t.shell.set_world(world());
+    t.flush();
+    assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯");
+    // The shell asked for the team's week, for Tab and the day folders.
+    assert_eq!(t.host.calls_of("week"), vec![json!({ "teamId": 7 })]);
+}
+
+#[test]
+fn types_edits_and_runs() {
+    let mut t = term();
+    t.keys("pw").keys("\t");
+    assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯ pwd");
+    t.keys("\r");
+    let s = t.screen();
+    assert_eq!(s[s.len() - 2], "/week/paint-beasts");
+    // ↑ brings it back; ⌃U clears it; an unknown command says so.
+    t.keys("\x1b[A");
+    assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯ pwd");
+    t.keys("\x15").run("nope");
+    assert!(t
+        .all()
+        .contains("cv: command not found: nope · help lists them"));
+    assert_eq!(
+        t.host.calls_of("persist").last().unwrap()["history"],
+        json!(["pwd", "nope"])
+    );
+}
+
+#[test]
+fn cd_and_ls() {
+    let mut t = term();
+    t.run("cd tue").run("ls");
+    let all = t.all();
+    assert!(all.contains("/week/paint-beasts/tue ❯ ls"), "{all}");
+    assert!(all.contains("Tue 12/22 · today"), "{all}");
+    assert!(
+        all.contains("C     Victor Wembanyama  v LAL 3rd 4:12  41.5"),
+        "{all}"
+    );
+    assert!(all.contains("G     (open)"), "{all}");
+    assert!(
+        all.contains("BE    Tyrese Maxey       @BOS 7:30P      38.0  dtd"),
+        "{all}"
+    );
+    t.run("cd ..").run("ls");
+    let all = t.all();
+    assert!(
+        all.contains("Paint Beasts 412.5 v Lvl. 9 Ogres 398.0   week 10 · Dec 21 – 27"),
+        "{all}"
+    );
+    assert!(all.contains("projected finish 1,034.5 v 990.3"), "{all}");
+    t.run("cd /nowhere");
+    assert!(t.all().contains("cd: no such place: /nowhere"));
+    // cd moved only the prompt: the host was told, and nothing asked the page to move.
+    assert!(t
+        .host
+        .calls_of("cwd")
+        .iter()
+        .any(|c| c["path"] == json!(["week", "paint-beasts", "tue"])));
+    assert!(t.host.calls_of("nav").is_empty());
+}
+
+#[test]
+fn nav_moves_the_page() {
+    let mut t = term();
+    t.run("nav /home");
+    assert_eq!(
+        t.host.calls_of("nav"),
+        vec![json!({ "path": ["home"], "href": "/home", "teamId": null, "day": null })]
+    );
+    t.run("nav tue");
+    assert_eq!(
+        t.host.calls_of("nav")[1],
+        json!({ "path": ["week", "paint-beasts", "tue"], "href": null, "teamId": 7, "day": "tue" })
+    );
+    // The prompt stays where it was.
+    assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯");
+}
+
+#[test]
+fn lists_the_teams() {
+    let mut t = term();
+    t.host.answer("overview", |_| {
+        Ok(json!([{ "team_id": 7, "league_name": "League of Ours", "state": "needs_you",
+                     "matchup": { "your_score": 412.5, "opponent_score": 398.0, "opponent_name": "Lvl. 9 Ogres", "win_chance": 0.62 } }]))
+    });
+    t.run("ls ~");
+    let all = t.all();
+    assert!(
+        all.contains("TEAM           LEAGUE          STATE      THIS WEEK                   WIN"),
+        "{all}"
+    );
+    assert!(
+        all.contains("paint-beasts/  League of Ours  needs you  412.5 v 398.0 Lvl. 9 Ogres  62%"),
+        "{all}"
+    );
+    assert!(all.contains("minomjep/"), "{all}");
+}
+
+#[test]
+fn a_write_asks_then_sends() {
+    let mut t = term();
+    t.host.answer("plan", |args| {
+        assert_eq!(args["op"], json!({ "kind": "swap", "a": 5104157, "b": 4431678 }));
+        assert_eq!(args["day"], json!(null));
+        Ok(json!({ "plan": { "id": 3, "kind": "lineup", "team": "Paint Beasts", "day": "Tue 12/22", "gain": 4.25,
+            "moves": [
+                { "who": { "name": "Victor Wembanyama", "nbaId": 1641705, "espnId": 5104157 }, "role": "bench", "from": "C", "to": "BE", "game": "v LAL", "proj": 41.5, "hasGame": true },
+                { "who": { "name": "Tyrese Maxey", "nbaId": 1630178, "espnId": 4431678 }, "role": "start", "from": "BE", "to": "C", "game": "@BOS", "status": "day to day", "hasGame": true }
+            ], "carries": "Wed–Sun" } }))
+    });
+    t.host.answer("send", |_| {
+        Ok(json!({ "ok": true, "message": "ESPN has it", "ms": 1200 }))
+    });
+    t.run("swap wembanyama maxey");
+    let all = t.all();
+    assert!(all.contains("Paint Beasts · lineup · Tue 12/22"), "{all}");
+    assert!(
+        all.contains("↓  Victor Wembanyama  C → BE  v LAL  41.5 proj"),
+        "{all}"
+    );
+    assert!(all.contains("+4.3 to your week, as projected"), "{all}");
+    assert_eq!(t.cursor_row().1, "  Send to ESPN? [y/N]");
+    assert!(
+        t.host.calls_of("send").is_empty(),
+        "nothing goes before the y"
+    );
+    t.run("y");
+    let all = t.all();
+    assert!(all.contains("Send to ESPN? [y/N] y"), "{all}");
+    assert!(all.contains("✓ sent · ESPN has it · 1.2 s"), "{all}");
+    assert_eq!(
+        t.host.calls_of("send"),
+        vec![json!({ "id": 3, "teamId": 7 })]
+    );
+    assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯");
+
+    // Enter alone sends nothing; --dry never asks.
+    t.run("swap wembanyama maxey").run("");
+    assert!(t.all().contains("not sent"));
+    t.run("swap wembanyama maxey --dry");
+    assert!(t.all().contains("--dry · nothing sent"));
+    assert_eq!(t.host.calls_of("send").len(), 1);
+    assert_eq!(t.host.calls_of("forget").len(), 2);
+}
+
+#[test]
+fn a_write_names_its_players() {
+    let mut t = term();
+    t.run("swap maxey white");
+    assert!(
+        t.all()
+            .contains("swap: couldn't find two players in \"maxey white\""),
+        "{}",
+        t.all()
+    );
+    t.run("start");
+    assert!(t.all().contains("start: name a player"));
+    t.run("bench wemby --now");
+    assert!(t
+        .all()
+        .contains("bench: no flag --now: the flags are -y, --yes and --dry"));
+    t.run("cd ~").run("drop maxey");
+    assert!(t
+        .all()
+        .contains("drop: cd into one of your teams first: cd ~/<team>"));
+    assert!(t.host.calls_of("plan").is_empty());
+}
+
+#[test]
+fn an_add_reads_the_free_agents() {
+    let mut t = term();
+    t.host.answer("plan", |args| {
+        assert_eq!(
+            args["op"],
+            json!({ "kind": "add", "fa": 4395651, "drop": 4431678 })
+        );
+        Err(Failure::new("you have no adds left this matchup"))
+    });
+    t.run("add coby drop maxey -y");
+    let all = t.all();
+    assert_eq!(t.host.calls_of("market").len(), 1, "{all}");
+    assert!(
+        all.contains("add: you have no adds left this matchup"),
+        "{all}"
+    );
+}
+
+#[test]
+fn tab_completes_and_lists() {
+    let mut t = term();
+    t.keys("cd t").keys("\t");
+    assert_eq!(
+        t.cursor_row().1,
+        "/week/paint-beasts ❯ cd tue/",
+        "the week's days are folders"
+    );
+    t.keys("\x15").keys("s").keys("\t");
+    // stats, start, swap: a menu under the prompt.
+    let s = t.screen();
+    let at = s.iter().position(|r| r.ends_with("❯ s")).unwrap();
+    assert!(
+        s[at + 1].contains("stats") && s[at + 2].contains("swap") && s[at + 3].contains("start"),
+        "{s:?}"
+    );
+    t.keys("\t");
+    assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯ stats");
+    t.keys("\x1b");
+    assert_eq!(
+        t.cursor_row().1,
+        "/week/paint-beasts ❯ s",
+        "Esc puts back what was typed"
+    );
+    t.keys("tats vic").keys("\t");
+    assert_eq!(
+        t.cursor_row().1,
+        "/week/paint-beasts ❯ stats Victor Wembanyama"
+    );
+}
+
+#[test]
+fn stats_prints_a_table_and_a_sparkline() {
+    let mut t = term();
+    t.host.answer("stats", |args| {
+        assert_eq!(args, &json!({ "nbaId": 1641705 }));
+        let logs: Vec<Value> = (1..=12).map(|d| json!({ "date": format!("2026-12-{d:02}"), "opponent": "LAL", "home": d % 2 == 0, "fpts": 30.0 + d as f64, "pts": 20, "reb": 10, "ast": 3, "min": 33.6, "fgm": 8, "fga": 15, "ftm": 4, "fta": 5, "fg3m": 1 })).collect();
+        Ok(json!({ "id": 1641705, "name": "Victor Wembanyama", "team": "SAS", "games_played": 12,
+            "avg_stats": { "avg_fpts": 36.5, "avg_points": 20.0, "avg_rebounds": 10.0, "avg_assists": 3.0, "avg_minutes": 33.6, "avg_fgm": 8.0, "avg_fga": 15.0, "avg_ftm": 4.0, "avg_fta": 5.0, "avg_fg3m": 1.0 },
+            "game_logs": logs }))
+    });
+    t.run("stats wemban");
+    let all = t.all();
+    assert!(
+        all.contains("Victor Wembanyama  SAS · C · 12 games"),
+        "{all}"
+    );
+    assert!(all.contains("season        34  20.0  10.0  3.0"), "{all}");
+    assert!(all.contains("12/12 v LAL   34    20"), "{all}");
+    assert!(all.contains("12/9 @LAL"), "{all}");
+    assert!(all.contains("FPTS by game · 12 games · 31 to 42"), "{all}");
+    assert!(all.contains('█'), "the sparkline's tallest bar: {all}");
+    // The name is a link to his Scout sheet (OSC 8), with his ESPN id for the stats pane.
+    let out = t.host.out.borrow().clone();
+    let at = out
+        .find("scout?p=1641705")
+        .map(|i| &out[i.saturating_sub(40)..(i + 80).min(out.len())]);
+    assert!(
+        out.contains("\x1b]8;;https://cv.test/scout?p=1641705&espn=5104157\x1b\\"),
+        "{at:?}"
+    );
+}
+
+#[test]
+fn view_takes_the_screen_until_q() {
+    let mut t = term();
+    t.host.answer("stats", |_| {
+        Ok(json!({ "id": 1641705, "name": "Victor Wembanyama", "team": "SAS", "games_played": 0 }))
+    });
+    t.run("view wembanyama");
+    assert!(t.vt.screen().alternate_screen());
+    assert_eq!(
+        t.host.calls_of("mode"),
+        vec![json!({ "view": "Victor Wembanyama" })]
+    );
+    t.keys("q");
+    assert!(!t.vt.screen().alternate_screen());
+    assert!(t
+        .all()
+        .contains("Victor Wembanyama · his season, drawn with ratatui"));
+    assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯");
+}
+
+#[test]
+fn ctrl_c_stops_a_read() {
+    let mut t = term();
+    t.host.hold("search");
+    t.run("stats nobody here");
+    assert!(
+        t.screen().iter().any(|r| r == "  looking for nobody here…"),
+        "{:?}",
+        t.screen()
+    );
+    assert_eq!(
+        t.cursor_row().1,
+        "  looking for nobody here…",
+        "the prompt waits for the command"
+    );
+    t.keys("\x03");
+    let s = t.screen();
+    assert!(!s.iter().any(|r| r.contains("looking for")), "{s:?}");
+    assert_eq!(s[s.len() - 2], "^C");
+    assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯");
+}
+
+#[test]
+fn dime_streams_its_answer() {
+    let mut t = term();
+    t.host.answer("dime_new", |args| {
+        assert_eq!(args["teamId"], json!(7));
+        Ok(json!({ "id": 44 }))
+    });
+    t.host.hold("dime_turn");
+    t.run("cd tue").run("dime \"is wemby playing\"");
+    let turn = t.host.calls_of("dime_turn")[0].clone();
+    assert_eq!(turn["place"], json!("the terminal pane at /week/paint-beasts/tue (Paint Beasts, week 10, Tue 12/22); the page behind it is Week · Paint Beasts"));
+    let stream = turn["stream"].as_u64().unwrap() as u32;
+    for e in [
+        json!({ "event": "_sent" }),
+        json!({ "event": "_open" }),
+        json!({ "event": "status", "data": { "text": "Reading your matchup", "kind": "tool", "tool": "get_matchup" } }),
+        json!({ "event": "text", "data": { "delta": "Yes: **Wemby** plays tonight. Run `stats wemby` for his line." } }),
+    ] {
+        t.shell.event(stream, e);
+    }
+    t.flush();
+    let s = t.screen().join("\n");
+    assert!(
+        s.contains("● Dime reads /week/paint-beasts/tue · Paint Beasts · week 10"),
+        "{s}"
+    );
+    assert!(s.contains("⎿ get_matchup Reading your matchup"), "{s}");
+    assert!(
+        s.contains("Yes: Wemby plays tonight. Run stats wemby for his line. ▌"),
+        "{s}"
+    );
+    assert!(s.contains("⌃C stops reading"), "{s}");
+    t.shell.event(stream, json!({ "event": "done", "data": { "outcome": "ok", "cost_usd": 0.0123, "duration_ms": 4200 } }));
+    t.host.release("dime_turn", Ok(Value::Null));
+    t.flush();
+    let all = t.all();
+    assert!(
+        all.contains("dime -c follows up · saved on the AI desk · $0.012 · 4.2 s"),
+        "{all}"
+    );
+    assert_eq!(t.cursor_row().1, "/week/paint-beasts/tue ❯");
+    // -c follows the chat from here.
+    assert_eq!(
+        t.host.calls_of("persist").last().unwrap()["dimeLast"],
+        json!({ "u1:7": 44 })
+    );
+    t.host.answer("dime_turn", |args| {
+        assert_eq!(args["conversationId"], json!(44));
+        Ok(Value::Null)
+    });
+    t.run("dime -c and tomorrow?");
+    assert_eq!(t.host.calls_of("dime_new").len(), 1);
+}
+
+#[test]
+fn ctrl_c_stops_reading_dime() {
+    let mut t = term();
+    t.host.answer("dime_new", |_| Ok(json!({ "id": 44 })));
+    t.host.hold("dime_turn");
+    t.run("dime what now");
+    let stream = t.host.calls_of("dime_turn")[0]["stream"].as_u64().unwrap() as u32;
+    t.shell.event(stream, json!({ "event": "_sent" }));
+    t.shell.event(stream, json!({ "event": "_open" }));
+    t.flush();
+    t.keys("\x03");
+    assert_eq!(
+        t.host.calls_of("dime_stop"),
+        vec![json!({ "stream": stream })]
+    );
+    t.host.release(
+        "dime_turn",
+        Err(Failure {
+            code: "STOPPED".into(),
+            ..Default::default()
+        }),
+    );
+    t.flush();
+    assert!(
+        t.all().contains(
+            "^C · stopped reading: Dime still finishes this answer and saves it on the AI\n  desk"
+        ),
+        "{}",
+        t.all()
+    );
+    assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯");
+}
+
+#[test]
+fn the_demo_answers_without_asking() {
+    let mut t = term();
+    let mut w = world();
+    w.demo = true;
+    w.signed_in = false;
+    t.shell.set_world(w);
+    t.flush();
+    t.run("dime what is the page telling me");
+    let all = t.all();
+    assert!(
+        all.contains("This is the demo, so this answer is a sample and nothing was sent."),
+        "{all}"
+    );
+    assert!(
+        all.contains("The roster it would read (a sample table)"),
+        "{all}"
+    );
+    assert!(
+        all.contains("demo: a sample of how Dime answers here"),
+        "{all}"
+    );
+    assert!(t.host.calls_of("dime_new").is_empty());
+}
+
+#[test]
+fn a_long_answer_scrolls_into_the_scrollback() {
+    let mut t = term();
+    t.host.answer("dime_new", |_| Ok(json!({ "id": 1 })));
+    t.host.hold("dime_turn");
+    t.run("dime tell me everything");
+    let stream = t.host.calls_of("dime_turn")[0]["stream"].as_u64().unwrap() as u32;
+    for i in 1..=40 {
+        t.shell.event(stream, json!({ "event": "text", "data": { "delta": format!("Paragraph {i} of the answer.\n\n") } }));
+        t.flush();
+    }
+    t.shell.event(
+        stream,
+        json!({ "event": "done", "data": { "outcome": "ok" } }),
+    );
+    t.host.release("dime_turn", Ok(Value::Null));
+    t.flush();
+    let all = t.all();
+    for i in 1..=40 {
+        assert_eq!(
+            all.matches(&format!("Paragraph {i} of the answer."))
+                .count(),
+            1,
+            "paragraph {i} once: {all}"
+        );
+    }
+    assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯");
+}
+
+#[test]
+fn resizes_redraw_the_prompt() {
+    let mut t = term();
+    t.keys("stats wemb");
+    let codes = t.shell.before_resize();
+    t.vt.process(codes.as_bytes());
+    t.vt.screen_mut().set_size(
+        std::num::NonZeroU16::new(24).unwrap(),
+        std::num::NonZeroU16::new(50).unwrap(),
+    );
+    t.shell.resize(50, 24);
+    t.flush();
+    assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯ stats wemb");
+    assert_eq!(
+        t.screen().iter().filter(|r| r.contains("❯")).count(),
+        1,
+        "{:?}",
+        t.screen()
+    );
+}

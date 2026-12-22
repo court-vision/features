@@ -1,0 +1,1121 @@
+//! The shell's commands. Where you are (`cd`, `ls`, `pwd`) moves only the prompt and `nav` moves
+//! the app (James, 2026-12-21); players (`stats`, `view`, `open`); the writes (`writes.rs`); `dime`
+//! (`dime.rs`); and the shell's own (`help`, `history`, `clear`). A command prints through its
+//! [`Cx`]; what it reads, it asks the host for.
+
+use std::rc::Rc;
+
+use ratatui::buffer::Buffer;
+use ratatui::layout::Rect;
+use ratatui::style::{Color, Style};
+use ratatui::widgets::{Sparkline, Widget};
+use serde_json::json;
+
+use super::data::{DayKind, DayPts, Found, Picks, Seat, TeamStanding, TeamWeek, Who};
+use super::paths::{
+    fold, match_players, parse_macro, path_text, place_path, resolve_path, unquote, ArgKind, Place,
+    ShellPlayer, ShellTeam, Where, DESK_DIRS, MACROS, WEEK_DIR,
+};
+use super::print::{
+    acc, bold, dim, down, err, live, mid, note, plain, up, warn, Block, Doc, Seg, Table,
+};
+use super::{dime, writes, Cx};
+use crate::data::{GameLog, PlayerStats, ViewInput};
+
+/// Each command: its name, what Tab completes after it, and its line in `help`.
+pub(crate) const TABLE: [(&str, ArgKind, &str); 17] = [
+    (
+        "cd",
+        ArgKind::Path,
+        "move the prompt (the app stays where it is: nav moves it)",
+    ),
+    (
+        "ls",
+        ArgKind::Path,
+        "what is here: your teams, a week, a day",
+    ),
+    ("pwd", ArgKind::None, "where the prompt is"),
+    (
+        "nav",
+        ArgKind::Path,
+        "open a place in the app: bare nav opens where the prompt is",
+    ),
+    (
+        "stats",
+        ArgKind::Player,
+        "a player's season and last five games",
+    ),
+    (
+        "view",
+        ArgKind::Player,
+        "a player's season full screen: chart, sparklines, games · q closes",
+    ),
+    (
+        "open",
+        ArgKind::Player,
+        "open a player in the app: the Week desk's stats pane, else Scout",
+    ),
+    (
+        "swap",
+        ArgKind::Roster,
+        "two of yours trade spots on the day (on the week: today)",
+    ),
+    (
+        "start",
+        ArgKind::Roster,
+        "a bench player into an open spot he can play",
+    ),
+    ("bench", ArgKind::Roster, "a starter to the bench"),
+    (
+        "add",
+        ArgKind::Add,
+        "pick up a free agent (on a later day: scheduled for it)",
+    ),
+    ("drop", ArgKind::Roster, "let a player go, now"),
+    (
+        "macros",
+        ArgKind::None,
+        "the @words that name players for you",
+    ),
+    (
+        "dime",
+        ArgKind::None,
+        "ask Dime about where the prompt is (and the page behind it); -c follows up",
+    ),
+    ("help", ArgKind::Command, "the commands, or one of them"),
+    ("history", ArgKind::None, "the lines you ran"),
+    ("clear", ArgKind::None, "clear the screen (⌃L)"),
+];
+
+/// What follows each command's name in `help`, in the order of [`TABLE`].
+const USAGE: [&str; 17] = [
+    " [place | .. | - | ~]",
+    " [place | @macro]",
+    "",
+    " [place]",
+    " <player>",
+    " <player>",
+    " <player>",
+    " <player> <player> [-y | --dry]",
+    " <player> [-y | --dry]",
+    " <player> [-y | --dry]",
+    " <free agent> [drop <player>] [-y | --dry]",
+    " <player> [-y | --dry]",
+    "",
+    " [-c] \"question\"",
+    " [command]",
+    "",
+    "",
+];
+
+/// The command a name is.
+pub(crate) fn find(name: &str) -> Option<usize> {
+    TABLE.iter().position(|(n, _, _)| *n == name)
+}
+
+/// Runs one command: `args` are the line's words after its name, `rest` the line after it as typed.
+pub(crate) async fn run(cx: Cx, cmd: usize, args: Vec<String>, rest: String) {
+    match TABLE[cmd].0 {
+        "cd" => cd(&cx, &args).await,
+        "ls" => ls(&cx, &args).await,
+        "pwd" => {
+            let cwd = cx.st(|s| s.cwd.clone().unwrap_or_default());
+            cx.print(vec![Block::Line(vec![plain(path_text(&cwd))])]);
+        }
+        "nav" => nav(&cx, &args).await,
+        "stats" => stats(&cx, &rest).await,
+        "view" => view(&cx, &rest).await,
+        "open" => open(&cx, &rest).await,
+        "swap" | "start" | "bench" | "add" | "drop" => writes::run(&cx, TABLE[cmd].0, &args).await,
+        "macros" => macros(&cx),
+        "dime" => dime::run(&cx, &rest).await,
+        "help" => help(&cx, &args),
+        "history" => history(&cx),
+        _ => {}
+    }
+}
+
+// ---------------------------------------------------------------------------
+// What a command reads of the shell
+// ---------------------------------------------------------------------------
+
+impl Cx {
+    pub(crate) fn cwd(&self) -> Vec<String> {
+        self.st(|s| s.cwd.clone().unwrap_or_default())
+    }
+
+    /// The pane (`pane`) or the command line (`cli`).
+    pub(crate) fn home(&self) -> String {
+        self.st(|s| s.home.clone())
+    }
+
+    /// The place a path names, as the shell knows the world now.
+    pub(crate) fn place(&self, segs: &[String]) -> Result<Place, String> {
+        self.st(|s| super::paths::place_of(&s.world(), segs))
+    }
+
+    /// Your teams, once the app has said them (a path into /week waits for them).
+    pub(crate) async fn teams(&self) -> Vec<ShellTeam> {
+        loop {
+            if let Some(t) = self.st(|s| s.teams.clone()) {
+                return t;
+            }
+            self.live(vec![note("reading your teams…")]);
+            self.changed().await;
+        }
+    }
+
+    /// The team the prompt is in.
+    pub(crate) fn cwd_team(&self) -> Option<ShellTeam> {
+        self.st(|s| s.cwd_team())
+    }
+
+    /// The players the cwd's team's week names (yours, theirs, the free agents read); none outside one.
+    pub(crate) fn players(&self) -> Vec<ShellPlayer> {
+        self.st(|s| s.cwd_week().map(|w| w.players.clone()).unwrap_or_default())
+    }
+
+    /// The cwd's team's week as last read, if it is.
+    pub(crate) fn read_week(&self) -> Option<Rc<TeamWeek>> {
+        self.st(|s| s.cwd_week())
+    }
+
+    /// A player's name as a link: his Scout sheet (which the pane opens in its stats pane where the
+    /// page on screen has him), or, with no NBA id, only the pane's own way to open him.
+    pub(crate) fn name(&self, who: &Who, style: Style) -> Seg {
+        Seg::new(who.name.clone(), style).linked(self.player_link(who))
+    }
+
+    fn player_link(&self, who: &Who) -> Option<String> {
+        let (origin, home) = self.st(|s| (s.origin.clone(), s.home.clone()));
+        match (who.nba_id, who.espn_id) {
+            (Some(n), Some(e)) => Some(super::print::app_link(
+                &origin,
+                &format!("/scout?p={n}&espn={e}"),
+            )),
+            (Some(n), None) => Some(super::print::app_link(&origin, &format!("/scout?p={n}"))),
+            (None, Some(e)) if home == "pane" => Some(format!("cv:open?espn={e}")),
+            _ => None,
+        }
+    }
+}
+
+/// Waits for your teams when a path goes into one of them.
+async fn ready_for(cx: &Cx, segs: &[String]) {
+    if segs.len() >= 2 && fold(&segs[0]) == WEEK_DIR {
+        cx.teams().await;
+        cx.live(vec![]);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Places: cd, nav, ls
+// ---------------------------------------------------------------------------
+
+async fn cd(cx: &Cx, args: &[String]) {
+    let arg = args.first().map(String::as_str).unwrap_or("");
+    let segs = if arg == "-" {
+        match cx.st(|s| s.prev.clone()) {
+            Some(p) => p,
+            None => return cx.print(vec![err("cd", "no place before this one")]),
+        }
+    } else {
+        resolve_path(&cx.cwd(), arg)
+    };
+    ready_for(cx, &segs).await;
+    match cx.place(&segs) {
+        Ok(place) => cx.st_mut(|s| s.set_cwd(place_path(&place))),
+        Err(e) => cx.print(vec![err("cd", e)]),
+    }
+}
+
+async fn nav(cx: &Cx, args: &[String]) {
+    let segs = match args.first() {
+        Some(a) => resolve_path(&cx.cwd(), a),
+        None => cx.cwd(),
+    };
+    ready_for(cx, &segs).await;
+    let place = match cx.place(&segs) {
+        Ok(p) => p,
+        Err(e) => return cx.print(vec![err("nav", e)]),
+    };
+    let (team, day) = match &place {
+        Place::Team(t) => (Some(t.id), None),
+        Place::Day { team, day, key } => (
+            Some(team.id),
+            Some(
+                day.as_ref()
+                    .map(|d| d.key.clone())
+                    .unwrap_or_else(|| key.clone()),
+            ),
+        ),
+        _ => (None, None),
+    };
+    let href = match &place {
+        Place::Desk { href, .. } => Some(*href),
+        _ => None,
+    };
+    let args = json!({ "path": place_path(&place), "href": href, "teamId": team, "day": day });
+    if let Err(f) = cx.call("nav", args).await {
+        cx.print(vec![err("nav", f.message)]);
+    }
+}
+
+async fn ls(cx: &Cx, args: &[String]) {
+    if let Some(word) = args.first().filter(|a| a.starts_with('@')) {
+        if let Err(e) = macro_list(cx, word).await {
+            cx.land(vec![err("ls", e)]);
+        }
+        return;
+    }
+    let segs = match args.first() {
+        Some(a) => resolve_path(&cx.cwd(), a),
+        None => cx.cwd(),
+    };
+    ready_for(cx, &segs).await;
+    let place = match cx.place(&segs) {
+        Ok(p) => p,
+        Err(e) => return cx.print(vec![err("ls", e)]),
+    };
+    match place {
+        Place::Root => {
+            let mut t = Table::plain();
+            for d in DESK_DIRS.iter() {
+                t = t.row(vec![vec![acc(format!("{}/", d.name))], vec![dim(d.note)]]);
+            }
+            cx.print(vec![
+                Block::Line(vec![
+                    plain("  "),
+                    acc(format!("{WEEK_DIR}/")),
+                    dim("  your teams"),
+                ]),
+                Block::Table(t),
+            ]);
+        }
+        Place::Teams => teams_list(cx).await,
+        Place::Desk { name, .. } => {
+            let about = DESK_DIRS
+                .iter()
+                .find(|d| d.name == name)
+                .map(|d| d.note)
+                .unwrap_or("");
+            cx.print(vec![note(format!(
+                "/{name} is a desk, {about}: nav /{name} opens it"
+            ))]);
+        }
+        Place::Team(team) | Place::Day { team, .. } => {
+            // The shell reads the team its prompt is in: another team's week waits for a cd there.
+            if cx.cwd_team().map(|t| t.id) != Some(team.id) {
+                let path = path_text(&place_path(&Place::Team(team)));
+                return cx.print(vec![err(
+                    "ls",
+                    format!("the terminal reads the team you're in: cd {path} first"),
+                )]);
+            }
+            let Some(week) = read_team(cx, &team, "ls").await else {
+                return;
+            };
+            // Read again with the week's days in: a weekday taken on trust becomes that day.
+            match cx.place(&segs) {
+                Err(e) => cx.print(vec![err("ls", e)]),
+                Ok(Place::Day { day: Some(d), .. }) => cx.print(day_list(cx, &week, d.index)),
+                Ok(_) => {
+                    let focus = cx.st(|s| s.cwd_day_index());
+                    cx.print(week_list(&week, focus));
+                }
+            }
+        }
+    }
+}
+
+/// The team's week, read now (with a line while it reads), or None with why printed.
+pub(crate) async fn read_team(cx: &Cx, team: &ShellTeam, cmd: &str) -> Option<Rc<TeamWeek>> {
+    cx.live(vec![note(format!("reading {}'s week…", team.name))]);
+    match cx.week(team.id).await {
+        Ok(w) => {
+            cx.live(vec![]);
+            Some(w)
+        }
+        Err(e) => {
+            cx.land(vec![err(cmd, e)]);
+            None
+        }
+    }
+}
+
+/// `ls /week`: each team as a folder, with where it stands once the overview is read.
+async fn teams_list(cx: &Cx) {
+    let teams = cx.teams().await;
+    if teams.is_empty() {
+        return cx.land(vec![note("no teams yet: add one on the Account desk")]);
+    }
+    let demo = cx.st(|s| s.demo);
+    let overview: Option<Vec<TeamStanding>> = if demo {
+        None
+    } else {
+        cx.live(vec![note("reading your teams…")]);
+        cx.get("overview", json!({})).await.ok()
+    };
+    let Some(overview) = overview else {
+        let mut t = Table::headed(&["TEAM", "NAME", ""]);
+        for tm in &teams {
+            t = t.row(vec![
+                vec![acc(format!("{}/", tm.slug))],
+                vec![plain(tm.name.clone())],
+                vec![dim(tm.note.clone().unwrap_or_default())],
+            ]);
+        }
+        return cx.land(vec![Block::Table(t)]);
+    };
+    let mut t = Table::headed(&["TEAM", "LEAGUE", "STATE", "THIS WEEK", ">WIN"]);
+    for tm in &teams {
+        let o = overview.iter().find(|o| o.team_id == tm.id);
+        let league = o
+            .and_then(|o| o.league_name.clone())
+            .or_else(|| tm.note.clone())
+            .unwrap_or_default();
+        let state = o.map(|o| state_word(&o.state)).unwrap_or_else(|| plain(""));
+        let m = o.and_then(|o| o.matchup.as_ref());
+        let week = match m {
+            Some(m) => {
+                let cats = m.scoring_format.as_deref() == Some("categories");
+                let score = |n: f64| if cats { format!("{n}") } else { pts(Some(n)) };
+                vec![
+                    plain(format!("{} ", score(m.your_score))),
+                    dim("v"),
+                    plain(format!(" {} ", score(m.opponent_score))),
+                    dim(m.opponent_name.clone()),
+                ]
+            }
+            None => vec![dim("no matchup")],
+        };
+        let win = match m.and_then(|m| m.win_chance) {
+            Some(c) => plain(format!("{}%", (c * 100.0).round())),
+            None => dim("·"),
+        };
+        t = t.row(vec![
+            vec![acc(format!("{}/", tm.slug))],
+            vec![dim(league)],
+            vec![state],
+            week,
+            vec![win],
+        ]);
+    }
+    cx.land(vec![Block::Table(t)]);
+}
+
+/// The Home desk's word for where a team stands.
+fn state_word(state: &str) -> Seg {
+    match state {
+        "needs_you" => warn("needs you"),
+        "your_call" => plain("your call"),
+        "set" => up("set"),
+        "autopilot" => acc("autopilot"),
+        "cant_read" => down("can't read"),
+        other => plain(other.replace('_', " ")),
+    }
+}
+
+/// `ls` in a team's folder: the matchup, then each day of its week.
+fn week_list(w: &TeamWeek, focus: Option<usize>) -> Doc {
+    let mut head = vec![
+        plain("  "),
+        bold(w.you.name.clone()),
+        plain(format!(" {} ", pts(w.you.now))),
+        dim("v"),
+        plain(" "),
+        bold(w.opp.name.clone()),
+    ];
+    head.push(plain(format!(" {}", pts(w.opp.now))));
+    let range = w
+        .range
+        .as_ref()
+        .map(|r| format!(" · {r}"))
+        .unwrap_or_default();
+    head.push(dim(format!("   week {}{range}", w.period)));
+    let mut t = Table::headed(&["DAY", "DATE", ">TO PLAY", ">YOU", ">THEM", ""]);
+    for d in &w.days {
+        let mut key = vec![acc(format!("{}/", d.key))];
+        if focus == Some(d.index) {
+            key.push(dim(" ◂"));
+        }
+        let date = d.label.split(' ').nth(1).unwrap_or(&d.date).to_string();
+        let to_play = if d.kind == DayKind::Past {
+            dim("·")
+        } else {
+            plain(d.starts.to_string())
+        };
+        let tail = match d.kind {
+            DayKind::Today => live(format!(
+                "today · proj {} v {}",
+                pts(d.you.projected),
+                pts(d.opp.projected)
+            )),
+            DayKind::Past => dim("final"),
+            DayKind::Future => dim("projected"),
+        };
+        t = t.row(vec![
+            key,
+            vec![dim(date)],
+            vec![to_play],
+            vec![day_points(&d.you, d.kind)],
+            vec![day_points(&d.opp, d.kind)],
+            vec![tail],
+        ]);
+    }
+    vec![
+        Block::Line(head),
+        Block::Table(t),
+        Block::Line(vec![
+            dim("  projected finish "),
+            plain(pts(w.projected.you)),
+            dim(" v "),
+            plain(pts(w.projected.opp)),
+            dim("   cd into a day for its lineup"),
+        ]),
+    ]
+}
+
+/// A day's points for one side: the final, so far (today), or the projection (dim) on a day ahead.
+fn day_points(d: &DayPts, kind: DayKind) -> Seg {
+    match kind {
+        DayKind::Past => plain(pts(d.actual.or(d.projected))),
+        DayKind::Today => plain(pts(Some(d.actual.unwrap_or(0.0)))),
+        DayKind::Future => dim(pts(d.projected)),
+    }
+}
+
+/// `ls` in a day's folder: that day's lineup, spot by spot, as ESPN holds it.
+fn day_list(cx: &Cx, w: &TeamWeek, index: usize) -> Doc {
+    let Some(d) = w.days.iter().find(|d| d.index == index) else {
+        return vec![err("ls", "that day isn't in this week")];
+    };
+    let when = match d.kind {
+        DayKind::Today => "today",
+        DayKind::Past => "played",
+        DayKind::Future => "ahead",
+    };
+    let mut head = vec![
+        plain("  "),
+        bold(d.label.clone()),
+        dim(format!(" · {when}")),
+    ];
+    head.extend([
+        dim("   you "),
+        day_points(&d.you, d.kind),
+        dim("  them "),
+        day_points(&d.opp, d.kind),
+    ]);
+    if d.kind == DayKind::Today {
+        head.push(dim(format!(
+            "  (proj {} v {})",
+            pts(d.you.projected),
+            pts(d.opp.projected)
+        )));
+    }
+    let mut t = Table::headed(&["SLOT", "PLAYER", "GAME", ">FPTS", ""]);
+    for seat in &d.lineup {
+        t = t.row(seat_row(cx, seat));
+    }
+    vec![Block::Line(head), Block::Table(t)]
+}
+
+fn seat_row(cx: &Cx, seat: &Seat) -> Vec<Vec<Seg>> {
+    let slot = if seat.active {
+        plain(seat.slot.clone())
+    } else {
+        dim(seat.slot.clone())
+    };
+    let Some(who) = &seat.player else {
+        return vec![
+            vec![dim(seat.slot.clone())],
+            vec![dim("(open)")],
+            vec![],
+            vec![],
+            vec![],
+        ];
+    };
+    let game = match &seat.game {
+        None => dim(""),
+        Some(g) => match g.state.as_str() {
+            "none" => dim("no game"),
+            "out" => warn(g.text.clone()),
+            "dnp" => dim(g.text.clone()),
+            "live" => live(g.text.clone()),
+            _ => mid(g.text.clone()),
+        },
+    };
+    let value = match seat.value {
+        None => dim("·"),
+        Some(v) if seat.played => bold(format!("{v:.1}")),
+        Some(v) => dim(format!("{v:.1}")),
+    };
+    vec![
+        vec![slot],
+        vec![cx.name(who, Style::default())],
+        vec![game],
+        vec![value],
+        vec![dim(seat.notes.join(" · "))],
+    ]
+}
+
+// ---------------------------------------------------------------------------
+// Players: stats, view, open
+// ---------------------------------------------------------------------------
+
+/// The one player a name (or a macro) names: on the desk's week first, then the player directory.
+/// Prints why when it names none, or several.
+pub(crate) async fn name_player(cx: &Cx, cmd: &str, q: &str) -> Option<ShellPlayer> {
+    if q.is_empty() {
+        cx.print(vec![err(cmd, format!("name a player: {cmd} wemby"))]);
+        return None;
+    }
+    if q.starts_with('@') {
+        return match macro_picks(cx, q).await {
+            Ok(p) if p.picks.len() == 1 => {
+                cx.live(vec![]);
+                p.picks.into_iter().next().map(|p| p.player)
+            }
+            Ok(p) => {
+                cx.land(macro_doc(cx, q, &p));
+                None
+            }
+            Err(e) => {
+                cx.land(vec![err(cmd, e)]);
+                None
+            }
+        };
+    }
+    // In a team, its week names your players, theirs and the free agents read: read it first.
+    if let Some(team) = cx.cwd_team() {
+        if cx.read_week().is_none() {
+            cx.live(vec![note(format!("reading {}'s week…", team.name))]);
+            let _ = cx.week(team.id).await;
+            cx.live(vec![]);
+        }
+    }
+    let players = cx.players();
+    let hits = match_players(&players, q);
+    if hits.len() == 1 || hits.first().is_some_and(|h| fold(&h.name) == fold(q)) {
+        return Some(hits[0].clone());
+    }
+    if !hits.is_empty() {
+        let many: Vec<ShellPlayer> = hits.into_iter().cloned().collect();
+        cx.print(many_doc(cmd, q, &many));
+        return None;
+    }
+    if q.chars().count() < 2 {
+        cx.print(vec![err(cmd, "a name needs two letters")]);
+        return None;
+    }
+    cx.live(vec![note(format!("looking for {q}…"))]);
+    let found: Vec<Found> = match cx.get("search", json!({ "q": q })).await {
+        Ok(f) => f,
+        Err(_) => {
+            cx.land(vec![err(cmd, "the player directory didn't answer")]);
+            return None;
+        }
+    };
+    cx.live(vec![]);
+    let as_player = |h: &Found| ShellPlayer {
+        name: h.name.clone(),
+        team: h.team.clone(),
+        pos: h.position.clone(),
+        nba_id: h.id,
+        espn_id: h.espn_id,
+        r#where: Where::Fa,
+    };
+    if found.is_empty() {
+        cx.print(vec![err(cmd, format!("no player named {q}"))]);
+        return None;
+    }
+    let exact = found.iter().find(|h| fold(&h.name) == fold(q));
+    match exact.or(if found.len() == 1 {
+        found.first()
+    } else {
+        None
+    }) {
+        Some(one) => Some(as_player(one)),
+        None => {
+            let many: Vec<ShellPlayer> = found.iter().map(as_player).collect();
+            cx.print(many_doc(cmd, q, &many));
+            None
+        }
+    }
+}
+
+/// A name that could be several players: who they are.
+pub(crate) fn many_doc(cmd: &str, q: &str, players: &[ShellPlayer]) -> Doc {
+    let mut t = Table::plain();
+    for p in players.iter().take(8) {
+        t = t.row(vec![vec![plain(p.name.clone())], vec![dim(where_note(p))]]);
+    }
+    vec![
+        err(
+            cmd,
+            format!("\"{q}\" could be {} players: ⇥ picks one", players.len()),
+        ),
+        Block::Table(t),
+    ]
+}
+
+fn where_note(p: &ShellPlayer) -> String {
+    let whose = match p.r#where {
+        Where::Roster => "yours",
+        Where::Opp => "theirs",
+        Where::Fa => "free agent",
+    };
+    [p.pos.clone(), p.team.clone(), Some(whose.to_string())]
+        .into_iter()
+        .flatten()
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
+/// A player's season as the API stores it; None (said) when it has none.
+async fn read_stats(cx: &Cx, p: &ShellPlayer) -> Option<PlayerStats> {
+    let args = match (p.nba_id, p.espn_id) {
+        (Some(n), _) => json!({ "nbaId": n }),
+        (None, Some(e)) => json!({ "espnId": e }),
+        _ => {
+            cx.print(vec![Block::Line(vec![
+                plain(format!("  {}", p.name)),
+                dim(" · no stats stored"),
+            ])]);
+            return None;
+        }
+    };
+    cx.live(vec![note(format!("reading {}…", p.name))]);
+    let stats: Option<PlayerStats> = cx.get("stats", args).await.ok().flatten();
+    cx.live(vec![]);
+    if stats.is_none() {
+        cx.print(vec![Block::Line(vec![
+            plain("  "),
+            cx.name(&Who::from(p), Style::default()),
+            dim(" · no stats stored"),
+        ])]);
+    }
+    stats
+}
+
+async fn stats(cx: &Cx, rest: &str) {
+    let q = unquote(rest);
+    let Some(p) = name_player(cx, "stats", &q).await else {
+        return;
+    };
+    let Some(s) = read_stats(cx, &p).await else {
+        return;
+    };
+    let tonight = p.espn_id.and_then(|e| {
+        cx.read_week()
+            .and_then(|w| w.tonight.iter().find(|t| t.espn_id == e).cloned())
+    });
+    let who = Who::from(&p);
+    let team = if s.team.is_empty() {
+        p.team.clone()
+    } else {
+        Some(s.team.clone())
+    };
+    let about = [
+        team,
+        p.pos.clone(),
+        Some(format!("{} games", s.games_played)),
+    ]
+    .into_iter()
+    .flatten()
+    .filter(|x| !x.is_empty())
+    .collect::<Vec<_>>()
+    .join(" · ");
+    let mut head = vec![
+        plain("  "),
+        cx.name(&who, super::print::tone::bold()),
+        dim(format!("  {about}")),
+    ];
+    if let Some(t) = &tonight {
+        head.push(dim(" · tonight "));
+        head.push(plain(t.label.clone()));
+    }
+    let mut t = Table::headed(&[
+        "", ">MIN", ">PTS", ">REB", ">AST", ">STL", ">BLK", ">TO", ">FG", ">FT", ">3PM", ">FPTS",
+    ]);
+    if let Some(tn) = &tonight {
+        if let Some(l) = &tn.line {
+            let cells = [
+                num(l.min, 0),
+                int(l.pts),
+                int(l.reb),
+                int(l.ast),
+                int(l.stl),
+                int(l.blk),
+                int(l.tov),
+                format!("{}/{}", int(l.fgm), int(l.fga)),
+                format!("{}/{}", int(l.ftm), int(l.fta)),
+                int(l.fg3m),
+            ];
+            let mut row = vec![vec![mid("tonight")]];
+            row.extend(cells.into_iter().map(|c| vec![plain(c)]));
+            row.push(vec![bold(num(tn.fpts, 1))]);
+            t = t.row(row);
+        }
+    }
+    let a = &s.avg_stats;
+    let pair = |m: Option<f64>, n: Option<f64>| format!("{}/{}", num(m, 1), num(n, 1));
+    let cells = [
+        num(Some(a.avg_minutes), 0),
+        num(Some(a.avg_points), 1),
+        num(Some(a.avg_rebounds), 1),
+        num(Some(a.avg_assists), 1),
+        num(Some(a.avg_steals), 1),
+        num(Some(a.avg_blocks), 1),
+        num(Some(a.avg_turnovers), 1),
+        pair(a.avg_fgm, a.avg_fga),
+        pair(a.avg_ftm, a.avg_fta),
+        num(Some(a.avg_fg3m), 1),
+    ];
+    let mut row = vec![vec![mid("season")]];
+    row.extend(cells.into_iter().map(|c| vec![plain(c)]));
+    row.push(vec![bold(num(Some(a.avg_fpts), 1))]);
+    t = t.row(row);
+    let mut logs: Vec<&GameLog> = s.game_logs.iter().collect();
+    logs.sort_by(|x, y| y.date.cmp(&x.date));
+    for g in logs.iter().take(5) {
+        t = t.row(log_row(g));
+    }
+    let mut doc = vec![Block::Line(head), Block::Table(t)];
+    doc.extend(spark(&s));
+    cx.print(doc);
+}
+
+fn log_row(g: &GameLog) -> Vec<Vec<Seg>> {
+    let at = match (g.home, &g.opponent) {
+        (_, None) => String::new(),
+        (Some(false), Some(o)) => format!("@{o}"),
+        (Some(true), Some(o)) => format!("v {o}"),
+        (None, Some(o)) => o.clone(),
+    };
+    // "12/9", as the app writes a date.
+    let mut md = g.date.split('-').skip(1).map(|x| {
+        x.parse::<u32>()
+            .map(|n| n.to_string())
+            .unwrap_or_else(|_| x.to_string())
+    });
+    let date = match (md.next(), md.next()) {
+        (Some(m), Some(d)) => format!("{m}/{d}"),
+        _ => g.date.clone(),
+    };
+    let first = format!("{date} {at}").trim().to_string();
+    let cells = [
+        format!("{}", g.min.round()),
+        int(g.pts),
+        int(g.reb),
+        int(g.ast),
+        int(g.stl),
+        int(g.blk),
+        int(g.tov),
+        format!("{}/{}", int(g.fgm), int(g.fga)),
+        format!("{}/{}", int(g.ftm), int(g.fta)),
+        int(g.fg3m),
+        num(Some(g.fpts), 1),
+    ];
+    let mut row = vec![vec![dim(first)]];
+    row.extend(cells.into_iter().map(|c| vec![plain(c)]));
+    row
+}
+
+/// His fantasy points game by game, oldest first, as a ratatui sparkline under the table: the
+/// shell paints it into the same buffer as the lines around it, so it prints like any output.
+fn spark(s: &PlayerStats) -> Option<Block> {
+    let mut games: Vec<&GameLog> = s.game_logs.iter().collect();
+    if games.len() < 3 {
+        return None;
+    }
+    games.sort_by(|x, y| x.date.cmp(&y.date));
+    let values: Vec<u64> = games
+        .iter()
+        .map(|g| g.fpts.max(0.0).round() as u64)
+        .collect();
+    let n = values.len();
+    let (lo, hi) = games.iter().fold((f64::MAX, f64::MIN), |(lo, hi), g| {
+        (lo.min(g.fpts), hi.max(g.fpts))
+    });
+    let label = format!("FPTS by game · {n} games · {lo:.0} to {hi:.0}");
+    Some(Block::Draw {
+        height: 3,
+        indent: 2,
+        draw: Box::new(move |area: Rect, buf: &mut Buffer| {
+            // The newest games, as many as fit; a label under them.
+            let width = area.width as usize;
+            let shown = &values[n.saturating_sub(width)..];
+            let bars = Rect { height: 2, ..area };
+            Sparkline::default()
+                .data(shown)
+                .style(Style::default().fg(Color::Cyan))
+                .render(bars, buf);
+            let foot = Rect {
+                y: area.y + 2,
+                height: 1,
+                ..area
+            };
+            buf.set_stringn(
+                foot.x,
+                foot.y,
+                &label,
+                foot.width as usize,
+                Style::default().fg(Color::DarkGray),
+            );
+        }),
+    })
+}
+
+async fn view(cx: &Cx, rest: &str) {
+    let q = unquote(rest);
+    let Some(p) = name_player(cx, "view", &q).await else {
+        return;
+    };
+    let Some(stats) = read_stats(cx, &p).await else {
+        return;
+    };
+    cx.view(
+        ViewInput {
+            stats,
+            pos: p.pos.clone(),
+        },
+        &p.name,
+    )
+    .await;
+    cx.print(vec![Block::Line(vec![
+        plain("  "),
+        cx.name(&Who::from(&p), Style::default()),
+        dim(" · his season, drawn with ratatui"),
+    ])]);
+}
+
+async fn open(cx: &Cx, rest: &str) {
+    let q = unquote(rest);
+    let Some(p) = name_player(cx, "open", &q).await else {
+        return;
+    };
+    #[derive(serde::Deserialize, Default)]
+    #[serde(default)]
+    struct Opened {
+        r#where: String,
+    }
+    match cx
+        .get::<Opened>(
+            "open",
+            json!({ "name": p.name, "nbaId": p.nba_id, "espnId": p.espn_id }),
+        )
+        .await
+    {
+        Ok(o) => cx.print(vec![note(
+            format!("opened {} {}", p.name, o.r#where)
+                .trim_end()
+                .to_string(),
+        )]),
+        Err(f) => cx.print(vec![err("open", f.message)]),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Macros
+// ---------------------------------------------------------------------------
+
+/// The day folder the prompt is in, as an index of the week read (None: the week as a whole).
+pub(crate) fn macro_day(cx: &Cx) -> Option<usize> {
+    cx.st(|s| s.cwd_day_index())
+}
+
+/// What a macro names in the cwd's team, as the app works it out.
+pub(crate) async fn macro_picks(cx: &Cx, word: &str) -> Result<Picks, String> {
+    let Some(m) = parse_macro(word) else {
+        return Err(format!("no macro {word}: macros lists them"));
+    };
+    let Some(team) = cx.cwd_team() else {
+        return Err(format!(
+            "{} needs a team's week: cd into one of your teams",
+            m.word
+        ));
+    };
+    read_team(cx, &team, "")
+        .await
+        .ok_or_else(|| format!("{}'s week can't be read", team.name))?;
+    cx.live(vec![note(if m.name == "fa" {
+        "reading free agents…".to_string()
+    } else {
+        format!("working out {}…", m.word)
+    })]);
+    let day = macro_day(cx);
+    let answer = cx
+        .get::<Picks>(
+            "macro",
+            json!({ "teamId": team.id, "name": m.name, "n": m.n, "word": m.word, "day": day }),
+        )
+        .await;
+    cx.live(vec![]);
+    answer.map_err(|f| f.message)
+}
+
+/// `ls @out`: what a macro names, numbered.
+pub(crate) fn macro_doc(cx: &Cx, word: &str, p: &Picks) -> Doc {
+    if p.picks.is_empty() {
+        return vec![note(format!("{word} names nobody: {}", p.about))];
+    }
+    let mut t = Table::plain();
+    for (i, pick) in p.picks.iter().enumerate() {
+        t = t.row(vec![
+            vec![dim(format!("{}", i + 1))],
+            vec![cx.name(&Who::from(&pick.player), Style::default())],
+            vec![dim(pick.note.clone())],
+        ]);
+    }
+    vec![note(format!("{word} · {}", p.about)), Block::Table(t)]
+}
+
+async fn macro_list(cx: &Cx, word: &str) -> Result<(), String> {
+    let p = macro_picks(cx, word).await?;
+    cx.land(macro_doc(cx, word, &p));
+    Ok(())
+}
+
+fn macros(cx: &Cx) {
+    let mut t = Table::plain();
+    for m in MACROS.iter() {
+        let name = if m.counted {
+            format!("@{}:N", m.name)
+        } else {
+            format!("@{}", m.name)
+        };
+        t = t.row(vec![
+            vec![mid(name)],
+            vec![plain(m.about)],
+            vec![dim(m.example)],
+        ]);
+    }
+    cx.print(vec![
+        Block::Table(t),
+        Block::Para { segs: vec![dim("⇥ on a macro walks the players it names · ls @out lists them · in a day's folder they read that day, on the week today")], indent: 2 },
+    ]);
+}
+
+// ---------------------------------------------------------------------------
+// The shell's own: help, history
+// ---------------------------------------------------------------------------
+
+fn help(cx: &Cx, args: &[String]) {
+    let one = match args.first() {
+        Some(a) => match find(&fold(a)) {
+            Some(i) => Some(i),
+            None => return cx.print(vec![err("help", format!("no command {a}"))]),
+        },
+        None => None,
+    };
+    let mut t = Table::plain();
+    for (i, (name, _, about)) in TABLE.iter().enumerate() {
+        if one.is_some_and(|o| o != i) {
+            continue;
+        }
+        t = t.row(vec![vec![bold(*name), plain(USAGE[i])], vec![dim(*about)]]);
+    }
+    let mut doc = vec![Block::Table(t)];
+    if one.is_none() {
+        let keys = if cx.home() == "cli" {
+            "⇥ completes commands, places and names · ↑↓ history · ⌃L clears · ⌃D quits"
+        } else {
+            "⇥ completes commands, places and names · ↑↓ history · ⌃L clears · esc gives the page its keys · ` closes"
+        };
+        let desks: Vec<String> = DESK_DIRS.iter().map(|d| format!("/{}", d.name)).collect();
+        for line in [
+            keys.to_string(),
+            format!("places: /week is your teams (~ for short), /week/team its week, /week/team/tue one day; {} are desks", desks.join(" ")),
+            "cd moves the prompt and the app stays; nav opens a place in the app, bare nav where the prompt is".to_string(),
+            "writes print what they do, then Send to ESPN? [y/N]: y sends · -y sends without asking · --dry sends nothing · in a day's folder they act on that day".to_string(),
+        ] {
+            doc.push(Block::Para { segs: vec![dim(line)], indent: 2 });
+        }
+    }
+    cx.print(doc);
+}
+
+fn history(cx: &Cx) {
+    let all = cx.st(|s| s.history.clone());
+    if all.is_empty() {
+        return cx.print(vec![note("nothing yet")]);
+    }
+    let first = all.len().saturating_sub(20);
+    let mut t = Table::plain();
+    for (i, line) in all[first..].iter().enumerate() {
+        t = t.row(vec![
+            vec![dim(format!("{}", first + i + 1))],
+            vec![plain(line.clone())],
+        ]);
+    }
+    cx.print(vec![Block::Table(t)]);
+}
+
+// ---------------------------------------------------------------------------
+// Numbers
+// ---------------------------------------------------------------------------
+
+/// Points to one place with thousands marked ("1,034.5"), or a dash for none.
+pub(crate) fn pts(n: Option<f64>) -> String {
+    let Some(n) = n.filter(|n| n.is_finite()) else {
+        return "—".into();
+    };
+    // Halves round away from zero, as the app's numbers do.
+    let s = format!("{:.1}", (n.abs() * 10.0).round() / 10.0);
+    let (whole, frac) = s.split_once('.').unwrap_or((&s, "0"));
+    let mut grouped = String::new();
+    for (i, ch) in whole.chars().enumerate() {
+        if i > 0 && (whole.len() - i) % 3 == 0 {
+            grouped.push(',');
+        }
+        grouped.push(ch);
+    }
+    format!(
+        "{}{grouped}.{frac}",
+        if n < 0.0 && s != "0.0" { "-" } else { "" }
+    )
+}
+
+/// +83 → "+83.0", −19 → "−19.0" (a real minus sign).
+pub(crate) fn signed(n: f64) -> String {
+    if n.abs() < 0.05 {
+        return "0.0".into();
+    }
+    format!("{}{}", if n > 0.0 { "+" } else { "−" }, pts(Some(n.abs())))
+}
+
+/// A number to `places`, or a dot for none.
+pub(crate) fn num(n: Option<f64>, places: usize) -> String {
+    match n.filter(|n| n.is_finite()) {
+        Some(n) => {
+            let scale = 10f64.powi(places as i32);
+            format!("{:.places$}", (n * scale).round() / scale)
+        }
+        None => "·".into(),
+    }
+}
+
+/// A count as a whole number.
+fn int(n: f64) -> String {
+    format!("{}", n.round() as i64)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn numbers() {
+        assert_eq!(pts(Some(1034.54)), "1,034.5");
+        assert_eq!(pts(Some(83.0)), "83.0");
+        assert_eq!(pts(None), "—");
+        assert_eq!(signed(-19.0), "−19.0");
+        assert_eq!(signed(0.01), "0.0");
+        assert_eq!(num(None, 1), "·");
+        assert_eq!(num(Some(31.25), 0), "31");
+        assert_eq!(num(Some(4.25), 1), "4.3");
+        assert_eq!(pts(Some(990.25)), "990.3");
+    }
+}

@@ -41,6 +41,11 @@ pub struct AvgStats {
     pub avg_ft_pct: f64,
     pub avg_ts_pct: f64,
     pub avg_fg3m: f64,
+    /// Makes and attempts a game (the shell's `stats` prints them as 9.1/17.4).
+    pub avg_fgm: Option<f64>,
+    pub avg_fga: Option<f64>,
+    pub avg_ftm: Option<f64>,
+    pub avg_fta: Option<f64>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]

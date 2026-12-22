@@ -11,6 +11,7 @@
 
 pub mod ansi;
 pub mod data;
+pub mod shell;
 pub mod view;
 
 #[cfg(target_arch = "wasm32")]
