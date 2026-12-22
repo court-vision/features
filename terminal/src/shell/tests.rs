@@ -382,6 +382,20 @@ fn the_gray_guess_leads_somewhere_from_here() {
 }
 
 #[test]
+fn the_folder_guess_is_never_where_the_prompt_is() {
+    let mut t = term();
+    t.run("cd tue");
+    assert_eq!(t.cursor_row().1, "/week/paint-beasts/tue ❯");
+    // Today's day is where the prompt is: no guess, so Tab lists the other days instead of taking it.
+    t.keys("cd ../");
+    assert_eq!(t.cursor_row().1, "/week/paint-beasts/tue ❯ cd ../");
+    t.keys("\t");
+    let s = t.screen();
+    let at = s.iter().position(|r| r.ends_with("❯ cd ../")).unwrap();
+    assert!(s[at + 1].contains("mon"), "{s:?}");
+}
+
+#[test]
 fn tab_completes_and_lists() {
     let mut t = term();
     t.keys("cd t").keys("\t");

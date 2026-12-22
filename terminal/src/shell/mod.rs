@@ -1192,7 +1192,7 @@ impl State {
     }
 
     /// `cd ` and part of a folder, with nothing from the history: the folder Tab would offer first
-    /// (today's, among a week's days).
+    /// (today's, among a week's days), if it leads somewhere from here.
     fn folder_guess(&self, text: &str) -> Option<String> {
         let rest = text.strip_prefix("cd ")?;
         if rest.contains(char::is_whitespace) {
@@ -1213,9 +1213,11 @@ impl State {
             .iter()
             .find(|x| x.note.as_deref().is_some_and(|n| n.ends_with("· today")));
         let pick = today.or_else(|| c.candidates.first())?;
+        // The same test as the history's lines: a guess that leaves the prompt where it is (today's
+        // day, from inside it) is no guess, so Tab lists the folders instead of taking it.
         pick.value
             .strip_prefix(typed)
-            .filter(|g| !g.is_empty())
+            .filter(|g| !g.is_empty() && self.leads_somewhere(&format!("{text}{g}"), text))
             .map(str::to_string)
     }
 
