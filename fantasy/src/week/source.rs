@@ -939,6 +939,9 @@ pub fn with_verdicts(mut source: WeekSource, verdicts: &[Verdict]) -> WeekSource
     for o in &mut source.opponents {
         overlay(o.nba_id, &mut o.injury, &mut o.games);
     }
+    for p in &mut source.arriving {
+        overlay(p.nba_id, &mut p.injury, &mut p.games);
+    }
     source
 }
 

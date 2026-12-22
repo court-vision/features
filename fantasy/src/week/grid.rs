@@ -322,16 +322,20 @@ fn seat_incoming_best(input: SeatInput) -> HashSet<i64> {
         _ => 0.0,
     };
 
+    // In IR on this day (one the day's lineup doesn't place: in IR today).
+    let in_ir = |id: i64| match assign.get(&id) {
+        Some(slot) => *slot == IR_SLOT_ID,
+        None => ir_ids.contains(&id),
+    };
     let movers: Vec<&SourcePlayer> = roster
         .iter()
         .copied()
-        .filter(|p| p.id != incoming.replaces && !ir_ids.contains(&p.id) && !locked.contains(&p.id))
+        .filter(|p| p.id != incoming.replaces && !in_ir(p.id) && !locked.contains(&p.id))
         .chain(std::iter::once(fa))
-        .filter(|p| p.id == fa.id || assign.get(&p.id) != Some(&IR_SLOT_ID))
         .collect();
     let mut held: HashMap<i64, i64> = HashMap::new();
     for (id, slot) in assign.iter() {
-        if locked.contains(id) && !ir_ids.contains(id) {
+        if locked.contains(id) && *slot != IR_SLOT_ID {
             *held.entry(*slot).or_insert(0) += 1;
         }
     }
@@ -812,7 +816,16 @@ pub fn build_week_grid(input: &GridInput) -> WeekGrid {
             rows.push(later_row(p));
         }
     } else if let (true, Some((vb, vst))) = (board_rows, view_board) {
-        for r in slot_rows(vb, vst) {
+        // The day's lineup as it will stand: its own staged moves, or the ones carried into it.
+        let carried: Staged = match as_set_by_day.get(view_day).and_then(Option::as_ref) {
+            Some(eff) => vb
+                .players
+                .iter()
+                .filter_map(|p| eff.get(&p.player_id).filter(|s| **s != p.lineup_slot_id).map(|s| (p.player_id, *s)))
+                .collect(),
+            None => vst.clone(),
+        };
+        for r in slot_rows(vb, &carried) {
             match r.player.and_then(|id| by_id.get(&id)) {
                 Some(p) => rows.push(row_for(p, RowKind::Player, Some(r.slot_id), r.slot.clone())),
                 // Empty active slots (and an empty IR spot) stay as rows, so they can be dropped onto.
@@ -930,7 +943,16 @@ pub fn build_week_grid(input: &GridInput) -> WeekGrid {
                 projected += expected(c, p, d);
             }
             if d.kind == DayKind::Past {
-                let total = source.past_totals.you.get(d.index).copied().flatten().unwrap_or(actual);
+                // With no total from the API: every game that counted that day, whoever the
+                // selected day shows.
+                let total = source.past_totals.you.get(d.index).copied().flatten().unwrap_or_else(|| {
+                    roster
+                        .iter()
+                        .map(|p| cell_for(p, d))
+                        .filter(|c| c.counts && matches!(c.state, CellState::Final | CellState::Live))
+                        .map(|c| c.value.unwrap_or(0.0))
+                        .sum()
+                });
                 return DayTotal { actual: Some(round1(total)), projected: Some(round1(total)), starts: 0 };
             }
             DayTotal {
@@ -947,8 +969,20 @@ pub fn build_week_grid(input: &GridInput) -> WeekGrid {
         .map(|d| {
             let og = |o: &super::source::SourceOpponent| o.games.get(d.index).and_then(Option::as_ref).cloned();
             if d.kind == DayKind::Past {
+                // With no total from the API: the active spots' points as the day stood (every
+                // rostered player's with no record), counting players who have left since.
+                let stood = source.past_lineups.opp.get(d.index).and_then(Option::as_ref);
                 let total = source.past_totals.opp.get(d.index).copied().flatten().unwrap_or_else(|| {
-                    source.opponents.iter().map(|o| og(o).and_then(|g| g.fpts).unwrap_or(0.0)).sum()
+                    source
+                        .opponents
+                        .iter()
+                        .chain(&source.gone.opp)
+                        .filter(|o| match stood {
+                            Some(s) => s.iter().any(|(id, slot)| *id == o.id && is_active_slot(*slot)),
+                            None => true,
+                        })
+                        .map(|o| og(o).and_then(|g| g.fpts).unwrap_or(0.0))
+                        .sum()
                 });
                 return DayTotal { actual: Some(round1(total)), projected: Some(round1(total)), starts: 0 };
             }
