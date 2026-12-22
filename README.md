@@ -760,8 +760,8 @@ ask; a press goes beside them as an `act`, and the answer carries the choices it
 | `POST /v1/desk` | `{week: <the facts of /v1/week>, desk: {now, finished, sample, free_agents, schedules, lanes, pickups, protected, adds, moves, history}, choices: {staged, held, drops, add, mode, view_day}, act: {do: move \| unmove \| clear \| row \| unrow \| rows \| autoslot \| drop \| undrop \| add \| sent \| reset, …} \| null, look: {add, lane, matchup, stats}}` | `choices`, `changed`, `source`, `grid`, `previewed`, `gains`, `moves` (day, player, places), `roster`, `tray`, `blocked`, `rows`, `lanes`, `adds`, `race`, `matchup`, `stats`, `addsFrom`, `firstTip` |
 | `POST /v1/desk/pool` | `{week, desk, choices, pool: [free agents], ask: {ask: week \| day \| drops \| replace, …}}` | `day`, `room`, `open`, `priced`, `rows` (best first: `worth`, `strip`, `best`), `drops` |
 
-Nothing here reads a clock or the engine's state. A request that names a day the week doesn't have
-answers 400 `WEEK_BAD_REQUEST`. **Parity** (`fantasy/tests/desk_parity.rs`): random weeks with random
+Nothing here reads a clock or the engine's state. An ask that names a day the week doesn't have
+answers 422 `WEEK_BAD_ASK`. **Parity** (`fantasy/tests/desk_parity.rs`): random weeks with random
 choices, presses and searches, each answered by the browser's own functions (`fixtures/gen_desk.ts`).
 
 ```bash

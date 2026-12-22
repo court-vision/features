@@ -62,7 +62,10 @@ where
         }
         Ok(Err(refused)) => {
             tracing::warn!(event = format!("{event}_refused"), code = %refused.code, reason = %refused.message);
-            error(StatusCode::BAD_REQUEST, &refused.message, Some(&refused.code))
+            // The caller's own question, which the backend hands back to it, and not a body it got wrong.
+            let asked = refused.code == fantasy::week::BAD_ASK;
+            let status = if asked { StatusCode::UNPROCESSABLE_ENTITY } else { StatusCode::BAD_REQUEST };
+            error(status, &refused.message, Some(&refused.code))
         }
         Err(e) => {
             tracing::error!(event = format!("{event}_failed"), error = %e);

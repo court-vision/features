@@ -20,14 +20,14 @@ pub mod today;
 pub mod view;
 
 use crate::week::facts::Facts;
-use crate::week::BAD;
+use crate::week::BAD_ASK;
 use crate::Refused;
 
 /// Refuses an ask that names a day the week doesn't have: choices kept from another week.
 fn check_days(week: &Facts, named: impl IntoIterator<Item = usize>) -> Result<(), Refused> {
     let days = week.week.days.len();
     match named.into_iter().find(|&d| d >= days) {
-        Some(d) => Err(Refused::new(BAD, format!("the week has no day {d}"))),
+        Some(d) => Err(Refused::new(BAD_ASK, format!("the week has no day {d}"))),
         None => Ok(()),
     }
 }

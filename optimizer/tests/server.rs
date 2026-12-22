@@ -764,7 +764,7 @@ async fn a_press_on_the_week_desk_answers_with_the_desk_it_leaves() {
 
     // Choices kept from another week are refused, not half applied.
     let (status, refused) = ask("/v1/desk", with(json!({"choices": {"staged": {"5": {"1": 4}}}}))).await;
-    assert_eq!((status, &refused["code"]), (StatusCode::BAD_REQUEST, &json!("WEEK_BAD_REQUEST")));
+    assert_eq!((status, &refused["code"]), (StatusCode::UNPROCESSABLE_ENTITY, &json!("WEEK_BAD_ASK")));
     let (status, _) = ask("/v1/desk/pool", with(json!({"ask": {"ask": "day", "day": 5}}))).await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
 }

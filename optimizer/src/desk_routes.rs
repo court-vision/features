@@ -6,7 +6,7 @@
 //! user's `choices`, the press that changed them (`act`) and what is on screen (`look`). The answer is
 //! the new choices and everything the desk draws (`fantasy::desk::view`). The market is its own ask,
 //! since it weighs a pool of free agents the desk itself never reads (`fantasy::desk::pool`). A request
-//! that names a day the week doesn't have answers 400 `WEEK_BAD_REQUEST`.
+//! that names a day the week doesn't have answers 422 `WEEK_BAD_ASK`, as `/v1/week`'s does.
 
 use axum::extract::rejection::JsonRejection;
 use axum::extract::State;
