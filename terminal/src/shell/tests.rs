@@ -361,6 +361,27 @@ fn tab_takes_the_gray_guess_from_history() {
 }
 
 #[test]
+fn the_gray_guess_leads_somewhere_from_here() {
+    let mut t = term();
+    t.run("cd /").run("cd week");
+    assert_eq!(t.cursor_row().1, "/week ❯");
+    // From /week, `cd week` leads nowhere: the guess is a team (the folder Tab offers first).
+    t.keys("cd ");
+    assert_eq!(t.cursor_row().1, "/week ❯ cd paint-beasts/");
+    t.keys("\t").keys("\r");
+    assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯");
+    // In a team, the guess is today's day.
+    t.keys("cd ");
+    assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯ cd tue/");
+    // Back in /week, the history's guess is the team gone into, not `cd ..` (up, out of /week)
+    // until a folder is typed.
+    t.keys("\x15").run("cd ..").keys("c");
+    assert_eq!(t.cursor_row().1, "/week ❯ cd paint-beasts/");
+    t.keys("d .");
+    assert_eq!(t.cursor_row().1, "/week ❯ cd ..");
+}
+
+#[test]
 fn tab_completes_and_lists() {
     let mut t = term();
     t.keys("cd t").keys("\t");
