@@ -486,10 +486,34 @@ pub fn unquote(rest: &str) -> String {
     q.to_string()
 }
 
-/// The players a name names, best first: the same name, then names that start with it, then names
-/// with a word that starts with it ("ja" finds Jalen and Jaren; "jackson" finds Jaren Jackson Jr.).
-/// A player on your roster comes before the other side's, and theirs before the market's.
-pub fn match_players<'a>(players: &'a [ShellPlayer], query: &str) -> Vec<&'a ShellPlayer> {
+/// How well a typed name fits a player's: the same name, a name that starts with it, a word of the
+/// name that starts with it ("ja" finds Jalen and Jaren; "jackson" finds Jaren Jackson Jr.), a run
+/// of words inside it, then (from two letters) the letters anywhere in it ("bron" finds LeBron).
+fn fit(name: &str, q: &str) -> Option<u8> {
+    if name == q {
+        Some(0)
+    } else if name.starts_with(q) {
+        Some(1)
+    } else if name
+        .split([' ', '.', '\'', '-'])
+        .any(|w| !w.is_empty() && w.starts_with(q))
+    {
+        Some(2)
+    } else if q.contains(' ') && name.contains(q) {
+        Some(3)
+    } else if q.chars().count() >= 2 && name.contains(q) {
+        Some(ANYWHERE)
+    } else {
+        None
+    }
+}
+
+/// The fit of letters found only somewhere inside a name.
+const ANYWHERE: u8 = 4;
+
+/// The players `query` fits, best fit first, each once. A player on your roster comes before the
+/// other side's, and theirs before the market's.
+fn ranked<'a>(players: &'a [ShellPlayer], query: &str) -> Vec<(&'a ShellPlayer, u8)> {
     let q = fold(query.trim())
         .split_whitespace()
         .collect::<Vec<_>>()
@@ -497,41 +521,66 @@ pub fn match_players<'a>(players: &'a [ShellPlayer], query: &str) -> Vec<&'a She
     if q.is_empty() {
         return vec![];
     }
-    let order = |w: Where| match w {
-        Where::Roster => 0,
-        Where::Opp => 1,
-        Where::Fa => 2,
-    };
     let mut seen = HashSet::new();
     let mut scored: Vec<(&ShellPlayer, u8, usize)> = vec![];
     for (i, p) in players.iter().enumerate() {
-        let key = match p.nba_id {
-            Some(n) => format!("n{n}"),
-            None => format!("e{:?}:{}", p.espn_id, p.name),
-        };
+        let key = player_key(p);
         if seen.contains(&key) {
             continue;
         }
-        let name = fold(&p.name);
-        let rank = if name == q {
-            0
-        } else if name.starts_with(&q) {
-            1
-        } else if name
-            .split([' ', '.', '\'', '-'])
-            .any(|w| !w.is_empty() && w.starts_with(&q))
-        {
-            2
-        } else if q.contains(' ') && name.contains(&q) {
-            3
-        } else {
+        let Some(rank) = fit(&fold(&p.name), &q) else {
             continue;
         };
         seen.insert(key);
         scored.push((p, rank, i));
     }
-    scored.sort_by_key(|(p, rank, i)| (*rank, order(p.r#where), *i));
-    scored.into_iter().map(|(p, _, _)| p).collect()
+    scored.sort_by_key(|(p, rank, i)| (*rank, where_order(p.r#where), *i));
+    scored.into_iter().map(|(p, rank, _)| (p, rank)).collect()
+}
+
+/// One player however many lists he is on: his NBA id, else his ESPN id and name.
+fn player_key(p: &ShellPlayer) -> String {
+    match p.nba_id {
+        Some(n) => format!("n{n}"),
+        None => format!("e{:?}:{}", p.espn_id, p.name),
+    }
+}
+
+fn where_order(w: Where) -> u8 {
+    match w {
+        Where::Roster => 0,
+        Where::Opp => 1,
+        Where::Fa => 2,
+    }
+}
+
+/// The players a name in a command names, best first. Letters found only inside a name count
+/// when nothing fits better, so `stats bron` is LeBron and `stats al` stays Al Horford.
+pub fn match_players<'a>(players: &'a [ShellPlayer], query: &str) -> Vec<&'a ShellPlayer> {
+    let all = ranked(players, query);
+    let better = all.iter().any(|(_, r)| *r < ANYWHERE);
+    all.into_iter()
+        .filter(|(_, r)| !better || *r < ANYWHERE)
+        .map(|(p, _)| p)
+        .collect()
+}
+
+/// Every player Tab can offer for what is typed, best first: the letters anywhere in the name.
+pub fn tab_players<'a>(players: &'a [ShellPlayer], query: &str) -> Vec<&'a ShellPlayer> {
+    ranked(players, query).into_iter().map(|(p, _)| p).collect()
+}
+
+/// Every player once, yours first, then theirs, then the market's: what Tab lists before a letter
+/// is typed.
+pub fn all_players(players: &[ShellPlayer]) -> Vec<&ShellPlayer> {
+    let mut seen = HashSet::new();
+    let mut out: Vec<(usize, &ShellPlayer)> = players
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| seen.insert(player_key(p)))
+        .collect();
+    out.sort_by_key(|(i, p)| (where_order(p.r#where), *i));
+    out.into_iter().map(|(_, p)| p).collect()
 }
 
 /// "SG · OKC · yours"
@@ -547,27 +596,6 @@ pub fn player_note(p: &ShellPlayer) -> String {
         .filter(|s| !s.is_empty())
         .collect::<Vec<_>>()
         .join(" · ")
-}
-
-/// The longest start every value shares, ignoring case (each value's own letters come from the
-/// first). Tab adds it when it is longer than what is typed, before it lists the choices.
-pub fn shared_start(values: &[String]) -> String {
-    let Some(first) = values.first() else {
-        return String::new();
-    };
-    let chars: Vec<char> = first.chars().collect();
-    let mut n = chars.len();
-    for v in &values[1..] {
-        let mut i = 0;
-        for (a, b) in chars.iter().zip(v.chars()) {
-            if i >= n || fold(&a.to_string()) != fold(&b.to_string()) {
-                break;
-            }
-            i += 1;
-        }
-        n = n.min(i);
-    }
-    chars[..n].iter().collect()
 }
 
 // ---------------------------------------------------------------------------
@@ -684,8 +712,6 @@ pub struct Completion {
     /// Where the word Tab replaces starts in the line (a byte offset).
     pub start: usize,
     pub candidates: Vec<Candidate>,
-    /// A macro's players: numbered, so listed one under another.
-    pub column: bool,
 }
 
 /// What each command takes, for Tab: a path, one player (any the desk shows), your players (one or
@@ -728,7 +754,6 @@ fn macro_completion(word: &str, start: usize, picks: Option<MacroPicks>) -> Opti
             return Some(Completion {
                 start,
                 candidates: list,
-                column: true,
             });
         }
     }
@@ -749,11 +774,7 @@ fn macro_completion(word: &str, start: usize, picks: Option<MacroPicks>) -> Opti
             note: Some(m.about.into()),
         })
         .collect();
-    (!candidates.is_empty()).then_some(Completion {
-        start,
-        candidates,
-        column: false,
-    })
+    (!candidates.is_empty()).then_some(Completion { start, candidates })
 }
 
 /// The words of `line` from `from`, each with its byte offset.
@@ -773,6 +794,26 @@ fn words_at(line: &str, from: usize) -> Vec<(usize, &str)> {
         out.push((from + s, &line[from + s..]));
     }
     out
+}
+
+/// Most choices one Tab lists: the picker scrolls through them.
+pub const PICK_MAX: usize = 50;
+
+/// Players as Tab's choices, each followed by `end` once on the line.
+fn pick_players(hits: Vec<&ShellPlayer>, end: &str) -> Vec<Candidate> {
+    hits.into_iter()
+        .take(PICK_MAX)
+        .map(|p| Candidate {
+            value: format!("{}{end}", p.name),
+            label: p.name.clone(),
+            note: Some(player_note(p)),
+        })
+        .collect()
+}
+
+/// A completion from `start`, if there is anything to offer.
+fn listed(start: usize, candidates: Vec<Candidate>) -> Option<Completion> {
+    (!candidates.is_empty()).then_some(Completion { start, candidates })
 }
 
 /// The name being typed at the end of a line that may already hold whole names: the words after
@@ -807,27 +848,102 @@ fn name_completion(line: &str, from: usize, pool: &[ShellPlayer]) -> Option<Comp
         i = j;
     }
     for s in i..tokens.len() {
-        let hits = match_players(pool, &joined(s, tokens.len()));
+        let hits = tab_players(pool, &joined(s, tokens.len()));
         if !hits.is_empty() {
-            return Some(Completion {
-                start: tokens[s].0,
-                candidates: hits
-                    .iter()
-                    .take(12)
-                    .map(|p| Candidate {
-                        value: format!("{} ", p.name),
-                        label: p.name.clone(),
-                        note: Some(player_note(p)),
-                    })
-                    .collect(),
-                column: false,
-            });
+            return listed(tokens[s].0, pick_players(hits, " "));
         }
     }
     None
 }
 
-/// What Tab offers for the end of the line.
+/// The words of a write read as the names in it, each folded: a run of words that is a whole name
+/// is one; any other word is one too (a macro, or a name left short, as the one it names if only
+/// one).
+fn names_in(words: &[&str], pool: &[ShellPlayer]) -> Vec<String> {
+    let whole: HashSet<String> = pool.iter().map(|p| fold(&p.name)).collect();
+    let mut out = vec![];
+    let mut i = 0;
+    while i < words.len() {
+        let j = (i + 1..=words.len())
+            .rev()
+            .find(|&k| whole.contains(&fold(&words[i..k].join(" "))))
+            .unwrap_or(i + 1);
+        let text = words[i..j].join(" ");
+        let hits = match_players(pool, &text);
+        out.push(match hits.as_slice() {
+            [one] if j == i + 1 => fold(&one.name),
+            _ => fold(&text),
+        });
+        i = j;
+    }
+    out
+}
+
+/// What can come next in a write when nothing is typed where the caret is: the players it still
+/// needs (two for a swap, one otherwise; an add's free agent, then after `drop` one of yours),
+/// then for an add `drop`, then the flags if none is on the line yet.
+fn next_in_write(
+    c: &CompleteIn,
+    name: &str,
+    kind: ArgKind,
+    arg_start: usize,
+) -> Option<Completion> {
+    let line = c.line;
+    let words: Vec<&str> = words_at(line, arg_start).into_iter().map(|t| t.1).collect();
+    let flagged = words.iter().any(|w| w.starts_with('-'));
+    let drop_at = if kind == ArgKind::Add {
+        words.iter().position(|w| fold(w) == "drop")
+    } else {
+        None
+    };
+    let (seg, need, want) = match (kind, drop_at) {
+        (ArgKind::Add, None) => (&words[..], 1, Where::Fa),
+        (ArgKind::Add, Some(d)) => (&words[d + 1..], 1, Where::Roster),
+        _ => (
+            &words[..],
+            if name == "swap" { 2 } else { 1 },
+            Where::Roster,
+        ),
+    };
+    let seg: Vec<&str> = seg
+        .iter()
+        .filter(|w| !w.starts_with('-'))
+        .copied()
+        .collect();
+    let pool: Vec<ShellPlayer> = c
+        .players
+        .iter()
+        .filter(|p| p.r#where == want)
+        .cloned()
+        .collect();
+    let named = names_in(&seg, &pool);
+    if named.len() < need {
+        let left: Vec<&ShellPlayer> = all_players(&pool)
+            .into_iter()
+            .filter(|p| !named.contains(&fold(&p.name)))
+            .collect();
+        return listed(line.len(), pick_players(left, " "));
+    }
+    let mut next = vec![];
+    if kind == ArgKind::Add && drop_at.is_none() {
+        next.push(Candidate {
+            value: "drop ".into(),
+            label: "drop".into(),
+            note: Some("then one of yours to let go".into()),
+        });
+    }
+    if !flagged {
+        next.extend(WRITE_FLAGS.iter().map(|(f, note)| Candidate {
+            value: format!("{f} "),
+            label: (*f).into(),
+            note: Some((*note).into()),
+        }));
+    }
+    listed(line.len(), next)
+}
+
+/// What Tab offers for the end of the line: the commands, then for each what it takes. A player
+/// is found by any letters of his name; with nothing typed yet, Tab lists what can come next.
 pub fn complete(c: &CompleteIn) -> Option<Completion> {
     let line = c.line;
     let lead = line.len() - line.trim_start().len();
@@ -845,11 +961,7 @@ pub fn complete(c: &CompleteIn) -> Option<Completion> {
                 note: Some((*note).into()),
             })
             .collect();
-        return (!candidates.is_empty()).then_some(Completion {
-            start: lead,
-            candidates,
-            column: false,
-        });
+        return listed(lead, candidates);
     };
     let name = fold(&body[..space]);
     let (_, kind, _) = c.commands.iter().find(|(n, _, _)| *n == name)?;
@@ -876,11 +988,7 @@ pub fn complete(c: &CompleteIn) -> Option<Completion> {
                     note: Some((*note).into()),
                 })
                 .collect();
-            (!candidates.is_empty()).then_some(Completion {
-                start: arg_start,
-                candidates,
-                column: false,
-            })
+            listed(arg_start, candidates)
         }
         ArgKind::Roster | ArgKind::Add => {
             if word.starts_with('-') {
@@ -893,14 +1001,13 @@ pub fn complete(c: &CompleteIn) -> Option<Completion> {
                         note: Some((*note).into()),
                     })
                     .collect();
-                return (!candidates.is_empty()).then_some(Completion {
-                    start: word_start,
-                    candidates,
-                    column: false,
-                });
+                return listed(word_start, candidates);
             }
             if word.starts_with('@') {
                 return macro_completion(word, word_start, c.macro_picks);
+            }
+            if word.is_empty() {
+                return next_in_write(c, &name, *kind, arg_start);
             }
             // The names start after the last flag, macro or (for an add) `drop`.
             let mut from = arg_start;
@@ -934,20 +1041,12 @@ pub fn complete(c: &CompleteIn) -> Option<Completion> {
             if arg.starts_with('@') {
                 return macro_completion(arg, arg_start, c.macro_picks);
             }
-            let candidates: Vec<Candidate> = match_players(c.players, arg)
-                .iter()
-                .take(12)
-                .map(|p| Candidate {
-                    value: p.name.clone(),
-                    label: p.name.clone(),
-                    note: Some(player_note(p)),
-                })
-                .collect();
-            (!candidates.is_empty()).then_some(Completion {
-                start: arg_start,
-                candidates,
-                column: false,
-            })
+            let hits = if arg.trim().is_empty() {
+                all_players(c.players)
+            } else {
+                tab_players(c.players, arg)
+            };
+            listed(arg_start, pick_players(hits, ""))
         }
         ArgKind::Path => {
             // `ls @out` lists a macro: Tab names the macros (its players are for the commands that take one).
@@ -972,20 +1071,25 @@ pub fn complete(c: &CompleteIn) -> Option<Completion> {
             {
                 kids.insert(0, ("..".into(), "up one".into()));
             }
+            // The folders that start with what is typed, else (from two letters) any with it inside.
+            let q = name_part.as_str();
+            let starts = kids.iter().any(|(n, _)| n.starts_with(q));
             let candidates: Vec<Candidate> = kids
                 .into_iter()
-                .filter(|(n, _)| n.starts_with(name_part.as_str()))
+                .filter(|(n, _)| {
+                    if starts {
+                        n.starts_with(q)
+                    } else {
+                        q.chars().count() >= 2 && n.contains(q)
+                    }
+                })
                 .map(|(n, note)| Candidate {
                     value: format!("{dir_part}{n}/"),
                     label: format!("{n}/"),
                     note: Some(note),
                 })
                 .collect();
-            (!candidates.is_empty()).then_some(Completion {
-                start: word_start,
-                candidates,
-                column: false,
-            })
+            listed(word_start, candidates)
         }
     }
 }
@@ -1167,6 +1271,100 @@ mod tests {
     }
 
     #[test]
+    fn letters_anywhere_in_a_name() {
+        let names = |v: Vec<&ShellPlayer>| v.iter().map(|x| x.name.clone()).collect::<Vec<_>>();
+        let pool = vec![
+            p("LeBron James", Where::Fa),
+            p("Al Horford", Where::Roster),
+            p("Jalen Williams", Where::Roster),
+        ];
+        // Tab finds the letters anywhere in a name, from two of them.
+        assert_eq!(names(tab_players(&pool, "bron")), vec!["LeBron James"]);
+        assert!(
+            tab_players(&pool, "e").is_empty(),
+            "one letter only starts a word"
+        );
+        // A command takes them when nothing fits better: `stats al` stays Al Horford.
+        assert_eq!(names(match_players(&pool, "bron")), vec!["LeBron James"]);
+        assert_eq!(names(match_players(&pool, "al")), vec!["Al Horford"]);
+        assert_eq!(
+            names(tab_players(&pool, "al")),
+            vec!["Al Horford", "Jalen Williams"],
+            "the picker lists both, the better fit first"
+        );
+    }
+
+    #[test]
+    fn tab_lists_what_comes_next() {
+        let pool = vec![
+            p("Tyrese Maxey", Where::Roster),
+            p("Victor Wembanyama", Where::Opp),
+            p("Derrick White", Where::Roster),
+            p("Coby White", Where::Fa),
+        ];
+        let values = |line: &str| {
+            tab(line, &pool)
+                .map(|c| {
+                    assert_eq!(c.start, line.len(), "{line}");
+                    c.candidates
+                        .into_iter()
+                        .map(|x| x.value)
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default()
+        };
+        assert_eq!(values("swap "), vec!["Tyrese Maxey ", "Derrick White "]);
+        assert_eq!(values("swap Tyrese Maxey "), vec!["Derrick White "]);
+        assert_eq!(values("swap maxey "), vec!["Derrick White "]);
+        assert_eq!(
+            values("swap Tyrese Maxey Derrick White "),
+            vec!["-y ", "--yes ", "--dry "]
+        );
+        assert_eq!(values("add "), vec!["Coby White "]);
+        assert_eq!(
+            values("add Coby White "),
+            vec!["drop ", "-y ", "--yes ", "--dry "]
+        );
+        assert_eq!(
+            values("add Coby White drop "),
+            vec!["Tyrese Maxey ", "Derrick White "]
+        );
+        assert_eq!(
+            values("add Coby White drop Derrick White "),
+            vec!["-y ", "--yes ", "--dry "]
+        );
+        assert!(values("add Coby White -y drop Derrick White ").is_empty());
+        assert_eq!(
+            values("swap @worst "),
+            vec!["Tyrese Maxey ", "Derrick White "]
+        );
+        // `stats` takes anyone: yours first, then theirs, then the market's.
+        assert_eq!(
+            values("stats "),
+            vec![
+                "Tyrese Maxey",
+                "Derrick White",
+                "Victor Wembanyama",
+                "Coby White"
+            ]
+        );
+        // The commands, before anything is typed.
+        assert_eq!(values(""), vec!["cd ", "stats ", "swap ", "add "]);
+    }
+
+    #[test]
+    fn a_place_by_letters_inside_it() {
+        let c = tab("cd gob", &[]).unwrap();
+        assert_eq!(
+            (c.start, c.candidates.len(), c.candidates[0].value.as_str()),
+            (3, 1, "lvl-3-goblins/")
+        );
+        // A folder that starts with what is typed wins over one with it inside.
+        let c = tab("cd l", &[]).unwrap();
+        assert_eq!(c.candidates[0].value, "lvl-3-goblins/");
+    }
+
+    #[test]
     fn macros() {
         assert_eq!(parse_macro("@fa:5").unwrap().n, Some(5));
         assert_eq!(parse_macro("@fa").unwrap().n, Some(FA_DEFAULT));
@@ -1225,10 +1423,5 @@ mod tests {
         assert_eq!(c.candidates[0].value, "--dry ");
         let c = tab("stats @w", &pool).unwrap();
         assert_eq!(c.candidates[0].value, "@worst");
-    }
-
-    #[test]
-    fn shared() {
-        assert_eq!(shared_start(&["Jalen ".into(), "jaren".into()]), "Ja");
     }
 }
