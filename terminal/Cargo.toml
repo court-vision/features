@@ -2,7 +2,7 @@
 name = "cv-terminal"
 version = "0.1.0"
 edition = "2021"
-description = "Court Vision's terminal views drawn with ratatui: compiled to Wasm for the web app's terminal pane, and built natively as the `cv` command line."
+description = "Court Vision's terminal: a shell and views drawn with ratatui, compiled to Wasm for the web app's terminal pane, and built natively as the `cv` command line."
 publish = false
 
 [lib]
@@ -21,16 +21,19 @@ cli = ["ratatui/crossterm", "dep:ureq"]
 # No backend by default: the web build writes its own escape codes (src/ansi.rs).
 ratatui = { version = "0.30.2", default-features = false, features = ["std", "layout-cache"] }
 serde = { version = "1", features = ["derive"] }
+# The shell reads and writes the app's answers as JSON.
+serde_json = "1"
+unicode-width = "0.2"
+# Text is drawn a grapheme at a time, so an accent typed as its own mark stays on its letter.
+unicode-segmentation = "1"
 ureq = { version = "3", optional = true, features = ["json"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 # Pinned: the web app's copy of the bindings is made by wasm-bindgen-cli of this same version.
 wasm-bindgen = "=0.2.130"
-# The view's input arrives as a JSON string from the page.
-serde_json = "1"
-
-[dev-dependencies]
-serde_json = "1"
+# The shell awaits the app's answers (Promises) and runs its commands on the page's event loop.
+wasm-bindgen-futures = "0.4"
+js-sys = "0.3"
 
 [profile.release]
 lto = "thin"
@@ -44,3 +47,7 @@ lto = true
 panic = "abort"
 # Debug info and names come off in wasm-bindgen (build-web.sh); `strip` would also drop the
 # section that tells wasm-bindgen which Wasm features the build uses.
+
+[dev-dependencies]
+# The shell's tests read what it wrote the way a terminal would: a screen of cells.
+vt100 = "0.18"

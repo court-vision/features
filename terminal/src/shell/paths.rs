@@ -1,0 +1,1234 @@
+//! The shell's world with no screen in it: the paths, how a line splits into words, the players a
+//! name names, the macros, and what Tab offers for the word being typed.
+//!
+//! The paths read like the app's addresses (James, 2026-12-21): `/week` is your teams, a team's
+//! folder under it its week (`/week/lvl-3-goblins`), a day under that one day of the week, and the
+//! other desks are folders beside `/week` (`/scout`, `/home`). `~` is `/week`. `cd` moves only the
+//! prompt, and `nav` moves the page.
+
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
+
+/// The folder of your teams, and where `~` and a bare `cd` lead.
+pub const WEEK_DIR: &str = "week";
+
+/// A desk that is a folder beside `/week`: `nav` opens it.
+pub struct DeskDir {
+    pub name: &'static str,
+    pub href: &'static str,
+    pub note: &'static str,
+}
+
+pub const DESK_DIRS: [DeskDir; 7] = [
+    DeskDir {
+        name: "home",
+        href: "/home",
+        note: "every team at a glance",
+    },
+    DeskDir {
+        name: "scout",
+        href: "/scout",
+        note: "one player, NBA team or night",
+    },
+    DeskDir {
+        name: "draft",
+        href: "/draft",
+        note: "draft rooms",
+    },
+    DeskDir {
+        name: "team",
+        href: "/team",
+        note: "your team against the league",
+    },
+    DeskDir {
+        name: "ai",
+        href: "/ai",
+        note: "Dime",
+    },
+    DeskDir {
+        name: "account",
+        href: "/account",
+        note: "your teams and alerts",
+    },
+    DeskDir {
+        name: "dev",
+        href: "/developer",
+        note: "the API and the query builder",
+    },
+];
+
+/// One of your teams as a folder under `/week`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ShellTeam {
+    pub id: i64,
+    pub name: String,
+    /// The folder's name: the team's name in lower case, words joined by hyphens.
+    pub slug: String,
+    /// A line about it for `ls /week` (its league, its tag).
+    pub note: Option<String>,
+}
+
+/// A day of a team's week, as a folder.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ShellDay {
+    /// "tue", or "tue-11-10" when the week has two Tuesdays.
+    pub key: String,
+    /// "Tue 11/10"
+    pub label: String,
+    pub index: usize,
+    pub today: bool,
+}
+
+/// Where the app has a player: on your roster, the other side's, or the market's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Where {
+    Roster,
+    Opp,
+    Fa,
+}
+
+/// A player the shell can name.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShellPlayer {
+    pub name: String,
+    #[serde(default)]
+    pub team: Option<String>,
+    /// "PG/SG"
+    #[serde(default)]
+    pub pos: Option<String>,
+    #[serde(default)]
+    pub nba_id: Option<i64>,
+    #[serde(default)]
+    pub espn_id: Option<i64>,
+    pub r#where: Where,
+}
+
+// ---------------------------------------------------------------------------
+// Words
+// ---------------------------------------------------------------------------
+
+/// Letters with an accent, and the plain letter each folds to (what Unicode's NFD leaves once the
+/// marks come off), Latin-1 to Latin Extended Additional: every NBA name.
+const FOLD_FROM: &str = "ÀÁÂÃÄÅÇÈÉÊËÌÍÎÏÑÒÓÔÕÖÙÚÛÜÝàáâãäåçèéêëìíîïñòóôõöùúûüýÿĀāĂăĄąĆćĈĉĊċČčĎďĒēĔĕĖėĘęĚěĜĝĞğĠġĢģĤĥĨĩĪīĬĭĮįİıĴĵĶķĹĺĻļĽľŃńŅņŇňŌōŎŏŐőŔŕŖŗŘřŚśŜŝŞşŠšŢţŤťŨũŪūŬŭŮůŰűŲųŴŵŶŷŸŹźŻżŽžƠơƯưǍǎǏǐǑǒǓǔǕǖǗǘǙǚǛǜǞǟǠǡǦǧǨǩǪǫǬǭǰǴǵǸǹǺǻȀȁȂȃȄȅȆȇȈȉȊȋȌȍȎȏȐȑȒȓȔȕȖȗȘșȚțȞȟȦȧȨȩȪȫȬȭȮȯȰȱȲȳḀḁḂḃḄḅḆḇḈḉḊḋḌḍḎḏḐḑḒḓḔḕḖḗḘḙḚḛḜḝḞḟḠḡḢḣḤḥḦḧḨḩḪḫḬḭḮḯḰḱḲḳḴḵḶḷḸḹḺḻḼḽḾḿṀṁṂṃṄṅṆṇṈṉṊṋṌṍṎṏṐṑṒṓṔṕṖṗṘṙṚṛṜṝṞṟṠṡṢṣṤṥṦṧṨṩṪṫṬṭṮṯṰṱṲṳṴṵṶṷṸṹṺṻṼṽṾṿẀẁẂẃẄẅẆẇẈẉẊẋẌẍẎẏẐẑẒẓẔẕẖẗẘẙẠạẢảẤấẦầẨẩẪẫẬậẮắẰằẲẳẴẵẶặẸẹẺẻẼẽẾếỀềỂểỄễỆệỈỉỊịỌọỎỏỐốỒồỔổỖỗỘộỚớỜờỞởỠỡỢợỤụỦủỨứỪừỬửỮữỰựỲỳỴỵỶỷỸỹ";
+const FOLD_TO: &str = "aaaaaaceeeeiiiinooooouuuuyaaaaaaceeeeiiiinooooouuuuyyaaaaaaccccccccddeeeeeeeeeegggggggghhiiiiiiiiiijjkkllllllnnnnnnoooooorrrrrrssssssssttttuuuuuuuuuuuuwwyyyzzzzzzoouuaaiioouuuuuuuuuuaaaaggkkoooojggnnaaaaaaeeeeiiiioooorrrruuuusstthhaaeeooooooooyyaabbbbbbccddddddddddeeeeeeeeeeffgghhhhhhhhhhiiiikkkkkkllllllllmmmmmmnnnnnnnnoooooooopppprrrrrrrrssssssssssttttttttuuuuuuuuuuvvvvwwwwwwwwwwxxxxyyzzzzzzhtwyaaaaaaaaaaaaaaaaaaaaaaaaeeeeeeeeeeeeeeeeiiiioooooooooooooooooooooooouuuuuuuuuuuuuuyyyyyyyy";
+
+/// Lower case with the accents gone, so "jok" finds Jokić and "sengun" Şengün.
+pub fn fold(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        if ch.is_ascii() {
+            out.push(ch.to_ascii_lowercase());
+        } else if let Some(i) = FOLD_FROM.chars().position(|c| c == ch) {
+            out.push(FOLD_TO.as_bytes()[i] as char);
+        } else if !('\u{300}'..='\u{36f}').contains(&ch) {
+            // A combining mark typed on its own folds away, as NFD's marks do.
+            out.extend(ch.to_lowercase());
+        }
+    }
+    out
+}
+
+/// A name as a folder: "Lvl. 3 Goblins" is `lvl-3-goblins`.
+pub fn slugify(name: &str) -> String {
+    let mut out = String::new();
+    let mut gap = false;
+    for ch in fold(name).chars() {
+        if ch.is_ascii_lowercase() || ch.is_ascii_digit() {
+            if gap && !out.is_empty() {
+                out.push('-');
+            }
+            gap = false;
+            out.push(ch);
+        } else {
+            gap = true;
+        }
+    }
+    if out.is_empty() {
+        "team".into()
+    } else {
+        out
+    }
+}
+
+/// One of your teams as the app names it.
+#[derive(Debug, Clone, Deserialize)]
+pub struct TeamIn {
+    pub id: i64,
+    pub name: String,
+    #[serde(default)]
+    pub note: Option<String>,
+}
+
+/// Each team's folder under `/week`. Two teams that would share one add their id
+/// ("paint-beasts-25"), so every folder names one team.
+pub fn shell_teams(teams: &[TeamIn]) -> Vec<ShellTeam> {
+    fn tally(names: &[String]) -> HashMap<&str, usize> {
+        let mut m = HashMap::new();
+        for n in names {
+            *m.entry(n.as_str()).or_insert(0) += 1;
+        }
+        m
+    }
+    let bases: Vec<String> = teams.iter().map(|t| slugify(&t.name)).collect();
+    let base_counts = tally(&bases);
+    let preferred: Vec<String> = teams
+        .iter()
+        .zip(&bases)
+        .map(|(t, b)| {
+            if base_counts[b.as_str()] > 1 {
+                format!("{b}-{}", t.id)
+            } else {
+                b.clone()
+            }
+        })
+        .collect();
+    // An id added can meet another team's own name ("Scout" 30 and "Scout 30"): such a pair both
+    // add their id again, and anything still taken keeps adding it, until each folder is one team's.
+    // Teams claim folders in id order, so the same teams in another order keep their folders.
+    let pref_counts = tally(&preferred);
+    let mut used: HashSet<String> = HashSet::new();
+    let mut order: Vec<usize> = (0..teams.len()).collect();
+    order.sort_by_key(|&i| teams[i].id);
+    let mut slugs = vec![String::new(); teams.len()];
+    for i in order {
+        let (t, p) = (&teams[i], &preferred[i]);
+        let mut slug = p.clone();
+        if pref_counts[p.as_str()] > 1 {
+            slug = format!("{slug}-{}", t.id);
+        }
+        while used.contains(&slug) {
+            slug = format!("{slug}-{}", t.id);
+        }
+        used.insert(slug.clone());
+        slugs[i] = slug;
+    }
+    teams
+        .iter()
+        .zip(slugs)
+        .map(|(t, slug)| ShellTeam {
+            id: t.id,
+            name: t.name.clone(),
+            slug,
+            note: t.note.clone(),
+        })
+        .collect()
+}
+
+/// A path for the prompt: `/`, `/week/paint-beasts/tue`.
+pub fn path_text(segs: &[String]) -> String {
+    format!("/{}", segs.join("/"))
+}
+
+/// Where `arg` leads from `cwd`, as folder names from the top: `/` starts from the top, `~` from
+/// `/week`, `..` goes up one (never past `/`), `.` stays. An empty argument is `~`, as a shell's
+/// bare `cd` goes home.
+pub fn resolve_path(cwd: &[String], arg: &str) -> Vec<String> {
+    let a = arg.trim();
+    if a.is_empty() || a == "~" {
+        return vec![WEEK_DIR.into()];
+    }
+    let mut out: Vec<String> = if a.starts_with('/') {
+        vec![]
+    } else if a.starts_with('~') {
+        vec![WEEK_DIR.into()]
+    } else {
+        cwd.to_vec()
+    };
+    for seg in a.trim_start_matches('~').split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                out.pop();
+            }
+            s => out.push(s.into()),
+        }
+    }
+    out
+}
+
+/// What a path names.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Place {
+    Root,
+    Teams,
+    Team(ShellTeam),
+    /// A day of a team's week: found in the week once it is read (`day`), or a weekday taken on
+    /// trust until then (`key` as typed).
+    Day {
+        team: ShellTeam,
+        day: Option<ShellDay>,
+        key: String,
+    },
+    Desk {
+        name: &'static str,
+        href: &'static str,
+    },
+}
+
+/// What the shell knows to resolve a path: your teams, and the days of the week it has read.
+#[derive(Debug, Clone, Copy)]
+pub struct World<'a> {
+    pub teams: &'a [ShellTeam],
+    /// The team the shell has read, and its days.
+    pub read: Option<(i64, &'a [ShellDay])>,
+}
+
+impl World<'_> {
+    pub fn days_of(&self, team: i64) -> Option<&[ShellDay]> {
+        self.read.filter(|(id, _)| *id == team).map(|(_, d)| d)
+    }
+}
+
+const WEEKDAYS: [&str; 7] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
+
+fn find_team<'a>(world: &World<'a>, seg: &str) -> Option<&'a ShellTeam> {
+    let s = fold(seg);
+    world.teams.iter().find(|t| t.slug == s)
+}
+
+/// A day folder under a team: one of its days, or `today`.
+fn find_day<'a>(days: &'a [ShellDay], seg: &str) -> Option<&'a ShellDay> {
+    let s = fold(seg);
+    if s == "today" {
+        return days.iter().find(|d| d.today);
+    }
+    days.iter().find(|d| d.key == s)
+}
+
+/// The place a path names, or why it names none.
+pub fn place_of(world: &World, segs: &[String]) -> Result<Place, String> {
+    let Some(first) = segs.first() else {
+        return Ok(Place::Root);
+    };
+    if let Some(desk) = DESK_DIRS.iter().find(|d| d.name == fold(first)) {
+        if segs.len() > 1 {
+            return Err(format!("/{} has no folders under it", desk.name));
+        }
+        return Ok(Place::Desk {
+            name: desk.name,
+            href: desk.href,
+        });
+    }
+    if fold(first) != WEEK_DIR {
+        // A team's name typed from the top: say where its folder is.
+        if let Some(team) = find_team(world, first) {
+            return Err(format!(
+                "no such place: /{first} (your teams are in /week: cd ~/{})",
+                team.slug
+            ));
+        }
+        return Err(format!("no such place: /{first}"));
+    }
+    let Some(second) = segs.get(1) else {
+        return Ok(Place::Teams);
+    };
+    let Some(team) = find_team(world, second) else {
+        return Err(if world.teams.is_empty() {
+            format!("no team {second}: you have no teams yet")
+        } else {
+            format!("no team {second} in /week")
+        });
+    };
+    let Some(third) = segs.get(2) else {
+        return Ok(Place::Team(team.clone()));
+    };
+    // From inside a day, `cd fri` names a folder under it: say where the sibling is.
+    if segs.len() > 3 {
+        return Err(format!(
+            "{third} is a day, with no folders under it (cd ../{}?)",
+            segs[segs.len() - 1]
+        ));
+    }
+    if let Some(days) = world.days_of(team.id) {
+        return match find_day(days, third) {
+            Some(day) => Ok(Place::Day {
+                team: team.clone(),
+                day: Some(day.clone()),
+                key: day.key.clone(),
+            }),
+            None => Err(format!("{} has no day {third} this week", team.slug)),
+        };
+    }
+    // The week isn't read yet: a weekday (or today, or a dated weekday such as tue-11-10, as a
+    // week with two Tuesdays names them) is taken on trust, and found once it is.
+    let s = fold(third);
+    if s == "today" || WEEKDAYS.contains(&s.as_str()) || dated_weekday(&s) {
+        return Ok(Place::Day {
+            team: team.clone(),
+            day: None,
+            key: s,
+        });
+    }
+    Err(format!("no day {third}: a day is mon to sun, or today"))
+}
+
+/// A day folder's dated form: the weekday, the month and the day (`tue-11-10`).
+fn dated_weekday(s: &str) -> bool {
+    let mut parts = s.split('-');
+    let (Some(dow), Some(m), Some(d), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return false;
+    };
+    let num = |x: &str, max: u32| {
+        (1..=2).contains(&x.len())
+            && x.chars().all(|c| c.is_ascii_digit())
+            && x.parse::<u32>().is_ok_and(|n| (1..=max).contains(&n))
+    };
+    WEEKDAYS.contains(&dow) && num(m, 12) && num(d, 31)
+}
+
+/// The path a place stands for.
+pub fn place_path(place: &Place) -> Vec<String> {
+    match place {
+        Place::Root => vec![],
+        Place::Teams => vec![WEEK_DIR.into()],
+        Place::Team(t) => vec![WEEK_DIR.into(), t.slug.clone()],
+        Place::Day { team, day, key } => vec![
+            WEEK_DIR.into(),
+            team.slug.clone(),
+            day.as_ref()
+                .map(|d| d.key.clone())
+                .unwrap_or_else(|| key.clone()),
+        ],
+        Place::Desk { name, .. } => vec![(*name).into()],
+    }
+}
+
+/// The team a place is in (its folder, or a day of it).
+pub fn place_team(place: &Place) -> Option<&ShellTeam> {
+    match place {
+        Place::Team(t) | Place::Day { team: t, .. } => Some(t),
+        _ => None,
+    }
+}
+
+/// What a folder holds, for Tab: its folders, each with a note.
+pub fn children_of(world: &World, place: &Place) -> Vec<(String, String)> {
+    match place {
+        Place::Root => std::iter::once((WEEK_DIR.to_string(), "your teams".to_string()))
+            .chain(
+                DESK_DIRS
+                    .iter()
+                    .map(|d| (d.name.to_string(), d.note.to_string())),
+            )
+            .collect(),
+        Place::Teams => world
+            .teams
+            .iter()
+            .map(|t| (t.slug.clone(), t.name.clone()))
+            .collect(),
+        Place::Team(t) => world
+            .days_of(t.id)
+            .unwrap_or(&[])
+            .iter()
+            .map(|d| {
+                let note = if d.today {
+                    format!("{} · today", d.label)
+                } else {
+                    d.label.clone()
+                };
+                (d.key.clone(), note)
+            })
+            .collect(),
+        _ => vec![],
+    }
+}
+
+/// A line's words: spaces split them, and "double" or 'single' quotes keep one together. A quote
+/// opens only where a word starts; inside a word it is a letter, so De'Aaron Fox and what's stay
+/// as typed.
+pub fn tokenize(line: &str) -> Vec<String> {
+    let mut out = vec![];
+    let mut cur = String::new();
+    let mut quote: Option<char> = None;
+    let mut any = false;
+    for ch in line.chars() {
+        if let Some(q) = quote {
+            if ch == q {
+                quote = None;
+            } else {
+                cur.push(ch);
+            }
+        } else if (ch == '"' || ch == '\'') && cur.is_empty() {
+            quote = Some(ch);
+            any = true;
+        } else if ch.is_whitespace() {
+            if !cur.is_empty() || any {
+                out.push(std::mem::take(&mut cur));
+            }
+            any = false;
+        } else {
+            cur.push(ch);
+            any = true;
+        }
+    }
+    if !cur.is_empty() || any {
+        out.push(cur);
+    }
+    out
+}
+
+/// The argument without the shell's quotes around it: `stats "Nikola Jokić"`; an apostrophe inside
+/// stays.
+pub fn unquote(rest: &str) -> String {
+    let q = rest.trim();
+    let first = q.chars().next();
+    if q.chars().count() >= 2
+        && matches!(first, Some('"' | '\''))
+        && q.ends_with(first.unwrap_or(' '))
+    {
+        let inner = &q[1..q.len() - 1];
+        return inner.trim().to_string();
+    }
+    q.to_string()
+}
+
+/// The players a name names, best first: the same name, then names that start with it, then names
+/// with a word that starts with it ("ja" finds Jalen and Jaren; "jackson" finds Jaren Jackson Jr.).
+/// A player on your roster comes before the other side's, and theirs before the market's.
+pub fn match_players<'a>(players: &'a [ShellPlayer], query: &str) -> Vec<&'a ShellPlayer> {
+    let q = fold(query.trim())
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if q.is_empty() {
+        return vec![];
+    }
+    let order = |w: Where| match w {
+        Where::Roster => 0,
+        Where::Opp => 1,
+        Where::Fa => 2,
+    };
+    let mut seen = HashSet::new();
+    let mut scored: Vec<(&ShellPlayer, u8, usize)> = vec![];
+    for (i, p) in players.iter().enumerate() {
+        let key = match p.nba_id {
+            Some(n) => format!("n{n}"),
+            None => format!("e{:?}:{}", p.espn_id, p.name),
+        };
+        if seen.contains(&key) {
+            continue;
+        }
+        let name = fold(&p.name);
+        let rank = if name == q {
+            0
+        } else if name.starts_with(&q) {
+            1
+        } else if name
+            .split([' ', '.', '\'', '-'])
+            .any(|w| !w.is_empty() && w.starts_with(&q))
+        {
+            2
+        } else if q.contains(' ') && name.contains(&q) {
+            3
+        } else {
+            continue;
+        };
+        seen.insert(key);
+        scored.push((p, rank, i));
+    }
+    scored.sort_by_key(|(p, rank, i)| (*rank, order(p.r#where), *i));
+    scored.into_iter().map(|(p, _, _)| p).collect()
+}
+
+/// "SG · OKC · yours"
+pub fn player_note(p: &ShellPlayer) -> String {
+    let whose = match p.r#where {
+        Where::Roster => "yours",
+        Where::Opp => "theirs",
+        Where::Fa => "free agent",
+    };
+    [p.pos.as_deref(), p.team.as_deref(), Some(whose)]
+        .into_iter()
+        .flatten()
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
+/// The longest start every value shares, ignoring case (each value's own letters come from the
+/// first). Tab adds it when it is longer than what is typed, before it lists the choices.
+pub fn shared_start(values: &[String]) -> String {
+    let Some(first) = values.first() else {
+        return String::new();
+    };
+    let chars: Vec<char> = first.chars().collect();
+    let mut n = chars.len();
+    for v in &values[1..] {
+        let mut i = 0;
+        for (a, b) in chars.iter().zip(v.chars()) {
+            if i >= n || fold(&a.to_string()) != fold(&b.to_string()) {
+                break;
+            }
+            i += 1;
+        }
+        n = n.min(i);
+    }
+    chars[..n].iter().collect()
+}
+
+// ---------------------------------------------------------------------------
+// Macros
+// ---------------------------------------------------------------------------
+
+/// A word that names players for you: `@out` is your players ruled out for the day.
+pub struct MacroDef {
+    pub name: &'static str,
+    /// `@fa:N` takes a count.
+    pub counted: bool,
+    pub about: &'static str,
+    pub example: &'static str,
+}
+
+pub const MACROS: [MacroDef; 6] = [
+    MacroDef {
+        name: "fa",
+        counted: true,
+        about: "the top N free agents, by what each adds to your week",
+        example: "add @fa:5",
+    },
+    MacroDef {
+        name: "worst",
+        counted: false,
+        about: "the engine's drop: lowest rest-of-season value, not protected",
+        example: "drop @worst",
+    },
+    MacroDef {
+        name: "out",
+        counted: false,
+        about: "your players ruled out for the day",
+        example: "bench @out",
+    },
+    MacroDef {
+        name: "idle",
+        counted: false,
+        about: "your starters with no game that day",
+        example: "swap @idle @bench",
+    },
+    MacroDef {
+        name: "bench",
+        counted: false,
+        about: "your bench players with a game that day",
+        example: "start @bench",
+    },
+    MacroDef {
+        name: "opp",
+        counted: false,
+        about: "the other side's roster",
+        example: "stats @opp",
+    },
+];
+
+/// `@fa` alone lists this many; `@fa:N` no more than the cap.
+pub const FA_DEFAULT: u32 = 10;
+pub const FA_MAX: u32 = 25;
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Macro {
+    pub name: String,
+    /// `@fa:5` is 5; None for a macro that takes no count.
+    pub n: Option<u32>,
+    /// As typed.
+    pub word: String,
+}
+
+/// The macro a word is: `@fa:5`, `@worst`. An unknown `@word` is None too.
+pub fn parse_macro(word: &str) -> Option<Macro> {
+    let w = word.trim();
+    let body = w.strip_prefix('@')?;
+    let (name, count) = match body.split_once(':') {
+        Some((n, c)) => (n, Some(c)),
+        None => (body, None),
+    };
+    if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphabetic()) {
+        return None;
+    }
+    let def = MACROS
+        .iter()
+        .find(|d| d.name == name.to_ascii_lowercase())?;
+    let n = match count {
+        Some(c) => {
+            if !def.counted || c.is_empty() || !c.chars().all(|ch| ch.is_ascii_digit()) {
+                return None;
+            }
+            Some(c.parse::<u64>().unwrap_or(u64::MAX).clamp(1, FA_MAX as u64) as u32)
+        }
+        None if def.counted => Some(FA_DEFAULT),
+        None => None,
+    };
+    Some(Macro {
+        name: def.name.into(),
+        n,
+        word: w.into(),
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Tab
+// ---------------------------------------------------------------------------
+
+/// One thing Tab can put on the line: `value` replaces the word from the completion's start,
+/// `label` and `note` list it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Candidate {
+    pub value: String,
+    pub label: String,
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Completion {
+    /// Where the word Tab replaces starts in the line (a byte offset).
+    pub start: usize,
+    pub candidates: Vec<Candidate>,
+    /// A macro's players: numbered, so listed one under another.
+    pub column: bool,
+}
+
+/// What each command takes, for Tab: a path, one player (any the desk shows), your players (one or
+/// two, with macros and flags), an add (a free agent, then `drop` and one of yours), a command.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArgKind {
+    Path,
+    Player,
+    Roster,
+    Add,
+    Command,
+    None,
+}
+
+/// The write commands' flags, for Tab.
+pub const WRITE_FLAGS: [(&str, &str); 3] = [
+    ("-y", "send without asking"),
+    ("--yes", "send without asking"),
+    ("--dry", "say what it would do, send nothing"),
+];
+
+/// The players a whole macro names, numbered (None where it names none yet).
+pub type MacroPicks<'a> = &'a dyn Fn(&str) -> Option<Vec<Candidate>>;
+
+/// What Tab needs: the line up to the caret, the commands, where the prompt is, who it can name.
+pub struct CompleteIn<'a> {
+    pub line: &'a str,
+    pub commands: &'a [(&'static str, ArgKind, &'static str)],
+    pub world: World<'a>,
+    pub cwd: &'a [String],
+    pub players: &'a [ShellPlayer],
+    /// The players a whole macro names (`@fa:5` its five), numbered; None where it names none yet.
+    pub macro_picks: Option<MacroPicks<'a>>,
+}
+
+/// Macro names that start with `word` ("@f" offers @fa), or a whole macro's players.
+fn macro_completion(word: &str, start: usize, picks: Option<MacroPicks>) -> Option<Completion> {
+    if parse_macro(word).is_some() {
+        if let Some(list) = picks.and_then(|f| f(word)).filter(|l| !l.is_empty()) {
+            return Some(Completion {
+                start,
+                candidates: list,
+                column: true,
+            });
+        }
+    }
+    let q = word.to_lowercase();
+    let candidates: Vec<Candidate> = MACROS
+        .iter()
+        .filter(|m| {
+            let at = format!("@{}", m.name);
+            at.starts_with(&q) && at != q
+        })
+        .map(|m| Candidate {
+            value: format!("@{}", m.name),
+            label: if m.counted {
+                format!("@{}:N", m.name)
+            } else {
+                format!("@{}", m.name)
+            },
+            note: Some(m.about.into()),
+        })
+        .collect();
+    (!candidates.is_empty()).then_some(Completion {
+        start,
+        candidates,
+        column: false,
+    })
+}
+
+/// The words of `line` from `from`, each with its byte offset.
+fn words_at(line: &str, from: usize) -> Vec<(usize, &str)> {
+    let mut out = vec![];
+    let mut start: Option<usize> = None;
+    for (i, ch) in line[from..].char_indices() {
+        if ch.is_whitespace() {
+            if let Some(s) = start.take() {
+                out.push((from + s, &line[from + s..from + i]));
+            }
+        } else if start.is_none() {
+            start = Some(i);
+        }
+    }
+    if let Some(s) = start {
+        out.push((from + s, &line[from + s..]));
+    }
+    out
+}
+
+/// The name being typed at the end of a line that may already hold whole names: the words after
+/// the last whole name, flag, macro or `drop`, or the fewest last words that still name someone,
+/// so "maxey wh" completes "wh".
+fn name_completion(line: &str, from: usize, pool: &[ShellPlayer]) -> Option<Completion> {
+    let tokens = words_at(line, from);
+    if tokens.is_empty() || line.ends_with(char::is_whitespace) {
+        return None;
+    }
+    let names: HashSet<String> = pool.iter().map(|p| fold(&p.name)).collect();
+    let joined = |a: usize, b: usize| {
+        tokens[a..b]
+            .iter()
+            .map(|t| t.1)
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let mut i = 0;
+    // Whole names typed (or put there by Tab) before the one being typed.
+    while i + 1 < tokens.len() {
+        let mut j = 0;
+        for k in (i + 1..tokens.len()).rev() {
+            if names.contains(&fold(&joined(i, k))) {
+                j = k;
+                break;
+            }
+        }
+        if j == 0 {
+            break;
+        }
+        i = j;
+    }
+    for s in i..tokens.len() {
+        let hits = match_players(pool, &joined(s, tokens.len()));
+        if !hits.is_empty() {
+            return Some(Completion {
+                start: tokens[s].0,
+                candidates: hits
+                    .iter()
+                    .take(12)
+                    .map(|p| Candidate {
+                        value: format!("{} ", p.name),
+                        label: p.name.clone(),
+                        note: Some(player_note(p)),
+                    })
+                    .collect(),
+                column: false,
+            });
+        }
+    }
+    None
+}
+
+/// What Tab offers for the end of the line.
+pub fn complete(c: &CompleteIn) -> Option<Completion> {
+    let line = c.line;
+    let lead = line.len() - line.trim_start().len();
+    let body = &line[lead..];
+    let Some(space) = body.find(char::is_whitespace) else {
+        // The first word: a command.
+        let q = fold(body);
+        let candidates: Vec<Candidate> = c
+            .commands
+            .iter()
+            .filter(|(name, _, _)| name.starts_with(&q))
+            .map(|(name, _, note)| Candidate {
+                value: format!("{name} "),
+                label: (*name).into(),
+                note: Some((*note).into()),
+            })
+            .collect();
+        return (!candidates.is_empty()).then_some(Completion {
+            start: lead,
+            candidates,
+            column: false,
+        });
+    };
+    let name = fold(&body[..space]);
+    let (_, kind, _) = c.commands.iter().find(|(n, _, _)| *n == name)?;
+    let after = &body[space..];
+    let arg_start = lead + space + (after.len() - after.trim_start().len());
+    let arg = &line[arg_start..];
+    let word_start = arg_start + arg.rfind(' ').map(|i| i + 1).unwrap_or(0);
+    let word = &line[word_start..];
+
+    match kind {
+        ArgKind::None => None,
+        ArgKind::Command => {
+            if arg.contains(char::is_whitespace) {
+                return None;
+            }
+            let q = fold(arg);
+            let candidates: Vec<Candidate> = c
+                .commands
+                .iter()
+                .filter(|(n, _, _)| n.starts_with(&q))
+                .map(|(n, _, note)| Candidate {
+                    value: (*n).into(),
+                    label: (*n).into(),
+                    note: Some((*note).into()),
+                })
+                .collect();
+            (!candidates.is_empty()).then_some(Completion {
+                start: arg_start,
+                candidates,
+                column: false,
+            })
+        }
+        ArgKind::Roster | ArgKind::Add => {
+            if word.starts_with('-') {
+                let candidates: Vec<Candidate> = WRITE_FLAGS
+                    .iter()
+                    .filter(|(f, _)| f.starts_with(word) && *f != word)
+                    .map(|(f, note)| Candidate {
+                        value: format!("{f} "),
+                        label: (*f).into(),
+                        note: Some((*note).into()),
+                    })
+                    .collect();
+                return (!candidates.is_empty()).then_some(Completion {
+                    start: word_start,
+                    candidates,
+                    column: false,
+                });
+            }
+            if word.starts_with('@') {
+                return macro_completion(word, word_start, c.macro_picks);
+            }
+            // The names start after the last flag, macro or (for an add) `drop`.
+            let mut from = arg_start;
+            let mut after_drop = false;
+            for (at, w) in words_at(line, arg_start) {
+                let end = at + w.len();
+                if end >= line.len() {
+                    break;
+                }
+                if w.starts_with('-') || w.starts_with('@') {
+                    from = end;
+                } else if *kind == ArgKind::Add && fold(w) == "drop" {
+                    from = end;
+                    after_drop = true;
+                }
+            }
+            let want = if *kind == ArgKind::Add && !after_drop {
+                Where::Fa
+            } else {
+                Where::Roster
+            };
+            let pool: Vec<ShellPlayer> = c
+                .players
+                .iter()
+                .filter(|p| p.r#where == want)
+                .cloned()
+                .collect();
+            name_completion(line, from, &pool)
+        }
+        ArgKind::Player => {
+            if arg.starts_with('@') {
+                return macro_completion(arg, arg_start, c.macro_picks);
+            }
+            let candidates: Vec<Candidate> = match_players(c.players, arg)
+                .iter()
+                .take(12)
+                .map(|p| Candidate {
+                    value: p.name.clone(),
+                    label: p.name.clone(),
+                    note: Some(player_note(p)),
+                })
+                .collect();
+            (!candidates.is_empty()).then_some(Completion {
+                start: arg_start,
+                candidates,
+                column: false,
+            })
+        }
+        ArgKind::Path => {
+            // `ls @out` lists a macro: Tab names the macros (its players are for the commands that take one).
+            if name == "ls" && word.starts_with('@') {
+                return macro_completion(word, word_start, None);
+            }
+            let (dir_part, name_part) = match word.rfind('/') {
+                Some(i) => (&word[..=i], fold(&word[i + 1..])),
+                None => ("", fold(word)),
+            };
+            let segs = if dir_part.is_empty() {
+                c.cwd.to_vec()
+            } else {
+                resolve_path(c.cwd, dir_part)
+            };
+            let dir = place_of(&c.world, &segs).ok()?;
+            let mut kids = children_of(&c.world, &dir);
+            if dir_part.is_empty()
+                && !c.cwd.is_empty()
+                && "..".starts_with(name_part.as_str())
+                && name_part.starts_with('.')
+            {
+                kids.insert(0, ("..".into(), "up one".into()));
+            }
+            let candidates: Vec<Candidate> = kids
+                .into_iter()
+                .filter(|(n, _)| n.starts_with(name_part.as_str()))
+                .map(|(n, note)| Candidate {
+                    value: format!("{dir_part}{n}/"),
+                    label: format!("{n}/"),
+                    note: Some(note),
+                })
+                .collect();
+            (!candidates.is_empty()).then_some(Completion {
+                start: word_start,
+                candidates,
+                column: false,
+            })
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn p(name: &str, w: Where) -> ShellPlayer {
+        ShellPlayer {
+            name: name.into(),
+            team: None,
+            pos: None,
+            nba_id: None,
+            espn_id: Some(name.len() as i64),
+            r#where: w,
+        }
+    }
+
+    fn teams() -> Vec<ShellTeam> {
+        shell_teams(&[
+            TeamIn {
+                id: 1,
+                name: "Lvl. 3 Goblins".into(),
+                note: None,
+            },
+            TeamIn {
+                id: 2,
+                name: "Paint Beasts".into(),
+                note: None,
+            },
+        ])
+    }
+
+    #[test]
+    fn folds_accents() {
+        assert_eq!(fold("Nikola Jokić"), "nikola jokic");
+        assert_eq!(fold("Alperen Şengün"), "alperen sengun");
+        assert_eq!(fold("Kristaps Porziņģis"), "kristaps porzingis");
+        assert_eq!(slugify("Lvl. 3 Goblins"), "lvl-3-goblins");
+        assert_eq!(slugify("!!"), "team");
+    }
+
+    #[test]
+    fn slugs_stay_one_team_each() {
+        let t = shell_teams(&[
+            TeamIn {
+                id: 30,
+                name: "Scout".into(),
+                note: None,
+            },
+            TeamIn {
+                id: 31,
+                name: "Scout 30".into(),
+                note: None,
+            },
+            TeamIn {
+                id: 32,
+                name: "Scout".into(),
+                note: None,
+            },
+        ]);
+        let slugs: HashSet<_> = t.iter().map(|x| x.slug.clone()).collect();
+        assert_eq!(slugs.len(), 3, "{t:?}");
+        // The same teams in another order keep their folders.
+        let team = |id: i64, name: &str| TeamIn {
+            id,
+            name: name.into(),
+            note: None,
+        };
+        let a = shell_teams(&[
+            team(30, "Scout"),
+            team(32, "Scout"),
+            team(31, "Scout 30"),
+            team(40, "Scout 30 30"),
+        ]);
+        let b = shell_teams(&[
+            team(40, "Scout 30 30"),
+            team(31, "Scout 30"),
+            team(32, "Scout"),
+            team(30, "Scout"),
+        ]);
+        let of = |v: &[ShellTeam], id: i64| v.iter().find(|t| t.id == id).unwrap().slug.clone();
+        for id in [30, 31, 32, 40] {
+            assert_eq!(of(&a, id), of(&b, id), "{a:?} {b:?}");
+        }
+    }
+
+    #[test]
+    fn dated_day_folders_wait_for_their_week() {
+        let t = teams();
+        let world = World {
+            teams: &t,
+            read: None,
+        };
+        let path = |d: &str| vec!["week".to_string(), "paint-beasts".into(), d.into()];
+        assert!(matches!(
+            place_of(&world, &path("tue-11-10")),
+            Ok(Place::Day { day: None, .. })
+        ));
+        assert!(place_of(&world, &path("tue-13-10")).is_err());
+        assert!(place_of(&world, &path("fun-11-10")).is_err());
+    }
+
+    #[test]
+    fn paths() {
+        let cwd: Vec<String> = vec!["week".into(), "paint-beasts".into()];
+        assert_eq!(resolve_path(&cwd, ".."), vec!["week"]);
+        assert_eq!(resolve_path(&cwd, "../../.."), Vec::<String>::new());
+        assert_eq!(
+            resolve_path(&cwd, "~/lvl-3-goblins/tue"),
+            vec!["week", "lvl-3-goblins", "tue"]
+        );
+        assert_eq!(resolve_path(&cwd, ""), vec!["week"]);
+        let t = teams();
+        let world = World {
+            teams: &t,
+            read: None,
+        };
+        assert_eq!(
+            place_of(&world, &resolve_path(&cwd, "tue")).map(|p| place_path(&p)),
+            Ok(vec!["week".into(), "paint-beasts".into(), "tue".into()])
+        );
+        assert!(place_of(&world, &["paint-beasts".into()])
+            .unwrap_err()
+            .contains("cd ~/paint-beasts"));
+        assert!(place_of(&world, &["scout".into(), "x".into()]).is_err());
+        let days = vec![ShellDay {
+            key: "mon".into(),
+            label: "Mon 12/21".into(),
+            index: 0,
+            today: true,
+        }];
+        let world = World {
+            teams: &t,
+            read: Some((2, &days)),
+        };
+        let today = place_of(
+            &world,
+            &["week".into(), "paint-beasts".into(), "today".into()],
+        )
+        .unwrap();
+        assert_eq!(place_path(&today), vec!["week", "paint-beasts", "mon"]);
+        assert!(place_of(
+            &world,
+            &["week".into(), "paint-beasts".into(), "fri".into()]
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn words() {
+        assert_eq!(
+            tokenize(r#"stats "Nikola Jokić" x"#),
+            vec!["stats", "Nikola Jokić", "x"]
+        );
+        assert_eq!(
+            tokenize("stats De'Aaron Fox"),
+            vec!["stats", "De'Aaron", "Fox"]
+        );
+        assert_eq!(tokenize("a ''"), vec!["a", ""]);
+        assert_eq!(unquote(" 'Victor Wembanyama' "), "Victor Wembanyama");
+    }
+
+    #[test]
+    fn names() {
+        let pool = vec![
+            p("Jaren Jackson Jr.", Where::Fa),
+            p("Jalen Williams", Where::Roster),
+            p("Victor Wembanyama", Where::Opp),
+        ];
+        let hits: Vec<_> = match_players(&pool, "ja")
+            .iter()
+            .map(|x| x.name.clone())
+            .collect();
+        assert_eq!(hits, vec!["Jalen Williams", "Jaren Jackson Jr."]);
+        assert_eq!(match_players(&pool, "jackson")[0].name, "Jaren Jackson Jr.");
+        assert_eq!(match_players(&pool, "wemb")[0].name, "Victor Wembanyama");
+    }
+
+    #[test]
+    fn macros() {
+        assert_eq!(parse_macro("@fa:5").unwrap().n, Some(5));
+        assert_eq!(parse_macro("@fa").unwrap().n, Some(FA_DEFAULT));
+        assert_eq!(parse_macro("@fa:99").unwrap().n, Some(FA_MAX));
+        assert!(parse_macro("@worst:2").is_none());
+        assert!(parse_macro("@nope").is_none());
+    }
+
+    const CMDS: [(&str, ArgKind, &str); 4] = [
+        ("cd", ArgKind::Path, "move"),
+        ("stats", ArgKind::Player, "stats"),
+        ("swap", ArgKind::Roster, "swap"),
+        ("add", ArgKind::Add, "add"),
+    ];
+
+    fn tab(line: &str, players: &[ShellPlayer]) -> Option<Completion> {
+        let t = teams();
+        let cwd: Vec<String> = vec!["week".into()];
+        complete(&CompleteIn {
+            line,
+            commands: &CMDS,
+            world: World {
+                teams: &t,
+                read: None,
+            },
+            cwd: &cwd,
+            players,
+            macro_picks: None,
+        })
+    }
+
+    #[test]
+    fn tab_completes() {
+        let c = tab("st", &[]).unwrap();
+        assert_eq!(c.candidates[0].value, "stats ");
+        let c = tab("cd pa", &[]).unwrap();
+        assert_eq!(
+            (c.start, c.candidates[0].value.as_str()),
+            (3, "paint-beasts/")
+        );
+        let pool = vec![
+            p("Tyrese Maxey", Where::Roster),
+            p("Derrick White", Where::Roster),
+            p("Coby White", Where::Fa),
+        ];
+        let c = tab("swap maxey wh", &pool).unwrap();
+        assert_eq!(
+            (c.start, c.candidates.len(), c.candidates[0].value.as_str()),
+            (11, 1, "Derrick White ")
+        );
+        let c = tab("add wh", &pool).unwrap();
+        assert_eq!(c.candidates[0].value, "Coby White ");
+        let c = tab("add Coby White drop wh", &pool).unwrap();
+        assert_eq!(c.candidates[0].value, "Derrick White ");
+        let c = tab("swap --d", &pool).unwrap();
+        assert_eq!(c.candidates[0].value, "--dry ");
+        let c = tab("stats @w", &pool).unwrap();
+        assert_eq!(c.candidates[0].value, "@worst");
+    }
+
+    #[test]
+    fn shared() {
+        assert_eq!(shared_start(&["Jalen ".into(), "jaren".into()]), "Ja");
+    }
+}

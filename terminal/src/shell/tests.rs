@@ -1,0 +1,903 @@
+//! The shell end to end: keys in, a terminal model's screen out, and the calls it made of its host.
+
+use serde_json::{json, Value};
+
+use super::data::WorldIn;
+use super::testing::Term;
+use super::Failure;
+
+fn world() -> WorldIn {
+    serde_json::from_value(json!({
+        "teams": [{ "id": 7, "name": "Paint Beasts", "note": "League of Ours" }, { "id": 9, "name": "Minomjep" }],
+        "signedIn": true,
+        "user": "u1",
+        "page": { "label": "Week · Paint Beasts", "team": 7, "pending": false },
+    }))
+    .unwrap()
+}
+
+fn player(name: &str, nba: i64, espn: i64, r#where: &str) -> Value {
+    json!({ "name": name, "team": "SAS", "pos": "C", "nbaId": nba, "espnId": espn, "where": r#where })
+}
+
+fn week() -> Value {
+    json!({
+        "teamId": 7,
+        "label": "Paint Beasts · week 10",
+        "period": 10,
+        "range": "Dec 21 – 27",
+        "you": { "name": "Paint Beasts", "now": 412.5 },
+        "opp": { "name": "Lvl. 9 Ogres", "now": 398.0 },
+        "projected": { "you": 1034.5, "opp": 990.25 },
+        "days": [
+            { "key": "mon", "label": "Mon 12/21", "index": 0, "today": false, "date": "2026-12-21", "kind": "past", "starts": 0,
+              "you": { "actual": 201.5 }, "opp": { "actual": 190.0 }, "lineup": [] },
+            { "key": "tue", "label": "Tue 12/22", "index": 1, "today": true, "date": "2026-12-22", "kind": "today", "starts": 7,
+              "you": { "actual": 211.0, "projected": 230.0 }, "opp": { "actual": 208.0, "projected": 220.0 },
+              "dime": "Paint Beasts, week 10, Tue 12/22",
+              "lineup": [
+                { "slot": "C", "active": true, "player": { "name": "Victor Wembanyama", "nbaId": 1641705, "espnId": 5104157 },
+                  "game": { "state": "live", "text": "v LAL 3rd 4:12" }, "value": 41.5, "played": true, "notes": [] },
+                { "slot": "G", "active": true },
+                { "slot": "BE", "active": false, "player": { "name": "Tyrese Maxey", "nbaId": 1630178, "espnId": 4431678 },
+                  "game": { "state": "pre", "text": "@BOS 7:30P" }, "value": 38.0, "played": false, "notes": ["dtd"] }
+              ] }
+        ],
+        "players": [
+            player("Victor Wembanyama", 1641705, 5104157, "roster"),
+            player("Tyrese Maxey", 1630178, 4431678, "roster"),
+            player("Derrick White", 1628401, 3078576, "opp"),
+        ],
+        "marketReady": false,
+        "tonight": [],
+        "dime": "Paint Beasts, week 10",
+    })
+}
+
+fn term() -> Term {
+    let mut t = Term::new();
+    t.host.answer("week", |_| Ok(week()));
+    t.host.answer("market", |_| {
+        let mut w = week();
+        w["marketReady"] = json!(true);
+        w["players"]
+            .as_array_mut()
+            .unwrap()
+            .push(player("Coby White", 1629632, 4395651, "fa"));
+        Ok(w)
+    });
+    t.shell.set_world(world());
+    t.flush();
+    t
+}
+
+#[test]
+fn starts_where_the_page_is() {
+    let mut t = Term::new();
+    assert!(
+        t.screen()[0].starts_with("Court Vision terminal"),
+        "{:?}",
+        t.screen()
+    );
+    assert_eq!(
+        t.cursor_row().1,
+        "… ❯",
+        "no place yet: the page is still saying where it is"
+    );
+    t.shell.set_world(world());
+    t.flush();
+    assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯");
+    // The shell asked for the team's week, for Tab and the day folders.
+    assert_eq!(t.host.calls_of("week"), vec![json!({ "teamId": 7 })]);
+}
+
+#[test]
+fn types_edits_and_runs() {
+    let mut t = term();
+    t.keys("pw").keys("\t");
+    assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯ pwd");
+    t.keys("\r");
+    let s = t.screen();
+    assert_eq!(s[s.len() - 2], "/week/paint-beasts");
+    // ↑ brings it back; ⌃U clears it; an unknown command says so.
+    t.keys("\x1b[A");
+    assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯ pwd");
+    t.keys("\x15").run("nope");
+    assert!(t
+        .all()
+        .contains("cv: command not found: nope · help lists them"));
+    assert_eq!(
+        t.host.calls_of("persist").last().unwrap()["history"],
+        json!(["pwd", "nope"])
+    );
+}
+
+#[test]
+fn cd_and_ls() {
+    let mut t = term();
+    t.run("cd tue").run("ls");
+    let all = t.all();
+    assert!(all.contains("/week/paint-beasts/tue ❯ ls"), "{all}");
+    assert!(all.contains("Tue 12/22 · today"), "{all}");
+    assert!(
+        all.contains("C     Victor Wembanyama  v LAL 3rd 4:12  41.5"),
+        "{all}"
+    );
+    assert!(all.contains("G     (open)"), "{all}");
+    assert!(
+        all.contains("BE    Tyrese Maxey       @BOS 7:30P      38.0  dtd"),
+        "{all}"
+    );
+    t.run("cd ..").run("ls");
+    let all = t.all();
+    assert!(
+        all.contains("Paint Beasts 412.5 v Lvl. 9 Ogres 398.0   week 10 · Dec 21 – 27"),
+        "{all}"
+    );
+    assert!(all.contains("projected finish 1,034.5 v 990.3"), "{all}");
+    t.run("cd /nowhere");
+    assert!(t.all().contains("cd: no such place: /nowhere"));
+    // cd moved only the prompt: the host was told, and nothing asked the page to move.
+    assert!(t
+        .host
+        .calls_of("cwd")
+        .iter()
+        .any(|c| c["path"] == json!(["week", "paint-beasts", "tue"])));
+    assert!(t.host.calls_of("nav").is_empty());
+}
+
+#[test]
+fn cd_into_a_team_reads_its_week_for_tab() {
+    let mut t = term();
+    t.run("cd ~/minomjep");
+    assert_eq!(
+        t.host.calls_of("week").last(),
+        Some(&json!({ "teamId": 9 })),
+        "the prompt's new team is read, so Tab can name its players"
+    );
+}
+
+#[test]
+fn nav_moves_the_page() {
+    let mut t = term();
+    t.run("nav /home");
+    assert_eq!(
+        t.host.calls_of("nav"),
+        vec![json!({ "path": ["home"], "href": "/home", "teamId": null, "day": null })]
+    );
+    t.run("nav tue");
+    assert_eq!(
+        t.host.calls_of("nav")[1],
+        json!({ "path": ["week", "paint-beasts", "tue"], "href": null, "teamId": 7, "day": "tue" })
+    );
+    // The prompt stays where it was.
+    assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯");
+}
+
+#[test]
+fn lists_the_teams() {
+    let mut t = term();
+    t.host.answer("overview", |_| {
+        Ok(json!([{ "team_id": 7, "league_name": "League of Ours", "state": "needs_you",
+                     "matchup": { "your_score": 412.5, "opponent_score": 398.0, "opponent_name": "Lvl. 9 Ogres", "win_chance": 0.62 } }]))
+    });
+    t.run("ls ~");
+    let all = t.all();
+    assert!(
+        all.contains("TEAM           LEAGUE          STATE      THIS WEEK                   WIN"),
+        "{all}"
+    );
+    assert!(
+        all.contains("paint-beasts/  League of Ours  needs you  412.5 v 398.0 Lvl. 9 Ogres  62%"),
+        "{all}"
+    );
+    assert!(all.contains("minomjep/"), "{all}");
+}
+
+#[test]
+fn a_write_asks_then_sends() {
+    let mut t = term();
+    t.host.answer("plan", |args| {
+        assert_eq!(args["op"], json!({ "kind": "swap", "a": 5104157, "b": 4431678 }));
+        assert_eq!(args["day"], json!(null));
+        Ok(json!({ "plan": { "id": 3, "kind": "lineup", "team": "Paint Beasts", "day": "Tue 12/22", "gain": 4.25,
+            "moves": [
+                { "who": { "name": "Victor Wembanyama", "nbaId": 1641705, "espnId": 5104157 }, "role": "bench", "from": "C", "to": "BE", "game": "v LAL", "proj": 41.5, "hasGame": true },
+                { "who": { "name": "Tyrese Maxey", "nbaId": 1630178, "espnId": 4431678 }, "role": "start", "from": "BE", "to": "C", "game": "@BOS", "status": "day to day", "hasGame": true }
+            ], "carries": "Wed–Sun" } }))
+    });
+    t.host.answer("send", |_| {
+        Ok(json!({ "ok": true, "message": "ESPN has it", "ms": 1200 }))
+    });
+    t.run("swap wembanyama maxey");
+    let all = t.all();
+    assert!(all.contains("Paint Beasts · lineup · Tue 12/22"), "{all}");
+    assert!(
+        all.contains("↓  Victor Wembanyama  C → BE  v LAL  41.5 proj"),
+        "{all}"
+    );
+    assert!(all.contains("+4.3 to your week, as projected"), "{all}");
+    assert_eq!(t.cursor_row().1, "  Send to ESPN? [y/N]");
+    assert!(
+        t.host.calls_of("send").is_empty(),
+        "nothing goes before the y"
+    );
+    t.run("y");
+    let all = t.all();
+    assert!(all.contains("Send to ESPN? [y/N] y"), "{all}");
+    assert!(all.contains("✓ sent · ESPN has it · 1.2 s"), "{all}");
+    assert_eq!(
+        t.host.calls_of("send"),
+        vec![json!({ "id": 3, "teamId": 7 })]
+    );
+    assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯");
+
+    // Enter alone sends nothing; --dry never asks.
+    t.run("swap wembanyama maxey").run("");
+    assert!(t.all().contains("not sent"));
+    t.run("swap wembanyama maxey --dry");
+    assert!(t.all().contains("--dry · nothing sent"));
+    assert_eq!(t.host.calls_of("send").len(), 1);
+    assert_eq!(t.host.calls_of("forget").len(), 2);
+
+    // A send with no answer is not called "not made": it may have gone out.
+    t.host.answer("send", |_| {
+        Err(Failure::new("the page's answer didn't read"))
+    });
+    t.run("swap wembanyama maxey -y");
+    let all = t.all();
+    assert!(
+        all.contains("? not known · the page's answer didn't read"),
+        "{all}"
+    );
+    assert!(!all.contains("✗ not made"), "{all}");
+
+    // Nor is an answer that doesn't say sent or not.
+    t.host.answer("send", |_| Ok(json!({ "message": "hm" })));
+    t.run("clear").run("swap wembanyama maxey -y");
+    let all = t.all();
+    assert!(all.contains("? not known"), "{all}");
+    assert!(!all.contains("✗ not made"), "{all}");
+}
+
+#[test]
+fn a_write_in_a_day_the_week_lacks_is_refused() {
+    // The week can't be read at first, so `cd fri` is taken on trust; the week, once read, has no
+    // Friday, and the prompt settles back to the team's folder while the write reads it.
+    let ready = std::rc::Rc::new(std::cell::Cell::new(false));
+    let mut t = Term::new();
+    let r = ready.clone();
+    t.host.answer("week", move |_| {
+        if r.get() {
+            Ok(week())
+        } else {
+            Err(Failure::new("not yet"))
+        }
+    });
+    t.host.answer("plan", |_| {
+        panic!("no plan for a day the week doesn't have")
+    });
+    t.shell.set_world(world());
+    t.flush();
+    t.run("cd fri");
+    assert_eq!(t.cursor_row().1, "/week/paint-beasts/fri ❯");
+    ready.set(true);
+    t.run("swap wembanyama maxey -y");
+    let all = t.all();
+    assert!(
+        all.contains("paint-beasts has no day fri this week"),
+        "{all}"
+    );
+    assert!(t.host.calls_of("plan").is_empty());
+}
+
+#[test]
+fn a_write_names_its_players() {
+    let mut t = term();
+    t.run("swap maxey white");
+    assert!(
+        t.all()
+            .contains("swap: couldn't find two players in \"maxey white\""),
+        "{}",
+        t.all()
+    );
+    t.run("start");
+    assert!(t.all().contains("start: name a player"));
+    t.run("bench wemby --now");
+    assert!(t
+        .all()
+        .contains("bench: no flag --now: the flags are -y, --yes and --dry"));
+    t.run("cd ~").run("drop maxey");
+    assert!(t
+        .all()
+        .contains("drop: cd into one of your teams first: cd ~/<team>"));
+    assert!(t.host.calls_of("plan").is_empty());
+}
+
+#[test]
+fn an_add_reads_the_free_agents() {
+    let mut t = term();
+    t.host.answer("plan", |args| {
+        assert_eq!(
+            args["op"],
+            json!({ "kind": "add", "fa": 4395651, "drop": 4431678 })
+        );
+        Err(Failure::new("you have no adds left this matchup"))
+    });
+    t.run("add coby drop maxey -y");
+    let all = t.all();
+    assert_eq!(t.host.calls_of("market").len(), 1, "{all}");
+    assert!(
+        all.contains("add: you have no adds left this matchup"),
+        "{all}"
+    );
+}
+
+#[test]
+fn tab_completes_and_lists() {
+    let mut t = term();
+    t.keys("cd t").keys("\t");
+    assert_eq!(
+        t.cursor_row().1,
+        "/week/paint-beasts ❯ cd tue/",
+        "the week's days are folders"
+    );
+    t.keys("\x15").keys("s").keys("\t");
+    // stats, start, swap: a menu under the prompt.
+    let s = t.screen();
+    let at = s.iter().position(|r| r.ends_with("❯ s")).unwrap();
+    assert!(
+        s[at + 1].contains("stats") && s[at + 2].contains("swap") && s[at + 3].contains("start"),
+        "{s:?}"
+    );
+    t.keys("\t");
+    assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯ stats");
+    t.keys("\x1b");
+    assert_eq!(
+        t.cursor_row().1,
+        "/week/paint-beasts ❯ s",
+        "Esc puts back what was typed"
+    );
+    t.keys("tats vic").keys("\t");
+    assert_eq!(
+        t.cursor_row().1,
+        "/week/paint-beasts ❯ stats Victor Wembanyama"
+    );
+}
+
+#[test]
+fn a_late_tab_answer_stays_where_it_was_asked() {
+    let mut t = term();
+    t.host.hold("macro");
+    t.keys("drop @worst").keys("\t");
+    assert_eq!(t.host.calls_of("macro").len(), 1);
+    // Before the answer comes, the line is cleared and the prompt moves to Tuesday.
+    t.keys("\x15").run("cd tue");
+    let worst = |p: Value| json!({ "picks": [{ "player": p, "note": "lowest value" }] });
+    t.host.release(
+        "macro",
+        Ok(worst(player("Tyrese Maxey", 1630178, 4431678, "roster"))),
+    );
+    t.flush();
+    // Tuesday's picks are asked for, not taken from the week's late answer.
+    t.host.answer("macro", move |_| {
+        Ok(worst(player(
+            "Victor Wembanyama",
+            1641705,
+            5104157,
+            "roster",
+        )))
+    });
+    t.keys("drop @worst").keys("\t");
+    let calls = t.host.calls_of("macro");
+    assert_eq!(calls.len(), 2, "{calls:?}");
+    assert_eq!(calls[1]["day"], json!(1));
+    assert_eq!(
+        t.cursor_row().1,
+        "/week/paint-beasts/tue ❯ drop Victor Wembanyama"
+    );
+}
+
+#[test]
+fn a_writes_macro_is_asked_of_the_writes_own_team() {
+    let mut t = Term::new();
+    t.host.hold("week");
+    t.shell.set_world(world());
+    t.flush();
+    let worst = json!({ "picks": [{ "player": player("Tyrese Maxey", 1630178, 4431678, "roster"), "note": "lowest value" }] });
+    t.host.answer("macro", move |_| Ok(worst.clone()));
+    t.host
+        .answer("plan", |_| Err(Failure::new("the plan stops here")));
+    t.run("drop @worst");
+    // While the write reads its week, its team goes and another takes the name: the prompt goes
+    // back to /week, and the write's macro is still asked of the team it started in.
+    let w: super::data::WorldIn = serde_json::from_value(json!({
+        "teams": [{ "id": 8, "name": "Paint Beasts" }, { "id": 9, "name": "Minomjep" }],
+        "signedIn": true,
+        "user": "u1",
+    }))
+    .unwrap();
+    t.shell.set_world(w);
+    t.flush();
+    t.host.release("week", Ok(week()));
+    t.flush();
+    let macros = t.host.calls_of("macro");
+    assert_eq!(macros.len(), 1, "{}", t.all());
+    assert_eq!(macros[0]["teamId"], json!(7));
+    assert_eq!(t.host.calls_of("plan")[0]["teamId"], json!(7));
+}
+
+#[test]
+fn stats_prints_a_table_and_a_sparkline() {
+    let mut t = term();
+    t.host.answer("stats", |args| {
+        assert_eq!(args, &json!({ "nbaId": 1641705 }));
+        let logs: Vec<Value> = (1..=12).map(|d| json!({ "date": format!("2026-12-{d:02}"), "opponent": "LAL", "home": d % 2 == 0, "fpts": 30.0 + d as f64, "pts": 20, "reb": 10, "ast": 3, "min": 33.6, "fgm": 8, "fga": 15, "ftm": 4, "fta": 5, "fg3m": 1 })).collect();
+        Ok(json!({ "id": 1641705, "name": "Victor Wembanyama", "team": "SAS", "games_played": 12,
+            "avg_stats": { "avg_fpts": 36.5, "avg_points": 20.0, "avg_rebounds": 10.0, "avg_assists": 3.0, "avg_minutes": 33.6, "avg_fgm": 8.0, "avg_fga": 15.0, "avg_ftm": 4.0, "avg_fta": 5.0, "avg_fg3m": 1.0 },
+            "game_logs": logs }))
+    });
+    t.run("stats wemban");
+    let all = t.all();
+    assert!(
+        all.contains("Victor Wembanyama  SAS · C · 12 games"),
+        "{all}"
+    );
+    assert!(all.contains("season        34  20.0  10.0  3.0"), "{all}");
+    assert!(all.contains("12/12 v LAL   34    20"), "{all}");
+    assert!(all.contains("12/9 @LAL"), "{all}");
+    assert!(all.contains("FPTS by game · 12 games · 31 to 42"), "{all}");
+    assert!(all.contains('█'), "the sparkline's tallest bar: {all}");
+    // The name is a link to his Scout sheet (OSC 8), with his ESPN id for the stats pane.
+    let out = t.host.out.borrow().clone();
+    let at = out
+        .find("scout?p=1641705")
+        .map(|i| &out[i.saturating_sub(40)..(i + 80).min(out.len())]);
+    assert!(
+        out.contains("\x1b]8;;https://cv.test/scout?p=1641705&espn=5104157\x1b\\"),
+        "{at:?}"
+    );
+}
+
+#[test]
+fn a_failed_stats_read_says_so() {
+    let mut t = term();
+    t.host
+        .answer("stats", |_| Err(Failure::new("the API is down")));
+    t.run("stats wembanyama");
+    let all = t.all();
+    assert!(all.contains("the API is down"), "{all}");
+    assert!(!all.contains("no stats stored"), "{all}");
+}
+
+#[test]
+fn view_takes_the_screen_until_q() {
+    let mut t = term();
+    t.host.answer("stats", |_| {
+        Ok(json!({ "id": 1641705, "name": "Victor Wembanyama", "team": "SAS", "games_played": 0 }))
+    });
+    t.run("view wembanyama");
+    assert!(t.vt.screen().alternate_screen());
+    assert_eq!(
+        t.host.calls_of("mode"),
+        vec![json!({ "view": "Victor Wembanyama" })]
+    );
+    t.keys("q");
+    assert!(!t.vt.screen().alternate_screen());
+    assert!(t
+        .all()
+        .contains("Victor Wembanyama · his season, drawn with ratatui"));
+    assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯");
+}
+
+#[test]
+fn ctrl_c_stops_a_read() {
+    let mut t = term();
+    t.host.hold("search");
+    t.run("stats nobody here");
+    assert!(
+        t.screen().iter().any(|r| r == "  looking for nobody here…"),
+        "{:?}",
+        t.screen()
+    );
+    assert_eq!(
+        t.cursor_row().1,
+        "  looking for nobody here…",
+        "the prompt waits for the command"
+    );
+    t.keys("\x03");
+    let s = t.screen();
+    assert!(!s.iter().any(|r| r.contains("looking for")), "{s:?}");
+    assert_eq!(s[s.len() - 2], "^C");
+    assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯");
+}
+
+#[test]
+fn dime_streams_its_answer() {
+    let mut t = term();
+    t.host.answer("dime_new", |args| {
+        assert_eq!(args["teamId"], json!(7));
+        Ok(json!({ "id": 44 }))
+    });
+    t.host.hold("dime_turn");
+    t.run("cd tue").run("dime \"is wemby playing\"");
+    let turn = t.host.calls_of("dime_turn")[0].clone();
+    assert_eq!(turn["place"], json!("the terminal pane at /week/paint-beasts/tue (Paint Beasts, week 10, Tue 12/22); the page behind it is Week · Paint Beasts"));
+    let stream = turn["stream"].as_u64().unwrap() as u32;
+    for e in [
+        json!({ "event": "_sent" }),
+        json!({ "event": "_open" }),
+        json!({ "event": "status", "data": { "text": "Reading your matchup", "kind": "tool", "tool": "get_matchup" } }),
+        json!({ "event": "text", "data": { "delta": "Yes: **Wemby** plays tonight. Run `stats wemby` for his line." } }),
+    ] {
+        t.shell.event(stream, e);
+    }
+    t.flush();
+    let s = t.screen().join("\n");
+    assert!(
+        s.contains("● Dime reads /week/paint-beasts/tue · Paint Beasts · week 10"),
+        "{s}"
+    );
+    assert!(s.contains("⎿ get_matchup Reading your matchup"), "{s}");
+    assert!(
+        s.contains("Yes: Wemby plays tonight. Run stats wemby for his line. ▌"),
+        "{s}"
+    );
+    assert!(s.contains("⌃C stops reading"), "{s}");
+    t.shell.event(stream, json!({ "event": "done", "data": { "outcome": "ok", "cost_usd": 0.0123, "duration_ms": 4200 } }));
+    t.host.release("dime_turn", Ok(Value::Null));
+    t.flush();
+    let all = t.all();
+    assert!(
+        all.contains("dime -c follows up · saved on the AI desk · $0.012 · 4.2 s"),
+        "{all}"
+    );
+    assert_eq!(t.cursor_row().1, "/week/paint-beasts/tue ❯");
+    // -c follows the chat from here.
+    assert_eq!(
+        t.host.calls_of("persist").last().unwrap()["dimeLast"],
+        json!({ "u1:7": 44 })
+    );
+    t.host.answer("dime_turn", |args| {
+        assert_eq!(args["conversationId"], json!(44));
+        Ok(Value::Null)
+    });
+    t.run("dime -c and tomorrow?");
+    assert_eq!(t.host.calls_of("dime_new").len(), 1);
+}
+
+#[test]
+fn a_cut_stream_is_a_turn_taken() {
+    // The stream drops after the server took the turn, before its events came: -c still follows
+    // the chat, and ⌃C pressed first doesn't make it "nothing was sent".
+    let mut t = term();
+    t.host.answer("dime_new", |_| Ok(json!({ "id": 44 })));
+    t.host.hold("dime_turn");
+    t.run("dime what now");
+    t.keys("\x03");
+    t.host.release(
+        "dime_turn",
+        Err(Failure {
+            cut: true,
+            ..Default::default()
+        }),
+    );
+    t.flush();
+    let all = t.all();
+    assert!(!all.contains("nothing was sent"), "{all}");
+    assert!(
+        all.contains("^C · stopped reading: Dime still finishes"),
+        "{all}"
+    );
+    assert_eq!(
+        t.host.calls_of("persist").last().unwrap()["dimeLast"],
+        json!({ "u1:7": 44 })
+    );
+}
+
+#[test]
+fn a_folder_stays_with_its_team() {
+    let mut t = term();
+    t.run("cd tue");
+    assert_eq!(t.cursor_row().1, "/week/paint-beasts/tue ❯");
+    // Renamed: the prompt follows the team to its new folder.
+    let mut w = world();
+    w.teams.as_mut().unwrap()[0].name = "Paint Beasts Two".into();
+    t.shell.set_world(w);
+    t.flush();
+    assert_eq!(t.cursor_row().1, "/week/paint-beasts-two/tue ❯");
+    // Gone, and another team took its old name: the folder's name now means that team, so the
+    // prompt goes back to /week instead of moving into it.
+    let w: WorldIn = serde_json::from_value(json!({
+        "teams": [{ "id": 8, "name": "Paint Beasts Two" }, { "id": 9, "name": "Minomjep" }],
+        "signedIn": true,
+        "user": "u1",
+    }))
+    .unwrap();
+    t.shell.set_world(w);
+    t.flush();
+    assert_eq!(t.cursor_row().1, "/week ❯");
+}
+
+#[test]
+fn ctrl_c_stops_reading_dime() {
+    let mut t = term();
+    t.host.answer("dime_new", |_| Ok(json!({ "id": 44 })));
+    t.host.hold("dime_turn");
+    t.run("dime what now");
+    let stream = t.host.calls_of("dime_turn")[0]["stream"].as_u64().unwrap() as u32;
+    t.shell.event(stream, json!({ "event": "_sent" }));
+    t.shell.event(stream, json!({ "event": "_open" }));
+    t.flush();
+    t.keys("\x03");
+    assert_eq!(
+        t.host.calls_of("dime_stop"),
+        vec![json!({ "stream": stream })]
+    );
+    t.host.release(
+        "dime_turn",
+        Err(Failure {
+            code: "STOPPED".into(),
+            ..Default::default()
+        }),
+    );
+    t.flush();
+    assert!(
+        t.all().contains(
+            "^C · stopped reading: Dime still finishes this answer and saves it on the AI\n  desk"
+        ),
+        "{}",
+        t.all()
+    );
+    assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯");
+}
+
+#[test]
+fn the_demo_answers_without_asking() {
+    let mut t = term();
+    let mut w = world();
+    w.demo = true;
+    w.signed_in = false;
+    t.shell.set_world(w);
+    t.flush();
+    t.run("dime what is the page telling me");
+    let all = t.all();
+    assert!(
+        all.contains("This is the demo, so this answer is a sample and nothing was sent."),
+        "{all}"
+    );
+    assert!(
+        all.contains("The roster it would read (a sample table)"),
+        "{all}"
+    );
+    assert!(
+        all.contains("demo: a sample of how Dime answers here"),
+        "{all}"
+    );
+    assert!(t.host.calls_of("dime_new").is_empty());
+}
+
+#[test]
+fn a_long_answer_scrolls_into_the_scrollback() {
+    let mut t = term();
+    t.host.answer("dime_new", |_| Ok(json!({ "id": 1 })));
+    t.host.hold("dime_turn");
+    t.run("dime tell me everything");
+    let stream = t.host.calls_of("dime_turn")[0]["stream"].as_u64().unwrap() as u32;
+    for i in 1..=40 {
+        t.shell.event(stream, json!({ "event": "text", "data": { "delta": format!("Paragraph {i} of the answer.\n\n") } }));
+        t.flush();
+    }
+    t.shell.event(
+        stream,
+        json!({ "event": "done", "data": { "outcome": "ok" } }),
+    );
+    t.host.release("dime_turn", Ok(Value::Null));
+    t.flush();
+    let all = t.all();
+    for i in 1..=40 {
+        assert_eq!(
+            all.matches(&format!("Paragraph {i} of the answer."))
+                .count(),
+            1,
+            "paragraph {i} once: {all}"
+        );
+    }
+    assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯");
+}
+
+fn resize_to(t: &mut super::testing::Term, cols: u16, rows: u16) {
+    let codes = t.shell.before_resize();
+    t.vt.process(codes.as_bytes());
+    t.vt.screen_mut().set_size(
+        std::num::NonZeroU16::new(rows).unwrap(),
+        std::num::NonZeroU16::new(cols).unwrap(),
+    );
+    t.shell.resize(cols, rows);
+    t.flush();
+}
+
+/// What a terminal shows of `codes`: the text, without escape sequences or control characters.
+fn visible(codes: &str) -> String {
+    let mut out = String::new();
+    let mut it = codes.chars().peekable();
+    while let Some(c) = it.next() {
+        if c != '\x1b' {
+            if !c.is_control() {
+                out.push(c);
+            }
+            continue;
+        }
+        match it.next() {
+            // CSI: parameters, then one final letter.
+            Some('[') => {
+                for c in it.by_ref() {
+                    if c.is_ascii_alphabetic() || c == '~' {
+                        break;
+                    }
+                }
+            }
+            // OSC: up to ESC \.
+            Some(']') => {
+                while let Some(c) = it.next() {
+                    if c == '\x1b' && it.peek() == Some(&'\\') {
+                        it.next();
+                        break;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// A Dime answer streamed to a fresh terminal `cols` by `rows`, in pieces of `chunk` characters
+/// (0: all at once); what the terminal holds after, scrollback and screen.
+fn streamed(answer: &str, chunk: usize, cols: u16, rows: u16) -> String {
+    let mut t = term();
+    resize_to(&mut t, cols, rows);
+    t.host.answer("dime_new", |_| Ok(json!({ "id": 1 })));
+    t.host.hold("dime_turn");
+    t.run("dime tell me everything");
+    let stream = t.host.calls_of("dime_turn")[0]["stream"].as_u64().unwrap() as u32;
+    let chars: Vec<char> = answer.chars().collect();
+    let pieces: Vec<String> = if chunk == 0 {
+        vec![answer.to_string()]
+    } else {
+        chars.chunks(chunk).map(|c| c.iter().collect()).collect()
+    };
+    for p in pieces {
+        t.shell
+            .event(stream, json!({ "event": "text", "data": { "delta": p } }));
+        t.flush();
+    }
+    t.shell.event(
+        stream,
+        json!({ "event": "done", "data": { "outcome": "ok" } }),
+    );
+    t.host.release("dime_turn", Ok(Value::Null));
+    t.flush();
+    t.all()
+}
+
+#[test]
+fn a_long_answer_keeps_every_sentence_across_a_resize() {
+    let mut t = term();
+    // The model terminal stays 80 wide, so rows printed wider than the shell is now stay whole in
+    // its scrollback (as in the pane, which keeps a row's cells when it narrows).
+    let width = |t: &mut super::testing::Term, cols: u16| {
+        let codes = t.shell.before_resize();
+        t.vt.process(codes.as_bytes());
+        t.shell.resize(cols, 24);
+        t.flush();
+    };
+    width(&mut t, 50);
+    t.host.answer("dime_new", |_| Ok(json!({ "id": 1 })));
+    t.host.hold("dime_turn");
+    t.run("dime tell me everything");
+    let stream = t.host.calls_of("dime_turn")[0]["stream"].as_u64().unwrap() as u32;
+    // One paragraph far taller than the screen: the resizes land inside it, with its top printed.
+    let say = |t: &mut super::testing::Term, i: usize| {
+        t.shell.event(
+            stream,
+            json!({ "event": "text", "data": { "delta": format!("s{i}x runs on a while. ") } }),
+        );
+        t.flush();
+    };
+    for i in 1..=60 {
+        say(&mut t, i);
+    }
+    width(&mut t, 80);
+    for i in 61..=120 {
+        say(&mut t, i);
+    }
+    width(&mut t, 40);
+    for i in 121..=180 {
+        say(&mut t, i);
+    }
+    t.shell.event(
+        stream,
+        json!({ "event": "done", "data": { "outcome": "ok" } }),
+    );
+    t.host.release("dime_turn", Ok(Value::Null));
+    t.flush();
+    let all = t.all();
+    // Printed once each: not dropped where the width changed, not printed again.
+    for i in 1..=180 {
+        let mark = format!("s{i}x");
+        let n = all.matches(&mark).count();
+        assert_eq!(n, 1, "{mark} {n} times: {all}");
+    }
+    assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯");
+}
+
+#[test]
+fn an_answer_read_in_pieces_prints_as_it_does_whole() {
+    // Marks split between events, a bold stretch taller than the screen, a stray star and tick.
+    let long_bold = "the long bold stretch keeps going ".repeat(12);
+    let code = "a_long_code_span with spaces inside ".repeat(12);
+    let answer = format!(
+        "Wemby had a **monster night**, and the `fpts` column says so.\n\n\
+         **{long_bold}** and then plain words follow it for a while.\n\n\
+         A stray star: rated 5* by most, and a lone tick in it`s place, then more words to wrap.\n\n\
+         Code: `{code}` ends here, and **bold at the very end**"
+    );
+    let whole = streamed(&answer, 0, 40, 8);
+    for word in ["monster", "while.", "stray", "ends", "bold at"] {
+        assert_eq!(whole.matches(word).count(), 1, "{word}: {whole}");
+    }
+    assert!(!whole.contains("**"), "{whole}");
+    for chunk in [1, 2, 3, 7] {
+        assert_eq!(
+            streamed(&answer, chunk, 40, 8),
+            whole,
+            "in pieces of {chunk}"
+        );
+    }
+}
+
+#[test]
+fn typing_writes_only_the_letters() {
+    let mut t = term();
+    let wrote = |t: &mut super::testing::Term, keys: &str| {
+        let before = t.host.out.borrow().len();
+        t.keys(keys);
+        let out = t.host.out.borrow()[before..].to_string();
+        out
+    };
+    // A screen reader hears what is written: the letters, not the prompt again.
+    assert_eq!(visible(&wrote(&mut t, "l")), "l");
+    assert_eq!(visible(&wrote(&mut t, "s")), "s");
+    assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯ ls");
+    assert_eq!(visible(&wrote(&mut t, " ")), "");
+    assert_eq!(visible(&wrote(&mut t, "\x7f\x7f")), "");
+    assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯ l");
+    assert_eq!(t.vt.screen().cursor_position().1, 22);
+    assert_eq!(visible(&wrote(&mut t, "\x7f")), "");
+    assert_eq!(t.vt.screen().cursor_position().1, 21);
+    // Nothing changed, nothing written.
+    t.shell.resize(80, 24);
+    assert_eq!(wrote(&mut t, ""), "");
+}
+
+#[test]
+fn resizes_redraw_the_prompt() {
+    let mut t = term();
+    t.keys("stats wemb");
+    let codes = t.shell.before_resize();
+    t.vt.process(codes.as_bytes());
+    t.vt.screen_mut().set_size(
+        std::num::NonZeroU16::new(24).unwrap(),
+        std::num::NonZeroU16::new(50).unwrap(),
+    );
+    t.shell.resize(50, 24);
+    t.flush();
+    assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯ stats wemb");
+    assert_eq!(
+        t.screen().iter().filter(|r| r.contains("❯")).count(),
+        1,
+        "{:?}",
+        t.screen()
+    );
+}

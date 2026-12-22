@@ -1,0 +1,1967 @@
+//! Court Vision's shell: the program that runs in the web app's terminal pane, and in your own
+//! terminal as `cv`. It reads typed bytes the way a program reads stdin ([`input`]), keeps the line
+//! being typed ([`line`](mod@line)), the prompt, history and Tab ([`paths`]), runs the commands, and paints
+//! everything it prints with ratatui ([`print`](mod@print)).
+//!
+//! The shell reaches nothing by itself. Everything outside it goes through its [`Host`]: the screen
+//! (escape codes), and calls by name for what the app knows or does (your teams' weeks, a write's
+//! plan and its send, Dime's answer, moving the page). In the browser the host is the pane (xterm.js
+//! and the page); in your terminal it is the `cv` binary (crossterm and the API). So the same shell,
+//! byte for byte, runs in both.
+//!
+//! What it shows: the output printed so far, in the terminal's scrollback, and under it a live
+//! region the shell redraws: what a running command shows until it lands (a read, Dime writing),
+//! then the prompt and the line, then Tab's choices. `view` takes the whole screen (the alternate
+//! screen, as a TUI does) until q.
+
+pub mod data;
+pub mod input;
+pub mod line;
+pub mod paths;
+pub mod print;
+
+mod cmds;
+mod dime;
+mod writes;
+
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::future::{poll_fn, Future};
+use std::pin::Pin;
+use std::rc::Rc;
+use std::task::{Context, Poll, Waker};
+
+use ratatui::Terminal;
+use serde::Deserialize;
+use serde_json::{json, Value};
+use unicode_width::UnicodeWidthStr;
+
+use crate::ansi::AnsiBackend;
+use crate::data::ViewInput;
+use crate::view::{Flow, Key, StatsView};
+use data::{PageIn, TeamWeek, WorldIn};
+use input::{In, Reader};
+use line::Line;
+use paths::{
+    path_text, place_of, place_path, place_team, shell_teams, Candidate, Place, ShellDay,
+    ShellTeam, World, WEEK_DIR,
+};
+use print::{acc, dim, paint, plain, rows, Block, Doc, Mark, Row, Seg};
+
+/// Codes that take the cursor from row `from` of the live region to the caret, or hide it.
+fn caret_codes(from: u16, caret: Option<(u16, u16)>) -> String {
+    let Some((r, c)) = caret else {
+        return "\x1b[?25l".into();
+    };
+    let mut s = String::new();
+    if from > r {
+        s.push_str(&format!("\x1b[{}A", from - r));
+    } else if r > from {
+        s.push_str(&format!("\x1b[{}B", r - from));
+    }
+    s.push('\r');
+    if c > 0 {
+        s.push_str(&format!("\x1b[{c}C"));
+    }
+    s.push_str("\x1b[?25h");
+    s
+}
+
+/// The caret's row changed only at its end, where the caret was and is: the codes for just that
+/// (the letters added, or a step back and an erase). None when the row changed any other way.
+/// A row's codes leave out the blanks at its end, so the caret may sit past them.
+fn typed_codes(
+    old: &Row,
+    old_caret: Option<(u16, u16)>,
+    new: &Row,
+    caret: Option<(u16, u16)>,
+) -> Option<String> {
+    let (Some((_, was)), Some((_, at))) = (old_caret, caret) else {
+        return None;
+    };
+    // A styled row ends in a reset; what the row holds comes before it.
+    let body = |r: &Row| {
+        r.codes
+            .strip_suffix("\x1b[0m")
+            .unwrap_or(&r.codes)
+            .to_string()
+    };
+    let spaces = |s: &str| s.len() - s.trim_start_matches(' ').len();
+    if at > was && at == new.width && was >= old.width {
+        let before = body(old);
+        let added = new.codes.strip_prefix(before.as_str())?;
+        // The blanks the caret sat past are on screen already.
+        let gap = usize::from(was - old.width);
+        let added = added.get(gap..).filter(|_| spaces(added) >= gap)?;
+        // The row ended in the reset, so the letters added must be in the plain look or set their own.
+        let plain_end = before
+            .rfind("\x1b[")
+            .is_none_or(|i| before[i..].starts_with("\x1b[0m"));
+        (plain_end || added.starts_with("\x1b[0")).then(|| added.to_string())
+    } else if at < was && was >= old.width && at >= new.width {
+        let rest = old.codes.strip_prefix(body(new).as_str())?;
+        (spaces(rest) >= usize::from(at - new.width)).then(|| format!("\x1b[{}D\x1b[K", was - at))
+    } else {
+        None
+    }
+}
+
+/// A future the shell awaits: a host's answer, a command.
+pub type Fut<T> = Pin<Box<dyn Future<Output = T>>>;
+
+/// Why a host's call didn't answer.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Failure {
+    /// The API's error code (`AI_CONVERSATION_NOT_FOUND`), or the host's own.
+    pub code: String,
+    pub message: String,
+    /// A stream that dropped after the other side took the request (Dime finishes the turn anyway).
+    pub cut: bool,
+}
+
+impl Failure {
+    pub fn new(message: impl Into<String>) -> Self {
+        Failure {
+            message: message.into(),
+            ..Default::default()
+        }
+    }
+}
+
+/// Where the shell runs, and everything it reaches there.
+///
+/// The calls, by name (`args` and the answer are JSON; see `data.rs` for the answers):
+///
+/// | call | args | answer |
+/// |---|---|---|
+/// | `persist` | `{history, cwd, dimeLast}` | nothing: keep them for the next start |
+/// | `cwd` | `{path, teamId}` | nothing: the prompt moved (the pane reads that team's week) |
+/// | `week` | `{teamId}` | [`TeamWeek`], once it is read |
+/// | `market` | `{teamId}` | [`TeamWeek`] with the free agents read |
+/// | `macro` | `{teamId, name, n, word, day}` | [`data::Picks`], or a failure saying why not |
+/// | `plan` | `{teamId, day, op}` | `{plan}` ([`data::Plan`]), or a failure saying why not |
+/// | `send` / `forget` | `{id, teamId}` / `{id}` | [`data::Sent`] / nothing |
+/// | `overview` | `{}` | `[`[`data::TeamStanding`]`]` |
+/// | `stats` | `{nbaId}` or `{espnId}` | the API's player stats, or null |
+/// | `search` | `{q}` | `[`[`data::Found`]`]` |
+/// | `dime_new` | `{teamId}` | `{id}`: a new chat |
+/// | `dime_turn` | `{conversationId, question, place, stream}` | nothing once the stream ends; its events come through [`Shell::event`], with `{"event": "_sent"}` once the question is taken and `{"event": "_open"}` once the chat holds it |
+/// | `dime_stop` | `{stream}` | nothing: stop reading that stream |
+/// | `dime_settle` | `{conversationId}` | nothing: the chat's turn ended (the app rereads it) |
+/// | `nav` | `{path, href, teamId, day}` | nothing, or a failure: move the page (the command line opens it in a browser) |
+/// | `open` | `{name, nbaId, espnId}` | `{where}`: open a player (the stats pane, Scout, a browser) |
+/// | `mode` | `{view}` | nothing: a full-screen view opened (its title) or closed (null) |
+/// | `sleep` | `{ms}` | nothing, after that long |
+/// | `blur` / `exit` | `{}` | nothing: give the keyboard back to the page / close the shell |
+pub trait Host {
+    /// Escape codes for the screen.
+    fn write(&self, codes: &str);
+    /// One call to the app's side.
+    fn call(&self, kind: &str, args: Value) -> Fut<Result<Value, Failure>>;
+    /// Runs a task on the event loop (the page's, or the command line's).
+    fn spawn(&self, task: Fut<()>);
+}
+
+/// How the shell starts: the screen's size, what was kept from last time, and where it runs.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Init {
+    pub cols: u16,
+    pub rows: u16,
+    /// The app's address, for links (`https://www.courtvision.dev`).
+    pub origin: String,
+    pub history: Vec<String>,
+    pub cwd: Option<Vec<String>>,
+    /// The last chat `dime -c` follows from each place.
+    pub dime_last: HashMap<String, i64>,
+    /// `pane` or `cli`: a few words differ (the pane's backtick, the command line's ⌃D).
+    pub home: String,
+    /// The viewer's time zone, for the times Dime's asks carry: minutes east of UTC, and its name.
+    pub tz_offset: i32,
+    pub tz_name: String,
+}
+
+const HISTORY_MAX: usize = 200;
+
+/// What stops a running command on ⌃C.
+#[derive(Clone)]
+pub(crate) enum Interrupt {
+    /// It stops where it is: what it showed goes, and "^C" is printed.
+    Cancel,
+    /// It is told ([`Cx::stopped`]) and ends in its own words; the call, if any, tells the host.
+    Soft(Option<(&'static str, Value)>),
+    /// It can't be stopped now (a send is out): ⌃C waits for it.
+    Hold,
+}
+
+struct Ask {
+    prompt: Vec<Seg>,
+    answer: Option<String>,
+    waker: Option<Waker>,
+}
+
+struct ViewRun {
+    view: StatsView,
+    term: Terminal<AnsiBackend>,
+    done: bool,
+    waker: Option<Waker>,
+}
+
+#[derive(Default)]
+struct CancelFlag {
+    /// ⌃C under [`Interrupt::Cancel`]: the job ends now.
+    set: Cell<bool>,
+    /// ⌃C under [`Interrupt::Soft`].
+    stop: Cell<bool>,
+    waker: RefCell<Option<Waker>>,
+}
+
+struct Job {
+    token: u32,
+    live: Doc,
+    /// How far into `live` is printed above it already (a live doc taller than the screen). A
+    /// place in the doc, not a count of rows: at another width the rest is laid out from there.
+    printed: Mark,
+    /// How far into `live` can't change any more ([`Cx::live_until`]): only that much is printed
+    /// before the command ends.
+    settled: Mark,
+    interrupt: Interrupt,
+    ask: Option<Ask>,
+    view: Option<ViewRun>,
+    cancel: Rc<CancelFlag>,
+}
+
+/// Tab's choices under the prompt.
+struct Menu {
+    start: usize,
+    candidates: Vec<Candidate>,
+    /// The one lit (and on the line); None before the first Tab through them.
+    index: Option<usize>,
+    /// The line up to the caret as it stood when the menu opened, for Esc.
+    base: String,
+    /// What followed the caret.
+    tail: String,
+    column: bool,
+}
+
+/// What a stream's host pushed, waiting for its reader.
+#[derive(Default)]
+struct StreamQ {
+    events: std::collections::VecDeque<Value>,
+    waker: Option<Waker>,
+}
+
+pub(crate) struct State {
+    cols: u16,
+    rows: u16,
+    origin: String,
+    home: String,
+    tz_offset: i32,
+    tz_name: String,
+    reader: Reader,
+    line: Line,
+    history: Vec<String>,
+    walk: Option<(usize, String)>,
+    cwd: Option<Vec<String>>,
+    /// The team the cwd's folder named when the teams were last read: a folder is only the
+    /// team's name for now, so a new list of teams moves the prompt with the team, not the name.
+    cwd_team_id: Option<i64>,
+    prev: Option<Vec<String>>,
+    teams: Option<Vec<ShellTeam>>,
+    demo: bool,
+    signed_in: bool,
+    page: Option<PageIn>,
+    /// The cwd's team's week, as last read, and its days as folders.
+    week: Option<Rc<TeamWeek>>,
+    days: Vec<ShellDay>,
+    /// Who is signed in (an opaque key): `dime -c` follows each account's own chats.
+    user: Option<String>,
+    menu: Option<Menu>,
+    job: Option<Job>,
+    dime_last: HashMap<String, i64>,
+    /// A line whose Tab waits on an answer (the free agents, a macro): Tab runs again when it comes.
+    tab_when_ready: Option<String>,
+    /// A macro's players, by its word and the day, for Tab (dropped after each command).
+    macro_tab: HashMap<String, Vec<Candidate>>,
+    /// Counts the times `macro_tab` was forgotten, so a late answer can tell it is stale.
+    macro_gen: u64,
+    streams: HashMap<u32, StreamQ>,
+    waiters: Vec<Waker>,
+    /// The live region on screen: how many rows, and the row the cursor sits on.
+    shown: (u16, u16),
+    /// Its rows as written, and where the caret was (None: hidden), so the next frame can write
+    /// only what changed.
+    drawn: Vec<Row>,
+    drawn_caret: Option<(u16, u16)>,
+    seq: u32,
+    /// Escape codes to write, and calls to make, once the state is let go.
+    out: String,
+    calls: Vec<(&'static str, Value)>,
+    wake: Vec<Waker>,
+}
+
+pub(crate) struct Core {
+    host: Rc<dyn Host>,
+    st: RefCell<State>,
+}
+
+/// The shell. Its host hands it what was typed ([`Shell::input`]), the screen's size, and what the
+/// app tells it ([`Shell::set_world`]); it writes to the screen through the host.
+pub struct Shell {
+    core: Rc<Core>,
+}
+
+impl Shell {
+    pub fn new(host: Rc<dyn Host>, init: Init) -> Shell {
+        let st = State {
+            cols: init.cols.max(20),
+            rows: init.rows.max(4),
+            origin: init.origin,
+            home: if init.home.is_empty() {
+                "pane".into()
+            } else {
+                init.home
+            },
+            tz_offset: init.tz_offset,
+            tz_name: init.tz_name,
+            reader: Reader::default(),
+            line: Line::default(),
+            history: init.history,
+            walk: None,
+            cwd: init.cwd,
+            cwd_team_id: None,
+            prev: None,
+            teams: None,
+            demo: false,
+            signed_in: false,
+            page: None,
+            week: None,
+            days: vec![],
+            user: None,
+            menu: None,
+            job: None,
+            dime_last: init.dime_last,
+            tab_when_ready: None,
+            macro_tab: HashMap::new(),
+            macro_gen: 0,
+            streams: HashMap::new(),
+            waiters: vec![],
+            shown: (0, 0),
+            drawn: vec![],
+            drawn_caret: None,
+            seq: 0,
+            out: String::new(),
+            calls: vec![],
+            wake: vec![],
+        };
+        let shell = Shell {
+            core: Rc::new(Core {
+                host,
+                st: RefCell::new(st),
+            }),
+        };
+        shell.core.update(|st| {
+            // Bracketed paste: a pasted line is typed, never run.
+            st.out.push_str("\x1b[?2004h");
+            let close = if st.home == "cli" {
+                "⌃D quits"
+            } else {
+                "` closes"
+            };
+            let welcome = vec![line_block(vec![dim(format!(
+                "Court Vision terminal · help lists the commands · ⇥ completes · {close}"
+            ))])];
+            st.print(&welcome);
+        });
+        shell
+    }
+
+    /// What was typed (or pasted), as the terminal sends it.
+    pub fn input(&self, data: &str) {
+        let keys = self.core.update(|st| st.reader.read(data));
+        for k in keys {
+            self.key(k);
+        }
+        self.core.update(|st| st.frame());
+    }
+
+    /// Runs a line as if it were typed and entered (a click on the pane's path).
+    pub fn run(&self, line: &str) {
+        let idle = self.core.update(|st| st.job.is_none());
+        if !idle {
+            return;
+        }
+        self.core.update(|st| {
+            st.line.set(line);
+            st.menu = None;
+        });
+        self.enter();
+        self.core.update(|st| st.frame());
+    }
+
+    /// A click on one of Tab's choices: it goes on the line, as Tab to it and Enter would.
+    pub fn pick(&self, index: usize) {
+        self.core.update(|st| {
+            let Some(m) = st.menu.take() else { return };
+            let Some(c) = m.candidates.get(index) else {
+                return;
+            };
+            let lead = format!("{}{}", prefix_chars(&m.base, m.start), c.value);
+            let at = lead.chars().count();
+            st.line.set_at(&join_tail(&lead, &m.tail), at);
+            st.frame();
+        });
+    }
+
+    /// The codes that take the live region off the screen, before the emulator resizes (it reflows
+    /// what is printed, so the region is drawn again only after, at the new size).
+    pub fn before_resize(&self) -> String {
+        let mut st = self.core.st.borrow_mut();
+        if st.job.as_ref().is_some_and(|j| j.view.is_some()) {
+            return String::new();
+        }
+        st.erase()
+    }
+
+    pub fn resize(&self, cols: u16, rows: u16) {
+        self.core.update(|st| {
+            st.cols = cols.max(20);
+            st.rows = rows.max(4);
+            if let Some(v) = st.job.as_mut().and_then(|j| j.view.as_mut()) {
+                v.term.backend_mut().resize(cols, rows);
+                let _ = v.term.resize(ratatui::layout::Rect::new(0, 0, cols, rows));
+                let view = &v.view;
+                let _ = v.term.draw(|f| view.draw(f));
+                let codes = v.term.backend_mut().take();
+                st.out.push_str(&codes);
+                return;
+            }
+            st.frame();
+        });
+    }
+
+    /// What the app says of where the shell runs: your teams, the demo, the page.
+    pub fn set_world(&self, world: WorldIn) {
+        self.core.update(|st| {
+            st.demo = world.demo;
+            st.signed_in = world.signed_in;
+            st.user = world.user;
+            st.teams = world.teams.map(|t| shell_teams(&t));
+            st.page = world.page;
+            st.settle_cwd();
+            st.notify();
+            if st.job.is_none() {
+                st.frame();
+            }
+        });
+        self.read_cwd_week();
+    }
+
+    /// One event of a stream a host call is reading (Dime's answer).
+    pub fn event(&self, stream: u32, event: Value) {
+        self.core.update(|st| {
+            let q = st.streams.entry(stream).or_default();
+            q.events.push_back(event);
+            if let Some(w) = q.waker.take() {
+                st.wake.push(w);
+            }
+        });
+    }
+
+    /// The prompt's place (`/week/paint-beasts`), for the pane's head.
+    pub fn cwd(&self) -> Vec<String> {
+        self.core.st.borrow().cwd.clone().unwrap_or_default()
+    }
+
+    // -----------------------------------------------------------------------
+    // Keys
+    // -----------------------------------------------------------------------
+
+    fn key(&self, k: In) {
+        enum Busy {
+            Idle,
+            Ask,
+            View,
+            Run,
+        }
+        let busy = {
+            let st = self.core.st.borrow();
+            match &st.job {
+                None => Busy::Idle,
+                Some(j) if j.view.as_ref().is_some_and(|v| !v.done) => Busy::View,
+                Some(j) if j.ask.as_ref().is_some_and(|a| a.answer.is_none()) => Busy::Ask,
+                Some(_) => Busy::Run,
+            }
+        };
+        match busy {
+            Busy::View => self.core.update(|st| st.view_key(k)),
+            Busy::Ask => self.core.update(|st| st.ask_key(k)),
+            Busy::Run => match k {
+                In::Ctrl('c') => self.interrupt(),
+                In::Esc => self.core.update(|st| st.calls.push(("blur", json!({})))),
+                _ => {}
+            },
+            Busy::Idle => self.prompt_key(k),
+        }
+    }
+
+    fn interrupt(&self) {
+        self.core.update(|st| {
+            let Some(job) = st.job.as_mut() else { return };
+            let flag = job.cancel.clone();
+            match job.interrupt.clone() {
+                Interrupt::Cancel => flag.set.set(true),
+                Interrupt::Soft(call) => {
+                    flag.stop.set(true);
+                    st.calls.extend(call);
+                }
+                Interrupt::Hold => return,
+            }
+            let waker = flag.waker.borrow_mut().take();
+            st.wake.extend(waker);
+        });
+    }
+
+    fn prompt_key(&self, k: In) {
+        // Anything but Tab lets the menu go (Esc and Enter decide what stays on the line).
+        let menu_open = self.core.st.borrow().menu.is_some();
+        if menu_open && !matches!(k, In::Tab | In::BackTab | In::Esc | In::Enter) {
+            self.core.update(|st| st.menu = None);
+        }
+        match k {
+            In::Enter => {
+                let lit = self.core.update(|st| match &st.menu {
+                    Some(m) if m.index.is_some() => {
+                        st.menu = None;
+                        true
+                    }
+                    _ => false,
+                });
+                if !lit {
+                    self.enter();
+                }
+            }
+            In::Tab => self.tab(false),
+            In::BackTab => self.tab(true),
+            In::Esc => self.core.update(|st| {
+                if let Some(m) = st.menu.take() {
+                    let at = m.base.chars().count();
+                    st.line.set_at(&format!("{}{}", m.base, m.tail), at);
+                } else {
+                    st.calls.push(("blur", json!({})));
+                }
+            }),
+            In::Ctrl('c') => self.core.update(|st| {
+                let mut segs = st.prompt_segs();
+                segs.push(plain(format!("{}^C", st.line.text())));
+                st.print(&[line_block(segs)]);
+                st.line.clear();
+                st.walk = None;
+            }),
+            In::Ctrl('l') => self.core.update(|st| st.clear_screen()),
+            In::Ctrl('d') => self.core.update(|st| {
+                if st.line.is_empty() {
+                    st.calls.push(("exit", json!({})));
+                } else {
+                    st.line.delete();
+                }
+            }),
+            In::Up | In::Ctrl('p') => self.core.update(|st| st.history_walk(true)),
+            In::Down | In::Ctrl('n') => self.core.update(|st| st.history_walk(false)),
+            other => self.core.update(|st| {
+                let ghost = st.ghost();
+                match &other {
+                    In::Char(c) => st.line.insert(&c.to_string()),
+                    In::Paste(t) => st.line.insert(&t.replace(['\r', '\n'], " ")),
+                    In::Backspace | In::Ctrl('h') => st.line.backspace(),
+                    In::Delete => st.line.delete(),
+                    In::Left | In::Ctrl('b') => st.line.left(),
+                    In::Right | In::Ctrl('f') | In::End | In::Ctrl('e')
+                        if st.line.at_end() && !ghost.is_empty() =>
+                    {
+                        st.line.insert(&ghost)
+                    }
+                    In::Right | In::Ctrl('f') => st.line.right(),
+                    In::Home | In::Ctrl('a') => st.line.home(),
+                    In::End | In::Ctrl('e') => st.line.end(),
+                    In::WordLeft => st.line.word_left(),
+                    In::WordRight => st.line.word_right(),
+                    In::WordBackspace | In::Ctrl('w') => st.line.kill_word(),
+                    In::Ctrl('k') => st.line.kill_end(),
+                    In::Ctrl('u') => st.line.kill_start(),
+                    In::Ctrl('y') => st.line.yank(),
+                    _ => return,
+                }
+                if matches!(
+                    other,
+                    In::Char(_)
+                        | In::Paste(_)
+                        | In::Backspace
+                        | In::Delete
+                        | In::WordBackspace
+                        | In::Ctrl(_)
+                ) {
+                    st.walk = None;
+                }
+            }),
+        }
+    }
+
+    /// Enter on the prompt: the line is printed as typed, remembered, and run.
+    fn enter(&self) {
+        let line = self.core.update(|st| {
+            let line = st.line.text();
+            let mut segs = st.prompt_segs();
+            segs.push(plain(line.clone()));
+            st.print(&[line_block(segs)]);
+            st.line.clear();
+            st.walk = None;
+            st.menu = None;
+            st.tab_when_ready = None;
+            st.forget_macros();
+            let kept = line.trim_end().to_string();
+            if !kept.trim().is_empty() && st.history.last() != Some(&kept) {
+                st.history.push(kept);
+                let n = st.history.len();
+                if n > HISTORY_MAX {
+                    st.history.drain(..n - HISTORY_MAX);
+                }
+                st.persist();
+            }
+            line
+        });
+        if line.trim().is_empty() {
+            return;
+        }
+        let words = paths::tokenize(&line);
+        let name = paths::fold(words.first().map(String::as_str).unwrap_or(""));
+        let lead = line.trim_start();
+        let rest = lead
+            .find(char::is_whitespace)
+            .map(|i| lead[i..].to_string())
+            .unwrap_or_default();
+        if name == "clear" {
+            self.core.update(|st| st.clear_screen());
+            return;
+        }
+        let Some(cmd) = cmds::find(&name) else {
+            let first = words.first().cloned().unwrap_or_default();
+            self.core.update(|st| {
+                st.print(&[line_block(vec![
+                    print::down("cv:"),
+                    plain(format!(" command not found: {first} ")),
+                    dim("· help lists them"),
+                ])])
+            });
+            return;
+        };
+        self.start(move |cx| cmds::run(cx, cmd, words[1..].to_vec(), rest));
+    }
+
+    /// Starts a command as the job in front: the prompt waits until it lands.
+    fn start<F, Fu>(&self, make: F)
+    where
+        F: FnOnce(Cx) -> Fu,
+        Fu: Future<Output = ()> + 'static,
+    {
+        let cancel = Rc::new(CancelFlag::default());
+        let token = self.core.update(|st| {
+            st.seq += 1;
+            let token = st.seq;
+            st.job = Some(Job {
+                token,
+                live: vec![],
+                printed: Mark::default(),
+                settled: Mark::END,
+                interrupt: Interrupt::Cancel,
+                ask: None,
+                view: None,
+                cancel: cancel.clone(),
+            });
+            token
+        });
+        let cx = Cx {
+            core: self.core.clone(),
+            token,
+        };
+        let core = self.core.clone();
+        let run = make(cx);
+        let task = async move {
+            let done = Cancellable {
+                inner: Box::pin(run),
+                flag: cancel,
+            }
+            .await;
+            core.finish(token, done.is_none());
+            read_cwd_week(&core);
+        };
+        self.core.host.spawn(Box::pin(task));
+    }
+
+    // -----------------------------------------------------------------------
+    // Tab
+    // -----------------------------------------------------------------------
+
+    fn tab(&self, back: bool) {
+        // Tab through the menu that is open.
+        let walked = self.core.update(|st| {
+            let Some(m) = st.menu.as_mut() else {
+                return false;
+            };
+            let n = m.candidates.len();
+            let i = match m.index {
+                None if back => n - 1,
+                None => 0,
+                Some(i) if back => (i + n - 1) % n,
+                Some(i) => (i + 1) % n,
+            };
+            m.index = Some(i);
+            let lead = format!(
+                "{}{}",
+                prefix_chars(&m.base, m.start),
+                m.candidates[i].value
+            );
+            let tail = m.tail.clone();
+            let at = lead.chars().count();
+            st.line.set_at(&join_tail(&lead, &tail), at);
+            true
+        });
+        if walked {
+            return;
+        }
+        let (line, before) = self.core.update(|st| (st.line.text(), st.line.before()));
+        // An add names free agents: they are read the first time Tab asks for one.
+        if paths::fold(before.trim_start()).starts_with("add ") {
+            let want = self
+                .core
+                .update(|st| st.cwd_week().filter(|w| !w.market_ready).map(|w| w.team_id));
+            if let Some(team) = want {
+                self.core
+                    .update(|st| st.tab_when_ready = Some(line.clone()));
+                self.read_market(team);
+            }
+        }
+        // A whole macro under the caret names players the host has to work out first.
+        if let Some(word) = macro_word(&before) {
+            let known = self
+                .core
+                .update(|st| st.macro_tab.contains_key(&st.macro_key(&word)));
+            if !known && self.core.update(|st| st.cwd_week().is_some()) {
+                self.core
+                    .update(|st| st.tab_when_ready = Some(line.clone()));
+                self.read_macro_tab(word);
+                return;
+            }
+        }
+        self.core.update(|st| st.complete(&line, &before, back));
+    }
+
+    fn read_market(&self, team: i64) {
+        let core = self.core.clone();
+        let call = self.core.host.call("market", json!({ "teamId": team }));
+        self.core.host.spawn(Box::pin(async move {
+            if let Ok(v) = call.await {
+                if let Ok(w) = serde_json::from_value::<TeamWeek>(v) {
+                    core.week_read(w);
+                }
+            }
+        }));
+    }
+
+    fn read_macro_tab(&self, word: String) {
+        // The answer belongs to the place it was asked from: it is kept under that place's key,
+        // and dropped if the prompt has run a line (and maybe moved) since.
+        let Some((args, key, asked)) = self.core.update(|st| {
+            let w = st.cwd_week()?;
+            let m = paths::parse_macro(&word)?;
+            let args = json!({ "teamId": w.team_id, "name": m.name, "n": m.n, "word": m.word, "day": st.cwd_day_index() });
+            Some((args, st.macro_key(&word), st.macro_gen))
+        }) else {
+            return;
+        };
+        let core = self.core.clone();
+        let call = self.core.host.call("macro", args);
+        self.core.host.spawn(Box::pin(async move {
+            let picks = match call
+                .await
+                .ok()
+                .and_then(|v| serde_json::from_value::<data::Picks>(v).ok())
+            {
+                Some(p) => p
+                    .picks
+                    .iter()
+                    .enumerate()
+                    .map(|(i, p)| Candidate {
+                        value: format!("{} ", p.player.name),
+                        label: format!("{:>2}  {}", i + 1, p.player.name),
+                        note: Some(p.note.clone()),
+                    })
+                    .collect(),
+                None => vec![],
+            };
+            core.update(|st| {
+                if st.macro_gen != asked {
+                    return;
+                }
+                st.macro_tab.insert(key, picks);
+                st.retab();
+            });
+        }));
+    }
+
+    /// Reads the cwd's team's week (for Tab, the prompt's day folders), if the prompt is in a team.
+    fn read_cwd_week(&self) {
+        read_cwd_week(&self.core);
+    }
+}
+
+/// Reads the cwd's team's week (for Tab, the prompt's day folders) when the prompt is in a team
+/// whose week isn't read: after the world changes, and after each command (`cd` moves the prompt).
+fn read_cwd_week(core: &Rc<Core>) {
+    let Some(team) = core.update(|st| st.cwd_team().map(|t| t.id)) else {
+        return;
+    };
+    let fresh = core.update(|st| st.week.as_ref().is_some_and(|w| w.team_id == team));
+    if fresh {
+        return;
+    }
+    let call = core.host.call("week", json!({ "teamId": team }));
+    let core = core.clone();
+    core.host.clone().spawn(Box::pin(async move {
+        if let Ok(v) = call.await {
+            if let Ok(w) = serde_json::from_value::<TeamWeek>(v) {
+                core.week_read(w);
+            }
+        }
+    }));
+}
+
+/// The first `n` bytes of `s`, as a String.
+fn prefix_chars(s: &str, n: usize) -> String {
+    s.get(..n).unwrap_or(s).to_string()
+}
+
+/// A completed word, then the rest of the line, without doubling the space between them.
+fn join_tail(lead: &str, tail: &str) -> String {
+    if lead.ends_with(' ') && tail.starts_with(' ') {
+        format!("{lead}{}", &tail[1..])
+    } else {
+        format!("{lead}{tail}")
+    }
+}
+
+/// The whole macro at the end of `before` (`@fa:5`), after a command that names players.
+fn macro_word(before: &str) -> Option<String> {
+    let word = before.rsplit(' ').next()?;
+    let cmd = paths::fold(before.split_whitespace().next().unwrap_or(""));
+    let names = matches!(
+        cmd.as_str(),
+        "stats" | "view" | "open" | "swap" | "start" | "bench" | "add" | "drop"
+    );
+    (names && before.contains(' ') && paths::parse_macro(word).is_some()).then(|| word.to_string())
+}
+
+fn line_block(segs: Vec<Seg>) -> Block {
+    Block::Line(segs)
+}
+
+// ---------------------------------------------------------------------------
+// The state, and the screen
+// ---------------------------------------------------------------------------
+
+impl Core {
+    /// Changes the state, then writes what it printed and makes the calls it queued.
+    pub(crate) fn update<R>(&self, f: impl FnOnce(&mut State) -> R) -> R {
+        let (r, out, calls, wake) = {
+            let mut st = self.st.borrow_mut();
+            let r = f(&mut st);
+            (
+                r,
+                std::mem::take(&mut st.out),
+                std::mem::take(&mut st.calls),
+                std::mem::take(&mut st.wake),
+            )
+        };
+        if !out.is_empty() {
+            self.host.write(&out);
+        }
+        for (kind, args) in calls {
+            let call = self.host.call(kind, args);
+            self.host.spawn(Box::pin(async move {
+                let _ = call.await;
+            }));
+        }
+        for w in wake {
+            w.wake();
+        }
+        r
+    }
+
+    /// A command ended (or ⌃C stopped it): what it left live lands, and the prompt comes back.
+    fn finish(&self, token: u32, cancelled: bool) {
+        self.update(|st| {
+            if st.job.as_ref().is_none_or(|j| j.token != token) {
+                return;
+            }
+            let e = st.erase();
+            st.out.push_str(&e);
+            let job = st.job.take().expect("the job");
+            if let Some(v) = &job.view {
+                if !v.done {
+                    st.out.push_str("\x1b[?1049l");
+                    st.calls.push(("mode", json!({ "view": null })));
+                }
+            }
+            if cancelled {
+                st.print(&[line_block(vec![dim("^C")])]);
+            } else if !job.live.is_empty() {
+                let (painted, _) = print::paint_from(&job.live, job.printed, st.cols);
+                st.print_rows(&rows(&painted));
+            }
+            st.forget_macros();
+            st.settle_cwd();
+            st.frame();
+        });
+    }
+
+    fn week_read(&self, w: TeamWeek) {
+        self.update(|st| {
+            if st.cwd_team().is_some_and(|t| t.id == w.team_id) {
+                st.set_week(Some(Rc::new(w)));
+                st.settle_cwd();
+                st.notify();
+                st.retab();
+                if st.job.is_none() {
+                    st.frame();
+                }
+            }
+        });
+    }
+}
+
+impl State {
+    fn notify(&mut self) {
+        self.wake.append(&mut self.waiters);
+    }
+
+    fn persist(&mut self) {
+        self.calls.push((
+            "persist",
+            json!({ "history": self.history, "cwd": self.cwd, "dimeLast": self.dime_last }),
+        ));
+    }
+
+    /// What paths resolve against: your teams, and the days of the week read.
+    pub(crate) fn world(&self) -> World<'_> {
+        let read = self
+            .week
+            .as_ref()
+            .filter(|w| w.failed.is_none())
+            .map(|w| (w.team_id, self.days.as_slice()));
+        World {
+            teams: self.teams.as_deref().unwrap_or(&[]),
+            read,
+        }
+    }
+
+    fn set_week(&mut self, w: Option<Rc<TeamWeek>>) {
+        self.days = w.as_ref().map(|w| w.shell_days()).unwrap_or_default();
+        self.week = w;
+    }
+
+    pub(crate) fn cwd_place(&self) -> Option<Place> {
+        place_of(&self.world(), self.cwd.as_ref()?).ok()
+    }
+
+    fn cwd_team(&self) -> Option<ShellTeam> {
+        self.cwd_place().as_ref().and_then(place_team).cloned()
+    }
+
+    /// The cwd's team's week, as last read (None outside a team, or another team's).
+    fn cwd_week(&self) -> Option<Rc<TeamWeek>> {
+        let team = self.cwd_team()?;
+        self.week
+            .clone()
+            .filter(|w| w.team_id == team.id && w.failed.is_none())
+    }
+
+    /// The day folder the cwd is in, as an index of the week read (None: the week as a whole).
+    fn cwd_day_index(&self) -> Option<usize> {
+        match self.cwd_place()? {
+            Place::Day { day: Some(d), .. } => Some(d.index),
+            _ => None,
+        }
+    }
+
+    fn macro_key(&self, word: &str) -> String {
+        format!(
+            "{}@{:?}@{:?}",
+            word,
+            self.cwd_team().map(|t| t.id),
+            self.cwd_day_index()
+        )
+    }
+
+    /// Macro picks are good for one line: each line run forgets them, and answers still on
+    /// their way are dropped.
+    fn forget_macros(&mut self) {
+        self.macro_tab.clear();
+        self.macro_gen += 1;
+    }
+
+    /// Where the page is, as a path; None while it is still saying (or its team's folder waits on
+    /// your teams).
+    fn page_path(&self) -> Option<Vec<String>> {
+        let p = self.page.as_ref().filter(|p| !p.pending)?;
+        let Some(id) = p.team else {
+            return Some(p.path.clone());
+        };
+        let teams = self.teams.as_ref()?;
+        let Some(team) = teams.iter().find(|t| t.id == id) else {
+            return Some(vec![WEEK_DIR.into()]);
+        };
+        let mut path = vec![WEEK_DIR.to_string(), team.slug.clone()];
+        path.extend(p.day.clone());
+        Some(path)
+    }
+
+    /// The cwd as it should stand: a first prompt starts where the page is; a team that is gone
+    /// goes back to `/week`; a day folder becomes the day it is once the week is read.
+    fn settle_cwd(&mut self) {
+        let before = self.cwd.clone();
+        if self.cwd.is_none() {
+            match self.page_path() {
+                Some(path) => self.cwd = Some(path),
+                None if self.page.is_none() && self.home == "cli" => {
+                    self.cwd = Some(vec![WEEK_DIR.into()])
+                }
+                None => return,
+            }
+        }
+        let mut cwd = self.cwd.clone().unwrap_or_default();
+        let in_team =
+            |cwd: &[String]| cwd.first().map(String::as_str) == Some(WEEK_DIR) && cwd.len() >= 2;
+        if let (Some(id), Some(teams)) = (self.cwd_team_id, &self.teams) {
+            if in_team(&cwd) {
+                match teams.iter().find(|t| t.id == id) {
+                    // Renamed, or its folder's name changed with the others: the prompt follows it.
+                    Some(t) if t.slug != cwd[1] => cwd[1] = t.slug.clone(),
+                    Some(_) => {}
+                    // Gone: a team that took its folder's name is another team.
+                    None => cwd = vec![WEEK_DIR.into()],
+                }
+                self.cwd = Some(cwd.clone());
+            }
+        }
+        if self.teams.is_some() && in_team(&cwd) {
+            let world = self.world();
+            match place_of(&world, &cwd) {
+                Ok(p) => {
+                    let norm = place_path(&p);
+                    if norm != cwd {
+                        self.cwd = Some(norm);
+                    }
+                }
+                Err(_) => {
+                    let team = place_of(&world, &cwd[..2]);
+                    match team {
+                        Err(_) => self.cwd = Some(vec![WEEK_DIR.into()]),
+                        // A day the week doesn't have, once it is read: the team's own folder.
+                        Ok(t) if place_team(&t).is_some_and(|x| world.days_of(x.id).is_some()) => {
+                            self.cwd = Some(place_path(&t))
+                        }
+                        Ok(_) => {}
+                    }
+                }
+            }
+        }
+        if self.cwd != before {
+            self.cwd_moved();
+        } else if self.teams.is_some() {
+            self.cwd_team_id = self.folder_team();
+        }
+    }
+
+    /// The team whose folder the cwd is in, by the teams as last read.
+    fn folder_team(&self) -> Option<i64> {
+        let cwd = self.cwd.as_ref()?;
+        if cwd.first().map(String::as_str) != Some(WEEK_DIR) {
+            return None;
+        }
+        let slug = cwd.get(1)?;
+        self.teams
+            .as_ref()?
+            .iter()
+            .find(|t| &t.slug == slug)
+            .map(|t| t.id)
+    }
+
+    /// The prompt moved: kept, and the host told (the pane reads that team's week).
+    fn cwd_moved(&mut self) {
+        self.cwd_team_id = self.folder_team();
+        let team = self.cwd_team().map(|t| t.id);
+        if self.week.as_ref().is_some_and(|w| Some(w.team_id) != team) {
+            self.set_week(None);
+        }
+        self.calls
+            .push(("cwd", json!({ "path": self.cwd, "teamId": team })));
+        self.persist();
+    }
+
+    /// Moves the prompt (`cd`).
+    pub(crate) fn set_cwd(&mut self, path: Vec<String>) {
+        self.prev = self.cwd.clone();
+        self.cwd = Some(path);
+        self.cwd_moved();
+        self.settle_cwd();
+    }
+
+    fn prompt_segs(&self) -> Vec<Seg> {
+        let cwd = self
+            .cwd
+            .as_ref()
+            .map(|c| path_text(c))
+            .unwrap_or_else(|| "…".into());
+        vec![acc(cwd), dim(" ❯ ")]
+    }
+
+    /// A line from the history that starts with what is typed: shown after the caret, → takes it.
+    fn ghost(&self) -> String {
+        let text = self.line.text();
+        if text.is_empty() || self.menu.is_some() || !self.line.at_end() || self.job.is_some() {
+            return String::new();
+        }
+        for h in self.history.iter().rev() {
+            if h.len() > text.len() && h.starts_with(&text) {
+                return h[text.len()..].to_string();
+            }
+        }
+        String::new()
+    }
+
+    fn history_walk(&mut self, up: bool) {
+        self.menu = None;
+        if self.history.is_empty() {
+            return;
+        }
+        let n = self.history.len();
+        if up {
+            let at = self
+                .walk
+                .as_ref()
+                .map(|(i, _)| i.saturating_sub(1))
+                .unwrap_or(n - 1);
+            let draft = self
+                .walk
+                .as_ref()
+                .map(|(_, d)| d.clone())
+                .unwrap_or_else(|| self.line.text());
+            self.walk = Some((at, draft));
+            let h = self.history[at].clone();
+            self.line.set(&h);
+        } else if let Some((at, draft)) = self.walk.clone() {
+            if at + 1 >= n {
+                self.line.set(&draft);
+                self.walk = None;
+            } else {
+                self.walk = Some((at + 1, draft));
+                let h = self.history[at + 1].clone();
+                self.line.set(&h);
+            }
+        }
+    }
+
+    fn clear_screen(&mut self) {
+        self.out.push_str("\x1b[H\x1b[2J\x1b[3J");
+        self.shown = (0, 0);
+        self.drawn.clear();
+        self.frame();
+    }
+
+    /// Tab on the line as it stands.
+    fn complete(&mut self, line: &str, before: &str, _back: bool) {
+        let players = self
+            .cwd_week()
+            .map(|w| w.players.clone())
+            .unwrap_or_default();
+        let cwd = self.cwd.clone().unwrap_or_default();
+        let world = self.world();
+        let picks_of = |word: &str| self.macro_tab.get(&self.macro_key(word)).cloned();
+        let c = paths::complete(&paths::CompleteIn {
+            line: before,
+            commands: &cmds::TABLE,
+            world,
+            cwd: &cwd,
+            players: &players,
+            macro_picks: Some(&picks_of),
+        });
+        let Some(c) = c else {
+            if self.tab_when_ready.as_deref() != Some(line) {
+                self.tab_when_ready = None;
+            }
+            return;
+        };
+        self.tab_when_ready = None;
+        let tail = line[before.len()..].to_string();
+        let typed = &before[c.start..];
+        if c.candidates.len() == 1 {
+            let lead = format!("{}{}", &before[..c.start], c.candidates[0].value);
+            let at = lead.chars().count();
+            self.line.set_at(&join_tail(&lead, &tail), at);
+            return;
+        }
+        let values: Vec<String> = c.candidates.iter().map(|x| x.value.clone()).collect();
+        let shared = paths::shared_start(&values);
+        let base = if shared.chars().count() > typed.chars().count() {
+            format!("{}{}", &before[..c.start], shared)
+        } else {
+            before.to_string()
+        };
+        let at = base.chars().count();
+        self.line.set_at(&format!("{base}{tail}"), at);
+        self.menu = Some(Menu {
+            start: c.start,
+            candidates: c.candidates,
+            index: None,
+            base,
+            tail,
+            column: c.column,
+        });
+    }
+
+    /// A Tab that waited (on the free agents, a macro's players) runs once its answer is in, if the
+    /// line still stands as it was.
+    fn retab(&mut self) {
+        let Some(want) = self.tab_when_ready.clone() else {
+            return;
+        };
+        if self.job.is_some() || self.menu.is_some() || self.line.text() != want {
+            return;
+        }
+        let before = self.line.before();
+        self.complete(&want, &before, false);
+        self.frame();
+    }
+
+    fn ask_key(&mut self, k: In) {
+        let answer = match k {
+            In::Enter => Some(self.line.text()),
+            In::Esc => Some(String::new()),
+            In::Ctrl('c') => Some("^C".to_string()),
+            In::Char(c) => {
+                self.line.insert(&c.to_string());
+                None
+            }
+            In::Paste(t) => {
+                self.line.insert(&t.replace(['\r', '\n'], " "));
+                None
+            }
+            In::Backspace => {
+                self.line.backspace();
+                None
+            }
+            In::Left => {
+                self.line.left();
+                None
+            }
+            In::Right => {
+                self.line.right();
+                None
+            }
+            In::Ctrl('u') => {
+                self.line.kill_start();
+                None
+            }
+            _ => None,
+        };
+        let Some(answer) = answer else { return };
+        let Some(ask) = self.job.as_mut().and_then(|j| j.ask.as_mut()) else {
+            return;
+        };
+        let mut segs = ask.prompt.clone();
+        segs.push(plain(answer.clone()));
+        ask.answer = Some(answer);
+        if let Some(w) = ask.waker.take() {
+            self.wake.push(w);
+        }
+        self.line.clear();
+        self.print(&[line_block(segs)]);
+    }
+
+    fn view_key(&mut self, k: In) {
+        let Some(v) = self.job.as_mut().and_then(|j| j.view.as_mut()) else {
+            return;
+        };
+        let key = match k {
+            In::Ctrl('c') => Some(Key::Esc),
+            In::Left => Some(Key::Left),
+            In::Right => Some(Key::Right),
+            In::Up => Some(Key::Up),
+            In::Down => Some(Key::Down),
+            In::Tab => Some(Key::Tab),
+            In::BackTab => Some(Key::BackTab),
+            In::Home => Some(Key::Home),
+            In::End => Some(Key::End),
+            In::Esc => Some(Key::Esc),
+            In::Char(c) => Some(Key::Char(c)),
+            _ => None,
+        };
+        let Some(key) = key else { return };
+        if v.view.key(key) == Flow::Quit {
+            v.done = true;
+            if let Some(w) = v.waker.take() {
+                self.wake.push(w);
+            }
+            self.out.push_str("\x1b[?1049l");
+            self.calls.push(("mode", json!({ "view": null })));
+            return;
+        }
+        let view = &v.view;
+        let _ = v.term.draw(|f| view.draw(f));
+        let codes = v.term.backend_mut().take();
+        self.out.push_str(&codes);
+    }
+
+    // ---- the live region ----
+
+    /// The codes that take the live region off the screen, leaving the cursor where it began.
+    fn erase(&mut self) -> String {
+        let (n, cur) = self.shown;
+        self.shown = (0, 0);
+        self.drawn.clear();
+        if n == 0 {
+            return String::new();
+        }
+        let mut s = String::new();
+        if cur > 0 {
+            s.push_str(&format!("\x1b[{cur}A"));
+        }
+        s.push_str("\r\x1b[J");
+        s
+    }
+
+    /// Prints rows above the live region: they go into the scrollback, the region is drawn again under them.
+    fn print_rows(&mut self, printed: &[Row]) {
+        let e = self.erase();
+        self.out.push_str(&e);
+        for r in printed {
+            self.out.push_str(&r.codes);
+            self.out.push_str("\r\n");
+        }
+    }
+
+    pub(crate) fn print(&mut self, doc: &[Block]) {
+        let painted = paint(doc, self.cols);
+        let r = rows(&painted);
+        self.print_rows(&r);
+        self.frame();
+    }
+
+    /// Draws the live region: the running command's doc, the prompt and the line, Tab's menu.
+    fn frame(&mut self) {
+        if self
+            .job
+            .as_ref()
+            .is_some_and(|j| j.view.as_ref().is_some_and(|v| !v.done))
+        {
+            return;
+        }
+        let cols = self.cols;
+        let mut caret: Option<(u16, u16)> = None;
+        // The prompt shows at rest, or as a write's y/N.
+        let ask = self
+            .job
+            .as_ref()
+            .and_then(|j| j.ask.as_ref())
+            .filter(|a| a.answer.is_none())
+            .map(|a| a.prompt.clone());
+        let prompt = if self.job.is_none() {
+            Some(self.prompt_segs())
+        } else {
+            ask
+        };
+        let mut prompt_rows: Vec<Row> = vec![];
+        if let Some(mut segs) = prompt {
+            let mut lead = segs.clone();
+            lead.push(plain(self.line.before()));
+            let (r, c) = print::line_end(&lead, cols);
+            segs.push(plain(self.line.text()));
+            let ghost = self.ghost();
+            if !ghost.is_empty() {
+                segs.push(dim(ghost));
+            }
+            let painted = paint(&[Block::Line(segs)], cols);
+            prompt_rows = rows(&painted);
+            while prompt_rows.len() <= r as usize {
+                prompt_rows.push(Row {
+                    codes: String::new(),
+                    width: 0,
+                });
+            }
+            caret = Some((r, c));
+        }
+        let menu_rows = self.menu_rows();
+        // A running command's doc, as much as fits over the prompt; what doesn't fit goes above.
+        let mut above: Vec<Row> = vec![];
+        let mut live: Vec<Row> = vec![];
+        if let Some(job) = self.job.as_mut() {
+            if !job.live.is_empty() {
+                let (painted, starts) = print::paint_from(&job.live, job.printed, cols);
+                let mut all = rows(&painted);
+                let room = (self.rows as usize)
+                    .saturating_sub(prompt_rows.len() + menu_rows.len() + 1)
+                    .max(1);
+                if all.len() > room {
+                    // Printed for good: as many top rows as it takes to fit, of those the doc
+                    // can't change any more. A part still changing that is taller than the
+                    // screen shows its top until it settles.
+                    let over = all.len() - room;
+                    let k = (1..=over)
+                        .rev()
+                        .find(|&i| starts[i].is_some_and(|m| m.settled_by(job.settled)))
+                        .unwrap_or(0);
+                    if k > 0 {
+                        job.printed = starts[k].expect("a settled row starts somewhere");
+                    }
+                    above = all.drain(..k).collect();
+                    all.truncate(room);
+                }
+                live = all;
+            }
+        }
+        let top = live.len() as u16;
+        live.extend(prompt_rows);
+        live.extend(menu_rows);
+        let caret = caret.map(|(r, c)| (top + r, c));
+        if above.is_empty() && self.redraw(&live, caret) {
+            return;
+        }
+        let e = self.erase();
+        self.out.push_str(&e);
+        for r in &above {
+            self.out.push_str(&r.codes);
+            self.out.push_str("\r\n");
+        }
+        if live.is_empty() {
+            self.out.push_str("\x1b[?25l");
+            return;
+        }
+        let n = live.len() as u16;
+        let codes: Vec<&str> = live.iter().map(|r| r.codes.as_str()).collect();
+        self.out.push_str(&codes.join("\r\n"));
+        self.out.push_str(&caret_codes(n - 1, caret));
+        self.shown = (n, caret.map_or(n - 1, |c| c.0));
+        self.drawn = live;
+        self.drawn_caret = caret;
+    }
+
+    /// Writes only what changed in a live region already on screen, if it can: nothing when
+    /// nothing did, the letters typed (or taken back) at the end of the line, or the rows from
+    /// the first that changed. A screen reader reads what is written, so typing reads as the
+    /// letters typed, not the prompt again at every key.
+    fn redraw(&mut self, live: &[Row], caret: Option<(u16, u16)>) -> bool {
+        let (n_old, cur) = self.shown;
+        if n_old == 0 || live.is_empty() || self.drawn.len() != n_old as usize {
+            return false;
+        }
+        let n = live.len();
+        let old = &self.drawn;
+        let first = (0..n).find(|&i| old.get(i).is_none_or(|d| *d != live[i]));
+        let codes = match first {
+            // The same rows: the caret may have moved.
+            None if n == old.len() => {
+                if caret == self.drawn_caret {
+                    String::new()
+                } else {
+                    caret_codes(cur, caret)
+                }
+            }
+            first => {
+                let f = first.unwrap_or(n - 1).min(old.len() - 1);
+                let one_row = n == old.len() && (f + 1..n).all(|i| old[i] == live[i]);
+                let on_f = |c: Option<(u16, u16)>| c.is_some_and(|c| c.0 as usize == f);
+                let typed = (one_row && on_f(caret) && on_f(self.drawn_caret))
+                    .then(|| typed_codes(&old[f], self.drawn_caret, &live[f], caret))
+                    .flatten();
+                match typed {
+                    Some(t) => t,
+                    None => {
+                        let mut s = String::new();
+                        let f16 = f as u16;
+                        if cur > f16 {
+                            s.push_str(&format!("\x1b[{}A", cur - f16));
+                        } else if f16 > cur {
+                            s.push_str(&format!("\x1b[{}B", f16 - cur));
+                        }
+                        s.push_str("\r\x1b[J");
+                        let rows: Vec<&str> = live[f..].iter().map(|r| r.codes.as_str()).collect();
+                        s.push_str(&rows.join("\r\n"));
+                        s.push_str(&caret_codes(n as u16 - 1, caret));
+                        s
+                    }
+                }
+            }
+        };
+        self.out.push_str(&codes);
+        let landed = match caret {
+            Some((r, _)) => r,
+            None if first.is_none() && n == old.len() => cur,
+            None => n as u16 - 1,
+        };
+        self.shown = (n as u16, landed);
+        self.drawn = live.to_vec();
+        self.drawn_caret = caret;
+        true
+    }
+
+    fn menu_rows(&self) -> Vec<Row> {
+        let Some(m) = &self.menu else { return vec![] };
+        let cols = self.cols as usize;
+        let max_rows = ((self.rows as usize) / 2).clamp(3, 12);
+        let pick = |i: usize| (self.home == "pane").then(|| format!("cv:pick/{i}"));
+        let lit = |i: usize, s: Seg| {
+            if m.index == Some(i) {
+                Seg {
+                    style: s.style.add_modifier(ratatui::style::Modifier::REVERSED),
+                    ..s
+                }
+            } else {
+                s
+            }
+        };
+        let mut doc: Doc = vec![];
+        let with_notes = m.column || m.candidates.len() <= max_rows;
+        if with_notes {
+            let label_w = m
+                .candidates
+                .iter()
+                .map(|c| c.label.width())
+                .max()
+                .unwrap_or(0);
+            for (i, c) in m.candidates.iter().enumerate().take(max_rows) {
+                let mut segs = vec![lit(
+                    i,
+                    plain(format!(" {:<label_w$} ", c.label)).linked(pick(i)),
+                )];
+                if let Some(n) = &c.note {
+                    segs.push(dim(format!(" {n}")));
+                }
+                doc.push(Block::Line(trim_to(segs, cols)));
+            }
+        } else {
+            let w = m
+                .candidates
+                .iter()
+                .map(|c| c.label.width())
+                .max()
+                .unwrap_or(1)
+                + 2;
+            let per = (cols / w).max(1);
+            let rows_needed = m.candidates.len().div_ceil(per);
+            for r in 0..rows_needed.min(max_rows) {
+                let mut segs = vec![];
+                for col in 0..per {
+                    let i = col * rows_needed + r;
+                    if let Some(c) = m.candidates.get(i) {
+                        segs.push(lit(
+                            i,
+                            plain(format!(" {:<width$}", c.label, width = w - 1)).linked(pick(i)),
+                        ));
+                    }
+                }
+                doc.push(Block::Line(trim_to(segs, cols)));
+            }
+        }
+        let shown = if with_notes {
+            max_rows.min(m.candidates.len())
+        } else {
+            usize::MAX
+        };
+        if m.candidates.len() > shown {
+            doc.push(Block::Line(vec![dim(format!(
+                " … {} more: type more of it",
+                m.candidates.len() - shown
+            ))]));
+        }
+        rows(&paint(&doc, self.cols))
+    }
+}
+
+/// Segments cut to fit one row.
+fn trim_to(segs: Vec<Seg>, cols: usize) -> Vec<Seg> {
+    let mut out = vec![];
+    let mut used = 0;
+    for s in segs {
+        let w = s.width();
+        if used + w <= cols {
+            used += w;
+            out.push(s);
+            continue;
+        }
+        let mut text = String::new();
+        for ch in s.text.chars() {
+            let cw = ch.to_string().width();
+            if used + cw + 1 > cols {
+                break;
+            }
+            used += cw;
+            text.push(ch);
+        }
+        text.push('…');
+        out.push(Seg { text, ..s });
+        break;
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// What a command reaches
+// ---------------------------------------------------------------------------
+
+/// A running command's hold on the shell: it prints, shows what it is doing, asks y/N, reads
+/// through the host, and opens a view.
+#[derive(Clone)]
+pub(crate) struct Cx {
+    core: Rc<Core>,
+    token: u32,
+}
+
+impl Cx {
+    fn mine(&self, st: &State) -> bool {
+        st.job.as_ref().is_some_and(|j| j.token == self.token)
+    }
+
+    /// Prints above the live region (into the scrollback).
+    pub fn print(&self, doc: Doc) {
+        self.core.update(|st| {
+            if self.mine(st) {
+                st.print(&doc);
+            }
+        });
+    }
+
+    /// What the command shows while it runs; whatever is left there when it ends is printed.
+    pub fn live(&self, doc: Doc) {
+        self.live_until(doc, Mark::END);
+    }
+
+    /// [`Cx::live`] for a doc that is still being written: nothing from `settled` on is printed
+    /// until it lands, as the words there may yet change (or move to another row). The doc only
+    /// grows past what it settled: the blocks before keep their place and their words.
+    pub fn live_until(&self, doc: Doc, settled: Mark) {
+        self.core.update(|st| {
+            if let Some(j) = st.job.as_mut().filter(|j| j.token == self.token) {
+                j.live = doc;
+                j.settled = settled;
+                st.frame();
+            }
+        });
+    }
+
+    /// Prints what the command ends with, in place of what it showed while it ran. A live doc
+    /// taller than the screen has had its top printed already: the doc that lands starts the same
+    /// way (an answer, then how it ended), so only the rest of it is printed.
+    pub fn land(&self, doc: Doc) {
+        self.core.update(|st| {
+            let Some(j) = st.job.as_mut().filter(|j| j.token == self.token) else {
+                return;
+            };
+            let printed = std::mem::take(&mut j.printed);
+            j.live.clear();
+            j.settled = Mark::END;
+            let (painted, _) = print::paint_from(&doc, printed, st.cols);
+            st.print_rows(&rows(&painted));
+            st.frame();
+        });
+    }
+
+    /// What ⌃C does from here on.
+    pub fn on_interrupt(&self, i: Interrupt) {
+        self.core.update(|st| {
+            if let Some(j) = st.job.as_mut().filter(|j| j.token == self.token) {
+                j.interrupt = i;
+            }
+        });
+    }
+
+    /// A call as a future to hand on (to [`Cx::read_stream`]).
+    pub fn call_fut(&self, kind: &'static str, args: Value) -> Fut<Result<Value, Failure>> {
+        self.core.host.call(kind, args)
+    }
+
+    pub async fn call(&self, kind: &'static str, args: Value) -> Result<Value, Failure> {
+        let call = self.core.host.call(kind, args);
+        call.await
+    }
+
+    /// Calls and reads the answer as `T`.
+    pub async fn get<T: serde::de::DeserializeOwned>(
+        &self,
+        kind: &'static str,
+        args: Value,
+    ) -> Result<T, Failure> {
+        let v = self.call(kind, args).await?;
+        serde_json::from_value(v).map_err(|e| Failure::new(format!("the answer didn't read: {e}")))
+    }
+
+    /// Fires a call without waiting for it.
+    pub fn tell(&self, kind: &'static str, args: Value) {
+        self.core.update(|st| st.calls.push((kind, args)));
+    }
+
+    pub fn st<R>(&self, f: impl FnOnce(&State) -> R) -> R {
+        f(&self.core.st.borrow())
+    }
+
+    pub fn st_mut<R>(&self, f: impl FnOnce(&mut State) -> R) -> R {
+        self.core.update(f)
+    }
+
+    /// Asks on the prompt's line (`Send to ESPN? [y/N]`): what was typed, "" for Esc, "^C" for ⌃C.
+    pub async fn ask(&self, prompt: Vec<Seg>) -> String {
+        self.core.update(|st| {
+            if let Some(j) = st.job.as_mut().filter(|j| j.token == self.token) {
+                j.ask = Some(Ask {
+                    prompt,
+                    answer: None,
+                    waker: None,
+                });
+                st.line.clear();
+                st.frame();
+            }
+        });
+        let answer = poll_fn(|cx| {
+            let mut st = self.core.st.borrow_mut();
+            let Some(ask) = st
+                .job
+                .as_mut()
+                .filter(|j| j.token == self.token)
+                .and_then(|j| j.ask.as_mut())
+            else {
+                return Poll::Ready(String::new());
+            };
+            match &ask.answer {
+                Some(a) => Poll::Ready(a.clone()),
+                None => {
+                    ask.waker = Some(cx.waker().clone());
+                    Poll::Pending
+                }
+            }
+        })
+        .await;
+        self.core.update(|st| {
+            if let Some(j) = st.job.as_mut().filter(|j| j.token == self.token) {
+                j.ask = None;
+                st.frame();
+            }
+        });
+        answer
+    }
+
+    /// Runs the stats view full screen (the alternate screen, as a TUI does) until q.
+    pub async fn view(&self, input: ViewInput, title: &str) {
+        self.core.update(|st| {
+            if !self.mine(st) {
+                return;
+            }
+            let Ok(mut term) = Terminal::new(AnsiBackend::new(st.cols, st.rows));
+            let Ok(()) = term.clear();
+            let Ok(()) = term.hide_cursor();
+            let mut view = StatsView::new(input);
+            view.credit = "ratatui".into();
+            let e = st.erase();
+            st.out.push_str(&e);
+            st.out.push_str("\x1b[?1049h");
+            let _ = term.draw(|f| view.draw(f));
+            st.out.push_str(&term.backend_mut().take());
+            if let Some(j) = st.job.as_mut() {
+                j.live.clear();
+                j.printed = Mark::default();
+                j.view = Some(ViewRun {
+                    view,
+                    term,
+                    done: false,
+                    waker: None,
+                });
+            }
+            st.calls.push(("mode", json!({ "view": title })));
+        });
+        poll_fn(|cx| {
+            let mut st = self.core.st.borrow_mut();
+            let Some(v) = st
+                .job
+                .as_mut()
+                .filter(|j| j.token == self.token)
+                .and_then(|j| j.view.as_mut())
+            else {
+                return Poll::Ready(());
+            };
+            if v.done {
+                Poll::Ready(())
+            } else {
+                v.waker = Some(cx.waker().clone());
+                Poll::Pending
+            }
+        })
+        .await;
+        self.core.update(|st| {
+            if let Some(j) = st.job.as_mut().filter(|j| j.token == self.token) {
+                j.view = None;
+            }
+        });
+    }
+
+    /// ⌃C under [`Interrupt::Soft`] came.
+    pub fn stopped(&self) -> bool {
+        self.core
+            .st
+            .borrow()
+            .job
+            .as_ref()
+            .is_some_and(|j| j.token == self.token && j.cancel.stop.get())
+    }
+
+    /// Awaits `fut` unless ⌃C (under [`Interrupt::Soft`]) comes first: None then.
+    pub async fn or_stop<T>(&self, fut: impl Future<Output = T>) -> Option<T> {
+        let mut fut = std::pin::pin!(fut);
+        poll_fn(|cx| {
+            if self.stopped() {
+                return Poll::Ready(None);
+            }
+            fut.as_mut().poll(cx).map(Some)
+        })
+        .await
+    }
+
+    /// Waits `ms` (the host keeps the time).
+    pub async fn sleep(&self, ms: u32) {
+        let _ = self.call("sleep", json!({ "ms": ms })).await;
+    }
+
+    /// Waits until the app says something new (its world, a week read).
+    pub async fn changed(&self) {
+        let mut asked = false;
+        poll_fn(|cx| {
+            if asked {
+                return Poll::Ready(());
+            }
+            asked = true;
+            self.core.st.borrow_mut().waiters.push(cx.waker().clone());
+            Poll::Pending
+        })
+        .await;
+    }
+
+    /// A new stream id, for a call whose events come through [`Shell::event`].
+    pub fn stream(&self) -> u32 {
+        self.core.update(|st| {
+            st.seq += 1;
+            st.streams.insert(st.seq, StreamQ::default());
+            st.seq
+        })
+    }
+
+    /// Runs `call`, handing each event its stream gets to `on` as it comes; the call's answer at the end.
+    pub async fn read_stream(
+        &self,
+        stream: u32,
+        mut call: Fut<Result<Value, Failure>>,
+        mut on: impl FnMut(Value),
+    ) -> Result<Value, Failure> {
+        let mut done: Option<Result<Value, Failure>> = None;
+        loop {
+            let next = poll_fn(|cx| {
+                let mut st = self.core.st.borrow_mut();
+                let q = st.streams.entry(stream).or_default();
+                if let Some(e) = q.events.pop_front() {
+                    return Poll::Ready(Some(e));
+                }
+                if done.is_some() {
+                    return Poll::Ready(None);
+                }
+                q.waker = Some(cx.waker().clone());
+                drop(st);
+                if let Poll::Ready(r) = call.as_mut().poll(cx) {
+                    done = Some(r);
+                    // Events pushed just before the end are still read.
+                    let mut st = self.core.st.borrow_mut();
+                    let q = st.streams.entry(stream).or_default();
+                    return Poll::Ready(q.events.pop_front());
+                }
+                Poll::Pending
+            })
+            .await;
+            match next {
+                Some(e) => on(e),
+                None => break,
+            }
+        }
+        self.core.update(|st| {
+            st.streams.remove(&stream);
+        });
+        done.unwrap_or_else(|| Err(Failure::new("the stream ended")))
+    }
+
+    /// The cwd's team's week, read now (it waits while the app reads it); kept for Tab.
+    pub async fn week(&self, team: i64) -> Result<Rc<TeamWeek>, String> {
+        let w: TeamWeek = self
+            .get("week", json!({ "teamId": team }))
+            .await
+            .map_err(|f| f.message)?;
+        if let Some(why) = &w.failed {
+            return Err(why.clone());
+        }
+        let w = Rc::new(w);
+        let kept = w.clone();
+        self.core.update(|st| {
+            if st.cwd_team().is_some_and(|t| t.id == kept.team_id) {
+                st.set_week(Some(kept));
+                st.settle_cwd();
+                st.notify();
+            }
+        });
+        Ok(w)
+    }
+
+    /// The same week with the free agents read.
+    pub async fn market(&self, team: i64) -> Result<Rc<TeamWeek>, String> {
+        let w: TeamWeek = self
+            .get("market", json!({ "teamId": team }))
+            .await
+            .map_err(|f| f.message)?;
+        if let Some(why) = &w.failed {
+            return Err(why.clone());
+        }
+        let w = Rc::new(w);
+        let kept = w.clone();
+        self.core.update(|st| {
+            if st.cwd_team().is_some_and(|t| t.id == kept.team_id) {
+                st.set_week(Some(kept));
+            }
+        });
+        Ok(w)
+    }
+}
+
+/// A command that ⌃C can stop: it ends at once (None) when its flag is set.
+struct Cancellable {
+    inner: Fut<()>,
+    flag: Rc<CancelFlag>,
+}
+
+impl Future for Cancellable {
+    type Output = Option<()>;
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<()>> {
+        if self.flag.set.get() {
+            return Poll::Ready(None);
+        }
+        *self.flag.waker.borrow_mut() = Some(cx.waker().clone());
+        self.inner.as_mut().poll(cx).map(Some)
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod testing;
+#[cfg(test)]
+mod tests;

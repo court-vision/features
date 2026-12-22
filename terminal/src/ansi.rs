@@ -130,7 +130,7 @@ impl Backend for AnsiBackend {
 
 /// One cell's look as a single SGR sequence, starting from a reset. The named colors are the
 /// terminal's own palette, so the web app's theme (or your terminal's) decides what they look like.
-fn sgr(fg: Color, bg: Color, modifier: Modifier) -> String {
+pub(crate) fn sgr(fg: Color, bg: Color, modifier: Modifier) -> String {
     let mut codes: Vec<String> = vec!["0".into()];
     for (m, code) in [
         (Modifier::BOLD, "1"),

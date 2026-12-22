@@ -1,0 +1,597 @@
+//! The writes: `swap`, `start`, `bench`, `add`, `drop`. A write names its players here (names,
+//! quoted names, macros), has the app plan it against your team as it stands, prints what it will
+//! do, then asks `Send to ESPN? [y/N]` on the line below: `y` sends, anything else (Enter alone
+//! too) sends nothing. `-y` / `--yes` sends without asking, `--dry` only prints. Never the Week
+//! desk's tray (James, 2026-12-20).
+
+use ratatui::style::Style;
+use serde::Deserialize;
+use serde_json::{json, Value};
+
+use super::cmds::{macro_picks_in, many_doc, num, read_team, signed};
+use super::data::{Plan, PlanMove, PlanPlayer, Sent, TeamWeek};
+use super::paths::{fold, match_players, parse_macro, Macro, ShellPlayer, ShellTeam, Where};
+use super::print::{bold, dim, down, err, mid, note, plain, up, warn, Block, Doc, Seg, Table};
+use super::{Cx, Interrupt};
+
+// ---------------------------------------------------------------------------
+// A write's line
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Default, PartialEq)]
+pub struct Flags {
+    /// `-y` / `--yes`: send without asking.
+    pub yes: bool,
+    /// `--dry`: say what it would do, send nothing.
+    pub dry: bool,
+}
+
+/// One thing named on the line: a macro, or a run of words a name (or two) is in.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Segment {
+    Macro(Macro),
+    Words(Vec<String>),
+}
+
+#[derive(Debug, Default, PartialEq)]
+pub struct WriteLine {
+    pub flags: Flags,
+    /// Unknown flags and macros, for an error.
+    pub unknown: Vec<String>,
+    /// What it names before `drop` (all of it, for a command with no `drop`).
+    pub main: Vec<Segment>,
+    /// `add X drop Y`: what it names after `drop`; None when there is no `drop`.
+    pub drop: Option<Vec<Segment>>,
+}
+
+/// A write command's words (the shell's, quotes already off): flags out, macros apart, a quoted
+/// name kept whole, the rest in runs. `drop_word` splits `add X drop Y`.
+pub fn parse_line(words: &[String], drop_word: bool) -> WriteLine {
+    let mut line = WriteLine::default();
+    let mut in_drop = false;
+    for w in words {
+        let into = if in_drop {
+            line.drop.get_or_insert_with(Vec::new)
+        } else {
+            &mut line.main
+        };
+        if w == "-y" || w == "--yes" {
+            line.flags.yes = true;
+        } else if w == "--dry" {
+            line.flags.dry = true;
+        } else if w.starts_with('-') && w.len() > 1 {
+            line.unknown.push(w.clone());
+        } else if drop_word && !in_drop && fold(w) == "drop" {
+            in_drop = true;
+            line.drop = Some(vec![]);
+        } else if w.starts_with('@') {
+            match parse_macro(w) {
+                Some(m) => into.push(Segment::Macro(m)),
+                None => line.unknown.push(w.clone()),
+            }
+        } else {
+            // A quoted name (one word with a space in it) stands alone.
+            let spaced = w.contains(char::is_whitespace);
+            match into.last_mut() {
+                Some(Segment::Words(run))
+                    if !spaced && !run.iter().any(|x| x.contains(char::is_whitespace)) =>
+                {
+                    run.push(w.clone())
+                }
+                _ => into.push(Segment::Words(vec![w.clone()])),
+            }
+        }
+    }
+    line
+}
+
+/// Why a name named nobody, or several.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Miss {
+    pub error: String,
+    pub many: Vec<ShellPlayer>,
+}
+
+impl Miss {
+    fn new(error: impl Into<String>) -> Self {
+        Miss {
+            error: error.into(),
+            many: vec![],
+        }
+    }
+}
+
+/// The player a name names in `pool`: the same name, or the only match.
+pub fn name_one(pool: &[ShellPlayer], q: &str, whose: &str) -> Result<ShellPlayer, Miss> {
+    let hits = match_players(pool, q);
+    match hits.first() {
+        None => Err(Miss::new(format!("no {whose} named \"{q}\""))),
+        Some(h) if hits.len() == 1 || fold(&h.name) == fold(q.trim()) => Ok((*h).clone()),
+        Some(_) => Err(Miss {
+            error: format!("\"{q}\" could be {} players: ⇥ picks one", hits.len()),
+            many: hits.into_iter().cloned().collect(),
+        }),
+    }
+}
+
+/// A run of words as two players of `pool`: the one way to split it so each side names one
+/// ("josh giddey cade cunningham", "maxey white"), the split where both are whole names winning a tie.
+pub fn split_two(
+    words: &[String],
+    pool: &[ShellPlayer],
+    whose: &str,
+) -> Result<[ShellPlayer; 2], Miss> {
+    if words.len() < 2 {
+        return Err(Miss::new("name two players"));
+    }
+    let mut fits: Vec<([ShellPlayer; 2], u8)> = vec![];
+    // A split where one side names one player and the other could be several says which to finish.
+    let mut unsure: Option<Miss> = None;
+    for k in 1..words.len() {
+        let left = words[..k].join(" ");
+        let right = words[k..].join(" ");
+        let a = name_one(pool, &left, whose);
+        let b = name_one(pool, &right, whose);
+        if a.is_ok() != b.is_ok() && unsure.is_none() {
+            let miss = a.as_ref().err().or(b.as_ref().err()).cloned();
+            unsure = miss.filter(|m| !m.many.is_empty());
+        }
+        let (Ok(a), Ok(b)) = (a, b) else { continue };
+        if a.espn_id == b.espn_id && a.name == b.name {
+            continue;
+        }
+        let whole =
+            u8::from(fold(&a.name) == fold(&left)) + u8::from(fold(&b.name) == fold(&right));
+        fits.push(([a, b], whole));
+    }
+    let joined = words.join(" ");
+    let Some(best) = fits.iter().map(|f| f.1).max() else {
+        return Err(unsure
+            .unwrap_or_else(|| Miss::new(format!("couldn't find two players in \"{joined}\""))));
+    };
+    let mut top: Vec<[ShellPlayer; 2]> = fits
+        .into_iter()
+        .filter(|f| f.1 == best)
+        .map(|f| f.0)
+        .collect();
+    if top.len() > 1 {
+        return Err(Miss::new(format!(
+            "\"{joined}\" splits more than one way: put each name in quotes"
+        )));
+    }
+    Ok(top.remove(0))
+}
+
+// ---------------------------------------------------------------------------
+// Naming the players, against the team's week
+// ---------------------------------------------------------------------------
+
+fn pool(w: &TeamWeek, r#where: Where) -> Vec<ShellPlayer> {
+    w.players
+        .iter()
+        .filter(|p| p.r#where == r#where)
+        .cloned()
+        .collect()
+}
+
+/// Where a write acts: its team and day folder, fixed when it started.
+#[derive(Clone, Copy)]
+struct At<'a> {
+    team: &'a ShellTeam,
+    day: Option<usize>,
+}
+
+/// The one player a macro names from `among`, in the write's own team and day.
+async fn macro_one(
+    cx: &Cx,
+    at: At<'_>,
+    m: &Macro,
+    among: &[ShellPlayer],
+    whose: &str,
+) -> Result<ShellPlayer, Miss> {
+    let picks = macro_picks_in(cx, m, at.team, at.day)
+        .await
+        .map_err(Miss::new)?;
+    let mine: Vec<ShellPlayer> = picks
+        .picks
+        .iter()
+        .filter(|p| among.iter().any(|x| x.espn_id == p.player.espn_id))
+        .map(|p| p.player.clone())
+        .collect();
+    match mine.len() {
+        0 if picks.picks.is_empty() => Err(Miss::new(format!(
+            "{} names nobody: {}",
+            m.word, picks.about
+        ))),
+        0 => Err(Miss::new(format!("{} names no {whose}", m.word))),
+        1 => Ok(mine[0].clone()),
+        n => Err(Miss {
+            error: format!("{} names {n} players: ⇥ walks them, or name one", m.word),
+            many: mine,
+        }),
+    }
+}
+
+/// `count` players from what the line names: one segment each, or one run of words split in two.
+async fn pick(
+    cx: &Cx,
+    at: At<'_>,
+    segs: &[Segment],
+    count: usize,
+    among: &[ShellPlayer],
+    whose: &str,
+) -> Result<Vec<ShellPlayer>, Miss> {
+    let n = if count == 2 {
+        "two players"
+    } else {
+        "a player"
+    };
+    if segs.is_empty() {
+        return Err(Miss::new(format!("name {n}")));
+    }
+    if count == 2 && segs.len() == 1 {
+        if let Segment::Words(w) = &segs[0] {
+            return split_two(w, among, whose).map(|p| p.to_vec());
+        }
+    }
+    if segs.len() != count {
+        return Err(Miss::new(format!(
+            "name {n}{}",
+            if count == 1 { ", one only" } else { "" }
+        )));
+    }
+    let mut out = vec![];
+    for seg in segs {
+        out.push(match seg {
+            Segment::Macro(m) => macro_one(cx, at, m, among, whose).await?,
+            Segment::Words(w) => name_one(among, &w.join(" "), whose)?,
+        });
+    }
+    if count == 2 && out[0].espn_id == out[1].espn_id {
+        return Err(Miss::new("name two different players"));
+    }
+    Ok(out)
+}
+
+// ---------------------------------------------------------------------------
+// One write: named, planned, asked, sent
+// ---------------------------------------------------------------------------
+
+/// What the app answers a plan with.
+#[derive(Deserialize)]
+struct Planned {
+    plan: Plan,
+}
+
+pub(crate) async fn run(cx: &Cx, cmd: &str, words: &[String]) {
+    let line = parse_line(words, cmd == "add");
+    if let Some(u) = line.unknown.first() {
+        let why = if u.starts_with('@') {
+            format!("no macro {u}: macros lists them")
+        } else {
+            format!("no flag {u}: the flags are -y, --yes and --dry")
+        };
+        return cx.print(vec![err(cmd, why)]);
+    }
+    cx.teams().await;
+    cx.live(vec![]);
+    let Some(team) = cx.cwd_team() else {
+        return cx.print(vec![err(
+            cmd,
+            "cd into one of your teams first: cd ~/<team>",
+        )]);
+    };
+    // The day folder the command started in, found in the week once it is read (a weekday taken
+    // on trust until then): a day the week doesn't have is refused, never planned as today.
+    let asked = cx.cwd();
+    let Some(mut week) = read_team(cx, &team, cmd).await else {
+        return;
+    };
+    let day = match cx.day_at(&asked) {
+        Ok(d) => d,
+        Err(e) => return cx.print(vec![err(cmd, format!("{} has {e}", team.slug))]),
+    };
+    // Macros on the line are asked of this team and day, not wherever the prompt is by then.
+    let at = At { team: &team, day };
+    let mine = pool(&week, Where::Roster);
+    let whose = "player of yours";
+    let op: Result<Value, Miss> = match cmd {
+        "swap" => pick(cx, at, &line.main, 2, &mine, whose)
+            .await
+            .map(|p| json!({ "kind": "swap", "a": p[0].espn_id, "b": p[1].espn_id })),
+        "start" | "bench" => pick(cx, at, &line.main, 1, &mine, whose)
+            .await
+            .map(|p| json!({ "kind": cmd, "p": p[0].espn_id })),
+        "drop" => pick(cx, at, &line.main, 1, &mine, whose)
+            .await
+            .map(|p| json!({ "kind": "drop", "p": p[0].espn_id })),
+        _ => {
+            // An add names a free agent: they are read the first time one is named.
+            let mut fa = pick(cx, at, &line.main, 1, &pool(&week, Where::Fa), "free agent").await;
+            if matches!(&fa, Err(m) if m.many.is_empty()) && !week.market_ready {
+                cx.live(vec![note("reading free agents…")]);
+                match cx.market(team.id).await {
+                    Ok(w) => week = w,
+                    Err(e) => return cx.land(vec![err(cmd, e)]),
+                }
+                cx.live(vec![]);
+                fa = pick(cx, at, &line.main, 1, &pool(&week, Where::Fa), "free agent").await;
+            }
+            match (fa, &line.drop) {
+                (Err(m), _) => Err(m),
+                (Ok(_), Some(d)) if d.is_empty() => {
+                    Err(Miss::new("drop who? add <free agent> drop <player>"))
+                }
+                (Ok(f), Some(d)) => pick(cx, at, d, 1, &mine, whose)
+                    .await
+                    .map(|o| json!({ "kind": "add", "fa": f[0].espn_id, "drop": o[0].espn_id })),
+                (Ok(f), None) => Ok(json!({ "kind": "add", "fa": f[0].espn_id, "drop": null })),
+            }
+        }
+    };
+    let op = match op {
+        Ok(op) => op,
+        Err(m) => return failed(cx, cmd, m),
+    };
+    cx.live(vec![note("planning…")]);
+    let plan = match cx
+        .get::<Planned>("plan", json!({ "teamId": team.id, "day": day, "op": op }))
+        .await
+    {
+        Ok(p) => p.plan,
+        Err(f) => return cx.land(vec![err(cmd, f.message)]),
+    };
+    cx.land(plan_doc(cx, &plan));
+    let flags = &line.flags;
+    if flags.dry {
+        cx.tell("forget", json!({ "id": plan.id }));
+        return cx.print(vec![note("--dry · nothing sent")]);
+    }
+    if flags.yes {
+        cx.print(vec![Block::Line(vec![
+            plain("  Send to ESPN? "),
+            dim("[y/N] "),
+            plain("-y"),
+        ])]);
+    } else {
+        let answer = cx.ask(vec![plain("  Send to ESPN? "), dim("[y/N] ")]).await;
+        if !matches!(answer.trim().to_lowercase().as_str(), "y" | "yes") {
+            cx.tell("forget", json!({ "id": plan.id }));
+            return cx.print(vec![note("not sent")]);
+        }
+    }
+    send(cx, &team, plan.id).await;
+}
+
+fn failed(cx: &Cx, cmd: &str, m: Miss) {
+    if m.many.is_empty() {
+        cx.land(vec![err(cmd, m.error)]);
+    } else {
+        let mut doc = many_doc(cmd, "", &m.many);
+        doc[0] = err(cmd, m.error);
+        cx.land(doc);
+    }
+}
+
+/// The send: ⌃C can't stop it once it is out.
+async fn send(cx: &Cx, team: &ShellTeam, id: i64) {
+    cx.on_interrupt(Interrupt::Hold);
+    cx.live(vec![note("sending…")]);
+    // An answer says sent or not made; no answer (the call failed, or its answer didn't read)
+    // says neither, and the plan may have gone out: the team's lineup on ESPN is the record.
+    let sent = match cx
+        .get::<Sent>("send", json!({ "id": id, "teamId": team.id }))
+        .await
+    {
+        Ok(s) => s,
+        Err(f) => {
+            return cx.land(vec![Block::Line(vec![
+                plain("  "),
+                warn("? not known"),
+                dim(format!(
+                    " · {} · look at {} on ESPN or the Week desk before running it again",
+                    f.message, team.name
+                )),
+            ])]);
+        }
+    };
+    let took = sent
+        .ms
+        .map(|ms| format!(" · {:.1} s", ms as f64 / 1000.0))
+        .unwrap_or_default();
+    let tail = format!(
+        "{}{took}",
+        if sent.message.is_empty() {
+            String::new()
+        } else {
+            format!(" · {}", sent.message)
+        }
+    );
+    let mark = if sent.ok {
+        up("✓ sent")
+    } else {
+        down("✗ not made")
+    };
+    cx.land(vec![Block::Line(vec![plain("  "), mark, dim(tail)])]);
+}
+
+// ---------------------------------------------------------------------------
+// What a plan prints
+// ---------------------------------------------------------------------------
+
+/// The plan, as the line above `Send to ESPN?`: what it moves, then what it does to the week.
+pub(crate) fn plan_doc(cx: &Cx, p: &Plan) -> Doc {
+    let what = match p.kind.as_str() {
+        "lineup" => format!("lineup · {}", p.day.clone().unwrap_or_default()),
+        "add" => {
+            let verb = if p.drop.is_some() {
+                "add and drop"
+            } else {
+                "add"
+            };
+            let when = if p.scheduled {
+                format!("scheduled for {}", p.day.clone().unwrap_or_default())
+            } else {
+                "now".into()
+            };
+            format!("{verb} · {when}")
+        }
+        _ => match &p.leaves {
+            Some(d) => format!("drop · made now: he plays out today and leaves from {d}"),
+            None => "drop · made now".into(),
+        },
+    };
+    let mut doc = vec![Block::Line(vec![
+        plain("  "),
+        bold(p.team.clone()),
+        dim(format!(" · {what}")),
+    ])];
+    let mut t = Table::plain();
+    if p.kind == "lineup" {
+        for m in &p.moves {
+            t = t.row(move_row(cx, m));
+        }
+    } else {
+        if let Some(a) = &p.add {
+            let games = p.games.map(|g| {
+                format!(
+                    "{g} game{} {}",
+                    if g == 1 { "" } else { "s" },
+                    p.lands
+                        .as_ref()
+                        .map(|l| format!("from {l}"))
+                        .unwrap_or_else(|| "left".into())
+                )
+            });
+            t = t.row(vec![
+                vec![up("+")],
+                vec![cx.name(&a.who, Style::default())],
+                vec![dim(a.team.clone().unwrap_or_default())],
+                vec![dim(games.unwrap_or_default())],
+            ]);
+        }
+        if let Some(d) = &p.drop {
+            t = t.row(vec![
+                vec![down("−")],
+                vec![cx.name(&d.who, Style::default())],
+                vec![dim(d.team.clone().unwrap_or_default())],
+                vec![dim(value_text(d))],
+            ]);
+        }
+    }
+    doc.push(Block::Table(t));
+    if let Some(timing) = &p.timing {
+        doc.push(note(timing.clone()));
+    }
+    doc.push(gain_line(p.gain));
+    if let Some(c) = &p.carries {
+        doc.push(note(format!(
+            "ESPN carries it into {c}, until a day there has its own lineup"
+        )));
+    }
+    if let Some(left) = p.adds_left {
+        doc.push(note(format!("uses 1 of the {left} adds left this matchup")));
+    }
+    doc
+}
+
+fn move_row(cx: &Cx, m: &PlanMove) -> Vec<Vec<Seg>> {
+    let mark = match m.role.as_str() {
+        "start" => up("↑"),
+        "bench" => down("↓"),
+        _ => mid("→"),
+    };
+    let last = match (&m.status, m.has_game) {
+        (Some(s), _) => warn(s.clone()),
+        (None, true) => dim(format!("{} proj", num(m.proj, 1))),
+        (None, false) => dim("·"),
+    };
+    vec![
+        vec![mark],
+        vec![cx.name(&m.who, Style::default())],
+        vec![mid(format!("{} → {}", m.from, m.to))],
+        vec![dim(m.game.clone().unwrap_or_default())],
+        vec![last],
+    ]
+}
+
+/// "ROS 31.2 a game", or his average where he has no rest-of-season value.
+fn value_text(p: &PlanPlayer) -> String {
+    match p.ros {
+        Some(r) => format!("ROS {} a game", num(Some(r), 1)),
+        None => format!("{} a game", num(p.avg, 1)),
+    }
+}
+
+fn gain_line(gain: Option<f64>) -> Block {
+    let g = gain.unwrap_or(0.0);
+    if g.abs() < 0.05 {
+        return note("no change to your week's projection");
+    }
+    let n = if g > 0.0 {
+        up(signed(g))
+    } else {
+        down(signed(g))
+    };
+    Block::Line(vec![plain("  "), n, dim(" to your week, as projected")])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn p(name: &str, id: i64) -> ShellPlayer {
+        ShellPlayer {
+            name: name.into(),
+            team: None,
+            pos: None,
+            nba_id: None,
+            espn_id: Some(id),
+            r#where: Where::Roster,
+        }
+    }
+
+    fn words(s: &str) -> Vec<String> {
+        s.split(' ').map(String::from).collect()
+    }
+
+    #[test]
+    fn lines_split() {
+        let l = parse_line(&words("josh giddey drop @worst -y"), true);
+        assert!(l.flags.yes && !l.flags.dry);
+        assert_eq!(l.main, vec![Segment::Words(words("josh giddey"))]);
+        assert!(matches!(l.drop.as_deref(), Some([Segment::Macro(m)]) if m.name == "worst"));
+        let l = parse_line(
+            &["Victor Wembanyama".to_string(), "maxey".to_string()],
+            false,
+        );
+        assert_eq!(
+            l.main,
+            vec![
+                Segment::Words(vec!["Victor Wembanyama".into()]),
+                Segment::Words(vec!["maxey".into()])
+            ]
+        );
+        assert_eq!(
+            parse_line(&words("x --now @nope"), false).unknown,
+            vec!["--now", "@nope"]
+        );
+    }
+
+    #[test]
+    fn names_split_in_two() {
+        let pool = vec![
+            p("Victor Wembanyama", 1),
+            p("Tyrese Maxey", 2),
+            p("Derrick White", 3),
+            p("Coby White", 4),
+        ];
+        let two = split_two(&words("wemby maxey"), &pool, "player");
+        assert!(two.is_err(), "wemby is a nickname the names don't hold");
+        let two = split_two(&words("wembanyama maxey"), &pool, "player").unwrap();
+        assert_eq!((two[0].espn_id, two[1].espn_id), (Some(1), Some(2)));
+        let miss = split_two(&words("maxey white"), &pool, "player").unwrap_err();
+        assert_eq!(miss.many.len(), 2, "which White: {miss:?}");
+        assert!(name_one(&pool, "derrick white", "player").is_ok());
+    }
+}
