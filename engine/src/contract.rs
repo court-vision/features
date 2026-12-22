@@ -8,7 +8,7 @@
 //! | `GET /v1/state` | Which build is this, and how fresh is what it was built from |
 //! | `GET /v1/changes?since={version}` | Whose estimates moved since a given state |
 //! | `GET /v1/rows` | Every player's row as `nba.player_projections` stores it, from the state answering |
-//! | `POST /v1/rerun` | Rebuild from what the tables hold now (cron-runner calls it on each event) |
+//! | `POST /v1/rerun` | Rebuild from what the tables hold now (gofer calls it on each event) |
 //!
 //! Rules every call keeps: NBA ids and calendar dates only (the caller translates fantasy weeks and
 //! ESPN ids); the chance and the line come back separately as well as multiplied, so a caller can

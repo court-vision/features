@@ -280,7 +280,7 @@ async fn the_engine_is_off_without_a_database() {
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{path}");
         assert!(answer["error"].as_str().unwrap().contains("DATABASE_URL"), "{path}");
     }
-    // cron-runner's events are taken and dropped, so they do not pile up while the engine is off
+    // gofer's events are taken and dropped, so they do not pile up while the engine is off
     let events = json!({"trigger": "event", "events": [{"id": 1, "kind": "verdict.changed", "keys": {}, "at": "x"}]});
     let (status, _) = call(app(Some("t")), "POST", "/v1/rerun", None, events.clone()).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
@@ -312,7 +312,7 @@ async fn an_engine_without_a_state_says_why() {
     assert!(answer["error"].as_str().unwrap().contains("no state built yet"));
 }
 
-/// An engine that reads no database cannot rerun: cron-runner is told so (503) and asks again.
+/// An engine that reads no database cannot rerun: gofer is told so (503) and asks again.
 #[tokio::test]
 async fn a_rerun_that_cannot_read_is_refused_for_a_retry() {
     let engine = Arc::new(engine::service::Engine::new(engine::coefficients::bundled().unwrap()));
