@@ -1,0 +1,1197 @@
+//! A team's week laid out: each day's lineup spot by spot, each player's cell each day, each side's
+//! day totals, the score now and the projected finish. Ported from the Week desk's
+//! `lib/week-grid.ts` (`buildWeekGrid`), what-ifs and all: each day's staged moves, staged drops, a
+//! previewed add or a stream lane's chain of them, the lineup mode and the days autoslot holds.
+//!
+//! The answer names players by id (`playerId`); the players themselves are in the week's source.
+
+use std::cmp::Ordering;
+use std::collections::{HashMap, HashSet};
+
+use serde::{Deserialize, Serialize};
+
+use super::board::{
+    assignment, is_active_slot, normalize, slot_name, slot_rows, LineupPlayer, LineupState, Staged, BENCH_SLOT_ID,
+    IR_SLOT_ID, UTIL_SLOT_ID,
+};
+use super::plan::{active_slots, assign_min, plan_day, recorded_slots, PlanCandidate, PlanSlot};
+use super::source::{
+    avg_on, DayGame, DayKind, GameStatus, PerSide, Ruling, SourcePlayer, StatLine, WeekDay, WeekSource,
+};
+
+/// How days ahead are lined up: as set on ESPN (carried forward) or the best fit for each day's games.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Mode {
+    #[default]
+    Espn,
+    Best,
+}
+
+/// A free agent previewed in place of a rostered player (one stretch of a stream lane's chain).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Incoming {
+    pub player: SourcePlayer,
+    /// The rostered player he would replace.
+    pub replaces: i64,
+    /// The first day the swap applies (a pickup scheduled ahead); None: an add made now.
+    #[serde(default)]
+    pub from: Option<usize>,
+    /// The day he leaves again (exclusive), for one stretch of a lane; None: he stays.
+    #[serde(default)]
+    pub until: Option<usize>,
+}
+
+/// A player staged to drop, gone from `from` (a day index) on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Leave {
+    pub id: i64,
+    pub from: usize,
+}
+
+/// One day's ESPN lineup and the moves staged on it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DayBoard<'a> {
+    pub board: &'a LineupState,
+    pub staged: Staged,
+}
+
+/// Everything the grid is built from (`GridInput`).
+pub struct GridInput<'a> {
+    pub source: &'a WeekSource,
+    /// Today's board (the first read one before today), as it stands once staged drops have gone.
+    pub board: Option<&'a LineupState>,
+    /// Today's staged moves.
+    pub staged: &'a Staged,
+    /// Each day's own board with its staging, by day index.
+    pub day_boards: &'a [Option<DayBoard<'a>>],
+    pub incoming: &'a [Incoming],
+    pub dropping: &'a [Leave],
+    /// The day the roster column describes.
+    pub view_day: usize,
+    pub mode: Mode,
+    /// Days autoslot planned whole: each stands as its board with its staging.
+    pub held: &'a HashSet<usize>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CellState {
+    None,
+    Final,
+    Live,
+    Upcoming,
+    Out,
+    Dnp,
+}
+
+/// Why a game doesn't count.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "UPPERCASE")]
+pub enum CellTag {
+    Bench,
+    Sits,
+    Ir,
+    Drop,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct GridCell {
+    pub state: CellState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<StatLine>,
+    /// Points (final / live) or the projection (upcoming).
+    pub value: Option<f64>,
+    pub opp: Option<String>,
+    /// Tip time ("19:30" ET) or the game clock.
+    pub note: Option<String>,
+    /// The day's NBA date, which the tip is on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub date: Option<String>,
+    pub counts: bool,
+    pub tag: Option<CellTag>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ruling: Option<Ruling>,
+}
+
+impl GridCell {
+    pub fn none() -> Self {
+        GridCell {
+            state: CellState::None,
+            line: None,
+            value: None,
+            opp: None,
+            note: None,
+            date: None,
+            counts: false,
+            tag: None,
+            ruling: None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RowKind {
+    Player,
+    Open,
+    Incoming,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GridRow {
+    pub key: String,
+    pub kind: RowKind,
+    /// Slot on the selected day: "PG", "UT", "BE", "IR", "—" or "DROP".
+    pub slot: String,
+    pub slot_id: Option<i64>,
+    pub player_id: Option<i64>,
+    pub cells: Vec<GridCell>,
+    pub total: f64,
+    pub staged: bool,
+    pub outgoing: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dropped: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub later: Option<bool>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DayTotal {
+    pub actual: Option<f64>,
+    pub projected: Option<f64>,
+    pub starts: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SeatGroup {
+    Active,
+    Bench,
+    Ir,
+    Drop,
+}
+
+/// One lineup spot: a slot instance (UT has three), a bench spot or an IR spot.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SlotRowDef {
+    pub key: String,
+    pub slot_id: i64,
+    pub slot: String,
+    pub group: SeatGroup,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Seat {
+    pub player_id: i64,
+    pub cell: GridCell,
+    pub staged: bool,
+    pub incoming: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shifted: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outgoing: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dropped: Option<bool>,
+}
+
+/// Every day's lineup, spot by spot: `seats[day][row]` is who sits in `slots[row]` that day.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DailyLineups {
+    pub slots: Vec<SlotRowDef>,
+    pub seats: Vec<Vec<Option<Seat>>>,
+    pub board_day: Option<usize>,
+    pub editable: Vec<bool>,
+    pub as_it_stood: Vec<bool>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WeekGrid {
+    pub days: Vec<WeekDay>,
+    pub view_day: usize,
+    pub rows: Vec<GridRow>,
+    pub lineups: DailyLineups,
+    pub you: Vec<DayTotal>,
+    pub opp: Vec<DayTotal>,
+    pub now: PerSide<f64>,
+    pub projected: PerSide<f64>,
+    pub starts_left: PerSide<u32>,
+}
+
+/// The daily lineups' row id for a player leaving the roster.
+pub const DROP_ROW_ID: i64 = -1;
+
+/// JavaScript's `Math.round(n * 10) / 10`: halves round up, toward +infinity.
+pub fn round1(n: f64) -> f64 {
+    let x = n * 10.0;
+    let f = x.floor();
+    (if x - f >= 0.5 { f + 1.0 } else { f }) / 10.0
+}
+
+/// The roster column's day until one is picked: today (the last day once the period is over, the
+/// first before it starts).
+pub fn default_view_day(source: &WeekSource) -> usize {
+    source.today_index.unwrap_or_else(|| {
+        if !source.days.is_empty() && source.days.iter().all(|d| d.kind == DayKind::Past) {
+            source.days.len() - 1
+        } else {
+            0
+        }
+    })
+}
+
+/// Everyone on your roster on a day still to play: today's roster, then those joining it later.
+pub fn week_roster(source: &WeekSource) -> Vec<&SourcePlayer> {
+    source.mine.iter().chain(source.arriving.iter()).collect()
+}
+
+type Assign = HashMap<i64, i64>;
+
+fn same_assignment(a: &Assign, b: &Assign) -> bool {
+    a.len() == b.len() && a.iter().all(|(k, v)| b.get(k) == Some(v))
+}
+
+fn open_row(slot_id: i64, ordinal: usize, day_count: usize) -> GridRow {
+    GridRow {
+        key: format!("open-{slot_id}-{ordinal}"),
+        kind: RowKind::Open,
+        slot: slot_name(slot_id),
+        slot_id: Some(slot_id),
+        player_id: None,
+        cells: (0..day_count).map(|_| GridCell::none()).collect(),
+        total: 0.0,
+        staged: false,
+        outgoing: false,
+        dropped: None,
+        later: None,
+    }
+}
+
+fn game_on(p: &SourcePlayer, day: usize) -> Option<&DayGame> {
+    p.games.get(day).and_then(Option::as_ref)
+}
+
+fn by_avg_desc(a: &SourcePlayer, b: &SourcePlayer) -> Ordering {
+    b.avg.partial_cmp(&a.avg).unwrap_or(Ordering::Equal)
+}
+
+/// Those with a game on `day` first, then by projection.
+fn by_game_then_avg(day: usize) -> impl Fn(&&SourcePlayer, &&SourcePlayer) -> Ordering {
+    move |a, b| {
+        (game_on(b, day).is_some() as i32).cmp(&(game_on(a, day).is_some() as i32)).then_with(|| by_avg_desc(a, b))
+    }
+}
+
+// Tie-breaks, far below any real projection: keep a player where he sits, keep a free agent who
+// wouldn't score off an active spot, and seat a free agent at a position before UT. Each is worth
+// less than the one before, so none of them ever costs an extra move.
+const STAY: f64 = 0.01;
+const BENCH_IF_IDLE: f64 = 0.005;
+const FLEX: f64 = 0.002;
+const FORBID: f64 = 1e9;
+
+struct SeatInput<'a, 'b> {
+    /// The day's lineup as set; updated in place.
+    assign: &'b mut Assign,
+    incoming: &'a Incoming,
+    roster: &'b [&'a SourcePlayer],
+    day: usize,
+    eligible_of: &'b dyn Fn(&SourcePlayer) -> Vec<i64>,
+    slots: &'b [PlanSlot],
+    ir_ids: &'b HashSet<i64>,
+    /// Players whose games have started: they stay where they are.
+    locked: &'b HashSet<i64>,
+}
+
+/// Seat a previewed free agent where he helps most on a day whose lineup is set: an exact
+/// assignment that maximizes the day's projected points, then moves as few players as it can. It
+/// only makes room for him: starters may change spots, one may drop to the bench where he takes the
+/// spot, but nobody comes off the bench. Returns the players it moved.
+fn seat_incoming_best(input: SeatInput) -> HashSet<i64> {
+    let SeatInput { assign, incoming, roster, day, eligible_of, slots, ir_ids, locked } = input;
+    let before = assign.clone();
+    assign.remove(&incoming.replaces);
+    let fa = &incoming.player;
+    let value = |p: &SourcePlayer| match game_on(p, day) {
+        Some(g) if !g.out && g.status == GameStatus::Scheduled => avg_on(p, day),
+        _ => 0.0,
+    };
+
+    // In IR on this day (one the day's lineup doesn't place: in IR today).
+    let in_ir = |id: i64| match assign.get(&id) {
+        Some(slot) => *slot == IR_SLOT_ID,
+        None => ir_ids.contains(&id),
+    };
+    let movers: Vec<&SourcePlayer> = roster
+        .iter()
+        .copied()
+        .filter(|p| p.id != incoming.replaces && !in_ir(p.id) && !locked.contains(&p.id))
+        .chain(std::iter::once(fa))
+        .collect();
+    let mut held: HashMap<i64, i64> = HashMap::new();
+    for (id, slot) in assign.iter() {
+        if locked.contains(id) && *slot != IR_SLOT_ID {
+            *held.entry(*slot).or_insert(0) += 1;
+        }
+    }
+    let mut instances: Vec<i64> = Vec::new();
+    for sl in slots {
+        for _ in held.get(&sl.slot_id).copied().unwrap_or(0)..sl.count {
+            instances.push(sl.slot_id);
+        }
+    }
+    instances.extend(std::iter::repeat_n(BENCH_SLOT_ID, movers.len()));
+
+    let cost: Vec<Vec<f64>> = movers
+        .iter()
+        .map(|p| {
+            let was = assign.get(&p.id).copied();
+            let benched = p.id != fa.id && (was == Some(BENCH_SLOT_ID) || was.is_none());
+            let v = value(p);
+            let eligible = eligible_of(p);
+            instances
+                .iter()
+                .map(|&slot| {
+                    if slot != BENCH_SLOT_ID {
+                        if benched || !eligible.contains(&slot) {
+                            return FORBID;
+                        }
+                        let stay = if was == Some(slot) { STAY } else { 0.0 };
+                        let flex = if p.id == fa.id && slot == UTIL_SLOT_ID { FLEX } else { 0.0 };
+                        return -(v + stay) + flex;
+                    }
+                    let stay = if was == Some(BENCH_SLOT_ID) { STAY } else { 0.0 };
+                    let idle = if p.id == fa.id && v == 0.0 { BENCH_IF_IDLE } else { 0.0 };
+                    -(stay + idle)
+                })
+                .collect()
+        })
+        .collect();
+
+    let pick = assign_min(&cost);
+    for (i, p) in movers.iter().enumerate() {
+        let slot = pick.get(i).and_then(|&j| instances.get(j).map(|s| (j, *s)));
+        match slot {
+            Some((j, slot)) if cost[i][j] < FORBID => assign.insert(p.id, slot),
+            _ => assign.insert(p.id, BENCH_SLOT_ID),
+        };
+    }
+    movers.iter().filter(|p| p.id != fa.id && before.get(&p.id) != assign.get(&p.id)).map(|p| p.id).collect()
+}
+
+pub fn build_week_grid(input: &GridInput) -> WeekGrid {
+    let GridInput { source, board, staged, day_boards: day_boards_in, incoming, dropping, view_day, mode, held } =
+        *input;
+    let days = &source.days;
+    let n = days.len();
+    let today_index = source.today_index;
+    let as_set = mode == Mode::Espn && board.is_some();
+    let kind = |day: usize| days[day].kind;
+
+    // A finished day's lineup as it stood (player id -> slot), when the API has it on record.
+    let stood: Vec<Option<Assign>> = (0..n)
+        .map(|d| {
+            if kind(d) != DayKind::Past {
+                return None;
+            }
+            source.past_lineups.you.get(d).and_then(Option::as_ref).map(|s| s.iter().copied().collect())
+        })
+        .collect();
+    let stood_on = |day: usize| stood.get(day).and_then(Option::as_ref);
+    // Until the board loads (or when it can't), a day on record still names the league's spots.
+    let recorded = if board.is_none() {
+        let lineups: Vec<Option<Vec<(i64, i64)>>> =
+            (0..n).map(|d| stood_on(d).map(|m| m.iter().map(|(k, v)| (*k, *v)).collect())).collect();
+        let refs: Vec<Option<&[(i64, i64)]>> = lineups.iter().map(|l| l.as_deref()).collect();
+        recorded_slots(&refs, source.active_slot_count)
+    } else {
+        Vec::new()
+    };
+    let slots = if recorded.is_empty() { active_slots(board, source.active_slot_count) } else { recorded };
+    let board_by_id: HashMap<i64, &LineupPlayer> =
+        board.map(|b| b.players.iter().map(|p| (p.player_id, p)).collect()).unwrap_or_default();
+    let no_staging = Staged::new();
+    let today_assign: Option<Assign> = board.map(|b| assignment(b, staged));
+
+    // The roster today and the players joining it on a later day.
+    let current: Vec<&SourcePlayer> = week_roster(source);
+    // Who ESPN has on the roster each unplayed day; a day not read keeps the day before's.
+    let mut roster_sets: Vec<Option<HashSet<i64>>> = Vec::with_capacity(n);
+    for d in days {
+        let own: Option<HashSet<i64>> = if d.kind == DayKind::Past {
+            None
+        } else {
+            source
+                .on_roster
+                .as_ref()
+                .and_then(|r| r.get(d.index))
+                .and_then(Option::as_ref)
+                .map(|ids| ids.iter().copied().collect())
+        };
+        let carried = if d.kind == DayKind::Future && d.index > 0 { roster_sets[d.index - 1].clone() } else { None };
+        roster_sets.push(own.or(carried));
+    }
+    // A day the week doesn't have (an empty week's default view) reads as a day not read.
+    let rostered = |id: i64, day: usize| roster_sets.get(day).and_then(Option::as_ref).is_none_or(|s| s.contains(&id));
+    // Players dropped since a finished day are on that day's lineup, and nowhere else.
+    let gone_ids: HashSet<i64> = source.gone.mine.iter().map(|p| p.id).collect();
+    let roster: Vec<&SourcePlayer> = current.iter().copied().chain(source.gone.mine.iter()).collect();
+    let replaced = incoming.first().map(|x| x.replaces);
+    // Staged drops on the roster (a previewed add's own drop is his), and the day each is gone from.
+    let mut leaves: Vec<(i64, usize)> = Vec::new();
+    for x in dropping {
+        if Some(x.id) == replaced || !roster.iter().any(|p| p.id == x.id) {
+            continue;
+        }
+        match leaves.iter_mut().find(|(id, _)| *id == x.id) {
+            Some(l) => l.1 = x.from,
+            None => leaves.push((x.id, x.from)),
+        }
+    }
+    let leaving = |id: i64| leaves.iter().any(|(l, _)| *l == id);
+    let dropped_on = |id: i64, day: usize| leaves.iter().any(|(l, from)| *l == id && day >= *from);
+    let less_dropped = |m: &Assign, day: usize| -> Assign {
+        if leaves.is_empty() {
+            m.clone()
+        } else {
+            m.iter().filter(|(id, _)| !dropped_on(**id, day)).map(|(k, v)| (*k, *v)).collect()
+        }
+    };
+
+    // Each day's ESPN lineup: the ones read for it, else `board` on the day it names.
+    let board_day_index =
+        board.and_then(|b| b.nba_date.as_deref()).and_then(|on| days.iter().position(|d| d.date == on));
+    let day_boards: Vec<Option<(&LineupState, &Staged)>> = days
+        .iter()
+        .map(|d| {
+            if let Some(own) = day_boards_in.get(d.index).and_then(Option::as_ref) {
+                return Some((own.board, &own.staged));
+            }
+            let here = match board_day_index {
+                Some(i) => d.index == i,
+                None => Some(d.index) == today_index,
+            };
+            match board {
+                Some(b) if here => Some((b, staged)),
+                _ => None,
+            }
+        })
+        .collect();
+    // The lineup as it will stand each day: its own (with its staged moves); a day with no staging
+    // of its own that matches the day before inherits that day's staged moves too (ESPN carries an
+    // edit forward), unless autoslot holds it; a day not read carries the day before.
+    let mut as_set_by_day: Vec<Option<Assign>> = Vec::with_capacity(n);
+    // What ESPN holds for each day right now (a day not read: the day before's).
+    let mut raw_by_day: Vec<Option<Assign>> = Vec::with_capacity(n);
+    {
+        let mut prev_raw: Option<Assign> = None;
+        let mut prev_eff: Option<Assign> = None;
+        for d in days {
+            if d.kind == DayKind::Past {
+                as_set_by_day.push(None);
+                raw_by_day.push(None);
+                continue;
+            }
+            match day_boards[d.index] {
+                Some((b, st)) => {
+                    let raw = assignment(b, &no_staging);
+                    let own_staging = held.contains(&d.index) || !normalize(b, st).is_empty();
+                    let carried = match (&prev_raw, &prev_eff) {
+                        (Some(pr), Some(pe)) if !own_staging && same_assignment(&raw, &less_dropped(pr, d.index)) => {
+                            Some(less_dropped(pe, d.index))
+                        }
+                        _ => None,
+                    };
+                    let eff = carried.unwrap_or_else(|| assignment(b, st));
+                    as_set_by_day.push(Some(eff.clone()));
+                    raw_by_day.push(Some(raw.clone()));
+                    prev_raw = Some(raw);
+                    prev_eff = Some(eff);
+                }
+                None => {
+                    as_set_by_day.push(match (&prev_eff, &today_assign) {
+                        (Some(pe), _) => Some(less_dropped(pe, d.index)),
+                        (None, Some(ta)) => Some(less_dropped(ta, d.index)),
+                        _ => None,
+                    });
+                    raw_by_day.push(match (&prev_raw, board) {
+                        (Some(pr), _) => Some(less_dropped(pr, d.index)),
+                        (None, Some(b)) => Some(less_dropped(&assignment(b, &no_staging), d.index)),
+                        _ => None,
+                    });
+                }
+            }
+        }
+    }
+    let view_board = day_boards.get(view_day).copied().flatten();
+    // A pending change on `day`: the player sits somewhere other than where ESPN has him.
+    let pending_on = |day: usize, id: i64| match (&raw_by_day[day], &as_set_by_day[day]) {
+        (Some(raw), Some(eff)) => raw.get(&id).is_some_and(|r| eff.get(&id) != Some(r)),
+        _ => false,
+    };
+    // The roster column follows an ESPN lineup on every day it applies to.
+    let board_rows = view_board.is_some() && (as_set || Some(view_day) == today_index);
+    let ir_ids: HashSet<i64> = board
+        .map(|b| b.players.iter().filter(|p| p.lineup_slot_id == IR_SLOT_ID).map(|p| p.player_id).collect())
+        .unwrap_or_default();
+    // In IR on a day: as ESPN has that day set (its own board, or carried), else as today's board has it.
+    let ir_on = |id: i64, day: usize| match as_set_by_day.get(day).and_then(Option::as_ref).and_then(|m| m.get(&id)) {
+        Some(slot) => *slot == IR_SLOT_ID,
+        None => ir_ids.contains(&id),
+    };
+
+    let eligible_of = |p: &SourcePlayer| -> Vec<i64> {
+        match board_by_id.get(&p.id) {
+            Some(b) => b.eligible_slot_ids.iter().copied().filter(|s| is_active_slot(*s)).collect(),
+            None => p.eligible.clone(),
+        }
+    };
+
+    // The previewed free agents, one each (the latest stretch names him).
+    let mut incomers: Vec<&SourcePlayer> = Vec::new();
+    for x in incoming {
+        match incomers.iter_mut().find(|p| p.id == x.player.id) {
+            Some(p) => *p = &x.player,
+            None => incomers.push(&x.player),
+        }
+    }
+    let pool: Vec<&SourcePlayer> = roster.iter().copied().chain(incomers.iter().copied()).collect();
+    let in_ids: HashSet<i64> = incomers.iter().map(|p| p.id).collect();
+    let roster_on = |day: usize| -> Vec<&SourcePlayer> {
+        match stood_on(day) {
+            Some(stood) => roster.iter().copied().filter(|p| stood.contains_key(&p.id)).collect(),
+            None => current.iter().copied().filter(|p| rostered(p.id, day) && !dropped_on(p.id, day)).collect(),
+        }
+    };
+    // The stretch in force on a day: a scheduled pickup changes the roster from its day on; a
+    // lane's stretch also ends.
+    let in_on = |day: usize| -> Option<&Incoming> {
+        incoming.iter().find(|x| x.from.is_none_or(|f| day >= f) && x.until.is_none_or(|u| day < u))
+    };
+    let pool_on = |day: usize| -> Vec<&SourcePlayer> {
+        let mut out = roster_on(day);
+        if let Some(x) = in_on(day) {
+            out.push(&x.player);
+        }
+        out
+    };
+    let replaced_on = |day: usize| if in_on(day).is_some() { replaced } else { None };
+    // Gone from the roster on `day`: staged to drop, or replaced by the previewed add.
+    let left_on = |id: i64, day: usize| dropped_on(id, day) || Some(id) == replaced_on(day);
+    // Everyone leaving, in the order their drop rows show: the previewed add's, then the staged drops.
+    let outgoing: Vec<&SourcePlayer> = replaced
+        .into_iter()
+        .chain(leaves.iter().map(|(id, _)| *id))
+        .filter_map(|id| roster.iter().copied().find(|p| p.id == id))
+        .collect();
+    let out_ids: HashSet<i64> = outgoing.iter().map(|p| p.id).collect();
+    // A previewed free agent on a day he isn't on the roster (outside his stretch).
+    let off_roster =
+        |p: &SourcePlayer, day: usize| in_ids.contains(&p.id) && in_on(day).map(|x| x.player.id) != Some(p.id);
+    // Today, a player whose game has started can't be moved.
+    let mut locked_today: HashSet<i64> = HashSet::new();
+    if let Some(t) = today_index {
+        for p in &current {
+            let started = game_on(p, t).is_some_and(|g| g.status != GameStatus::Scheduled);
+            if started || board_by_id.get(&p.id).is_some_and(|b| b.locked) {
+                locked_today.insert(p.id);
+            }
+        }
+    }
+    // Per day: the roster players a previewed free agent moves to fit in.
+    let mut shifted_by_day: Vec<HashSet<i64>> = vec![HashSet::new(); n];
+    let no_lock: HashSet<i64> = HashSet::new();
+
+    // Who is in which slot, per day (a past day: as it stood, when that's on record).
+    let mut day_assign: Vec<Option<Assign>> = Vec::with_capacity(n);
+    for d in days {
+        if d.kind == DayKind::Past {
+            day_assign.push(stood_on(d.index).cloned());
+            continue;
+        }
+        if let Some(set_lineup) = as_set_by_day[d.index].as_ref().filter(|_| d.kind == DayKind::Today || as_set) {
+            let mut m = set_lineup.clone();
+            if let Some(here) = in_on(d.index) {
+                let roster_today = roster_on(d.index);
+                shifted_by_day[d.index] = seat_incoming_best(SeatInput {
+                    assign: &mut m,
+                    incoming: here,
+                    roster: &roster_today,
+                    day: d.index,
+                    eligible_of: &eligible_of,
+                    slots: &slots,
+                    ir_ids: &ir_ids,
+                    locked: if d.kind == DayKind::Today { &locked_today } else { &no_lock },
+                });
+            }
+            day_assign.push(Some(m));
+            continue;
+        }
+        let out = replaced_on(d.index);
+        let players = pool_on(d.index);
+        let cands: Vec<PlanCandidate> = players
+            .iter()
+            .filter(|p| Some(p.id) != out && !ir_on(p.id, d.index))
+            .filter(|p| game_on(p, d.index).is_some_and(|g| !g.out && g.status != GameStatus::Final))
+            .map(|p| PlanCandidate { id: p.id, avg: avg_on(p, d.index), eligible: eligible_of(p) })
+            .collect();
+        let mut plan = plan_day(&cands, &slots);
+        // Players who don't play keep their own spot (as set on ESPN for the day) while nobody who
+        // plays needs it, as autoslot leaves them; the rest sit.
+        let home = as_set_by_day[d.index].as_ref().or(today_assign.as_ref());
+        let mut used: HashMap<i64, i64> = HashMap::new();
+        for slot in plan.values() {
+            *used.entry(*slot).or_insert(0) += 1;
+        }
+        let capacity = |slot: i64| slots.iter().find(|x| x.slot_id == slot).map_or(0, |x| x.count);
+        for p in &players {
+            if plan.contains_key(&p.id) {
+                continue;
+            }
+            if ir_on(p.id, d.index) {
+                plan.insert(p.id, IR_SLOT_ID);
+                continue;
+            }
+            let own = if Some(p.id) != out { home.and_then(|h| h.get(&p.id).copied()) } else { None };
+            let idle = game_on(p, d.index).is_none_or(|g| g.out || g.status == GameStatus::Final);
+            match own {
+                Some(own) if idle && is_active_slot(own) && used.get(&own).copied().unwrap_or(0) < capacity(own) => {
+                    plan.insert(p.id, own);
+                    *used.entry(own).or_insert(0) += 1;
+                }
+                _ => {
+                    plan.insert(p.id, BENCH_SLOT_ID);
+                }
+            }
+        }
+        day_assign.push(Some(plan));
+    }
+    // Today's spots for a day with nothing of its own: an unplayed day's lineup, never another
+    // finished day's record.
+    let unplayed_assign: Option<&Assign> = day_assign
+        .iter()
+        .enumerate()
+        .find(|(i, m)| m.is_some() && kind(*i) != DayKind::Past)
+        .and_then(|(_, m)| m.as_ref());
+
+    let cell_for = |p: &SourcePlayer, d: &WeekDay| -> GridCell {
+        let g = game_on(p, d.index);
+        let off_day = d.kind != DayKind::Past
+            && (gone_ids.contains(&p.id) || (!in_ids.contains(&p.id) && !rostered(p.id, d.index)));
+        let Some(g) = g.filter(|_| !off_roster(p, d.index) && !off_day) else { return GridCell::none() };
+        let base = |state: CellState, value: Option<f64>, counts: bool, tag: Option<CellTag>| GridCell {
+            state,
+            line: g.line.clone(),
+            value,
+            opp: g.opp.clone(),
+            note: g.time.clone(),
+            date: Some(d.date.clone()),
+            counts,
+            tag,
+            ruling: g.ruling.clone(),
+        };
+        if d.kind == DayKind::Past {
+            // As it stood, only the active spots counted; with no record, every game shows as counted.
+            let stood = stood_on(d.index);
+            let slot = stood.and_then(|s| s.get(&p.id).copied());
+            if stood.is_some() && slot.is_none() {
+                return GridCell::none();
+            }
+            let active = slot.is_none_or(is_active_slot);
+            let tag = if active {
+                None
+            } else if slot == Some(IR_SLOT_ID) {
+                Some(CellTag::Ir)
+            } else {
+                Some(CellTag::Bench)
+            };
+            return match g.fpts {
+                Some(f) => base(CellState::Final, Some(f), active, tag),
+                None => base(CellState::Dnp, None, false, tag),
+            };
+        }
+        if left_on(p.id, d.index) {
+            let state = match g.status {
+                GameStatus::Scheduled => CellState::Upcoming,
+                GameStatus::Live => CellState::Live,
+                GameStatus::Final => CellState::Final,
+            };
+            return base(state, Some(g.fpts.unwrap_or_else(|| avg_on(p, d.index))), false, Some(CellTag::Drop));
+        }
+        let slot = day_assign[d.index].as_ref().and_then(|m| m.get(&p.id).copied());
+        let active = slot.is_some_and(is_active_slot);
+        let tag = if active {
+            None
+        } else if slot == Some(IR_SLOT_ID) {
+            Some(CellTag::Ir)
+        } else if d.kind == DayKind::Today || as_set {
+            Some(CellTag::Bench)
+        } else {
+            Some(CellTag::Sits)
+        };
+        match g.status {
+            GameStatus::Final => base(CellState::Final, g.fpts, active, tag),
+            GameStatus::Live => GridCell { note: g.clock.clone(), ..base(CellState::Live, g.fpts, active, tag) },
+            GameStatus::Scheduled if g.out => base(CellState::Out, None, false, None),
+            GameStatus::Scheduled => base(CellState::Upcoming, Some(avg_on(p, d.index)), active, tag),
+        }
+    };
+
+    // What a counting cell adds to the expected finish.
+    let expected = |c: &GridCell, p: &SourcePlayer, d: &WeekDay| -> f64 {
+        if !c.counts {
+            return 0.0;
+        }
+        match c.state {
+            CellState::Final => c.value.unwrap_or(0.0),
+            CellState::Live => {
+                c.value.unwrap_or(0.0) + avg_on(p, d.index) * game_on(p, d.index).map_or(0.0, |g| g.remaining)
+            }
+            CellState::Upcoming => avg_on(p, d.index),
+            _ => 0.0,
+        }
+    };
+
+    let row_for = |p: &SourcePlayer, row_kind: RowKind, slot_id: Option<i64>, slot: String| -> GridRow {
+        let cells: Vec<GridCell> = days.iter().map(|d| cell_for(p, d)).collect();
+        // A player leaving shows what he would have added (struck through on the desk).
+        let total: f64 = days
+            .iter()
+            .zip(&cells)
+            .map(|(d, c)| if c.tag == Some(CellTag::Drop) { c.value.unwrap_or(0.0) } else { expected(c, p, d) })
+            .sum();
+        let staged = board_by_id.contains_key(&p.id) && board_rows && pending_on(view_day, p.id);
+        let kind_word = match row_kind {
+            RowKind::Player => "player",
+            RowKind::Open => "open",
+            RowKind::Incoming => "incoming",
+        };
+        GridRow {
+            key: format!("{kind_word}-{}", p.id),
+            kind: row_kind,
+            slot,
+            slot_id,
+            player_id: Some(p.id),
+            cells,
+            total: round1(total),
+            staged,
+            outgoing: out_ids.contains(&p.id),
+            dropped: leaving(p.id).then_some(true),
+            later: None,
+        }
+    };
+    let later_row =
+        |p: &SourcePlayer| GridRow { later: Some(true), ..row_for(p, RowKind::Player, None, "—".to_string()) };
+
+    // ---- rows, in the selected day's slot order ----
+    let by_id: HashMap<i64, &SourcePlayer> = pool.iter().map(|p| (p.id, *p)).collect();
+    let mut rows: Vec<GridRow> = Vec::new();
+    let has_row = |rows: &[GridRow], id: i64| rows.iter().any(|r| r.player_id == Some(id));
+    if let Some(view_stood) = stood_on(view_day) {
+        // A finished day on record: its spots as they stood, read-only. Players added since sit
+        // below it; those dropped since are in their spots.
+        for s in &slots {
+            let mut here: Vec<&SourcePlayer> =
+                roster.iter().copied().filter(|p| view_stood.get(&p.id) == Some(&s.slot_id)).collect();
+            here.sort_by(|a, b| by_avg_desc(a, b));
+            for k in 0..(s.count.max(0) as usize).max(here.len()) {
+                rows.push(match here.get(k) {
+                    Some(p) => row_for(p, RowKind::Player, Some(s.slot_id), slot_name(s.slot_id)),
+                    None => open_row(s.slot_id, k, n),
+                });
+            }
+        }
+        let sat = |slot: i64| -> Vec<&SourcePlayer> {
+            let mut out: Vec<&SourcePlayer> =
+                roster.iter().copied().filter(|p| view_stood.get(&p.id) == Some(&slot)).collect();
+            out.sort_by(by_game_then_avg(view_day));
+            out
+        };
+        for p in sat(BENCH_SLOT_ID) {
+            rows.push(row_for(p, RowKind::Player, Some(BENCH_SLOT_ID), "BE".into()));
+        }
+        for p in sat(IR_SLOT_ID) {
+            rows.push(row_for(p, RowKind::Player, Some(IR_SLOT_ID), "IR".into()));
+        }
+        for p in current.iter().filter(|p| !view_stood.contains_key(&p.id)) {
+            rows.push(later_row(p));
+        }
+    } else if let (true, Some((vb, vst))) = (board_rows, view_board) {
+        // The day's lineup as it will stand: its own staged moves or the ones carried into it, with a
+        // previewed pickup seated (and anyone he moves).
+        let carried: Staged = match day_assign.get(view_day).and_then(Option::as_ref) {
+            Some(eff) => vb
+                .players
+                .iter()
+                .filter_map(|p| eff.get(&p.player_id).filter(|s| **s != p.lineup_slot_id).map(|s| (p.player_id, *s)))
+                .collect(),
+            None => vst.clone(),
+        };
+        for r in slot_rows(vb, &carried) {
+            match r.player.and_then(|id| by_id.get(&id)) {
+                Some(p) => rows.push(row_for(p, RowKind::Player, Some(r.slot_id), r.slot.clone())),
+                // Empty active slots (and an empty IR spot) stay as rows, so they can be dropped onto.
+                None if r.player.is_none() && (is_active_slot(r.slot_id) || r.slot_id == IR_SLOT_ID) => {
+                    rows.push(open_row(r.slot_id, r.ordinal, n));
+                }
+                None => {}
+            }
+        }
+        // Rostered players the board doesn't list; those not on that day's roster sit below it.
+        for p in &current {
+            if has_row(&rows, p.id) {
+                continue;
+            }
+            rows.push(if rostered(p.id, view_day) {
+                row_for(p, RowKind::Player, Some(BENCH_SLOT_ID), "BE".into())
+            } else {
+                later_row(p)
+            });
+        }
+    } else {
+        let empty = Assign::new();
+        let assign = day_assign.get(view_day).and_then(Option::as_ref).or(unplayed_assign).unwrap_or(&empty);
+        let gone_today = replaced_on(view_day);
+        for s in &slots {
+            let mut here: Vec<&SourcePlayer> = pool_on(view_day)
+                .into_iter()
+                .filter(|p| Some(p.id) != gone_today && assign.get(&p.id) == Some(&s.slot_id))
+                .collect();
+            here.sort_by(|a, b| by_avg_desc(a, b));
+            for k in 0..s.count.max(0) as usize {
+                rows.push(match here.get(k) {
+                    Some(p) => {
+                        let row_kind = if in_ids.contains(&p.id) { RowKind::Incoming } else { RowKind::Player };
+                        row_for(p, row_kind, Some(s.slot_id), slot_name(s.slot_id))
+                    }
+                    None => open_row(s.slot_id, k, n),
+                });
+            }
+        }
+        let mut benched: Vec<&SourcePlayer> = current
+            .iter()
+            .copied()
+            .filter(|p| !has_row(&rows, p.id) && !ir_on(p.id, view_day) && rostered(p.id, view_day))
+            .collect();
+        benched.sort_by(by_game_then_avg(view_day));
+        for p in benched {
+            rows.push(row_for(p, RowKind::Player, Some(BENCH_SLOT_ID), "BE".into()));
+        }
+        for p in current.iter().filter(|p| ir_on(p.id, view_day)) {
+            rows.push(row_for(p, RowKind::Player, Some(IR_SLOT_ID), "IR".into()));
+        }
+        for p in current.iter().filter(|p| !ir_on(p.id, view_day) && !rostered(p.id, view_day)) {
+            rows.push(later_row(p));
+        }
+    }
+
+    // A previewed free agent sits in the spot the selected day gives him (an open one of that slot
+    // when there is one); the player he replaces goes to the bottom, with the players staged to drop.
+    for fa in &incomers {
+        if rows.iter().any(|r| r.kind == RowKind::Incoming && r.player_id == Some(fa.id)) {
+            continue;
+        }
+        let slot_id = day_assign
+            .get(view_day)
+            .and_then(Option::as_ref)
+            .and_then(|m| m.get(&fa.id).copied())
+            .unwrap_or(BENCH_SLOT_ID);
+        let active = is_active_slot(slot_id);
+        let row = row_for(fa, RowKind::Incoming, Some(slot_id), if active { slot_name(slot_id) } else { "BE".into() });
+        let open =
+            if active { rows.iter().position(|r| r.kind == RowKind::Open && r.slot_id == Some(slot_id)) } else { None };
+        match open {
+            Some(at) => rows[at] = row,
+            None => {
+                let group = if active { slot_id } else { BENCH_SLOT_ID };
+                let at = match rows.iter().rposition(|r| r.slot_id == Some(group)) {
+                    Some(at) => Some(at + 1),
+                    // Above IR, or at the end without an IR row.
+                    None => rows.iter().position(|r| r.slot_id == Some(IR_SLOT_ID)),
+                };
+                match at {
+                    Some(at) => rows.insert(at, row),
+                    None => rows.push(row),
+                }
+            }
+        }
+    }
+    for p in &outgoing {
+        if let Some(at) = rows.iter().position(|r| r.player_id == Some(p.id) && r.kind != RowKind::Incoming) {
+            let row = rows.remove(at);
+            rows.push(GridRow { slot: "DROP".into(), ..row });
+        }
+    }
+
+    // ---- totals ----
+    let you: Vec<DayTotal> = days
+        .iter()
+        .map(|d| {
+            let mut actual = 0.0;
+            let mut projected = 0.0;
+            let mut starts = 0;
+            for r in &rows {
+                let Some(p) = r.player_id.and_then(|id| by_id.get(&id)) else { continue };
+                let c = &r.cells[d.index];
+                if !c.counts {
+                    continue;
+                }
+                if matches!(c.state, CellState::Final | CellState::Live) {
+                    actual += c.value.unwrap_or(0.0);
+                }
+                if c.state == CellState::Upcoming {
+                    starts += 1;
+                }
+                projected += expected(c, p, d);
+            }
+            if d.kind == DayKind::Past {
+                // With no total from the API: every game that counted that day, whoever the
+                // selected day shows.
+                let total = source.past_totals.you.get(d.index).copied().flatten().unwrap_or_else(|| {
+                    roster
+                        .iter()
+                        .map(|p| cell_for(p, d))
+                        .filter(|c| c.counts && matches!(c.state, CellState::Final | CellState::Live))
+                        .map(|c| c.value.unwrap_or(0.0))
+                        .sum()
+                });
+                return DayTotal { actual: Some(round1(total)), projected: Some(round1(total)), starts: 0 };
+            }
+            DayTotal {
+                actual: (d.kind == DayKind::Today).then(|| round1(actual)),
+                projected: Some(round1(projected)),
+                starts,
+            }
+        })
+        .collect();
+
+    let active_count: i64 = slots.iter().map(|s| s.count).sum();
+    let opp: Vec<DayTotal> = days
+        .iter()
+        .map(|d| {
+            let og = |o: &super::source::SourceOpponent| o.games.get(d.index).and_then(Option::as_ref).cloned();
+            if d.kind == DayKind::Past {
+                // With no total from the API: the active spots' points as the day stood (every
+                // rostered player's with no record), counting players who have left since.
+                let stood = source.past_lineups.opp.get(d.index).and_then(Option::as_ref);
+                let total = source.past_totals.opp.get(d.index).copied().flatten().unwrap_or_else(|| {
+                    source
+                        .opponents
+                        .iter()
+                        .chain(&source.gone.opp)
+                        .filter(|o| match stood {
+                            Some(s) => s.iter().any(|(id, slot)| *id == o.id && is_active_slot(*slot)),
+                            None => true,
+                        })
+                        .map(|o| og(o).and_then(|g| g.fpts).unwrap_or(0.0))
+                        .sum()
+                });
+                return DayTotal { actual: Some(round1(total)), projected: Some(round1(total)), starts: 0 };
+            }
+            if d.kind == DayKind::Today {
+                let (mut actual, mut projected, mut starts) = (0.0, 0.0, 0);
+                for o in &source.opponents {
+                    let Some(g) = og(o).filter(|_| o.active) else { continue };
+                    match g.status {
+                        GameStatus::Final => {
+                            actual += g.fpts.unwrap_or(0.0);
+                            projected += g.fpts.unwrap_or(0.0);
+                        }
+                        GameStatus::Live => {
+                            actual += g.fpts.unwrap_or(0.0);
+                            projected += g.fpts.unwrap_or(0.0) + o.avg * g.remaining;
+                        }
+                        GameStatus::Scheduled if !g.out => {
+                            projected += o.avg;
+                            starts += 1;
+                        }
+                        GameStatus::Scheduled => {}
+                    }
+                }
+                return DayTotal { actual: Some(round1(actual)), projected: Some(round1(projected)), starts };
+            }
+            // Future: the opponent's lineup as set (carried forward), or their best one,
+            // approximated as their top projections.
+            let mut healthy: Vec<&super::source::SourceOpponent> =
+                source.opponents.iter().filter(|o| og(o).is_some_and(|g| !g.out)).collect();
+            let playing: Vec<&super::source::SourceOpponent> = if as_set {
+                healthy.into_iter().filter(|o| o.active).collect()
+            } else {
+                healthy.sort_by(|a, b| b.avg.partial_cmp(&a.avg).unwrap_or(Ordering::Equal));
+                healthy.into_iter().take(active_count.max(0) as usize).collect()
+            };
+            DayTotal {
+                actual: None,
+                projected: Some(round1(playing.iter().map(|o| o.avg).sum())),
+                starts: playing.len() as u32,
+            }
+        })
+        .collect();
+
+    // ---- every day's lineup, spot by spot ----
+    // Order inside a slot: the day's own ESPN lineup order (or the nearest earlier one).
+    let order_of = |day_index: usize| -> HashMap<i64, usize> {
+        let mut order = HashMap::new();
+        let db = (0..=day_index)
+            .rev()
+            .find_map(|i| day_boards.get(i).copied().flatten())
+            .or_else(|| day_boards.iter().copied().flatten().next());
+        if let Some((b, st)) = db {
+            for (i, r) in slot_rows(b, st).iter().enumerate() {
+                if let Some(id) = r.player {
+                    order.insert(id, i);
+                }
+            }
+        }
+        // A previewed free agent who takes the replaced player's seat takes his place in the order too.
+        if let (Some(here), Some(rep)) = (in_on(day_index), replaced) {
+            if let Some(at) = order.get(&rep).copied() {
+                order.insert(here.player.id, at);
+            }
+        }
+        order
+    };
+    let empty = Assign::new();
+    let fallback_assign = today_assign.as_ref().or(unplayed_assign).unwrap_or(&empty);
+    let by_day: Vec<HashMap<i64, Vec<&SourcePlayer>>> = days
+        .iter()
+        .map(|d| {
+            let assign = day_assign[d.index].as_ref().unwrap_or(fallback_assign);
+            // Lineups as set keep ESPN's order inside a slot; planned days go by projection.
+            let from_board = today_assign.is_some() && (d.kind != DayKind::Future || as_set);
+            let board_order = if from_board { order_of(d.index) } else { HashMap::new() };
+            let players: Vec<&SourcePlayer> = if d.kind == DayKind::Past {
+                roster_on(d.index)
+            } else {
+                let gone_here = replaced_on(d.index);
+                pool_on(d.index).into_iter().filter(|p| Some(p.id) != gone_here).collect()
+            };
+            let mut groups: HashMap<i64, Vec<&SourcePlayer>> = HashMap::new();
+            for p in players {
+                let slot =
+                    assign.get(&p.id).copied().unwrap_or(if ir_on(p.id, d.index) { IR_SLOT_ID } else { BENCH_SLOT_ID });
+                groups.entry(slot).or_default().push(p);
+            }
+            for list in groups.values_mut() {
+                if from_board {
+                    let at = |p: &SourcePlayer| board_order.get(&p.id).copied().unwrap_or(999);
+                    list.sort_by(|a, b| at(a).cmp(&at(b)).then_with(|| by_avg_desc(a, b)));
+                } else {
+                    list.sort_by(by_game_then_avg(d.index));
+                }
+            }
+            groups
+        })
+        .collect();
+
+    let spot_count = |slot_id: i64, capacity: i64| -> usize {
+        by_day.iter().map(|g| g.get(&slot_id).map_or(0, Vec::len)).max().unwrap_or(0).max(capacity.max(0) as usize)
+    };
+    // (definition, ordinal)
+    let mut slot_defs: Vec<(SlotRowDef, usize)> = Vec::new();
+    let def = |slot_id: i64, k: usize, slot: String, group: SeatGroup, key: String| {
+        (SlotRowDef { key, slot_id, slot, group }, k)
+    };
+    for s in &slots {
+        for k in 0..spot_count(s.slot_id, s.count) {
+            slot_defs.push(def(s.slot_id, k, slot_name(s.slot_id), SeatGroup::Active, format!("{}-{k}", s.slot_id)));
+        }
+    }
+    let capacity_of = |id: i64| board.and_then(|b| b.slots.iter().find(|s| s.slot_id == id)).map_or(0, |s| s.count);
+    for k in 0..spot_count(BENCH_SLOT_ID, capacity_of(BENCH_SLOT_ID)) {
+        slot_defs.push(def(BENCH_SLOT_ID, k, "BE".into(), SeatGroup::Bench, format!("{BENCH_SLOT_ID}-{k}")));
+    }
+    for k in 0..spot_count(IR_SLOT_ID, capacity_of(IR_SLOT_ID)) {
+        slot_defs.push(def(IR_SLOT_ID, k, "IR".into(), SeatGroup::Ir, format!("{IR_SLOT_ID}-{k}")));
+    }
+    for k in 0..outgoing.len() {
+        slot_defs.push(def(DROP_ROW_ID, k, "DROP".into(), SeatGroup::Drop, format!("drop-{k}")));
+    }
+
+    let seats: Vec<Vec<Option<Seat>>> = days
+        .iter()
+        .map(|d| {
+            slot_defs
+                .iter()
+                .map(|(def, k)| {
+                    // A player leaving: in his own spot on days already played (and before a
+                    // scheduled pickup's day), here from today (or that day) on.
+                    if def.group == SeatGroup::Drop {
+                        let out = outgoing.get(*k)?;
+                        if d.kind == DayKind::Past || !left_on(out.id, d.index) {
+                            return None;
+                        }
+                        return Some(Seat {
+                            player_id: out.id,
+                            cell: cell_for(out, d),
+                            staged: false,
+                            incoming: false,
+                            shifted: None,
+                            outgoing: Some(true),
+                            dropped: leaving(out.id).then_some(true),
+                        });
+                    }
+                    let p = by_day[d.index].get(&def.slot_id)?.get(*k)?;
+                    let staged = (d.kind != DayKind::Future || as_set) && pending_on(d.index, p.id);
+                    Some(Seat {
+                        player_id: p.id,
+                        cell: cell_for(p, d),
+                        staged,
+                        incoming: in_ids.contains(&p.id),
+                        shifted: Some(shifted_by_day[d.index].contains(&p.id)),
+                        outgoing: None,
+                        dropped: None,
+                    })
+                })
+                .collect()
+        })
+        .collect();
+    let board_day = board.and_then(|_| board_day_index.or(today_index));
+    // A day can be rearranged when its ESPN lineup is on screen as set: today in either view,
+    // later days only in the as-set view.
+    let editable: Vec<bool> = days
+        .iter()
+        .map(|d| d.kind != DayKind::Past && day_boards[d.index].is_some() && (as_set || Some(d.index) == board_day))
+        .collect();
+
+    // Now = the provider's official score; the finish adds what is still to play.
+    let played = |totals: &[DayTotal]| -> f64 {
+        totals.iter().zip(days).filter(|(_, d)| d.kind != DayKind::Future).map(|(t, _)| t.actual.unwrap_or(0.0)).sum()
+    };
+    let now_you = source.you.current.unwrap_or_else(|| played(&you));
+    let now_opp = source.opp.current.unwrap_or_else(|| played(&opp));
+    let ahead = |totals: &[DayTotal]| -> f64 {
+        totals
+            .iter()
+            .zip(days)
+            .map(|(t, d)| match d.kind {
+                DayKind::Future => t.projected.unwrap_or(0.0),
+                DayKind::Today => t.projected.unwrap_or(0.0) - t.actual.unwrap_or(0.0),
+                DayKind::Past => 0.0,
+            })
+            .sum()
+    };
+
+    WeekGrid {
+        days: days.clone(),
+        view_day,
+        rows,
+        lineups: DailyLineups {
+            slots: slot_defs.into_iter().map(|(d, _)| d).collect(),
+            seats,
+            board_day,
+            editable,
+            as_it_stood: (0..n).map(|d| stood_on(d).is_some()).collect(),
+        },
+        now: PerSide { you: round1(now_you), opp: round1(now_opp) },
+        projected: PerSide { you: round1(now_you + ahead(&you)), opp: round1(now_opp + ahead(&opp)) },
+        starts_left: PerSide { you: you.iter().map(|t| t.starts).sum(), opp: opp.iter().map(|t| t.starts).sum() },
+        you,
+        opp,
+    }
+}

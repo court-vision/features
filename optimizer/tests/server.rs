@@ -705,3 +705,94 @@ async fn a_preseason_request_the_data_platform_never_sends_is_refused() {
     twice["adjustments"] = json!([{"player_id": 7, "games": 1.0}, {"player_id": 7, "games": 2.0}]);
     assert_eq!(refused(twice).await, "two adjustments for player 7");
 }
+
+#[tokio::test]
+async fn a_teams_week_is_laid_out_for_the_desk_and_the_terminal() {
+    let entry = |id: i64, has_game: bool| {
+        json!({"player_id": id, "nba_player_id": 1641705, "name": "Victor Wembanyama", "team": "SAS", "position": "C",
+               "has_game": has_game, "opponent": "vs LAL", "game_time_et": "19:30", "injured": false})
+    };
+    let day = |i: i64, date: &str, dow: &str| {
+        json!({"date": date, "day_type": if i == 0 { "today" } else { "future" }, "day_of_week": dow, "day_index": i,
+               "your_team": {"team_name": "Paint Beasts", "roster": [entry(1, true)]},
+               "opponent_team": {"team_name": "Rim Runners", "roster": []}})
+    };
+    let board = json!({"nba_date": "2026-12-22", "slots": [{"slot_id": 4, "slot": "C", "count": 1}, {"slot_id": 12, "slot": "BE", "count": 1}],
+        "players": [{"player_id": 1, "nba_player_id": 1641705, "name": "Victor Wembanyama", "team": "SAS", "lineup_slot_id": 4,
+                     "eligible_slot_ids": [4, 11, 12, 13], "has_game_today": true, "opponent": "vs LAL", "game_time_et": "19:30",
+                     "avg_points": 52.4, "live_night": 55.0}]});
+    let body = json!({
+        "facts": {"week": {"matchup_period": 10, "days": [day(0, "2026-12-22", "Tue"), day(1, "2026-12-23", "Wed")]},
+                  "boards": [board, null], "today_day": 0},
+        "ask": {},
+        "terminal": {"team_id": 7, "team_name": "Paint Beasts", "tz": "America/Chicago"},
+    });
+    let (status, answer) = call(app(Some("t")), "POST", "/v1/week", Some("t"), body).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    // Wemby starts at C tonight on his night's price, and the week carries him forward to Wednesday.
+    assert_eq!(answer["grid"]["you"][0]["projected"], 55.0);
+    assert_eq!(answer["grid"]["lineups"]["seats"][1][0]["playerId"], 1);
+    let tue = &answer["terminal"]["days"][0];
+    assert_eq!((tue["key"].as_str(), tue["label"].as_str()), (Some("tue"), Some("Tue 12/22")));
+    assert_eq!(tue["lineup"][0]["game"], json!({"state": "pre", "text": "LAL 6:30P"}));
+    assert_eq!(answer["terminal"]["label"], "Paint Beasts · week 10");
+    let (status, answer) = call(
+        app(Some("t")),
+        "POST",
+        "/v1/week",
+        Some("t"),
+        json!({"ask": {"view_day": 9}, "facts": {"week": {"days": [day(0, "2026-12-22", "Tue")]}}}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(answer["code"], "WEEK_BAD_ASK");
+    let (status, answer) = call(app(Some("t")), "POST", "/v1/week", Some("t"), json!({"facts": {"week": 3}})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(answer["code"], "WEEK_BAD_REQUEST");
+}
+
+#[tokio::test]
+async fn a_week_ask_is_held_to_the_weeks_days_and_a_leagues_board() {
+    let ask = |facts: Value, ask: Value| async move {
+        let (status, answer) =
+            call(app(Some("t")), "POST", "/v1/week", Some("t"), json!({"facts": facts, "ask": ask})).await;
+        (status, answer["code"].as_str().map(str::to_owned))
+    };
+    let empty = json!({"week": {"days": []}});
+    // An empty week answers its own day 0, so the desk may send that back; any other day is refused.
+    assert_eq!(ask(empty.clone(), json!({"view_day": 0})).await.0, StatusCode::OK);
+    let (status, code) = ask(empty, json!({"view_day": 1})).await;
+    assert_eq!((status, code.as_deref()), (StatusCode::UNPROCESSABLE_ENTITY, Some("WEEK_BAD_ASK")));
+
+    let one_day = json!({"week": {"days": [{"date": "2026-12-22", "day_type": "today", "day_of_week": "Tue", "day_index": 0,
+        "your_team": {"team_name": "Paint Beasts", "roster": []}, "opponent_team": {"team_name": "Rim Runners", "roster": []}}]}});
+    let wemby = json!({"id": 1, "name": "Victor Wembanyama", "team": "SAS", "nbaId": 1641705, "avg": 52.4, "dayAvg": [null],
+        "injury": null, "eligible": [4, 11, 12, 13], "games": [null]});
+    for (from, until) in [(json!(1), Value::Null), (json!(0), json!(2))] {
+        let incoming = json!([{"player": wemby, "replaces": 2, "from": from, "until": until}]);
+        let (status, code) = ask(one_day.clone(), json!({"incoming": incoming})).await;
+        assert_eq!(
+            (status, code.as_deref()),
+            (StatusCode::UNPROCESSABLE_ENTITY, Some("WEEK_BAD_ASK")),
+            "{from} {until}"
+        );
+    }
+    let incoming = json!([{"player": wemby, "replaces": 2, "from": 0, "until": 1}]);
+    assert_eq!(ask(one_day.clone(), json!({"incoming": incoming})).await.0, StatusCode::OK);
+
+    // A board no league lays out is the backend's mistake, refused before a seat is built.
+    for slots in [
+        json!([{"slot_id": 12, "slot": "BE", "count": 1_000_000_000}]),
+        json!([{"slot_id": 4, "slot": "C", "count": -1}]),
+    ] {
+        let facts =
+            json!({"week": one_day["week"], "boards": [{"nba_date": "2026-12-22", "slots": slots, "players": []}]});
+        let (status, code) = ask(facts, json!({})).await;
+        assert_eq!((status, code.as_deref()), (StatusCode::BAD_REQUEST, Some("WEEK_BAD_REQUEST")));
+    }
+    let seats =
+        |n: i64| json!([{"slot_id": 11, "slot": "UT", "count": n}, {"slot_id": 12, "slot": "BE", "count": 64 - n}]);
+    let facts =
+        json!({"week": one_day["week"], "boards": [{"nba_date": "2026-12-22", "slots": seats(10), "players": []}]});
+    assert_eq!(ask(facts, json!({})).await.0, StatusCode::OK);
+}

@@ -1,0 +1,171 @@
+//! A team's matchup week, worked out on the server: the Week desk's week math, in one place for
+//! the desk, the terminal and the `cv` command line.
+//!
+//! The backend reads the facts (`facts`: the matchup's days, tonight's live overlay, ESPN's board
+//! for each day, our verdicts) and sends them with the desk's what-ifs (`WeekAsk`: staged moves,
+//! staged drops, a previewed add, the lineup mode). This module works out who is on each roster
+//! each day and each game (`source`), then every day's lineup, cells and totals (`grid`), and,
+//! when asked, the terminal's layout of it (`terminal`). Nothing here reads a database, ESPN or a
+//! clock: the same request gives the same answer.
+
+pub mod board;
+pub mod facts;
+pub mod grid;
+pub mod plan;
+pub mod source;
+pub mod terminal;
+
+use std::collections::{BTreeMap, HashSet};
+
+use serde::{Deserialize, Serialize};
+
+use crate::Refused;
+use board::{normalize, LineupState, Staged};
+use facts::Facts;
+use grid::{build_week_grid, default_view_day, DayBoard, GridInput, Incoming, Leave, Mode, WeekGrid};
+use source::{source_from_facts, WeekSource};
+use terminal::{team_week, TeamWeek, TerminalAsk};
+
+/// The code a request the backend never sends is refused with.
+pub const BAD: &str = "WEEK_BAD_REQUEST";
+/// The code an ask the week can't take is refused with (a day the week doesn't have): the caller's
+/// own question, which the backend hands back to it.
+pub const BAD_ASK: &str = "WEEK_BAD_ASK";
+
+/// The desk's what-ifs, kept apart from the facts so a caller holding the facts can ask again with
+/// new ones. All empty: the week as ESPN holds it.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default)]
+pub struct WeekAsk {
+    /// The day the roster column describes; default: today (the last day once the period is over).
+    pub view_day: Option<usize>,
+    pub mode: Mode,
+    /// Each day's staged moves (day index -> player id -> slot id), on that day's board as it
+    /// stands once the staged drops have gone.
+    pub staged: BTreeMap<usize, Staged>,
+    /// Players staged to drop, each gone from his day on.
+    pub dropping: Vec<Leave>,
+    /// A previewed add, or a stream lane's chain of them (every stretch replaces the same player).
+    pub incoming: Vec<Incoming>,
+    /// Days autoslot planned whole.
+    pub held: Vec<usize>,
+}
+
+/// One team's week: its facts and the what-ifs asked of them.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default)]
+pub struct WeekRequest {
+    pub facts: Facts,
+    pub ask: WeekAsk,
+    /// Also lay the week out for the terminal (`TeamWeek`).
+    pub terminal: Option<TerminalAsk>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WeekAnswer {
+    pub source: WeekSource,
+    pub grid: WeekGrid,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub terminal: Option<TeamWeek>,
+}
+
+/// Each day's board without the players gone by then (`withoutDropped` in the desk's `drops.ts`).
+pub fn without_dropped(boards: &[Option<LineupState>], leaves: &[Leave]) -> Vec<Option<LineupState>> {
+    boards
+        .iter()
+        .enumerate()
+        .map(|(day, b)| {
+            let b = b.as_ref()?;
+            let gone: HashSet<i64> = leaves.iter().filter(|x| day >= x.from).map(|x| x.id).collect();
+            let mut b = b.clone();
+            b.players.retain(|p| !gone.contains(&p.player_id));
+            Some(b)
+        })
+        .collect()
+}
+
+/// Today's board (ESPN's today, when it falls in the week), else the first day read.
+fn anchor(boards: &[Option<LineupState>], today: Option<usize>) -> Option<&LineupState> {
+    today.and_then(|t| boards.get(t)).and_then(Option::as_ref).or_else(|| boards.iter().flatten().next())
+}
+
+/// The most seats a board may lay out, every slot's count together (bench and IR included). ESPN's
+/// leagues use under 30; the grid builds a row per seat for every day, so a larger board is refused
+/// before anything is built.
+pub const MAX_BOARD_SEATS: i64 = 64;
+
+/// Refuses an ask that names a day the week doesn't have, and facts no league has.
+pub fn check(req: &WeekRequest) -> Result<(), Refused> {
+    let n = req.facts.week.days.len();
+    let ask = &req.ask;
+    let mut boards = req.facts.boards.iter().flatten().flatten();
+    let oversized = |b: &LineupState| {
+        b.slots.iter().any(|s| s.count < 0)
+            || b.slots.iter().try_fold(0i64, |sum, s| sum.checked_add(s.count)).is_none_or(|n| n > MAX_BOARD_SEATS)
+    };
+    if boards.any(oversized) {
+        return Err(Refused::new(
+            BAD,
+            format!("a board lays out more than {MAX_BOARD_SEATS} seats, or a slot fewer than none"),
+        ));
+    }
+    let bad = |what: &str| Err(Refused::new(BAD_ASK, format!("{what} names a day the week doesn't have")));
+    // An empty week's own view is day 0 (what its answer names), so a desk may send that back.
+    if ask.view_day.is_some_and(|d| d >= n.max(1)) {
+        return bad("view_day");
+    }
+    if ask.staged.keys().any(|d| *d >= n) || ask.held.iter().any(|d| *d >= n) {
+        return bad("a staged or held day");
+    }
+    if ask.dropping.iter().any(|l| l.from >= n) {
+        return bad("a drop");
+    }
+    // A stretch runs from `from` (a day of the week) up to `until` (exclusive: the week's end at most).
+    if ask.incoming.iter().any(|x| x.from.is_some_and(|f| f >= n) || x.until.is_some_and(|u| u > n)) {
+        return bad("a previewed player's stretch");
+    }
+    if ask.incoming.iter().any(|x| x.player.games.len() != n) {
+        return Err(Refused::new(BAD_ASK, "a previewed player's games must cover every day of the week"));
+    }
+    Ok(())
+}
+
+/// The week from the facts and the what-ifs.
+pub fn answer(req: &WeekRequest) -> Result<WeekAnswer, Refused> {
+    check(req)?;
+    let facts = &req.facts;
+    let ask = &req.ask;
+    let raw: Vec<Option<LineupState>> = facts.boards.clone().unwrap_or_default();
+    let source = source_from_facts(facts, anchor(&raw, facts.today_day), facts.boards.as_deref());
+    let boards = without_dropped(&raw, &ask.dropping);
+    let none = Staged::new();
+    let day_boards: Vec<Option<DayBoard>> = boards
+        .iter()
+        .enumerate()
+        .map(|(i, b)| {
+            b.as_ref().map(|board| DayBoard { board, staged: normalize(board, ask.staged.get(&i).unwrap_or(&none)) })
+        })
+        .collect();
+    let board = anchor(&boards, facts.today_day);
+    let staged = facts
+        .today_day
+        .and_then(|t| day_boards.get(t))
+        .and_then(Option::as_ref)
+        .map(|d| d.staged.clone())
+        .unwrap_or_default();
+    let held: HashSet<usize> = ask.held.iter().copied().collect();
+    let grid = build_week_grid(&GridInput {
+        source: &source,
+        board,
+        staged: &staged,
+        day_boards: &day_boards,
+        incoming: &ask.incoming,
+        dropping: &ask.dropping,
+        view_day: ask.view_day.unwrap_or_else(|| default_view_day(&source)),
+        mode: ask.mode,
+        held: &held,
+    });
+    let terminal = req.terminal.as_ref().map(|t| team_week(&source, &grid, &ask.incoming, t));
+    Ok(WeekAnswer { source, grid, terminal })
+}

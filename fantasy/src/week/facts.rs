@@ -1,0 +1,236 @@
+//! The facts a team's week is worked out from, as the backend reads them: the same answers the
+//! Week desk read from the API in the browser (the backend's `schemas/matchup.py`,
+//! `schemas/lineup_editor.py` and `schemas/availability.py`), in their own snake_case fields.
+//! Only the fields the week reads are named; the rest are ignored.
+
+use serde::{Deserialize, Serialize};
+
+/// Everything the week reads: the matchup's days, tonight's live overlay (or the plain matchup
+/// when live could not answer), ESPN's board for today and for each later day, and our verdicts.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default)]
+pub struct Facts {
+    /// `GET /matchups/week/{team}`: every day of the period for both sides.
+    pub week: WeeklyMatchup,
+    /// `GET /matchups/live/{team}`: both rosters with tonight's box scores and the official score.
+    pub live: Option<Matchup>,
+    /// `GET /matchups/current/{team}`: the same rosters without the live overlay, read only when
+    /// live failed.
+    pub matchup: Option<Matchup>,
+    /// ESPN's board for each day by day index (`GET /teams/{team}/lineup`, today's and the later
+    /// days'); None for a day not read. Omitted (Yahoo, the demo): today's roster stands for every day.
+    pub boards: Option<Vec<Option<LineupState>>>,
+    /// The day index of ESPN's today, when it falls in this week: its board anchors the lineup
+    /// (slots, eligibility). Without it, the first day read does.
+    pub today_day: Option<usize>,
+    /// Our availability verdicts on both rosters over the days left.
+    pub verdicts: Vec<Verdict>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default)]
+pub struct WeeklyMatchup {
+    pub matchup_period: i64,
+    pub days: Vec<DailyMatchup>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default)]
+pub struct DailyMatchup {
+    /// YYYY-MM-DD
+    pub date: String,
+    /// "past", "today" or "future".
+    pub day_type: String,
+    /// "Mon"
+    pub day_of_week: String,
+    pub day_index: i64,
+    pub your_team: DailyTeam,
+    pub opponent_team: DailyTeam,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default)]
+pub struct DailyTeam {
+    pub team_name: String,
+    pub total_fpts: Option<f64>,
+    pub roster: Vec<DayEntry>,
+    /// "snapshot", "provider_history" or "current".
+    pub roster_source: Option<String>,
+}
+
+/// One player on one side's day: a finished day's box score (`had_game`) or a later day's
+/// schedule (`has_game`). Both kinds share this one shape; `had_game` tells them apart.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default)]
+pub struct DayEntry {
+    pub player_id: i64,
+    pub nba_player_id: Option<i64>,
+    pub name: String,
+    pub team: String,
+    pub position: String,
+    /// Set on a finished day's entry only.
+    pub had_game: Option<bool>,
+    pub lineup_slot_id: Option<i64>,
+    pub injury_status: Option<String>,
+    pub fpts: Option<f64>,
+    pub pts: Option<f64>,
+    pub reb: Option<f64>,
+    pub ast: Option<f64>,
+    pub stl: Option<f64>,
+    pub blk: Option<f64>,
+    pub tov: Option<f64>,
+    pub min: Option<f64>,
+    pub fgm: Option<f64>,
+    pub fga: Option<f64>,
+    pub fg3m: Option<f64>,
+    pub ftm: Option<f64>,
+    pub fta: Option<f64>,
+    /// Set on a later day's entry only.
+    pub has_game: Option<bool>,
+    pub opponent: Option<String>,
+    pub game_time_et: Option<String>,
+}
+
+impl DayEntry {
+    /// A finished day's entry (a box score or none), not a later day's schedule.
+    pub fn is_past(&self) -> bool {
+        self.had_game.is_some()
+    }
+}
+
+/// `/matchups/live` or `/matchups/current`: both rosters, live's rows carrying tonight's box score.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default)]
+pub struct Matchup {
+    pub your_team: MatchupTeam,
+    pub opponent_team: MatchupTeam,
+    /// Live only: the one day its box scores are from.
+    pub game_date: Option<String>,
+    pub scoring_format: Option<String>,
+    pub category_comparison: Option<CategoryComparison>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default)]
+pub struct MatchupTeam {
+    pub team_name: String,
+    pub current_score: Option<f64>,
+    pub roster: Vec<MatchupPlayer>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default)]
+pub struct MatchupPlayer {
+    pub player_id: i64,
+    pub nba_player_id: Option<i64>,
+    pub name: String,
+    pub team: String,
+    pub position: String,
+    pub lineup_slot: Option<String>,
+    pub avg_points: Option<f64>,
+    pub injury_status: Option<String>,
+    pub live: Option<LiveStats>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default)]
+pub struct LiveStats {
+    pub live_fpts: f64,
+    pub live_pts: f64,
+    pub live_reb: f64,
+    pub live_ast: f64,
+    pub live_stl: f64,
+    pub live_blk: f64,
+    pub live_tov: f64,
+    pub live_min: f64,
+    pub live_fgm: f64,
+    pub live_fga: f64,
+    pub live_fg3m: f64,
+    pub live_ftm: f64,
+    pub live_fta: f64,
+    /// 1 scheduled, 2 in progress, 3 final.
+    pub game_status: i64,
+    pub period: Option<i64>,
+    pub game_clock: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default)]
+pub struct CategoryComparison {
+    pub items: Vec<CategoryItem>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default)]
+pub struct CategoryItem {
+    pub key: String,
+    pub label: String,
+    pub you: f64,
+    pub opp: f64,
+    pub higher_is_better: bool,
+    pub is_rate: bool,
+}
+
+/// ESPN's lineup for one day (`LineupState`).
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[serde(default)]
+pub struct LineupState {
+    /// The ESPN day this board is for.
+    pub nba_date: Option<String>,
+    pub scoring_period_id: Option<i64>,
+    /// The first tip on the whole slate that day ("19:00", Eastern).
+    pub first_game_time_et: Option<String>,
+    /// Whether ESPN takes changes for this team now, and why it doesn't.
+    pub can_write: bool,
+    pub write_blocked_reason: Option<String>,
+    /// Id-keyed ("11": 3).
+    pub slot_counts: std::collections::BTreeMap<String, i64>,
+    /// Ordered rows for rendering.
+    pub slots: Vec<LineupSlotDef>,
+    pub players: Vec<LineupPlayer>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[serde(default)]
+pub struct LineupSlotDef {
+    pub slot_id: i64,
+    pub slot: String,
+    pub count: i64,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[serde(default)]
+pub struct LineupPlayer {
+    pub player_id: i64,
+    pub nba_player_id: Option<i64>,
+    pub name: String,
+    pub team: String,
+    pub lineup_slot_id: i64,
+    pub eligible_slot_ids: Vec<i64>,
+    pub injured: bool,
+    pub injury_status: Option<String>,
+    pub has_game_today: bool,
+    pub opponent: Option<String>,
+    pub game_time_et: Option<String>,
+    pub game_started: bool,
+    /// He can't be moved: his game has started, or ESPN locked him.
+    pub locked: bool,
+    pub avg_points: f64,
+    pub live_season: Option<f64>,
+    pub live_night: Option<f64>,
+}
+
+/// Our verdict on one player's game (`schemas/availability.py`).
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default)]
+pub struct Verdict {
+    pub nba_player_id: i64,
+    pub game_date: String,
+    /// out, doubtful, questionable, day_to_day, probable or available.
+    pub verdict: String,
+    pub decided_by: Option<String>,
+    pub reason: Option<String>,
+    pub expected_return: Option<String>,
+    /// ISO instant.
+    pub changed_at: Option<String>,
+}

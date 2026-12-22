@@ -50,6 +50,7 @@ pub mod stats;
 pub mod stream;
 pub mod valuation;
 pub mod values;
+pub mod week;
 
 /// A request this crate will not answer, with a code the backend can map and a sentence the desk
 /// can show.
