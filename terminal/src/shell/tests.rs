@@ -305,6 +305,39 @@ fn tab_completes_and_lists() {
 }
 
 #[test]
+fn a_late_tab_answer_stays_where_it_was_asked() {
+    let mut t = term();
+    t.host.hold("macro");
+    t.keys("drop @worst").keys("\t");
+    assert_eq!(t.host.calls_of("macro").len(), 1);
+    // Before the answer comes, the line is cleared and the prompt moves to Tuesday.
+    t.keys("\x15").run("cd tue");
+    let worst = |p: Value| json!({ "picks": [{ "player": p, "note": "lowest value" }] });
+    t.host.release(
+        "macro",
+        Ok(worst(player("Tyrese Maxey", 1630178, 4431678, "roster"))),
+    );
+    t.flush();
+    // Tuesday's picks are asked for, not taken from the week's late answer.
+    t.host.answer("macro", move |_| {
+        Ok(worst(player(
+            "Victor Wembanyama",
+            1641705,
+            5104157,
+            "roster",
+        )))
+    });
+    t.keys("drop @worst").keys("\t");
+    let calls = t.host.calls_of("macro");
+    assert_eq!(calls.len(), 2, "{calls:?}");
+    assert_eq!(calls[1]["day"], json!(1));
+    assert_eq!(
+        t.cursor_row().1,
+        "/week/paint-beasts/tue ❯ drop Victor Wembanyama"
+    );
+}
+
+#[test]
 fn stats_prints_a_table_and_a_sparkline() {
     let mut t = term();
     t.host.answer("stats", |args| {

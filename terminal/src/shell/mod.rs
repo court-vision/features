@@ -219,6 +219,8 @@ pub(crate) struct State {
     tab_when_ready: Option<String>,
     /// A macro's players, by its word and the day, for Tab (dropped after each command).
     macro_tab: HashMap<String, Vec<Candidate>>,
+    /// Counts the times `macro_tab` was forgotten, so a late answer can tell it is stale.
+    macro_gen: u64,
     streams: HashMap<u32, StreamQ>,
     waiters: Vec<Waker>,
     /// The live region on screen: how many rows, and the row the cursor sits on.
@@ -272,6 +274,7 @@ impl Shell {
             dime_last: init.dime_last,
             tab_when_ready: None,
             macro_tab: HashMap::new(),
+            macro_gen: 0,
             streams: HashMap::new(),
             waiters: vec![],
             shown: (0, 0),
@@ -544,7 +547,7 @@ impl Shell {
             st.walk = None;
             st.menu = None;
             st.tab_when_ready = None;
-            st.macro_tab.clear();
+            st.forget_macros();
             let kept = line.trim_end().to_string();
             if !kept.trim().is_empty() && st.history.last() != Some(&kept) {
                 st.history.push(kept);
@@ -693,10 +696,13 @@ impl Shell {
     }
 
     fn read_macro_tab(&self, word: String) {
-        let Some(args) = self.core.update(|st| {
+        // The answer belongs to the place it was asked from: it is kept under that place's key,
+        // and dropped if the prompt has run a line (and maybe moved) since.
+        let Some((args, key, asked)) = self.core.update(|st| {
             let w = st.cwd_week()?;
             let m = paths::parse_macro(&word)?;
-            Some(json!({ "teamId": w.team_id, "name": m.name, "n": m.n, "word": m.word, "day": st.cwd_day_index() }))
+            let args = json!({ "teamId": w.team_id, "name": m.name, "n": m.n, "word": m.word, "day": st.cwd_day_index() });
+            Some((args, st.macro_key(&word), st.macro_gen))
         }) else {
             return;
         };
@@ -721,7 +727,9 @@ impl Shell {
                 None => vec![],
             };
             core.update(|st| {
-                let key = st.macro_key(&word);
+                if st.macro_gen != asked {
+                    return;
+                }
                 st.macro_tab.insert(key, picks);
                 st.retab();
             });
@@ -834,7 +842,7 @@ impl Core {
                 let all = rows(&painted);
                 st.print_rows(&all[job.committed.min(all.len())..]);
             }
-            st.macro_tab.clear();
+            st.forget_macros();
             st.settle_cwd();
             st.frame();
         });
@@ -910,7 +918,19 @@ impl State {
     }
 
     fn macro_key(&self, word: &str) -> String {
-        format!("{}@{:?}", word, self.cwd_day_index())
+        format!(
+            "{}@{:?}@{:?}",
+            word,
+            self.cwd_team().map(|t| t.id),
+            self.cwd_day_index()
+        )
+    }
+
+    /// Macro picks are good for one line: each line run forgets them, and answers still on
+    /// their way are dropped.
+    fn forget_macros(&mut self) {
+        self.macro_tab.clear();
+        self.macro_gen += 1;
     }
 
     /// Where the page is, as a path; None while it is still saying (or its team's folder waits on
@@ -1259,8 +1279,9 @@ impl State {
         };
         let mut prompt_rows: Vec<Row> = vec![];
         if let Some(mut segs) = prompt {
-            let lead: usize =
-                segs.iter().map(Seg::width).sum::<usize>() + self.line.before().width();
+            let mut lead = segs.clone();
+            lead.push(plain(self.line.before()));
+            let (r, c) = print::line_end(&lead, cols);
             segs.push(plain(self.line.text()));
             let ghost = self.ghost();
             if !ghost.is_empty() {
@@ -1268,7 +1289,6 @@ impl State {
             }
             let painted = paint(&[Block::Line(segs)], cols);
             prompt_rows = rows(&painted);
-            let (r, c) = ((lead / cols as usize) as u16, (lead % cols as usize) as u16);
             while prompt_rows.len() <= r as usize {
                 prompt_rows.push(Row {
                     codes: String::new(),

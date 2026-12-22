@@ -226,8 +226,43 @@ fn height(b: &Block, width: u16) -> u16 {
 }
 
 fn line_rows(segs: &[Seg], width: u16) -> u16 {
-    let w: usize = segs.iter().map(Seg::width).sum();
-    (w.max(1)).div_ceil(width as usize) as u16
+    walk_line(segs, width, |_, _, _, _| {}).0 + 1
+}
+
+/// Where the next character after `segs` goes, as (row, column), when they are drawn as one line
+/// `width` wide: the prompt's caret.
+pub fn line_end(segs: &[Seg], width: u16) -> (u16, u16) {
+    let width = width.max(8);
+    let (y, x) = walk_line(segs, width, |_, _, _, _| {});
+    if x >= width {
+        (y + 1, 0)
+    } else {
+        (y, x)
+    }
+}
+
+/// Places a line's characters as a terminal wraps them: a wide character that would straddle the
+/// edge starts the next row whole. Calls `at` with each one's (column, row) and returns the
+/// (row, column) the walk ended on.
+fn walk_line(segs: &[Seg], width: u16, mut at: impl FnMut(u16, u16, &str, &Seg)) -> (u16, u16) {
+    let (mut x, mut y) = (0u16, 0u16);
+    for seg in segs {
+        for ch in seg.text.chars() {
+            let mut tmp = [0u8; 4];
+            let s = ch.encode_utf8(&mut tmp);
+            let w = s.width() as u16;
+            if w == 0 {
+                continue;
+            }
+            if x + w > width {
+                x = 0;
+                y += 1;
+            }
+            at(x, y, s, seg);
+            x += w;
+        }
+    }
+    (y, x)
 }
 
 /// Puts one grapheme-sized piece of text at (x, y); its width in cells.
@@ -243,6 +278,10 @@ fn put(
     if w == 0 {
         return 0;
     }
+    // Nothing is drawn past the canvas's edge, and no link is kept there.
+    if x.saturating_add(w) > canvas.buf.area.width || y >= canvas.buf.area.height {
+        return w;
+    }
     canvas.buf.set_stringn(x, y, text, w as usize, style);
     if let Some(l) = link {
         // Runs of the same link on a row join into one.
@@ -257,22 +296,9 @@ fn put(
 fn draw(b: &Block, canvas: &mut Canvas, top: u16, width: u16) {
     match b {
         Block::Line(segs) => {
-            let (mut x, mut y) = (0u16, top);
-            for seg in segs {
-                for ch in seg.text.chars() {
-                    let mut tmp = [0u8; 4];
-                    let s = ch.encode_utf8(&mut tmp);
-                    let w = s.width() as u16;
-                    if w == 0 {
-                        continue;
-                    }
-                    if x + w > width {
-                        x = 0;
-                        y += 1;
-                    }
-                    x += put(canvas, x, y, s, seg.style, seg.link.as_ref());
-                }
-            }
+            walk_line(segs, width, |x, y, s, seg| {
+                put(canvas, x, top + y, s, seg.style, seg.link.as_ref());
+            });
         }
         Block::Para { segs, indent } => {
             for (i, row) in para_layout(segs, width, *indent).into_iter().enumerate() {
@@ -452,22 +478,38 @@ fn draw_table(t: &Table, canvas: &mut Canvas, top: u16, width: u16) {
         }
     }
     // A trailing column of nothing takes no room.
-    let gap = 2usize;
     let room = (width as usize).saturating_sub(t.indent as usize);
-    let total = |w: &[usize]| {
+    let total = |w: &[usize], gap: usize| {
         w.iter().sum::<usize>() + gap * w.iter().filter(|x| **x > 0).count().saturating_sub(1)
     };
-    while total(&widths) > room {
-        let (i, w) = widths
-            .iter()
-            .enumerate()
-            .max_by_key(|(_, w)| **w)
-            .map(|(i, w)| (i, *w))
-            .unwrap_or((0, 0));
-        if w <= 3 {
-            break;
+    // The widest column gives a cell at a time, down to three.
+    let fit = |gap: usize| {
+        let mut widths = widths.clone();
+        while total(&widths, gap) > room {
+            let (i, w) = widths
+                .iter()
+                .enumerate()
+                .max_by_key(|(_, w)| **w)
+                .map(|(i, w)| (i, *w))
+                .unwrap_or((0, 0));
+            if w <= 3 {
+                break;
+            }
+            widths[i] = w - 1;
         }
-        widths[i] = w - 1;
+        widths
+    };
+    // Still too wide (a dozen numbers on a narrow screen): closer columns, then the last ones go.
+    let mut gap = 2usize;
+    let mut widths = fit(gap);
+    if total(&widths, gap) > room {
+        gap = 1;
+        widths = fit(gap);
+    }
+    while total(&widths, gap) > room && widths.iter().filter(|w| **w > 0).count() > 1 {
+        if let Some(last) = widths.iter().rposition(|w| *w > 0) {
+            widths[last] = 0;
+        }
     }
     let right = |i: usize| t.right.get(i).copied().unwrap_or(false);
     let mut y = top;
@@ -674,6 +716,54 @@ mod tests {
             show(&[Block::Table(t)], 16),
             vec!["  NAME       PTS", "  Victor…   24.1"]
         );
+    }
+
+    #[test]
+    fn wide_letters_wrap_whole() {
+        // A wide letter that would straddle the edge starts the next row, so this takes three rows.
+        let segs = vec![plain(format!("{}中{}", "a".repeat(19), "b".repeat(19)))];
+        assert_eq!(
+            show(&[line(segs.clone())], 20),
+            vec!["a".repeat(19), format!("中{}", "b".repeat(18)), "b".into()]
+        );
+        assert_eq!(line_end(&segs, 20), (2, 1));
+        assert_eq!(line_end(&[plain("a".repeat(20))], 20), (1, 0));
+    }
+
+    #[test]
+    fn a_table_too_wide_drops_its_last_columns() {
+        let head = [
+            "", ">MIN", ">PTS", ">REB", ">AST", ">STL", ">BLK", ">TO", ">FG", ">FT", ">3PM",
+            ">FPTS",
+        ];
+        let cells = [
+            "season", "34", "20.0", "10.0", "3.0", "1.0", "3.5", "2.0", "8/15", "4/5", "1.0",
+            "36.5",
+        ];
+        let table = || {
+            Block::Table(
+                Table::headed(&head).row(
+                    cells
+                        .iter()
+                        .enumerate()
+                        .map(|(i, c)| {
+                            let link = (i == 11).then(|| "https://x/fpts".to_string());
+                            vec![plain(*c).linked(link)]
+                        })
+                        .collect(),
+                ),
+            )
+        };
+        // 50 wide: the columns close up and all twelve fit.
+        let shown = show(&[table()], 50);
+        assert!(shown.iter().all(|r| r.width() <= 50), "{shown:?}");
+        assert_eq!(shown[0].split_whitespace().count(), 11, "{shown:?}");
+        // 30 wide: the last columns go, and nothing is drawn or linked past the edge.
+        let c = paint(&[table()], 30);
+        let shown = text(&c);
+        assert!(shown.iter().all(|r| r.width() <= 30), "{shown:?}");
+        assert!(shown[1].starts_with("  se…"), "{shown:?}");
+        assert!(c.links.is_empty(), "{:?}", c.links);
     }
 
     #[test]
