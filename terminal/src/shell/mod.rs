@@ -46,7 +46,65 @@ use paths::{
     path_text, place_of, place_path, place_team, shell_teams, Candidate, Place, ShellDay,
     ShellTeam, World, WEEK_DIR,
 };
-use print::{acc, dim, paint, plain, rows, Block, Doc, Row, Seg};
+use print::{acc, dim, paint, plain, rows, Block, Doc, Mark, Row, Seg};
+
+/// Codes that take the cursor from row `from` of the live region to the caret, or hide it.
+fn caret_codes(from: u16, caret: Option<(u16, u16)>) -> String {
+    let Some((r, c)) = caret else {
+        return "\x1b[?25l".into();
+    };
+    let mut s = String::new();
+    if from > r {
+        s.push_str(&format!("\x1b[{}A", from - r));
+    } else if r > from {
+        s.push_str(&format!("\x1b[{}B", r - from));
+    }
+    s.push('\r');
+    if c > 0 {
+        s.push_str(&format!("\x1b[{c}C"));
+    }
+    s.push_str("\x1b[?25h");
+    s
+}
+
+/// The caret's row changed only at its end, where the caret was and is: the codes for just that
+/// (the letters added, or a step back and an erase). None when the row changed any other way.
+/// A row's codes leave out the blanks at its end, so the caret may sit past them.
+fn typed_codes(
+    old: &Row,
+    old_caret: Option<(u16, u16)>,
+    new: &Row,
+    caret: Option<(u16, u16)>,
+) -> Option<String> {
+    let (Some((_, was)), Some((_, at))) = (old_caret, caret) else {
+        return None;
+    };
+    // A styled row ends in a reset; what the row holds comes before it.
+    let body = |r: &Row| {
+        r.codes
+            .strip_suffix("\x1b[0m")
+            .unwrap_or(&r.codes)
+            .to_string()
+    };
+    let spaces = |s: &str| s.len() - s.trim_start_matches(' ').len();
+    if at > was && at == new.width && was >= old.width {
+        let before = body(old);
+        let added = new.codes.strip_prefix(before.as_str())?;
+        // The blanks the caret sat past are on screen already.
+        let gap = usize::from(was - old.width);
+        let added = added.get(gap..).filter(|_| spaces(added) >= gap)?;
+        // The row ended in the reset, so the letters added must be in the plain look or set their own.
+        let plain_end = before
+            .rfind("\x1b[")
+            .is_none_or(|i| before[i..].starts_with("\x1b[0m"));
+        (plain_end || added.starts_with("\x1b[0")).then(|| added.to_string())
+    } else if at < was && was >= old.width && at >= new.width {
+        let rest = old.codes.strip_prefix(body(new).as_str())?;
+        (spaces(rest) >= usize::from(at - new.width)).then(|| format!("\x1b[{}D\x1b[K", was - at))
+    } else {
+        None
+    }
+}
 
 /// A future the shell awaits: a host's answer, a command.
 pub type Fut<T> = Pin<Box<dyn Future<Output = T>>>;
@@ -162,38 +220,16 @@ struct CancelFlag {
 struct Job {
     token: u32,
     live: Doc,
-    /// Rows of `live` already printed above it (a live doc taller than the screen)...
-    committed: usize,
-    /// ...at this width.
-    committed_cols: u16,
+    /// How far into `live` is printed above it already (a live doc taller than the screen). A
+    /// place in the doc, not a count of rows: at another width the rest is laid out from there.
+    printed: Mark,
+    /// How far into `live` can't change any more ([`Cx::live_until`]): only that much is printed
+    /// before the command ends.
+    settled: Mark,
     interrupt: Interrupt,
     ask: Option<Ask>,
     view: Option<ViewRun>,
     cancel: Rc<CancelFlag>,
-}
-
-impl Job {
-    /// Rows printed at another width can't be counted at this one: the blocks printed whole are
-    /// skipped at the new width, and a block printed in part is printed again from its top (a
-    /// few rows twice in the scrollback, none lost).
-    fn rebase(&mut self, cols: u16) {
-        if self.committed == 0 || self.committed_cols == cols {
-            self.committed_cols = cols;
-            return;
-        }
-        let old = print::heights(&self.live, self.committed_cols);
-        let new = print::heights(&self.live, cols);
-        let (mut seen, mut rows) = (0usize, 0usize);
-        for (o, n) in old.iter().zip(&new) {
-            if seen + *o as usize > self.committed {
-                break;
-            }
-            seen += *o as usize;
-            rows += *n as usize;
-        }
-        self.committed = rows;
-        self.committed_cols = cols;
-    }
 }
 
 /// Tab's choices under the prompt.
@@ -251,6 +287,10 @@ pub(crate) struct State {
     waiters: Vec<Waker>,
     /// The live region on screen: how many rows, and the row the cursor sits on.
     shown: (u16, u16),
+    /// Its rows as written, and where the caret was (None: hidden), so the next frame can write
+    /// only what changed.
+    drawn: Vec<Row>,
+    drawn_caret: Option<(u16, u16)>,
     seq: u32,
     /// Escape codes to write, and calls to make, once the state is let go.
     out: String,
@@ -304,6 +344,8 @@ impl Shell {
             streams: HashMap::new(),
             waiters: vec![],
             shown: (0, 0),
+            drawn: vec![],
+            drawn_caret: None,
             seq: 0,
             out: String::new(),
             calls: vec![],
@@ -626,8 +668,8 @@ impl Shell {
             st.job = Some(Job {
                 token,
                 live: vec![],
-                committed: 0,
-                committed_cols: 0,
+                printed: Mark::default(),
+                settled: Mark::END,
                 interrupt: Interrupt::Cancel,
                 ask: None,
                 view: None,
@@ -860,8 +902,7 @@ impl Core {
             }
             let e = st.erase();
             st.out.push_str(&e);
-            let mut job = st.job.take().expect("the job");
-            job.rebase(st.cols);
+            let job = st.job.take().expect("the job");
             if let Some(v) = &job.view {
                 if !v.done {
                     st.out.push_str("\x1b[?1049l");
@@ -871,9 +912,8 @@ impl Core {
             if cancelled {
                 st.print(&[line_block(vec![dim("^C")])]);
             } else if !job.live.is_empty() {
-                let painted = paint(&job.live, st.cols);
-                let all = rows(&painted);
-                st.print_rows(&all[job.committed.min(all.len())..]);
+                let (painted, _) = print::paint_from(&job.live, job.printed, st.cols);
+                st.print_rows(&rows(&painted));
             }
             st.forget_macros();
             st.settle_cwd();
@@ -1103,6 +1143,7 @@ impl State {
     fn clear_screen(&mut self) {
         self.out.push_str("\x1b[H\x1b[2J\x1b[3J");
         self.shown = (0, 0);
+        self.drawn.clear();
         self.frame();
     }
 
@@ -1256,6 +1297,7 @@ impl State {
     fn erase(&mut self) -> String {
         let (n, cur) = self.shown;
         self.shown = (0, 0);
+        self.drawn.clear();
         if n == 0 {
             return String::new();
         }
@@ -1284,7 +1326,7 @@ impl State {
         self.frame();
     }
 
-    /// Draws the live region afresh: the running command's doc, the prompt and the line, Tab's menu.
+    /// Draws the live region: the running command's doc, the prompt and the line, Tab's menu.
     fn frame(&mut self) {
         if self
             .job
@@ -1293,10 +1335,7 @@ impl State {
         {
             return;
         }
-        let e = self.erase();
-        self.out.push_str(&e);
         let cols = self.cols;
-        let mut live: Vec<Row> = vec![];
         let mut caret: Option<(u16, u16)> = None;
         // The prompt shows at rest, or as a write's y/N.
         let ask = self
@@ -1331,33 +1370,47 @@ impl State {
             caret = Some((r, c));
         }
         let menu_rows = self.menu_rows();
-        // A running command's doc, as much as fits over the prompt; what doesn't fit is printed.
+        // A running command's doc, as much as fits over the prompt; what doesn't fit goes above.
+        let mut above: Vec<Row> = vec![];
+        let mut live: Vec<Row> = vec![];
         if let Some(job) = self.job.as_mut() {
             if !job.live.is_empty() {
-                job.rebase(cols);
-                let painted = paint(&job.live, cols);
-                let all = rows(&painted);
-                if job.committed > all.len() {
-                    job.committed = 0;
-                }
+                let (painted, starts) = print::paint_from(&job.live, job.printed, cols);
+                let mut all = rows(&painted);
                 let room = (self.rows as usize)
                     .saturating_sub(prompt_rows.len() + menu_rows.len() + 1)
                     .max(1);
-                let showing = all.len() - job.committed;
-                if showing > room {
-                    let extra = showing - room;
-                    for r in &all[job.committed..job.committed + extra] {
-                        self.out.push_str(&r.codes);
-                        self.out.push_str("\r\n");
+                if all.len() > room {
+                    // Printed for good: as many top rows as it takes to fit, of those the doc
+                    // can't change any more. A part still changing that is taller than the
+                    // screen shows its top until it settles.
+                    let over = all.len() - room;
+                    let k = (1..=over)
+                        .rev()
+                        .find(|&i| starts[i].is_some_and(|m| m.settled_by(job.settled)))
+                        .unwrap_or(0);
+                    if k > 0 {
+                        job.printed = starts[k].expect("a settled row starts somewhere");
                     }
-                    job.committed += extra;
+                    above = all.drain(..k).collect();
+                    all.truncate(room);
                 }
-                live.extend(all.into_iter().skip(job.committed));
+                live = all;
             }
         }
         let top = live.len() as u16;
         live.extend(prompt_rows);
         live.extend(menu_rows);
+        let caret = caret.map(|(r, c)| (top + r, c));
+        if above.is_empty() && self.redraw(&live, caret) {
+            return;
+        }
+        let e = self.erase();
+        self.out.push_str(&e);
+        for r in &above {
+            self.out.push_str(&r.codes);
+            self.out.push_str("\r\n");
+        }
         if live.is_empty() {
             self.out.push_str("\x1b[?25l");
             return;
@@ -1365,25 +1418,69 @@ impl State {
         let n = live.len() as u16;
         let codes: Vec<&str> = live.iter().map(|r| r.codes.as_str()).collect();
         self.out.push_str(&codes.join("\r\n"));
-        match caret {
-            Some((r, c)) => {
-                let row = top + r;
-                let up = n - 1 - row;
-                if up > 0 {
-                    self.out.push_str(&format!("\x1b[{up}A"));
-                }
-                self.out.push('\r');
-                if c > 0 {
-                    self.out.push_str(&format!("\x1b[{c}C"));
-                }
-                self.out.push_str("\x1b[?25h");
-                self.shown = (n, row);
-            }
-            None => {
-                self.out.push_str("\x1b[?25l");
-                self.shown = (n, n - 1);
-            }
+        self.out.push_str(&caret_codes(n - 1, caret));
+        self.shown = (n, caret.map_or(n - 1, |c| c.0));
+        self.drawn = live;
+        self.drawn_caret = caret;
+    }
+
+    /// Writes only what changed in a live region already on screen, if it can: nothing when
+    /// nothing did, the letters typed (or taken back) at the end of the line, or the rows from
+    /// the first that changed. A screen reader reads what is written, so typing reads as the
+    /// letters typed, not the prompt again at every key.
+    fn redraw(&mut self, live: &[Row], caret: Option<(u16, u16)>) -> bool {
+        let (n_old, cur) = self.shown;
+        if n_old == 0 || live.is_empty() || self.drawn.len() != n_old as usize {
+            return false;
         }
+        let n = live.len();
+        let old = &self.drawn;
+        let first = (0..n).find(|&i| old.get(i).is_none_or(|d| *d != live[i]));
+        let codes = match first {
+            // The same rows: the caret may have moved.
+            None if n == old.len() => {
+                if caret == self.drawn_caret {
+                    String::new()
+                } else {
+                    caret_codes(cur, caret)
+                }
+            }
+            first => {
+                let f = first.unwrap_or(n - 1).min(old.len() - 1);
+                let one_row = n == old.len() && (f + 1..n).all(|i| old[i] == live[i]);
+                let on_f = |c: Option<(u16, u16)>| c.is_some_and(|c| c.0 as usize == f);
+                let typed = (one_row && on_f(caret) && on_f(self.drawn_caret))
+                    .then(|| typed_codes(&old[f], self.drawn_caret, &live[f], caret))
+                    .flatten();
+                match typed {
+                    Some(t) => t,
+                    None => {
+                        let mut s = String::new();
+                        let f16 = f as u16;
+                        if cur > f16 {
+                            s.push_str(&format!("\x1b[{}A", cur - f16));
+                        } else if f16 > cur {
+                            s.push_str(&format!("\x1b[{}B", f16 - cur));
+                        }
+                        s.push_str("\r\x1b[J");
+                        let rows: Vec<&str> = live[f..].iter().map(|r| r.codes.as_str()).collect();
+                        s.push_str(&rows.join("\r\n"));
+                        s.push_str(&caret_codes(n as u16 - 1, caret));
+                        s
+                    }
+                }
+            }
+        };
+        self.out.push_str(&codes);
+        let landed = match caret {
+            Some((r, _)) => r,
+            None if first.is_none() && n == old.len() => cur,
+            None => n as u16 - 1,
+        };
+        self.shown = (n as u16, landed);
+        self.drawn = live.to_vec();
+        self.drawn_caret = caret;
+        true
     }
 
     fn menu_rows(&self) -> Vec<Row> {
@@ -1514,9 +1611,17 @@ impl Cx {
 
     /// What the command shows while it runs; whatever is left there when it ends is printed.
     pub fn live(&self, doc: Doc) {
+        self.live_until(doc, Mark::END);
+    }
+
+    /// [`Cx::live`] for a doc that is still being written: nothing from `settled` on is printed
+    /// until it lands, as the words there may yet change (or move to another row). The doc only
+    /// grows past what it settled: the blocks before keep their place and their words.
+    pub fn live_until(&self, doc: Doc, settled: Mark) {
         self.core.update(|st| {
             if let Some(j) = st.job.as_mut().filter(|j| j.token == self.token) {
                 j.live = doc;
+                j.settled = settled;
                 st.frame();
             }
         });
@@ -1530,11 +1635,11 @@ impl Cx {
             let Some(j) = st.job.as_mut().filter(|j| j.token == self.token) else {
                 return;
             };
-            j.rebase(st.cols);
-            let committed = std::mem::take(&mut j.committed);
+            let printed = std::mem::take(&mut j.printed);
             j.live.clear();
-            let all = rows(&paint(&doc, st.cols));
-            st.print_rows(&all[committed.min(all.len())..]);
+            j.settled = Mark::END;
+            let (painted, _) = print::paint_from(&doc, printed, st.cols);
+            st.print_rows(&rows(&painted));
             st.frame();
         });
     }
@@ -1640,6 +1745,7 @@ impl Cx {
             st.out.push_str(&term.backend_mut().take());
             if let Some(j) = st.job.as_mut() {
                 j.live.clear();
+                j.printed = Mark::default();
                 j.view = Some(ViewRun {
                     view,
                     term,

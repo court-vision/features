@@ -124,13 +124,16 @@ pub enum Block {
     },
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct Table {
     pub head: Option<Vec<String>>,
     /// Columns whose cells sit against their right edge (numbers).
     pub right: Vec<bool>,
     pub rows: Vec<Vec<Vec<Seg>>>,
     pub indent: u16,
+    /// Rows (the heading counts as one) printed already: still measured for the columns' widths,
+    /// not drawn again.
+    skip: usize,
 }
 
 impl Table {
@@ -145,6 +148,7 @@ impl Table {
             ),
             rows: vec![],
             indent: 2,
+            skip: 0,
         }
     }
 
@@ -158,6 +162,11 @@ impl Table {
     pub fn row(mut self, cells: Vec<Vec<Seg>>) -> Self {
         self.rows.push(cells);
         self
+    }
+
+    /// Its rows, the heading counted as one.
+    fn units(&self) -> usize {
+        self.rows.len() + usize::from(self.head.is_some())
     }
 }
 
@@ -202,40 +211,143 @@ impl Canvas {
     }
 }
 
+/// A place in a doc: a block, and how far into it. Into a line or prose that is a byte of its
+/// text (always where a row starts, so on a character's edge); into a table, a row (the heading
+/// counts as one). A drawing is whole: a place is its start or past its end.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Mark {
+    pub block: usize,
+    pub unit: usize,
+}
+
+impl Mark {
+    /// Past the end of any doc.
+    pub const END: Mark = Mark {
+        block: usize::MAX,
+        unit: usize::MAX,
+    };
+
+    /// Whether the rows above a row that starts here are settled when nothing before `settled`
+    /// can change: all they hold comes before it, and so does what decided where this row starts.
+    /// Prose breaks before a word that doesn't fit, so a row that starts with a word still being
+    /// written (or one whose marks may yet close) is never settled, unless it starts its block.
+    pub fn settled_by(self, settled: Mark) -> bool {
+        self < settled || (self.unit == 0 && self.block == settled.block)
+    }
+}
+
 /// Paints `doc` as wide as `width`.
 pub fn paint(doc: &[Block], width: u16) -> Canvas {
+    paint_from(doc, Mark::default(), width).0
+}
+
+/// Paints `doc` from `from` on, as wide as `width`, and says where each painted row starts (None
+/// inside a drawing, which can't be cut). What comes before `from` was printed already; the rest
+/// is laid out afresh, so at another width it starts on a new row and nothing is drawn twice.
+pub fn paint_from(doc: &[Block], from: Mark, width: u16) -> (Canvas, Vec<Option<Mark>>) {
     let width = width.max(8);
-    let heights: Vec<u16> = doc.iter().map(|b| height(b, width)).collect();
-    let total: u16 = heights.iter().fold(0u16, |a, h| a.saturating_add(*h));
+    let first = doc
+        .get(from.block)
+        .filter(|_| from.unit > 0)
+        .and_then(|b| cut(b, from.unit));
+    let mut starts: Vec<Option<Mark>> = vec![];
+    let mut placed: Vec<(&Block, u16)> = vec![];
+    for (i, b) in doc.iter().enumerate().skip(from.block) {
+        let (b, off) = match (&first, i == from.block) {
+            (Some(c), true) => (c, from.unit),
+            _ => (b, 0),
+        };
+        let s = block_starts(b, width);
+        placed.push((b, s.len() as u16));
+        starts.extend(s.into_iter().map(|u| {
+            u.map(|u| Mark {
+                block: i,
+                unit: u + off,
+            })
+        }));
+    }
+    let total: u16 = placed.iter().fold(0u16, |a, (_, h)| a.saturating_add(*h));
     let mut canvas = Canvas {
         buf: Buffer::empty(Rect::new(0, 0, width, total)),
         links: vec![],
     };
     let mut y = 0u16;
-    for (b, h) in doc.iter().zip(heights) {
+    for (b, h) in placed {
         draw(b, &mut canvas, y, width);
         y = y.saturating_add(h);
     }
-    canvas
+    (canvas, starts)
 }
 
-/// How many rows each block of `doc` takes at `width`, as [`paint`] lays them out.
-pub fn heights(doc: &[Block], width: u16) -> Vec<u16> {
-    let width = width.max(8);
-    doc.iter().map(|b| height(b, width)).collect()
-}
-
-fn height(b: &Block, width: u16) -> u16 {
+/// Where each of a block's rows starts, in its own units ([`Mark`]); as many as it has rows.
+fn block_starts(b: &Block, width: u16) -> Vec<Option<usize>> {
     match b {
-        Block::Line(segs) => line_rows(segs, width),
-        Block::Para { segs, indent } => para_layout(segs, width, *indent).len().max(1) as u16,
-        Block::Table(t) => (t.rows.len() + usize::from(t.head.is_some())) as u16,
-        Block::Draw { height, .. } => *height,
+        Block::Line(segs) => line_starts(segs, width).into_iter().map(Some).collect(),
+        Block::Para { segs, indent } => para_layout(segs, width, *indent)
+            .into_iter()
+            .map(|(start, _)| Some(start))
+            .collect(),
+        Block::Table(t) => (0..t.units().saturating_sub(t.skip)).map(Some).collect(),
+        Block::Draw { height, .. } => (0..*height).map(|i| (i == 0).then_some(0)).collect(),
     }
 }
 
-fn line_rows(segs: &[Seg], width: u16) -> u16 {
-    walk_line(segs, width, |_, _, _, _| {}).0 + 1
+/// The block from `unit` on (None for a drawing).
+fn cut(b: &Block, unit: usize) -> Option<Block> {
+    match b {
+        Block::Line(segs) => Some(Block::Line(cut_segs(segs, unit))),
+        Block::Para { segs, indent } => Some(Block::Para {
+            segs: cut_segs(segs, unit),
+            indent: *indent,
+        }),
+        Block::Table(t) => Some(Block::Table(Table {
+            skip: t.skip + unit,
+            ..t.clone()
+        })),
+        Block::Draw { .. } => None,
+    }
+}
+
+/// The segments' text from byte `at` of them all on.
+fn cut_segs(segs: &[Seg], at: usize) -> Vec<Seg> {
+    let mut out = vec![];
+    let mut base = 0usize;
+    for s in segs {
+        let end = base + s.text.len();
+        if end > at {
+            let mut from = at.saturating_sub(base);
+            while !s.text.is_char_boundary(from) {
+                from += 1;
+            }
+            out.push(Seg {
+                text: s.text[from..].to_string(),
+                ..s.clone()
+            });
+        }
+        base = end;
+    }
+    out
+}
+
+/// Where each row of a line starts (a byte of its text), wrapped as [`walk_line`] wraps it.
+fn line_starts(segs: &[Seg], width: u16) -> Vec<usize> {
+    let mut starts = vec![0];
+    let (mut x, mut base) = (0u16, 0usize);
+    for seg in segs {
+        for (i, g) in seg.text.grapheme_indices(true) {
+            let w = g.width() as u16;
+            if w == 0 {
+                continue;
+            }
+            if x + w > width {
+                x = 0;
+                starts.push(base + i);
+            }
+            x += w;
+        }
+        base += seg.text.len();
+    }
+    starts
 }
 
 /// Where the next character after `segs` goes, as (row, column), when they are drawn as one line
@@ -308,7 +420,7 @@ fn draw(b: &Block, canvas: &mut Canvas, top: u16, width: u16) {
             });
         }
         Block::Para { segs, indent } => {
-            for (i, row) in para_layout(segs, width, *indent).into_iter().enumerate() {
+            for (i, (_, row)) in para_layout(segs, width, *indent).into_iter().enumerate() {
                 let mut x = *indent;
                 for seg in row {
                     for g in seg.text.graphemes(true) {
@@ -329,14 +441,17 @@ fn draw(b: &Block, canvas: &mut Canvas, top: u16, width: u16) {
     }
 }
 
-/// Prose broken into rows: each row is the segments on it, words kept whole where they fit.
-fn para_layout(segs: &[Seg], width: u16, indent: u16) -> Vec<Vec<Seg>> {
+/// Prose broken into rows: each row is where it starts (a byte of the text) and the segments on
+/// it, words kept whole where they fit.
+fn para_layout(segs: &[Seg], width: u16, indent: u16) -> Vec<(usize, Vec<Seg>)> {
+    // Each piece with the byte of the whole text it starts at.
     enum Piece<'a> {
-        Word(&'a str, &'a Seg),
+        Word(usize, &'a str, &'a Seg),
         Space(&'a str, &'a Seg),
-        Break,
+        Break(usize),
     }
     let mut pieces = vec![];
+    let mut base = 0usize;
     for seg in segs {
         let mut start = 0;
         let mut kind: Option<bool> = None; // Some(true): in spaces
@@ -347,10 +462,10 @@ fn para_layout(segs: &[Seg], width: u16, indent: u16) -> Vec<Vec<Seg>> {
                     pieces.push(if k {
                         Piece::Space(t, seg)
                     } else {
-                        Piece::Word(t, seg)
+                        Piece::Word(base + start, t, seg)
                     });
                 }
-                pieces.push(Piece::Break);
+                pieces.push(Piece::Break(base + i + 1));
                 start = i + 1;
                 continue;
             }
@@ -358,7 +473,7 @@ fn para_layout(segs: &[Seg], width: u16, indent: u16) -> Vec<Vec<Seg>> {
             if kind.is_some_and(|k| k != space) {
                 let t = &seg.text[start..i];
                 pieces.push(if space {
-                    Piece::Word(t, seg)
+                    Piece::Word(base + start, t, seg)
                 } else {
                     Piece::Space(t, seg)
                 });
@@ -373,18 +488,19 @@ fn para_layout(segs: &[Seg], width: u16, indent: u16) -> Vec<Vec<Seg>> {
             pieces.push(if k {
                 Piece::Space(t, seg)
             } else {
-                Piece::Word(t, seg)
+                Piece::Word(base + start, t, seg)
             });
         }
+        base += seg.text.len();
     }
     let room = (width.saturating_sub(indent)).max(4) as usize;
-    let mut rows: Vec<Vec<Seg>> = vec![vec![]];
+    let mut rows: Vec<(usize, Vec<Seg>)> = vec![(0, vec![])];
     let mut x = 0usize;
     let mut gap: Option<(&str, &Seg)> = None;
     for piece in pieces {
         match piece {
-            Piece::Break => {
-                rows.push(vec![]);
+            Piece::Break(at) => {
+                rows.push((at, vec![]));
                 x = 0;
                 gap = None;
             }
@@ -394,17 +510,17 @@ fn para_layout(segs: &[Seg], width: u16, indent: u16) -> Vec<Vec<Seg>> {
                     gap = Some((t, seg));
                 }
             }
-            Piece::Word(t, seg) => {
+            Piece::Word(at, t, seg) => {
                 let w = t.width();
                 let gw = gap.map(|(g, _)| g.width()).unwrap_or(0);
                 if x > 0 && x + gw + w > room {
-                    rows.push(vec![]);
+                    rows.push((at, vec![]));
                     x = 0;
                     gap = None;
                 }
                 if let Some((g, gs)) = gap.take() {
                     if x > 0 {
-                        rows.last_mut().expect("a row").push(Seg {
+                        rows.last_mut().expect("a row").1.push(Seg {
                             text: g.into(),
                             ..gs.clone()
                         });
@@ -429,17 +545,17 @@ fn para_layout(segs: &[Seg], width: u16, indent: u16) -> Vec<Vec<Seg>> {
                             break;
                         }
                     } else {
-                        rows.last_mut().expect("a row").push(Seg {
+                        rows.last_mut().expect("a row").1.push(Seg {
                             text: rest[..cut].into(),
                             ..seg.clone()
                         });
                         rest = &rest[cut..];
                     }
-                    rows.push(vec![]);
+                    rows.push((at + t.len() - rest.len(), vec![]));
                     x = 0;
                 }
                 if !rest.is_empty() {
-                    rows.last_mut().expect("a row").push(Seg {
+                    rows.last_mut().expect("a row").1.push(Seg {
                         text: rest.into(),
                         ..seg.clone()
                     });
@@ -448,7 +564,7 @@ fn para_layout(segs: &[Seg], width: u16, indent: u16) -> Vec<Vec<Seg>> {
             }
         }
     }
-    while rows.len() > 1 && rows.last().is_some_and(|r| r.is_empty()) {
+    while rows.len() > 1 && rows.last().is_some_and(|r| r.1.is_empty()) {
         rows.pop();
     }
     rows
@@ -511,15 +627,13 @@ fn draw_table(t: &Table, canvas: &mut Canvas, top: u16, width: u16) {
         }
     }
     let right = |i: usize| t.right.get(i).copied().unwrap_or(false);
-    let mut y = top;
-    if let Some(h) = &t.head {
-        let cells: Vec<Vec<Seg>> = h.iter().map(|s| vec![dim(s.clone())]).collect();
-        draw_row(canvas, &cells, &widths, &right, t.indent, y, gap);
-        y += 1;
-    }
-    for r in &t.rows {
-        draw_row(canvas, r, &widths, &right, t.indent, y, gap);
-        y += 1;
+    let head: Option<Vec<Vec<Seg>>> = t
+        .head
+        .as_ref()
+        .map(|h| h.iter().map(|s| vec![dim(s.clone())]).collect());
+    // Rows printed already (`skip`) are measured above, not drawn.
+    for (y, cells) in (top..).zip(head.iter().chain(&t.rows).skip(t.skip)) {
+        draw_row(canvas, cells, &widths, &right, t.indent, y, gap);
     }
 }
 
@@ -567,6 +681,7 @@ fn draw_row(
 // ---------------------------------------------------------------------------
 
 /// A painted row as escape codes, without the blanks after its last mark, and how wide it is.
+#[derive(Clone, Debug, PartialEq)]
 pub struct Row {
     pub codes: String,
     pub width: u16,

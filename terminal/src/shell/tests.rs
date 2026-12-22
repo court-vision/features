@@ -617,40 +617,70 @@ fn a_long_answer_scrolls_into_the_scrollback() {
     assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯");
 }
 
-fn resize(t: &mut super::testing::Term, cols: u16) {
+fn resize_to(t: &mut super::testing::Term, cols: u16, rows: u16) {
     let codes = t.shell.before_resize();
     t.vt.process(codes.as_bytes());
     t.vt.screen_mut().set_size(
-        std::num::NonZeroU16::new(24).unwrap(),
+        std::num::NonZeroU16::new(rows).unwrap(),
         std::num::NonZeroU16::new(cols).unwrap(),
     );
-    t.shell.resize(cols, 24);
+    t.shell.resize(cols, rows);
     t.flush();
 }
 
-#[test]
-fn a_long_answer_keeps_every_paragraph_across_a_resize() {
+/// What a terminal shows of `codes`: the text, without escape sequences or control characters.
+fn visible(codes: &str) -> String {
+    let mut out = String::new();
+    let mut it = codes.chars().peekable();
+    while let Some(c) = it.next() {
+        if c != '\x1b' {
+            if !c.is_control() {
+                out.push(c);
+            }
+            continue;
+        }
+        match it.next() {
+            // CSI: parameters, then one final letter.
+            Some('[') => {
+                for c in it.by_ref() {
+                    if c.is_ascii_alphabetic() || c == '~' {
+                        break;
+                    }
+                }
+            }
+            // OSC: up to ESC \.
+            Some(']') => {
+                while let Some(c) = it.next() {
+                    if c == '\x1b' && it.peek() == Some(&'\\') {
+                        it.next();
+                        break;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// A Dime answer streamed to a fresh terminal `cols` by `rows`, in pieces of `chunk` characters
+/// (0: all at once); what the terminal holds after, scrollback and screen.
+fn streamed(answer: &str, chunk: usize, cols: u16, rows: u16) -> String {
     let mut t = term();
-    resize(&mut t, 50);
+    resize_to(&mut t, cols, rows);
     t.host.answer("dime_new", |_| Ok(json!({ "id": 1 })));
     t.host.hold("dime_turn");
     t.run("dime tell me everything");
     let stream = t.host.calls_of("dime_turn")[0]["stream"].as_u64().unwrap() as u32;
-    // Two rows each at 50 columns, one at 80: the rows already printed count differently.
-    let para = |i: usize| format!("p{i}x starts here and runs on long enough to wrap e{i}x.\n\n");
-    for i in 1..=20 {
-        t.shell.event(
-            stream,
-            json!({ "event": "text", "data": { "delta": para(i) } }),
-        );
-        t.flush();
-    }
-    resize(&mut t, 80);
-    for i in 21..=40 {
-        t.shell.event(
-            stream,
-            json!({ "event": "text", "data": { "delta": para(i) } }),
-        );
+    let chars: Vec<char> = answer.chars().collect();
+    let pieces: Vec<String> = if chunk == 0 {
+        vec![answer.to_string()]
+    } else {
+        chars.chunks(chunk).map(|c| c.iter().collect()).collect()
+    };
+    for p in pieces {
+        t.shell
+            .event(stream, json!({ "event": "text", "data": { "delta": p } }));
         t.flush();
     }
     t.shell.event(
@@ -659,14 +689,107 @@ fn a_long_answer_keeps_every_paragraph_across_a_resize() {
     );
     t.host.release("dime_turn", Ok(Value::Null));
     t.flush();
+    t.all()
+}
+
+#[test]
+fn a_long_answer_keeps_every_sentence_across_a_resize() {
+    let mut t = term();
+    // The model terminal stays 80 wide, so rows printed wider than the shell is now stay whole in
+    // its scrollback (as in the pane, which keeps a row's cells when it narrows).
+    let width = |t: &mut super::testing::Term, cols: u16| {
+        let codes = t.shell.before_resize();
+        t.vt.process(codes.as_bytes());
+        t.shell.resize(cols, 24);
+        t.flush();
+    };
+    width(&mut t, 50);
+    t.host.answer("dime_new", |_| Ok(json!({ "id": 1 })));
+    t.host.hold("dime_turn");
+    t.run("dime tell me everything");
+    let stream = t.host.calls_of("dime_turn")[0]["stream"].as_u64().unwrap() as u32;
+    // One paragraph far taller than the screen: the resizes land inside it, with its top printed.
+    let say = |t: &mut super::testing::Term, i: usize| {
+        t.shell.event(
+            stream,
+            json!({ "event": "text", "data": { "delta": format!("s{i}x runs on a while. ") } }),
+        );
+        t.flush();
+    };
+    for i in 1..=60 {
+        say(&mut t, i);
+    }
+    width(&mut t, 80);
+    for i in 61..=120 {
+        say(&mut t, i);
+    }
+    width(&mut t, 40);
+    for i in 121..=180 {
+        say(&mut t, i);
+    }
+    t.shell.event(
+        stream,
+        json!({ "event": "done", "data": { "outcome": "ok" } }),
+    );
+    t.host.release("dime_turn", Ok(Value::Null));
+    t.flush();
     let all = t.all();
-    for i in 1..=40 {
-        for mark in [format!("p{i}x "), format!("e{i}x.")] {
-            let n = all.matches(&mark).count();
-            assert!((1..=2).contains(&n), "{mark} {n} times: {all}");
-        }
+    // Printed once each: not dropped where the width changed, not printed again.
+    for i in 1..=180 {
+        let mark = format!("s{i}x");
+        let n = all.matches(&mark).count();
+        assert_eq!(n, 1, "{mark} {n} times: {all}");
     }
     assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯");
+}
+
+#[test]
+fn an_answer_read_in_pieces_prints_as_it_does_whole() {
+    // Marks split between events, a bold stretch taller than the screen, a stray star and tick.
+    let long_bold = "the long bold stretch keeps going ".repeat(12);
+    let code = "a_long_code_span with spaces inside ".repeat(12);
+    let answer = format!(
+        "Wemby had a **monster night**, and the `fpts` column says so.\n\n\
+         **{long_bold}** and then plain words follow it for a while.\n\n\
+         A stray star: rated 5* by most, and a lone tick in it`s place, then more words to wrap.\n\n\
+         Code: `{code}` ends here, and **bold at the very end**"
+    );
+    let whole = streamed(&answer, 0, 40, 8);
+    for word in ["monster", "while.", "stray", "ends", "bold at"] {
+        assert_eq!(whole.matches(word).count(), 1, "{word}: {whole}");
+    }
+    assert!(!whole.contains("**"), "{whole}");
+    for chunk in [1, 2, 3, 7] {
+        assert_eq!(
+            streamed(&answer, chunk, 40, 8),
+            whole,
+            "in pieces of {chunk}"
+        );
+    }
+}
+
+#[test]
+fn typing_writes_only_the_letters() {
+    let mut t = term();
+    let wrote = |t: &mut super::testing::Term, keys: &str| {
+        let before = t.host.out.borrow().len();
+        t.keys(keys);
+        let out = t.host.out.borrow()[before..].to_string();
+        out
+    };
+    // A screen reader hears what is written: the letters, not the prompt again.
+    assert_eq!(visible(&wrote(&mut t, "l")), "l");
+    assert_eq!(visible(&wrote(&mut t, "s")), "s");
+    assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯ ls");
+    assert_eq!(visible(&wrote(&mut t, " ")), "");
+    assert_eq!(visible(&wrote(&mut t, "\x7f\x7f")), "");
+    assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯ l");
+    assert_eq!(t.vt.screen().cursor_position().1, 22);
+    assert_eq!(visible(&wrote(&mut t, "\x7f")), "");
+    assert_eq!(t.vt.screen().cursor_position().1, 21);
+    // Nothing changed, nothing written.
+    t.shell.resize(80, 24);
+    assert_eq!(wrote(&mut t, ""), "");
 }
 
 #[test]

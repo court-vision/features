@@ -17,7 +17,7 @@ use serde_json::{json, Value};
 
 use super::paths::{path_text, Where};
 use super::print::{
-    acc, app_link, bold, dim, down, err, live, mid, note, plain, Block, Doc, Seg, Table,
+    acc, app_link, bold, dim, down, err, live, mid, note, plain, Block, Doc, Mark, Seg, Table,
 };
 use super::{Cx, Interrupt};
 
@@ -241,39 +241,64 @@ pub enum Span {
 }
 
 /// The answer's inline marks, as a terminal shows them; anything else stays as written.
+#[cfg(test)]
 pub fn spans(text: &str) -> Vec<Span> {
-    let mut out = vec![];
+    spans_open(text).0
+}
+
+impl Span {
+    fn text(&self) -> &str {
+        match self {
+            Span::Plain(t) | Span::Code(t) | Span::Bold(t) => t,
+        }
+    }
+}
+
+/// [`spans`], and where the first mark still open shows, as a byte of the shown text: a `*` or a
+/// backtick shown as written may yet open or close a mark, and so may bold that runs to the end.
+/// What shows before it stays the same whatever comes next.
+pub fn spans_open(text: &str) -> (Vec<Span>, Option<usize>) {
+    let mut out: Vec<Span> = vec![];
     let mut plain_run = String::new();
+    // Bytes shown by the spans in `out`.
+    let mut shown = 0usize;
+    let mut open: Option<usize> = None;
     let mut rest = text;
     while !rest.is_empty() {
         let mark = if let Some(after) = rest.strip_prefix('`') {
             after
                 .find(['`', '\n'])
                 .filter(|&i| i > 0 && after[i..].starts_with('`'))
-                .map(|i| (Span::Code(after[..i].to_string()), i + 2))
+                .map(|i| (Span::Code(after[..i].to_string()), i + 2, false))
         } else if let Some(after) = rest.strip_prefix("**") {
-            // Bold with no close yet runs to the end, so an answer read in pieces draws its first
-            // rows the way they end (a bold sentence can span rows that reach the scrollback
-            // before it closes). A code span is a few words, on rows still live when it closes.
+            // Bold with no close yet runs to the end, so its marks don't flash while it's written.
             match after.find("**") {
                 Some(i) => (i > 0 && !after[..i].contains(['*', '\n']))
-                    .then(|| (Span::Bold(after[..i].to_string()), i + 4)),
+                    .then(|| (Span::Bold(after[..i].to_string()), i + 4, false)),
                 None => (!after.is_empty() && !after.contains(['*', '\n']))
-                    .then(|| (Span::Bold(after.to_string()), after.len() + 2)),
+                    .then(|| (Span::Bold(after.to_string()), after.len() + 2, true)),
             }
         } else {
             None
         };
         match mark {
-            Some((span, len)) => {
+            Some((span, len, unclosed)) => {
                 if !plain_run.is_empty() {
+                    shown += plain_run.len();
                     out.push(Span::Plain(std::mem::take(&mut plain_run)));
                 }
+                if unclosed {
+                    open.get_or_insert(shown);
+                }
+                shown += span.text().len();
                 out.push(span);
                 rest = &rest[len..];
             }
             None => {
                 let ch = rest.chars().next().unwrap_or(' ');
+                if matches!(ch, '*' | '`') {
+                    open.get_or_insert(shown + plain_run.len());
+                }
                 plain_run.push(ch);
                 rest = &rest[ch.len_utf8()..];
             }
@@ -282,7 +307,7 @@ pub fn spans(text: &str) -> Vec<Span> {
     if !plain_run.is_empty() {
         out.push(Span::Plain(plain_run));
     }
-    out
+    (out, open)
 }
 
 /// The answer's paragraphs (blank lines part them); a lone line break stays inside its paragraph.
@@ -342,7 +367,19 @@ fn desk(origin: &str, run: &Run) -> Seg {
 
 /// One answer: what it reads, a line per lookup, the answer, and how it ended.
 pub fn render(run: &Run, origin: &str, clock: &Clock) -> Doc {
+    render_live(run, origin, clock).0
+}
+
+/// [`render`], and how far the doc can't change any more ([`Cx::live_until`]): up to a lookup
+/// still running, the word being written (or the word of a mark still open), the status and the
+/// foot. Once the answer ends, all of it.
+pub fn render_live(run: &Run, origin: &str, clock: &Clock) -> (Doc, Mark) {
     let mut doc: Doc = vec![];
+    let mut settled: Option<Mark> = None;
+    // Nothing from here on is settled (the first place named wins).
+    let hold = |settled: &mut Option<Mark>, block: usize, unit: usize| {
+        settled.get_or_insert(Mark { block, unit });
+    };
     let reads = if run.follow {
         " follows up ·"
     } else {
@@ -365,6 +402,7 @@ pub fn render(run: &Run, origin: &str, clock: &Clock) -> Doc {
             Item::Tool { tool, text } => {
                 let mut segs = vec![dim("  ⎿ "), mid(tool.clone()), dim(format!(" {text}"))];
                 if live_now && last && run.status.is_some() {
+                    hold(&mut settled, doc.len(), 0);
                     segs.push(super::print::live(" ●"));
                 }
                 doc.push(Block::Line(segs));
@@ -377,7 +415,9 @@ pub fn render(run: &Run, origin: &str, clock: &Clock) -> Doc {
                     if j > 0 {
                         doc.push(Block::Line(vec![]));
                     }
-                    let mut segs: Vec<Seg> = spans(&p)
+                    let (spans, open) = spans_open(&p);
+                    let shown: String = spans.iter().map(Span::text).collect();
+                    let mut segs: Vec<Seg> = spans
                         .into_iter()
                         .map(|s| match s {
                             Span::Plain(t) => plain(t),
@@ -386,6 +426,10 @@ pub fn render(run: &Run, origin: &str, clock: &Clock) -> Doc {
                         })
                         .collect();
                     if live_now && last && j + 1 == k {
+                        // The last word may grow, and an open mark's word may yet change.
+                        let at = open.unwrap_or(shown.len());
+                        let word = shown[..at].rfind(' ').map_or(0, |i| i + 1);
+                        hold(&mut settled, doc.len(), word);
                         segs.push(plain(" ▌"));
                     }
                     doc.push(Block::Para { segs, indent: 2 });
@@ -393,6 +437,9 @@ pub fn render(run: &Run, origin: &str, clock: &Clock) -> Doc {
             }
             Item::Block(b) => block(&mut doc, b, origin, clock),
         }
+    }
+    if live_now {
+        hold(&mut settled, doc.len(), 0);
     }
     if live_now && run.status.is_some() && !matches!(run.items.last(), Some(Item::Tool { .. })) {
         doc.push(Block::Line(vec![
@@ -449,7 +496,8 @@ pub fn render(run: &Run, origin: &str, clock: &Clock) -> Doc {
     if let Some(f) = foot {
         doc.push(Block::Para { segs: f, indent: 2 });
     }
-    doc
+    let settled = if live_now { settled } else { None };
+    (doc, settled.unwrap_or(Mark::END))
 }
 
 /// A path inside the app (`/week?team=3`); anything else is shown without a link.
@@ -759,7 +807,10 @@ pub(crate) async fn run(cx: &Cx, rest: &str) {
     });
     let place = place_text(&cwd, here.as_deref(), page.as_deref());
     let run = RefCell::new(Run::new(follow, label.clone(), demo));
-    let show = || cx.live(render(&run.borrow(), &origin, &clock));
+    let show = || {
+        let (doc, settled) = render_live(&run.borrow(), &origin, &clock);
+        cx.live_until(doc, settled);
+    };
     let land = || cx.land(render(&run.borrow(), &origin, &clock));
     let stop = |r: &mut Run| {
         r.phase = Phase::Stopped;
