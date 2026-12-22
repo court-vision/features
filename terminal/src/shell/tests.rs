@@ -334,6 +334,81 @@ fn an_add_reads_the_free_agents() {
 }
 
 #[test]
+fn tab_takes_the_gray_guess_from_history() {
+    let mut t = term();
+    t.run("stats Victor Wembanyama");
+    // What is typed starts a line from the history: the rest shows in gray after the caret.
+    t.keys("st");
+    let row = "/week/paint-beasts ❯ stats Victor Wembanyama";
+    assert_eq!(t.cursor_row().1, row);
+    let typed = "/week/paint-beasts ❯ st".chars().count() as u16;
+    assert_eq!(t.cursor_col(), typed);
+    // Tab takes it: the caret goes to its end, and Enter runs it.
+    t.keys("\t");
+    assert_eq!(
+        (t.cursor_row().1.as_str(), t.cursor_col()),
+        (row, row.chars().count() as u16)
+    );
+    t.keys("\r");
+    assert_eq!(
+        t.all().matches("❯ stats Victor Wembanyama").count(),
+        2,
+        "it ran again"
+    );
+    // ⇧⇥ walks completions back as before and never takes the guess.
+    t.keys("st").keys("\x1b[Z");
+    assert!(!t.cursor_row().1.contains("Victor"), "{:?}", t.screen());
+}
+
+#[test]
+fn the_gray_guess_leads_somewhere_from_here() {
+    let mut t = term();
+    t.run("cd /").run("cd week");
+    assert_eq!(t.cursor_row().1, "/week ❯");
+    // From /week, `cd week` leads nowhere: the guess is a team (the folder Tab offers first).
+    t.keys("cd ");
+    assert_eq!(t.cursor_row().1, "/week ❯ cd paint-beasts/");
+    t.keys("\t").keys("\r");
+    assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯");
+    // In a team, the guess is today's day.
+    t.keys("cd ");
+    assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯ cd tue/");
+    // Back in /week, the history's guess is the team gone into, not `cd ..` (up, out of /week)
+    // until a folder is typed.
+    t.keys("\x15").run("cd ..").keys("c");
+    assert_eq!(t.cursor_row().1, "/week ❯ cd paint-beasts/");
+    t.keys("d .");
+    assert_eq!(t.cursor_row().1, "/week ❯ cd ..");
+}
+
+#[test]
+fn the_gray_guess_checks_the_word_the_command_runs() {
+    let mut t = term();
+    t.run("cd ..")
+        .run("cd @missing")
+        .run("cd --bad /week/paint-beasts");
+    assert_eq!(t.cursor_row().1, "/week ❯");
+    // `cd` runs its first word: `@missing` and `--bad` are folders that aren't there, so neither line
+    // is a guess (only `ls` lists a macro, only `cd` goes back with `-`). The guess is a team.
+    t.keys("cd ");
+    assert_eq!(t.cursor_row().1, "/week ❯ cd paint-beasts/");
+}
+
+#[test]
+fn the_folder_guess_is_never_where_the_prompt_is() {
+    let mut t = term();
+    t.run("cd tue");
+    assert_eq!(t.cursor_row().1, "/week/paint-beasts/tue ❯");
+    // Today's day is where the prompt is: no guess, so Tab lists the other days instead of taking it.
+    t.keys("cd ../");
+    assert_eq!(t.cursor_row().1, "/week/paint-beasts/tue ❯ cd ../");
+    t.keys("\t");
+    let s = t.screen();
+    let at = s.iter().position(|r| r.ends_with("❯ cd ../")).unwrap();
+    assert!(s[at + 1].contains("mon"), "{s:?}");
+}
+
+#[test]
 fn tab_completes_and_lists() {
     let mut t = term();
     t.keys("cd t").keys("\t");

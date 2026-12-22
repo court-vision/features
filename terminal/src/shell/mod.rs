@@ -704,6 +704,18 @@ impl Shell {
     // -----------------------------------------------------------------------
 
     fn tab(&self, back: bool) {
+        // A line from the history showing in gray after the caret: Tab takes it, as → does.
+        let took = !back
+            && self.core.update(|st| {
+                let ghost = st.ghost();
+                if !ghost.is_empty() {
+                    st.line.insert(&ghost);
+                }
+                !ghost.is_empty()
+            });
+        if took {
+            return;
+        }
         // Tab through the menu that is open.
         let walked = self.core.update(|st| {
             let Some(m) = st.menu.as_mut() else {
@@ -1126,18 +1138,88 @@ impl State {
         vec![acc(cwd), dim(" ❯ ")]
     }
 
-    /// A line from the history that starts with what is typed: shown after the caret, → takes it.
+    /// A gray guess after the caret, → or ⇥ takes it: the latest line from the history that starts
+    /// with what is typed and still leads somewhere from here, or else for `cd`, the folder Tab
+    /// would offer first (James, Dec 22: in /week, `cd ` should guess a team, never `week`).
     fn ghost(&self) -> String {
         let text = self.line.text();
         if text.is_empty() || self.menu.is_some() || !self.line.at_end() || self.job.is_some() {
             return String::new();
         }
         for h in self.history.iter().rev() {
-            if h.len() > text.len() && h.starts_with(&text) {
+            if h.len() > text.len() && h.starts_with(&text) && self.leads_somewhere(h, &text) {
                 return h[text.len()..].to_string();
             }
         }
-        String::new()
+        self.folder_guess(&text).unwrap_or_default()
+    }
+
+    /// Whether a line from the history leads somewhere from the prompt's folder: `cd`, `ls` and
+    /// `nav` must name a place there is from here, and `cd` one other than where the prompt is.
+    /// Before any of `cd`'s folder is typed, only a folder under this one fits (a team in /week).
+    fn leads_somewhere(&self, line: &str, typed: &str) -> bool {
+        let words = paths::tokenize(line);
+        let Some(cmd) = words.first().map(|w| paths::fold(w)) else {
+            return true;
+        };
+        if !matches!(cmd.as_str(), "cd" | "ls" | "nav") {
+            return true;
+        }
+        let cwd = self.cwd.clone().unwrap_or_default();
+        // The word the command runs: each of them reads its first word, whatever it looks like.
+        let arg = words.get(1);
+        let segs = match arg {
+            // `cd -` goes back, and `ls @out` lists a macro: neither names a folder. Only `cd` goes
+            // back and only `ls` lists, so `nav -` or `cd @out` is a folder that isn't there.
+            Some(a) if (cmd == "cd" && a == "-") || (cmd == "ls" && a.starts_with('@')) => {
+                return true;
+            }
+            Some(a) => paths::resolve_path(&cwd, a),
+            // A bare `cd` goes home; a bare `ls` or `nav` is about here.
+            None if cmd == "cd" => vec![WEEK_DIR.to_string()],
+            None => return true,
+        };
+        let Ok(place) = place_of(&self.world(), &segs) else {
+            return false;
+        };
+        let to = place_path(&place);
+        if cmd != "cd" {
+            return true;
+        }
+        if paths::tokenize(typed).len() <= 1 {
+            return to.len() > cwd.len() && to.starts_with(&cwd);
+        }
+        to != cwd
+    }
+
+    /// `cd ` and part of a folder, with nothing from the history: the folder Tab would offer first
+    /// (today's, among a week's days), if it leads somewhere from here.
+    fn folder_guess(&self, text: &str) -> Option<String> {
+        let rest = text.strip_prefix("cd ")?;
+        if rest.contains(char::is_whitespace) {
+            return None;
+        }
+        let cwd = self.cwd.clone().unwrap_or_default();
+        let c = paths::complete(&paths::CompleteIn {
+            line: text,
+            commands: &cmds::TABLE,
+            world: self.world(),
+            cwd: &cwd,
+            players: &[],
+            macro_picks: None,
+        })?;
+        let typed = &text[c.start..];
+        let today = c
+            .candidates
+            .iter()
+            .find(|x| x.note.as_deref().is_some_and(|n| n.ends_with("· today")));
+        let pick = today.or_else(|| c.candidates.first())?;
+        // The same test as the history's lines: a guess that leaves the prompt where it is (today's
+        // day, from inside it) is no guess, so Tab lists the folders instead of taking it.
+        pick.value
+            .strip_prefix(typed)
+            .filter(|g| !g.is_empty() && self.leads_somewhere(&format!("{text}{g}"), text))
+            .map(str::to_string)
     }
 
     fn history_walk(&mut self, up: bool) {
