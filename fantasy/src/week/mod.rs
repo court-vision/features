@@ -13,6 +13,7 @@ pub mod facts;
 pub mod grid;
 pub mod plan;
 pub mod source;
+pub mod terminal;
 
 use std::collections::{BTreeMap, HashSet};
 
@@ -23,9 +24,13 @@ use board::{normalize, LineupState, Staged};
 use facts::Facts;
 use grid::{build_week_grid, default_view_day, DayBoard, GridInput, Incoming, Leave, Mode, WeekGrid};
 use source::{source_from_facts, WeekSource};
+use terminal::{team_week, TeamWeek, TerminalAsk};
 
 /// The code a request the backend never sends is refused with.
 pub const BAD: &str = "WEEK_BAD_REQUEST";
+/// The code an ask the week can't take is refused with (a day the week doesn't have): the caller's
+/// own question, which the backend hands back to it.
+pub const BAD_ASK: &str = "WEEK_BAD_ASK";
 
 /// The desk's what-ifs, kept apart from the facts so a caller holding the facts can ask again with
 /// new ones. All empty: the week as ESPN holds it.
@@ -52,6 +57,8 @@ pub struct WeekAsk {
 pub struct WeekRequest {
     pub facts: Facts,
     pub ask: WeekAsk,
+    /// Also lay the week out for the terminal (`TeamWeek`).
+    pub terminal: Option<TerminalAsk>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -59,6 +66,8 @@ pub struct WeekRequest {
 pub struct WeekAnswer {
     pub source: WeekSource,
     pub grid: WeekGrid,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub terminal: Option<TeamWeek>,
 }
 
 /// Each day's board without the players gone by then (`withoutDropped` in the desk's `drops.ts`).
@@ -81,12 +90,29 @@ fn anchor(boards: &[Option<LineupState>], today: Option<usize>) -> Option<&Lineu
     today.and_then(|t| boards.get(t)).and_then(Option::as_ref).or_else(|| boards.iter().flatten().next())
 }
 
-/// Refuses an ask that names a day the week doesn't have.
+/// The most seats a board may lay out, every slot's count together (bench and IR included). ESPN's
+/// leagues use under 30; the grid builds a row per seat for every day, so a larger board is refused
+/// before anything is built.
+pub const MAX_BOARD_SEATS: i64 = 64;
+
+/// Refuses an ask that names a day the week doesn't have, and facts no league has.
 pub fn check(req: &WeekRequest) -> Result<(), Refused> {
     let n = req.facts.week.days.len();
     let ask = &req.ask;
-    let bad = |what: &str| Err(Refused::new(BAD, format!("{what} names a day the week doesn't have")));
-    if n > 0 && ask.view_day.is_some_and(|d| d >= n) {
+    let mut boards = req.facts.boards.iter().flatten().flatten();
+    let oversized = |b: &LineupState| {
+        b.slots.iter().any(|s| s.count < 0)
+            || b.slots.iter().try_fold(0i64, |sum, s| sum.checked_add(s.count)).is_none_or(|n| n > MAX_BOARD_SEATS)
+    };
+    if boards.any(oversized) {
+        return Err(Refused::new(
+            BAD,
+            format!("a board lays out more than {MAX_BOARD_SEATS} seats, or a slot fewer than none"),
+        ));
+    }
+    let bad = |what: &str| Err(Refused::new(BAD_ASK, format!("{what} names a day the week doesn't have")));
+    // An empty week's own view is day 0 (what its answer names), so a desk may send that back.
+    if ask.view_day.is_some_and(|d| d >= n.max(1)) {
         return bad("view_day");
     }
     if ask.staged.keys().any(|d| *d >= n) || ask.held.iter().any(|d| *d >= n) {
@@ -95,8 +121,12 @@ pub fn check(req: &WeekRequest) -> Result<(), Refused> {
     if ask.dropping.iter().any(|l| l.from >= n) {
         return bad("a drop");
     }
+    // A stretch runs from `from` (a day of the week) up to `until` (exclusive: the week's end at most).
+    if ask.incoming.iter().any(|x| x.from.is_some_and(|f| f >= n) || x.until.is_some_and(|u| u > n)) {
+        return bad("a previewed player's stretch");
+    }
     if ask.incoming.iter().any(|x| x.player.games.len() != n) {
-        return Err(Refused::new(BAD, "a previewed player's games must cover every day of the week"));
+        return Err(Refused::new(BAD_ASK, "a previewed player's games must cover every day of the week"));
     }
     Ok(())
 }
@@ -136,5 +166,6 @@ pub fn answer(req: &WeekRequest) -> Result<WeekAnswer, Refused> {
         mode: ask.mode,
         held: &held,
     });
-    Ok(WeekAnswer { source, grid })
+    let terminal = req.terminal.as_ref().map(|t| team_week(&source, &grid, &ask.incoming, t));
+    Ok(WeekAnswer { source, grid, terminal })
 }

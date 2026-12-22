@@ -652,6 +652,9 @@ pub fn source_from_facts(
         .collect();
     let on_roster: Vec<Option<Vec<i64>>> =
         roster_boards.iter().map(|b| b.map(|b| b.players.iter().map(|p| p.player_id).collect())).collect();
+    // The latest unplayed day's board that lists him (a pickup ESPN has from a later day).
+    let later_board_entry =
+        |id: i64| roster_boards.iter().rev().flatten().find_map(|b| b.players.iter().find(|p| p.player_id == id));
     let nights_of = |id: i64| -> Option<Vec<Option<f64>>> {
         let nights: Vec<Option<f64>> = roster_boards
             .iter()
@@ -689,7 +692,11 @@ pub fn source_from_facts(
                     .and_then(|b| b.nba_player_id)
                     .or_else(|| m.and_then(|m| m.nba_player_id))
                     .or_else(|| w.and_then(|w| w.nba_player_id)),
-                avg: b.map(|b| b.avg_points).or_else(|| m.and_then(|m| m.avg_points)).unwrap_or(0.0),
+                avg: b
+                    .map(|b| b.avg_points)
+                    .or_else(|| m.and_then(|m| m.avg_points))
+                    .or_else(|| later_board_entry(id).map(|p| p.avg_points))
+                    .unwrap_or(0.0),
                 day_avg: nights_of(id),
                 season: b.and_then(|b| b.live_season),
                 eligible: match b {
@@ -925,6 +932,9 @@ pub fn with_verdicts(mut source: WeekSource, verdicts: &[Verdict]) -> WeekSource
     }
     for o in &mut source.opponents {
         overlay(o.nba_id, &mut o.injury, &mut o.games);
+    }
+    for p in &mut source.arriving {
+        overlay(p.nba_id, &mut p.injury, &mut p.games);
     }
     source
 }

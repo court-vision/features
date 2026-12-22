@@ -25,6 +25,8 @@
 //! sends, from the request alone.
 //! The preseason projection (`preseason_routes`) is the engine's too (`engine::preseason`), worked
 //! out from the seasons, ESPN's line and the adjustments the data platform sends.
+//! A team's matchup week (`week_routes`) is the Week desk's week math (`fantasy::week`): every
+//! day's lineup, cells and totals from the facts the backend read and the desk's what-ifs.
 
 pub mod board_routes;
 pub mod day_routes;
@@ -45,3 +47,4 @@ pub mod stream_line;
 pub mod stream_plan;
 pub mod stream_routes;
 pub mod trade_find;
+pub mod week_routes;

@@ -16,6 +16,8 @@
 //! adds the preseason projection (`preseason`), built from a request alone: the data platform sends
 //! the seasons, ESPN's line and the adjustments it read, and stores the answer.
 //!
+//! What a morning said is checked against what happened by `scorecard`, a night at a time.
+//!
 //! One estimate is about games rather than players: `game_chance`, an NBA game's win chance from
 //! its score and clock, which the Scout game sheet shows beside its margin chart.
 
@@ -29,5 +31,6 @@ pub mod morning;
 pub mod notes;
 pub mod preseason;
 pub mod pyfloat;
+pub mod scorecard;
 pub mod service;
 pub mod snapshot;

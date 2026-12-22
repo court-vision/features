@@ -36,6 +36,7 @@ use crate::stream_line::{self, AfterLanes, LineRequest, MatchupLine, Stage};
 use crate::stream_plan::{plan_streams, Plan, PlanRequest};
 use crate::stream_routes;
 use crate::trade_find::{self, TradeRequest};
+use crate::week_routes;
 
 /// Requests carry every player's values for a window: allow more than axum's 2 MB default.
 const BODY_LIMIT: usize = 32 * 1024 * 1024;
@@ -95,7 +96,9 @@ pub fn router(config: Config) -> Router {
         .route("/v1/rerun", post(engine_routes::rerun))
         .route("/v1/morning", post(engine_routes::morning))
         .route("/v1/morning/try", post(engine_routes::morning_try))
+        .route("/v1/morning/score", post(engine_routes::morning_score))
         .route("/v1/preseason", post(preseason_routes::preseason))
+        .route("/v1/week", post(week_routes::week))
         .route_layer(middleware::from_fn_with_state(config.clone(), require_token));
     Router::new()
         .route("/health", get(health))

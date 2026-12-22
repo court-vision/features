@@ -183,7 +183,7 @@ impl StatLine {
 }
 
 /// The stored line: per game when he plays, minutes included.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StoredLine {
     #[serde(flatten)]
     pub stats: StatLine,
@@ -191,12 +191,12 @@ pub struct StoredLine {
 }
 
 /// One run of alike games: first day, last day, games, chance, minutes, usage.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Run(pub NaiveDate, pub NaiveDate, pub usize, pub f64, pub f64, pub f64);
 
 /// What he does per minute on the row's own day, counting half as much every `half_life_days` after
 /// it, where the season's rates take over (`Row::rates_on`).
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StoredNear {
     pub rates: StatLine,
     pub half_life_days: f64,
@@ -234,14 +234,16 @@ pub struct Row {
 impl Row {
     /// Per minute in a game on `day`, as `Projection::rates_on` has it, from the stored rates.
     pub fn rates_on(&self, day: NaiveDate) -> Line {
-        let season = self.raw.rates.to_line();
-        match &self.raw.near {
-            None => season,
-            Some(near) => {
-                let share = near_share(self.as_of_date, day, near.half_life_days);
-                blend_rates(&season, &near.rates.to_line(), share)
-            }
-        }
+        stored_rates_on(&self.raw.rates, self.raw.near.as_ref(), self.as_of_date, day)
+    }
+}
+
+/// What a row stored on `as_of` says a player does per minute in a game on `day`.
+pub fn stored_rates_on(season: &StatLine, near: Option<&StoredNear>, as_of: NaiveDate, day: NaiveDate) -> Line {
+    let season = season.to_line();
+    match near {
+        None => season,
+        Some(near) => blend_rates(&season, &near.rates.to_line(), near_share(as_of, day, near.half_life_days)),
     }
 }
 
