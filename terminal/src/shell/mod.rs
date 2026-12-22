@@ -264,6 +264,9 @@ pub(crate) struct State {
     history: Vec<String>,
     walk: Option<(usize, String)>,
     cwd: Option<Vec<String>>,
+    /// The team the cwd's folder named when the teams were last read: a folder is only the
+    /// team's name for now, so a new list of teams moves the prompt with the team, not the name.
+    cwd_team_id: Option<i64>,
     prev: Option<Vec<String>>,
     teams: Option<Vec<ShellTeam>>,
     demo: bool,
@@ -327,6 +330,7 @@ impl Shell {
             history: init.history,
             walk: None,
             cwd: init.cwd,
+            cwd_team_id: None,
             prev: None,
             teams: None,
             demo: false,
@@ -1035,11 +1039,22 @@ impl State {
                 None => return,
             }
         }
-        let cwd = self.cwd.clone().unwrap_or_default();
-        if self.teams.is_some()
-            && cwd.first().map(String::as_str) == Some(WEEK_DIR)
-            && cwd.len() >= 2
-        {
+        let mut cwd = self.cwd.clone().unwrap_or_default();
+        let in_team =
+            |cwd: &[String]| cwd.first().map(String::as_str) == Some(WEEK_DIR) && cwd.len() >= 2;
+        if let (Some(id), Some(teams)) = (self.cwd_team_id, &self.teams) {
+            if in_team(&cwd) {
+                match teams.iter().find(|t| t.id == id) {
+                    // Renamed, or its folder's name changed with the others: the prompt follows it.
+                    Some(t) if t.slug != cwd[1] => cwd[1] = t.slug.clone(),
+                    Some(_) => {}
+                    // Gone: a team that took its folder's name is another team.
+                    None => cwd = vec![WEEK_DIR.into()],
+                }
+                self.cwd = Some(cwd.clone());
+            }
+        }
+        if self.teams.is_some() && in_team(&cwd) {
             let world = self.world();
             match place_of(&world, &cwd) {
                 Ok(p) => {
@@ -1063,11 +1078,28 @@ impl State {
         }
         if self.cwd != before {
             self.cwd_moved();
+        } else if self.teams.is_some() {
+            self.cwd_team_id = self.folder_team();
         }
+    }
+
+    /// The team whose folder the cwd is in, by the teams as last read.
+    fn folder_team(&self) -> Option<i64> {
+        let cwd = self.cwd.as_ref()?;
+        if cwd.first().map(String::as_str) != Some(WEEK_DIR) {
+            return None;
+        }
+        let slug = cwd.get(1)?;
+        self.teams
+            .as_ref()?
+            .iter()
+            .find(|t| &t.slug == slug)
+            .map(|t| t.id)
     }
 
     /// The prompt moved: kept, and the host told (the pane reads that team's week).
     fn cwd_moved(&mut self) {
+        self.cwd_team_id = self.folder_team();
         let team = self.cwd_team().map(|t| t.id);
         if self.week.as_ref().is_some_and(|w| Some(w.team_id) != team) {
             self.set_week(None);

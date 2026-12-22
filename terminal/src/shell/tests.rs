@@ -251,6 +251,13 @@ fn a_write_asks_then_sends() {
         "{all}"
     );
     assert!(!all.contains("✗ not made"), "{all}");
+
+    // Nor is an answer that doesn't say sent or not.
+    t.host.answer("send", |_| Ok(json!({ "message": "hm" })));
+    t.run("clear").run("swap wembanyama maxey -y");
+    let all = t.all();
+    assert!(all.contains("? not known"), "{all}");
+    assert!(!all.contains("✗ not made"), "{all}");
 }
 
 #[test]
@@ -528,6 +535,59 @@ fn dime_streams_its_answer() {
     });
     t.run("dime -c and tomorrow?");
     assert_eq!(t.host.calls_of("dime_new").len(), 1);
+}
+
+#[test]
+fn a_cut_stream_is_a_turn_taken() {
+    // The stream drops after the server took the turn, before its events came: -c still follows
+    // the chat, and ⌃C pressed first doesn't make it "nothing was sent".
+    let mut t = term();
+    t.host.answer("dime_new", |_| Ok(json!({ "id": 44 })));
+    t.host.hold("dime_turn");
+    t.run("dime what now");
+    t.keys("\x03");
+    t.host.release(
+        "dime_turn",
+        Err(Failure {
+            cut: true,
+            ..Default::default()
+        }),
+    );
+    t.flush();
+    let all = t.all();
+    assert!(!all.contains("nothing was sent"), "{all}");
+    assert!(
+        all.contains("^C · stopped reading: Dime still finishes"),
+        "{all}"
+    );
+    assert_eq!(
+        t.host.calls_of("persist").last().unwrap()["dimeLast"],
+        json!({ "u1:7": 44 })
+    );
+}
+
+#[test]
+fn a_folder_stays_with_its_team() {
+    let mut t = term();
+    t.run("cd tue");
+    assert_eq!(t.cursor_row().1, "/week/paint-beasts/tue ❯");
+    // Renamed: the prompt follows the team to its new folder.
+    let mut w = world();
+    w.teams.as_mut().unwrap()[0].name = "Paint Beasts Two".into();
+    t.shell.set_world(w);
+    t.flush();
+    assert_eq!(t.cursor_row().1, "/week/paint-beasts-two/tue ❯");
+    // Gone, and another team took its old name: the folder's name now means that team, so the
+    // prompt goes back to /week instead of moving into it.
+    let w: WorldIn = serde_json::from_value(json!({
+        "teams": [{ "id": 8, "name": "Paint Beasts Two" }, { "id": 9, "name": "Minomjep" }],
+        "signedIn": true,
+        "user": "u1",
+    }))
+    .unwrap();
+    t.shell.set_world(w);
+    t.flush();
+    assert_eq!(t.cursor_row().1, "/week ❯");
 }
 
 #[test]

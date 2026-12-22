@@ -286,13 +286,14 @@ pub struct Plan {
     pub adds_left: Option<u32>,
 }
 
-/// How a send went.
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(default)]
+/// How a send went. `ok` must be there: an answer without it says neither sent nor not made.
+#[derive(Debug, Clone, Deserialize)]
 pub struct Sent {
     pub ok: bool,
+    #[serde(default)]
     pub message: String,
     /// How long the send took.
+    #[serde(default)]
     pub ms: Option<u64>,
 }
 

@@ -933,6 +933,14 @@ pub(crate) async fn run(cx: &Cx, rest: &str) {
             }
         })
         .await;
+    // A cut stream is the host's word that the server took the turn, with or without its events
+    // (and whether or not ⌃C came first): the chat holds the question, so -c follows it.
+    if matches!(&ended, Err(f) if f.cut) && !run.borrow().taken {
+        remember(Some(chat));
+        let mut r = run.borrow_mut();
+        r.asked = true;
+        r.taken = true;
+    }
     {
         let mut r = run.borrow_mut();
         if cx.stopped() {

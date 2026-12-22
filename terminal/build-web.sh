@@ -45,7 +45,9 @@ fi
 
 # Where the crates sit on this machine stays out of the module (panic messages carry file paths).
 cargo_home=${CARGO_HOME:-$HOME/.cargo}
-RUSTFLAGS="--remap-path-prefix=$cargo_home=/cargo --remap-path-prefix=$here=/terminal" \
+# The encoded form keeps each flag whole when a path holds a space (RUSTFLAGS splits on them).
+sep=$(printf '\037')
+CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=$cargo_home=/cargo$sep--remap-path-prefix=$here=/terminal" \
   cargo build --manifest-path "$here/Cargo.toml" --profile wasm --target wasm32-unknown-unknown --locked
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
