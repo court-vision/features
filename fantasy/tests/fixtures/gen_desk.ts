@@ -2,7 +2,8 @@
 // them, worked out as the Week desk's component worked them out in the browser (WeekTerminal.tsx and
 // Market.tsx, their memos written out here as plain functions). One rule is newer than the browser's
 // (James, 2026-12-22): a later day is planned from the lineup carried into it, and sent from it
-// (`hold`, `shown`, `setDay`). Run from a frontend checkout:
+// (`hold`, `shown`, `setDay`). Run from a frontend checkout of fc37023 (December 22, 2026), the last
+// that works the week out in the browser:
 //   FRONTEND=$PWD bun ../features/fantasy/tests/fixtures/gen_week.ts 12 23 /tmp/week.json
 //   FRONTEND=$PWD bun ../features/fantasy/tests/fixtures/gen_desk.ts /tmp/week.json 23 /tmp/desk.json
 //   gzip -9n < /tmp/desk.json > ../features/fantasy/tests/fixtures/desk_parity.json.gz
