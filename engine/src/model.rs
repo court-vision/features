@@ -922,11 +922,16 @@ pub fn rates_of(state: &PlayerState, coeffs: &Coefficients, generic: Option<&Tot
             rate[k] *= grow;
         }
     }
+    if level.is_some() {
+        // each stat has its own level, and a three is still a shot
+        rate[FG3A] = pyfloat::min(rate[FG3A], rate[FGA]);
+    }
     let fg2a = pyfloat::max(rate[FGA] - rate[FG3A], 0.0);
     let mut pct = [0.0; 3];
     for (which, p) in pct.iter_mut().enumerate() {
         let w = coeffs.shooting_weights[which];
-        let before = pyfloat::min(prior_pct(&prior, which) * level.map_or(1.0, |l| l.shooting[which]), 1.0);
+        let before = prior_pct(&prior, which);
+        let before = level.map_or(before, |l| pyfloat::min(before * l.shooting[which], 1.0));
         let (s_made, s_tried) = season.shooting(which);
         *p = (s_made + w * before) / (s_tried + w);
     }
@@ -1561,5 +1566,47 @@ mod position_tests {
         assert_eq!(lifted.weight(1, 2), 1.0 + 1.25 * (0.0 - UNKNOWN_OVERLAP));
         assert_eq!(lifted.weight(1, 1), 1.0 + 1.25 * (1.0 - UNKNOWN_OVERLAP));
         assert_eq!(lifted.weight(1, 9), 1.0); // no position: as always
+    }
+}
+
+#[cfg(test)]
+mod near_rates_tests {
+    use super::*;
+    use crate::coefficients::BUNDLED;
+
+    fn coeffs() -> Coefficients {
+        Coefficients::from_json(&serde_json::from_str(BUNDLED).unwrap()).unwrap()
+    }
+
+    /// Thirty minutes a game, yet to play this season.
+    fn waiting(fgm: f64, fg3m: f64, fg3a: f64, ftm: f64) -> PlayerState {
+        let per_game = [25.0, 9.0, 3.0, 1.0, 2.5, 3.0, fgm, 10.0, fg3m, fg3a, ftm, 4.0];
+        PlayerState::new(1, "SAS", Some(&Prior { minutes: 30.0, games: Some(70.0), per_game }), None, 0, 0)
+    }
+
+    fn level(threes: f64) -> Level {
+        let mut volumes = [1.0; 12];
+        volumes[FG3A] = threes;
+        Level { as_of: "2026-12-06".parse().unwrap(), volumes, shooting: [1.0; 3] }
+    }
+
+    #[test]
+    fn a_three_is_still_a_shot_at_any_level() {
+        // nearly every shot he is projected for is a three, and the league takes more of those than
+        // projected and no more shots
+        let (state, c) = (waiting(3.7, 3.4, 9.5, 3.0), coeffs());
+        let near = rates_of(&state, &c, None, Some(&level(1.1)));
+        assert_eq!(near[FG3A], near[FGA]);
+        assert!((near[FGA] - 1.0 / 3.0).abs() < 1e-12 && (near[FGM] - near[FG3M]).abs() < 1e-12);
+        assert_eq!(rates_of(&state, &c, None, Some(&level(1.0))), rates_of(&state, &c, None, None));
+    }
+
+    #[test]
+    fn without_a_level_a_projection_is_read_as_it_always_was() {
+        // more makes than attempts, which no projection should have: the season's rates do not mend it
+        let (state, c) = (waiting(3.7, 2.0, 5.0, 8.0), coeffs());
+        let (season, near) = (rates_of(&state, &c, None, None), rates_of(&state, &c, None, Some(&level(1.0))));
+        assert!(season[FTM] > season[FTA]);
+        assert_eq!(near[FTM], near[FTA]);
     }
 }
