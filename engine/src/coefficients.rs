@@ -59,6 +59,12 @@ pub struct Coefficients {
     pub position_lift: f64,
     /// Development bucket (`u22`, `u24`) -> per-minute growth during the season.
     pub development: HashMap<String, f64>,
+    /// Development bucket -> the part of that growth already there tonight, in the near rates.
+    pub near_development: HashMap<String, f64>,
+    /// Minutes of league play at which the league's level so far counts half (`model::league_level`).
+    pub near_level_minutes: f64,
+    /// Days ahead after which the near rates count half (0: no near rates, the season's every day).
+    pub near_rates_half_life: f64,
     /// Prior weight of each per-minute volume, in minutes, indexed as the line.
     pub volume_weights: [f64; 12],
     /// Prior weight of each shooting percentage, in attempts (`FG2`, `FG3`, `FT`).
@@ -94,6 +100,16 @@ struct MinutesDoc {
     near_prior_half_life: f64,
 }
 
+#[derive(Default, Deserialize)]
+struct NearRatesDoc {
+    #[serde(default)]
+    development: Option<HashMap<String, f64>>,
+    #[serde(default)]
+    level_minutes: f64,
+    #[serde(default)]
+    half_life_days: f64,
+}
+
 #[derive(Deserialize)]
 struct Doc {
     games: GamesDoc,
@@ -101,6 +117,8 @@ struct Doc {
     usage_slope: f64,
     #[serde(default)]
     development: Option<HashMap<String, f64>>,
+    #[serde(default)]
+    near_rates: Option<NearRatesDoc>,
     prior_weights: HashMap<String, f64>,
     #[serde(default)]
     version: Option<String>,
@@ -132,6 +150,19 @@ impl Coefficients {
         let half = doc.minutes.near_prior_half_life;
         if half.is_nan() || half < 0.0 {
             return Err(format!("coefficients: near_prior_half_life {half} is below 0"));
+        }
+        let near_rates = doc.near_rates.unwrap_or_default();
+        let near_development = near_rates.development.unwrap_or_default();
+        if near_development.values().any(|v| !(v.is_finite() && *v > -1.0)) {
+            return Err(format!("coefficients: near_rates development {near_development:?} is not a growth"));
+        }
+        let level = near_rates.level_minutes;
+        if !(level.is_finite() && level >= 0.0) {
+            return Err(format!("coefficients: near_rates level_minutes {level} is below 0 or not a number"));
+        }
+        let half = near_rates.half_life_days;
+        if !(half.is_finite() && half >= 0.0) {
+            return Err(format!("coefficients: near_rates half_life_days {half} is below 0 or not a number"));
         }
         if g.plays.len() != BUCKETS || g.played_once_back.len() != BUCKETS {
             return Err(format!("coefficients: {BUCKETS} return curves expected, got {}", g.plays.len()));
@@ -183,6 +214,9 @@ impl Coefficients {
             usage_slope: doc.usage_slope,
             position_lift: lift,
             development: doc.development.unwrap_or_default(),
+            near_development,
+            near_level_minutes: level,
+            near_rates_half_life: half,
             volume_weights,
             shooting_weights,
             version: doc.version.unwrap_or_else(|| "unversioned".to_string()),
@@ -270,5 +304,35 @@ mod tests {
         let mut d = doc();
         d["minutes"]["near_prior_half_life"] = (-1.0).into();
         assert!(Coefficients::from_json(&d).unwrap_err().contains("near_prior_half_life"));
+    }
+
+    #[test]
+    fn the_near_rates_are_read() {
+        let mut d = doc();
+        d["near_rates"] =
+            serde_json::json!({"development": {"u22": 0.01}, "level_minutes": 5000.0, "half_life_days": 7.0});
+        let c = Coefficients::from_json(&d).unwrap();
+        assert_eq!(c.near_development, HashMap::from([("u22".to_string(), 0.01)]));
+        assert_eq!((c.near_level_minutes, c.near_rates_half_life), (5000.0, 7.0));
+        // a file from before them has none
+        d.as_object_mut().unwrap().remove("near_rates");
+        let c = Coefficients::from_json(&d).unwrap();
+        assert!(c.near_development.is_empty());
+        assert_eq!((c.near_level_minutes, c.near_rates_half_life), (0.0, 0.0));
+    }
+
+    #[test]
+    fn near_rates_that_cannot_be_are_refused() {
+        for (part, bad) in [
+            ("development", serde_json::json!({"u22": -1.0})),
+            ("level_minutes", serde_json::json!(-1.0)),
+            ("half_life_days", serde_json::json!(-7.0)),
+        ] {
+            let mut d = doc();
+            d["near_rates"] = serde_json::json!({"level_minutes": 5000.0, "half_life_days": 7.0});
+            assert!(Coefficients::from_json(&d).is_ok());
+            d["near_rates"][part] = bad;
+            assert!(Coefficients::from_json(&d).unwrap_err().contains(part));
+        }
     }
 }

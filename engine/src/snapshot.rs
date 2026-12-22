@@ -14,8 +14,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::coefficients::Coefficients;
 use crate::model::{
-    build_morning, project, Availability, BoxLine, GameAhead, Line, Morning, Parts, Positions, Prior, Projection,
-    Status,
+    blend_rates, build_morning, near_share, project, Availability, BoxLine, GameAhead, Line, Morning, Parts, Positions,
+    Prior, Projection, Status,
 };
 use crate::notes::{noted_inputs, with_analyst_notes, Note, Noted};
 use crate::pyfloat;
@@ -194,13 +194,25 @@ pub struct StoredLine {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Run(pub NaiveDate, pub NaiveDate, pub usize, pub f64, pub f64, pub f64);
 
+/// What he does per minute on the row's own day, counting half as much every `half_life_days` after
+/// it, where the season's rates take over (`Row::rates_on`).
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct StoredNear {
+    pub rates: StatLine,
+    pub half_life_days: f64,
+}
+
 /// What the row keeps in `raw`.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Raw {
     pub version: String,
     pub games: f64,
     pub team: Option<String>,
+    /// Per minute over the rest of the season.
     pub rates: StatLine,
+    /// Per minute now, when the coefficients have it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub near: Option<StoredNear>,
     pub timeline: Vec<Run>,
     pub parts: Parts,
     pub prior: Option<String>,
@@ -217,6 +229,20 @@ pub struct Row {
     pub line: StoredLine,
     pub projected_gp: i64,
     pub raw: Raw,
+}
+
+impl Row {
+    /// Per minute in a game on `day`, as `Projection::rates_on` has it, from the stored rates.
+    pub fn rates_on(&self, day: NaiveDate) -> Line {
+        let season = self.raw.rates.to_line();
+        match &self.raw.near {
+            None => season,
+            Some(near) => {
+                let share = near_share(self.as_of_date, day, near.half_life_days);
+                blend_rates(&season, &near.rates.to_line(), share)
+            }
+        }
+    }
 }
 
 /// `games_ahead` as runs of alike games: a healthy player on a healthy team is one run.
@@ -264,6 +290,10 @@ pub fn row_of(p: &Projection, season: &str, as_of: NaiveDate, prior_source: Opti
             games: pyfloat::round(p.games, 2),
             team: p.team.clone(),
             rates: StatLine::rounded(&p.rates, RATE_DECIMALS),
+            near: p.near.as_ref().map(|near| StoredNear {
+                rates: StatLine::rounded(&near.rates, RATE_DECIMALS),
+                half_life_days: near.half_life,
+            }),
             timeline: compress(&p.games_ahead),
             parts: p.parts.clone(),
             prior: prior_source.map(str::to_string),
