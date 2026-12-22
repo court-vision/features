@@ -30,6 +30,9 @@
 //! (`adds`) and when an add counts (`pickup_timing`). They read one ESPN lineup (`week::board`) and no
 //! engine state.
 //!
+//! The terminal's step 2b answers its macros here too (`terminal`): who `@fa:5`, `@worst`, `@out`,
+//! `@idle`, `@bench` and `@opp` name, on the desk's week (`desk`) with nothing staged.
+//!
 //! The wall: this crate depends on the engine, never the reverse, and the engine never sees a
 //! league. Nothing here reads a database, ESPN or a clock: the engine's state and the request are
 //! the inputs, and the same inputs give the same answer.
@@ -59,6 +62,7 @@ pub mod scoring;
 pub mod seat;
 pub mod stats;
 pub mod stream;
+pub mod terminal;
 pub mod valuation;
 pub mod values;
 pub mod week;

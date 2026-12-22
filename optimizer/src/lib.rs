@@ -29,6 +29,8 @@
 //! day's lineup, cells and totals from the facts the backend read and the desk's what-ifs.
 //! The Week desk (`desk_routes`) is the whole desk on top of it (`fantasy::desk`): what a press leaves
 //! staged, what every move left would do, the tray, and the market's free agents.
+//! The terminal's macros (`terminal_routes`) name players on the same week as ESPN holds it
+//! (`fantasy::terminal`): the best free agents, the cheapest drop, who is out, idle or benched.
 
 pub mod board_routes;
 pub mod day_routes;
@@ -49,5 +51,6 @@ pub mod stats_routes;
 pub mod stream_line;
 pub mod stream_plan;
 pub mod stream_routes;
+pub mod terminal_routes;
 pub mod trade_find;
 pub mod week_routes;
