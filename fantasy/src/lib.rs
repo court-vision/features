@@ -41,6 +41,7 @@ pub mod congestion;
 pub mod day;
 pub mod desk;
 pub mod draft;
+pub mod draft_lineup;
 pub mod fit;
 pub mod ledger;
 pub mod lineup_rules;
