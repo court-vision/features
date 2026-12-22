@@ -186,26 +186,32 @@ pub fn shell_teams(teams: &[TeamIn]) -> Vec<ShellTeam> {
         .collect();
     // An id added can meet another team's own name ("Scout" 30 and "Scout 30"): such a pair both
     // add their id again, and anything still taken keeps adding it, until each folder is one team's.
+    // Teams claim folders in id order, so the same teams in another order keep their folders.
     let pref_counts = tally(&preferred);
     let mut used: HashSet<String> = HashSet::new();
+    let mut order: Vec<usize> = (0..teams.len()).collect();
+    order.sort_by_key(|&i| teams[i].id);
+    let mut slugs = vec![String::new(); teams.len()];
+    for i in order {
+        let (t, p) = (&teams[i], &preferred[i]);
+        let mut slug = p.clone();
+        if pref_counts[p.as_str()] > 1 {
+            slug = format!("{slug}-{}", t.id);
+        }
+        while used.contains(&slug) {
+            slug = format!("{slug}-{}", t.id);
+        }
+        used.insert(slug.clone());
+        slugs[i] = slug;
+    }
     teams
         .iter()
-        .zip(&preferred)
-        .map(|(t, p)| {
-            let mut slug = p.clone();
-            if pref_counts[p.as_str()] > 1 {
-                slug = format!("{slug}-{}", t.id);
-            }
-            while used.contains(&slug) {
-                slug = format!("{slug}-{}", t.id);
-            }
-            used.insert(slug.clone());
-            ShellTeam {
-                id: t.id,
-                name: t.name.clone(),
-                slug,
-                note: t.note.clone(),
-            }
+        .zip(slugs)
+        .map(|(t, slug)| ShellTeam {
+            id: t.id,
+            name: t.name.clone(),
+            slug,
+            note: t.note.clone(),
         })
         .collect()
 }
@@ -345,9 +351,10 @@ pub fn place_of(world: &World, segs: &[String]) -> Result<Place, String> {
             None => Err(format!("{} has no day {third} this week", team.slug)),
         };
     }
-    // The week isn't read yet: a weekday (or today) is taken on trust, and found once it is.
+    // The week isn't read yet: a weekday (or today, or a dated weekday such as tue-11-10, as a
+    // week with two Tuesdays names them) is taken on trust, and found once it is.
     let s = fold(third);
-    if s == "today" || WEEKDAYS.contains(&s.as_str()) {
+    if s == "today" || WEEKDAYS.contains(&s.as_str()) || dated_weekday(&s) {
         return Ok(Place::Day {
             team: team.clone(),
             day: None,
@@ -355,6 +362,22 @@ pub fn place_of(world: &World, segs: &[String]) -> Result<Place, String> {
         });
     }
     Err(format!("no day {third}: a day is mon to sun, or today"))
+}
+
+/// A day folder's dated form: the weekday, the month and the day (`tue-11-10`).
+fn dated_weekday(s: &str) -> bool {
+    let mut parts = s.split('-');
+    let (Some(dow), Some(m), Some(d), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return false;
+    };
+    let num = |x: &str, max: u32| {
+        (1..=2).contains(&x.len())
+            && x.chars().all(|c| c.is_ascii_digit())
+            && x.parse::<u32>().is_ok_and(|n| (1..=max).contains(&n))
+    };
+    WEEKDAYS.contains(&dow) && num(m, 12) && num(d, 31)
 }
 
 /// The path a place stands for.
@@ -1027,6 +1050,44 @@ mod tests {
         ]);
         let slugs: HashSet<_> = t.iter().map(|x| x.slug.clone()).collect();
         assert_eq!(slugs.len(), 3, "{t:?}");
+        // The same teams in another order keep their folders.
+        let team = |id: i64, name: &str| TeamIn {
+            id,
+            name: name.into(),
+            note: None,
+        };
+        let a = shell_teams(&[
+            team(30, "Scout"),
+            team(32, "Scout"),
+            team(31, "Scout 30"),
+            team(40, "Scout 30 30"),
+        ]);
+        let b = shell_teams(&[
+            team(40, "Scout 30 30"),
+            team(31, "Scout 30"),
+            team(32, "Scout"),
+            team(30, "Scout"),
+        ]);
+        let of = |v: &[ShellTeam], id: i64| v.iter().find(|t| t.id == id).unwrap().slug.clone();
+        for id in [30, 31, 32, 40] {
+            assert_eq!(of(&a, id), of(&b, id), "{a:?} {b:?}");
+        }
+    }
+
+    #[test]
+    fn dated_day_folders_wait_for_their_week() {
+        let t = teams();
+        let world = World {
+            teams: &t,
+            read: None,
+        };
+        let path = |d: &str| vec!["week".to_string(), "paint-beasts".into(), d.into()];
+        assert!(matches!(
+            place_of(&world, &path("tue-11-10")),
+            Ok(Place::Day { day: None, .. })
+        ));
+        assert!(place_of(&world, &path("tue-13-10")).is_err());
+        assert!(place_of(&world, &path("fun-11-10")).is_err());
     }
 
     #[test]

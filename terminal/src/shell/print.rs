@@ -7,6 +7,7 @@
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
+use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
 /// A run of text in one look, maybe a link.
@@ -26,8 +27,10 @@ impl Seg {
         }
     }
 
+    /// Links the text. A link is written inside an escape sequence (OSC 8), so one holding a
+    /// control character, which could end that sequence early, is dropped: the text shows unlinked.
     pub fn linked(mut self, link: Option<String>) -> Self {
-        self.link = link;
+        self.link = link.filter(|l| !l.chars().any(char::is_control));
         self
     }
 
@@ -216,6 +219,12 @@ pub fn paint(doc: &[Block], width: u16) -> Canvas {
     canvas
 }
 
+/// How many rows each block of `doc` takes at `width`, as [`paint`] lays them out.
+pub fn heights(doc: &[Block], width: u16) -> Vec<u16> {
+    let width = width.max(8);
+    doc.iter().map(|b| height(b, width)).collect()
+}
+
 fn height(b: &Block, width: u16) -> u16 {
     match b {
         Block::Line(segs) => line_rows(segs, width),
@@ -247,10 +256,8 @@ pub fn line_end(segs: &[Seg], width: u16) -> (u16, u16) {
 fn walk_line(segs: &[Seg], width: u16, mut at: impl FnMut(u16, u16, &str, &Seg)) -> (u16, u16) {
     let (mut x, mut y) = (0u16, 0u16);
     for seg in segs {
-        for ch in seg.text.chars() {
-            let mut tmp = [0u8; 4];
-            let s = ch.encode_utf8(&mut tmp);
-            let w = s.width() as u16;
+        for g in seg.text.graphemes(true) {
+            let w = g.width() as u16;
             if w == 0 {
                 continue;
             }
@@ -258,7 +265,7 @@ fn walk_line(segs: &[Seg], width: u16, mut at: impl FnMut(u16, u16, &str, &Seg))
                 x = 0;
                 y += 1;
             }
-            at(x, y, s, seg);
+            at(x, y, g, seg);
             x += w;
         }
     }
@@ -304,16 +311,8 @@ fn draw(b: &Block, canvas: &mut Canvas, top: u16, width: u16) {
             for (i, row) in para_layout(segs, width, *indent).into_iter().enumerate() {
                 let mut x = *indent;
                 for seg in row {
-                    for ch in seg.text.chars() {
-                        let mut tmp = [0u8; 4];
-                        x += put(
-                            canvas,
-                            x,
-                            top + i as u16,
-                            ch.encode_utf8(&mut tmp),
-                            seg.style,
-                            seg.link.as_ref(),
-                        );
+                    for g in seg.text.graphemes(true) {
+                        x += put(canvas, x, top + i as u16, g, seg.style, seg.link.as_ref());
                     }
                 }
             }
@@ -417,13 +416,13 @@ fn para_layout(segs: &[Seg], width: u16, indent: u16) -> Vec<Vec<Seg>> {
                 while x + rest.width() > room {
                     let mut cut = 0;
                     let mut used = 0;
-                    for (i, ch) in rest.char_indices() {
-                        let cw = ch.to_string().width();
+                    for (i, g) in rest.grapheme_indices(true) {
+                        let cw = g.width();
                         if x + used + cw > room {
                             break;
                         }
                         used += cw;
-                        cut = i + ch.len_utf8();
+                        cut = i + g.len();
                     }
                     if cut == 0 {
                         if x == 0 {
@@ -545,9 +544,7 @@ fn draw_row(
         let end = x + w;
         let mut after_space = false;
         'cell: for seg in cell {
-            for ch in seg.text.chars() {
-                let mut tmp = [0u8; 4];
-                let s = ch.encode_utf8(&mut tmp);
+            for s in seg.text.graphemes(true) {
                 let cw = s.width();
                 // Too long: the last cell that fits says so, right after the last letter.
                 if !fits && cx + cw >= end {
@@ -557,7 +554,7 @@ fn draw_row(
                     put(canvas, cx as u16, y, "…", seg.style, seg.link.as_ref());
                     break 'cell;
                 }
-                after_space = ch == ' ';
+                after_space = s == " ";
                 cx += put(canvas, cx as u16, y, s, seg.style, seg.link.as_ref()) as usize;
             }
         }
@@ -731,6 +728,14 @@ mod tests {
     }
 
     #[test]
+    fn accents_typed_as_their_own_mark_stay_on_their_letter() {
+        let doc = [line(vec![plain("Jose\u{301} Calderon")])];
+        let c = paint(&doc, 20);
+        assert_eq!(c.buf[(3, 0)].symbol(), "e\u{301}");
+        assert_eq!(c.buf[(5, 0)].symbol(), "C");
+    }
+
+    #[test]
     fn a_table_too_wide_drops_its_last_columns() {
         let head = [
             "", ">MIN", ">PTS", ">REB", ">AST", ">STL", ">BLK", ">TO", ">FG", ">FT", ">3PM",
@@ -786,5 +791,10 @@ mod tests {
             r[0].codes
         );
         assert_eq!(r[0].width, 13);
+        // A link holding a control character would end the sequence early: it is dropped.
+        for bad in ["/scout?p=1\x07\x1b[2J", "/scout?p=1\x1b\\x"] {
+            let s = plain("Wemby").linked(Some(bad.into()));
+            assert_eq!(s.link, None, "{bad:?}");
+        }
     }
 }

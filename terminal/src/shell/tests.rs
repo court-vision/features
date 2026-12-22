@@ -147,6 +147,17 @@ fn cd_and_ls() {
 }
 
 #[test]
+fn cd_into_a_team_reads_its_week_for_tab() {
+    let mut t = term();
+    t.run("cd ~/minomjep");
+    assert_eq!(
+        t.host.calls_of("week").last(),
+        Some(&json!({ "teamId": 9 })),
+        "the prompt's new team is read, so Tab can name its players"
+    );
+}
+
+#[test]
 fn nav_moves_the_page() {
     let mut t = term();
     t.run("nav /home");
@@ -228,6 +239,49 @@ fn a_write_asks_then_sends() {
     assert!(t.all().contains("--dry · nothing sent"));
     assert_eq!(t.host.calls_of("send").len(), 1);
     assert_eq!(t.host.calls_of("forget").len(), 2);
+
+    // A send with no answer is not called "not made": it may have gone out.
+    t.host.answer("send", |_| {
+        Err(Failure::new("the page's answer didn't read"))
+    });
+    t.run("swap wembanyama maxey -y");
+    let all = t.all();
+    assert!(
+        all.contains("? not known · the page's answer didn't read"),
+        "{all}"
+    );
+    assert!(!all.contains("✗ not made"), "{all}");
+}
+
+#[test]
+fn a_write_in_a_day_the_week_lacks_is_refused() {
+    // The week can't be read at first, so `cd fri` is taken on trust; the week, once read, has no
+    // Friday, and the prompt settles back to the team's folder while the write reads it.
+    let ready = std::rc::Rc::new(std::cell::Cell::new(false));
+    let mut t = Term::new();
+    let r = ready.clone();
+    t.host.answer("week", move |_| {
+        if r.get() {
+            Ok(week())
+        } else {
+            Err(Failure::new("not yet"))
+        }
+    });
+    t.host.answer("plan", |_| {
+        panic!("no plan for a day the week doesn't have")
+    });
+    t.shell.set_world(world());
+    t.flush();
+    t.run("cd fri");
+    assert_eq!(t.cursor_row().1, "/week/paint-beasts/fri ❯");
+    ready.set(true);
+    t.run("swap wembanyama maxey -y");
+    let all = t.all();
+    assert!(
+        all.contains("paint-beasts has no day fri this week"),
+        "{all}"
+    );
+    assert!(t.host.calls_of("plan").is_empty());
 }
 
 #[test]
@@ -367,6 +421,17 @@ fn stats_prints_a_table_and_a_sparkline() {
         out.contains("\x1b]8;;https://cv.test/scout?p=1641705&espn=5104157\x1b\\"),
         "{at:?}"
     );
+}
+
+#[test]
+fn a_failed_stats_read_says_so() {
+    let mut t = term();
+    t.host
+        .answer("stats", |_| Err(Failure::new("the API is down")));
+    t.run("stats wembanyama");
+    let all = t.all();
+    assert!(all.contains("the API is down"), "{all}");
+    assert!(!all.contains("no stats stored"), "{all}");
 }
 
 #[test]
@@ -548,6 +613,58 @@ fn a_long_answer_scrolls_into_the_scrollback() {
             1,
             "paragraph {i} once: {all}"
         );
+    }
+    assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯");
+}
+
+fn resize(t: &mut super::testing::Term, cols: u16) {
+    let codes = t.shell.before_resize();
+    t.vt.process(codes.as_bytes());
+    t.vt.screen_mut().set_size(
+        std::num::NonZeroU16::new(24).unwrap(),
+        std::num::NonZeroU16::new(cols).unwrap(),
+    );
+    t.shell.resize(cols, 24);
+    t.flush();
+}
+
+#[test]
+fn a_long_answer_keeps_every_paragraph_across_a_resize() {
+    let mut t = term();
+    resize(&mut t, 50);
+    t.host.answer("dime_new", |_| Ok(json!({ "id": 1 })));
+    t.host.hold("dime_turn");
+    t.run("dime tell me everything");
+    let stream = t.host.calls_of("dime_turn")[0]["stream"].as_u64().unwrap() as u32;
+    // Two rows each at 50 columns, one at 80: the rows already printed count differently.
+    let para = |i: usize| format!("p{i}x starts here and runs on long enough to wrap e{i}x.\n\n");
+    for i in 1..=20 {
+        t.shell.event(
+            stream,
+            json!({ "event": "text", "data": { "delta": para(i) } }),
+        );
+        t.flush();
+    }
+    resize(&mut t, 80);
+    for i in 21..=40 {
+        t.shell.event(
+            stream,
+            json!({ "event": "text", "data": { "delta": para(i) } }),
+        );
+        t.flush();
+    }
+    t.shell.event(
+        stream,
+        json!({ "event": "done", "data": { "outcome": "ok" } }),
+    );
+    t.host.release("dime_turn", Ok(Value::Null));
+    t.flush();
+    let all = t.all();
+    for i in 1..=40 {
+        for mark in [format!("p{i}x "), format!("e{i}x.")] {
+            let n = all.matches(&mark).count();
+            assert!((1..=2).contains(&n), "{mark} {n} times: {all}");
+        }
     }
     assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯");
 }

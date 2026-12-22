@@ -19,7 +19,7 @@ use super::paths::{
 use super::print::{
     acc, bold, dim, down, err, live, mid, note, plain, up, warn, Block, Doc, Seg, Table,
 };
-use super::{dime, writes, Cx};
+use super::{dime, writes, Cx, Failure};
 use crate::data::{GameLog, PlayerStats, ViewInput};
 
 /// Each command: its name, what Tab completes after it, and its line in `help`.
@@ -162,6 +162,22 @@ impl Cx {
             }
             self.live(vec![note("reading your teams…")]);
             self.changed().await;
+        }
+    }
+
+    /// The day a team path names, once its week is read: None for the team's own folder (the
+    /// week, or today for a lineup), the day's index for a day folder, and why not for a day the
+    /// week doesn't have. A command reads the path it started in, so a prompt that settles back
+    /// to the team's folder while the week is read never turns a day into "no day".
+    pub(crate) fn day_at(&self, path: &[String]) -> Result<Option<usize>, String> {
+        if path.len() < 3 {
+            return Ok(None);
+        }
+        match self.place(path) {
+            Ok(Place::Day { day: Some(d), .. }) => Ok(Some(d.index)),
+            Ok(Place::Day { key, .. }) => Err(format!("no day {key} this week")),
+            Ok(_) => Ok(None),
+            Err(_) => Err(format!("no day {} this week", path[2])),
         }
     }
 
@@ -687,8 +703,16 @@ async fn read_stats(cx: &Cx, p: &ShellPlayer) -> Option<PlayerStats> {
         }
     };
     cx.live(vec![note(format!("reading {}…", p.name))]);
-    let stats: Option<PlayerStats> = cx.get("stats", args).await.ok().flatten();
+    let read: Result<Option<PlayerStats>, Failure> = cx.get("stats", args).await;
     cx.live(vec![]);
+    // A read that failed says so; only an answer of nothing means he has no stats.
+    let stats = match read {
+        Ok(s) => s,
+        Err(f) => {
+            cx.print(vec![err("stats", f.message)]);
+            return None;
+        }
+    };
     if stats.is_none() {
         cx.print(vec![Block::Line(vec![
             plain("  "),
@@ -922,10 +946,6 @@ async fn open(cx: &Cx, rest: &str) {
 // ---------------------------------------------------------------------------
 
 /// The day folder the prompt is in, as an index of the week read (None: the week as a whole).
-pub(crate) fn macro_day(cx: &Cx) -> Option<usize> {
-    cx.st(|s| s.cwd_day_index())
-}
-
 /// What a macro names in the cwd's team, as the app works it out.
 pub(crate) async fn macro_picks(cx: &Cx, word: &str) -> Result<Picks, String> {
     let Some(m) = parse_macro(word) else {
@@ -937,15 +957,18 @@ pub(crate) async fn macro_picks(cx: &Cx, word: &str) -> Result<Picks, String> {
             m.word
         ));
     };
+    let asked = cx.cwd();
     read_team(cx, &team, "")
         .await
         .ok_or_else(|| format!("{}'s week can't be read", team.name))?;
+    let day = cx
+        .day_at(&asked)
+        .map_err(|e| format!("{} has {e}", team.slug))?;
     cx.live(vec![note(if m.name == "fa" {
         "reading free agents…".to_string()
     } else {
         format!("working out {}…", m.word)
     })]);
-    let day = macro_day(cx);
     let answer = cx
         .get::<Picks>(
             "macro",

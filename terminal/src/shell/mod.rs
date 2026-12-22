@@ -162,12 +162,38 @@ struct CancelFlag {
 struct Job {
     token: u32,
     live: Doc,
-    /// Rows of `live` already printed above it (a live doc taller than the screen).
+    /// Rows of `live` already printed above it (a live doc taller than the screen)...
     committed: usize,
+    /// ...at this width.
+    committed_cols: u16,
     interrupt: Interrupt,
     ask: Option<Ask>,
     view: Option<ViewRun>,
     cancel: Rc<CancelFlag>,
+}
+
+impl Job {
+    /// Rows printed at another width can't be counted at this one: the blocks printed whole are
+    /// skipped at the new width, and a block printed in part is printed again from its top (a
+    /// few rows twice in the scrollback, none lost).
+    fn rebase(&mut self, cols: u16) {
+        if self.committed == 0 || self.committed_cols == cols {
+            self.committed_cols = cols;
+            return;
+        }
+        let old = print::heights(&self.live, self.committed_cols);
+        let new = print::heights(&self.live, cols);
+        let (mut seen, mut rows) = (0usize, 0usize);
+        for (o, n) in old.iter().zip(&new) {
+            if seen + *o as usize > self.committed {
+                break;
+            }
+            seen += *o as usize;
+            rows += *n as usize;
+        }
+        self.committed = rows;
+        self.committed_cols = cols;
+    }
 }
 
 /// Tab's choices under the prompt.
@@ -601,6 +627,7 @@ impl Shell {
                 token,
                 live: vec![],
                 committed: 0,
+                committed_cols: 0,
                 interrupt: Interrupt::Cancel,
                 ask: None,
                 view: None,
@@ -621,6 +648,7 @@ impl Shell {
             }
             .await;
             core.finish(token, done.is_none());
+            read_cwd_week(&core);
         };
         self.core.host.spawn(Box::pin(task));
     }
@@ -738,25 +766,29 @@ impl Shell {
 
     /// Reads the cwd's team's week (for Tab, the prompt's day folders), if the prompt is in a team.
     fn read_cwd_week(&self) {
-        let Some(team) = self.core.update(|st| st.cwd_team().map(|t| t.id)) else {
-            return;
-        };
-        let fresh = self
-            .core
-            .update(|st| st.week.as_ref().is_some_and(|w| w.team_id == team));
-        if fresh {
-            return;
-        }
-        let core = self.core.clone();
-        let call = self.core.host.call("week", json!({ "teamId": team }));
-        self.core.host.spawn(Box::pin(async move {
-            if let Ok(v) = call.await {
-                if let Ok(w) = serde_json::from_value::<TeamWeek>(v) {
-                    core.week_read(w);
-                }
-            }
-        }));
+        read_cwd_week(&self.core);
     }
+}
+
+/// Reads the cwd's team's week (for Tab, the prompt's day folders) when the prompt is in a team
+/// whose week isn't read: after the world changes, and after each command (`cd` moves the prompt).
+fn read_cwd_week(core: &Rc<Core>) {
+    let Some(team) = core.update(|st| st.cwd_team().map(|t| t.id)) else {
+        return;
+    };
+    let fresh = core.update(|st| st.week.as_ref().is_some_and(|w| w.team_id == team));
+    if fresh {
+        return;
+    }
+    let call = core.host.call("week", json!({ "teamId": team }));
+    let core = core.clone();
+    core.host.clone().spawn(Box::pin(async move {
+        if let Ok(v) = call.await {
+            if let Ok(w) = serde_json::from_value::<TeamWeek>(v) {
+                core.week_read(w);
+            }
+        }
+    }));
 }
 
 /// The first `n` bytes of `s`, as a String.
@@ -828,7 +860,8 @@ impl Core {
             }
             let e = st.erase();
             st.out.push_str(&e);
-            let job = st.job.take().expect("the job");
+            let mut job = st.job.take().expect("the job");
+            job.rebase(st.cols);
             if let Some(v) = &job.view {
                 if !v.done {
                     st.out.push_str("\x1b[?1049l");
@@ -1301,6 +1334,7 @@ impl State {
         // A running command's doc, as much as fits over the prompt; what doesn't fit is printed.
         if let Some(job) = self.job.as_mut() {
             if !job.live.is_empty() {
+                job.rebase(cols);
                 let painted = paint(&job.live, cols);
                 let all = rows(&painted);
                 if job.committed > all.len() {
@@ -1496,6 +1530,7 @@ impl Cx {
             let Some(j) = st.job.as_mut().filter(|j| j.token == self.token) else {
                 return;
             };
+            j.rebase(st.cols);
             let committed = std::mem::take(&mut j.committed);
             j.live.clear();
             let all = rows(&paint(&doc, st.cols));

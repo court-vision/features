@@ -252,10 +252,15 @@ pub fn spans(text: &str) -> Vec<Span> {
                 .filter(|&i| i > 0 && after[i..].starts_with('`'))
                 .map(|i| (Span::Code(after[..i].to_string()), i + 2))
         } else if let Some(after) = rest.strip_prefix("**") {
-            after
-                .find("**")
-                .filter(|&i| i > 0 && !after[..i].contains(['*', '\n']))
-                .map(|i| (Span::Bold(after[..i].to_string()), i + 4))
+            // Bold with no close yet runs to the end, so an answer read in pieces draws its first
+            // rows the way they end (a bold sentence can span rows that reach the scrollback
+            // before it closes). A code span is a few words, on rows still live when it closes.
+            match after.find("**") {
+                Some(i) => (i > 0 && !after[..i].contains(['*', '\n']))
+                    .then(|| (Span::Bold(after[..i].to_string()), i + 4)),
+                None => (!after.is_empty() && !after.contains(['*', '\n']))
+                    .then(|| (Span::Bold(after.to_string()), after.len() + 2)),
+            }
         } else {
             None
         };
@@ -452,6 +457,7 @@ fn app_path(href: &str) -> bool {
     href.starts_with('/')
         && !href.starts_with("//")
         && !href.contains(char::is_whitespace)
+        && !href.contains(char::is_control)
         && !href.contains('\\')
 }
 
@@ -859,9 +865,8 @@ pub(crate) async fn run(cx: &Cx, rest: &str) {
     };
     let ended = cx
         .read_stream(stream, call, |e| {
-            if cx.stopped() {
-                return;
-            }
+            // ⌃C stops the reading, not the record of where the question went: the server keeps
+            // the turn, so -c still follows the chat that took it.
             match e["event"].as_str() {
                 Some("_sent") => run.borrow_mut().asked = true,
                 // A chat becomes the one -c follows once it holds a question: a refused one never does.
@@ -869,9 +874,12 @@ pub(crate) async fn run(cx: &Cx, rest: &str) {
                     remember(Some(chat));
                     run.borrow_mut().taken = true;
                 }
+                _ if cx.stopped() => {}
                 _ => run.borrow_mut().event(&e),
             }
-            show();
+            if !cx.stopped() {
+                show();
+            }
         })
         .await;
     {
@@ -958,6 +966,23 @@ mod tests {
             spans("a ` lone tick"),
             vec![Span::Plain("a ` lone tick".into())]
         );
+        // Bold read in pieces draws its text the same before and after it closes.
+        assert_eq!(
+            spans("so **Wemby is the pick"),
+            vec![
+                Span::Plain("so ".into()),
+                Span::Bold("Wemby is the pick".into())
+            ]
+        );
+        assert_eq!(
+            spans("so **Wemby is the pick** tonight"),
+            vec![
+                Span::Plain("so ".into()),
+                Span::Bold("Wemby is the pick".into()),
+                Span::Plain(" tonight".into())
+            ]
+        );
+        assert_eq!(spans("5 * 2 **"), vec![Span::Plain("5 * 2 **".into())]);
         assert_eq!(
             paragraphs("one\ntwo\n\n\nthree\n"),
             vec!["one two", "three"]

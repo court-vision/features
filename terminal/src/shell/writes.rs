@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 
 use super::cmds::{macro_picks, many_doc, num, read_team, signed};
 use super::data::{Plan, PlanMove, PlanPlayer, Sent, TeamWeek};
-use super::paths::{fold, match_players, parse_macro, Macro, Place, ShellPlayer, ShellTeam, Where};
+use super::paths::{fold, match_players, parse_macro, Macro, ShellPlayer, ShellTeam, Where};
 use super::print::{bold, dim, down, err, mid, note, plain, up, warn, Block, Doc, Seg, Table};
 use super::{Cx, Interrupt};
 
@@ -270,19 +270,15 @@ pub(crate) async fn run(cx: &Cx, cmd: &str, words: &[String]) {
             "cd into one of your teams first: cd ~/<team>",
         )]);
     };
+    // The day folder the command started in, found in the week once it is read (a weekday taken
+    // on trust until then): a day the week doesn't have is refused, never planned as today.
+    let asked = cx.cwd();
     let Some(mut week) = read_team(cx, &team, cmd).await else {
         return;
     };
-    // The day folder the prompt is in (a weekday taken on trust is found in the week by now).
-    let day = match cx.st(|s| s.cwd_place()) {
-        Some(Place::Day { day: Some(d), .. }) => Some(d.index),
-        Some(Place::Day { key, .. }) => {
-            return cx.print(vec![err(
-                cmd,
-                format!("{} has no day {key} this week", team.slug),
-            )])
-        }
-        _ => None,
+    let day = match cx.day_at(&asked) {
+        Ok(d) => d,
+        Err(e) => return cx.print(vec![err(cmd, format!("{} has {e}", team.slug))]),
     };
     let mine = pool(&week, Where::Roster);
     let whose = "player of yours";
@@ -368,14 +364,24 @@ fn failed(cx: &Cx, cmd: &str, m: Miss) {
 async fn send(cx: &Cx, team: &ShellTeam, id: i64) {
     cx.on_interrupt(Interrupt::Hold);
     cx.live(vec![note("sending…")]);
-    let sent = cx
+    // An answer says sent or not made; no answer (the call failed, or its answer didn't read)
+    // says neither, and the plan may have gone out: the team's lineup on ESPN is the record.
+    let sent = match cx
         .get::<Sent>("send", json!({ "id": id, "teamId": team.id }))
         .await
-        .unwrap_or_else(|f| Sent {
-            ok: false,
-            message: f.message,
-            ms: None,
-        });
+    {
+        Ok(s) => s,
+        Err(f) => {
+            return cx.land(vec![Block::Line(vec![
+                plain("  "),
+                warn("? not known"),
+                dim(format!(
+                    " · {} · look at {} on ESPN or the Week desk before running it again",
+                    f.message, team.name
+                )),
+            ])]);
+        }
+    };
     let took = sent
         .ms
         .map(|ms| format!(" · {:.1} s", ms as f64 / 1000.0))

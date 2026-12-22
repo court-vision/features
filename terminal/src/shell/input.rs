@@ -43,19 +43,16 @@ impl Reader {
         let mut rest = data;
         while !rest.is_empty() {
             if let Some(buf) = self.paste.as_mut() {
-                match rest.find(PASTE_END) {
-                    Some(i) => {
-                        buf.push_str(&rest[..i]);
-                        let text = self.paste.take().unwrap_or_default();
-                        out.push(In::Paste(text));
-                        rest = &rest[i + PASTE_END.len()..];
-                    }
-                    None => {
-                        buf.push_str(rest);
-                        rest = "";
-                    }
+                // The end mark can itself arrive in two pieces: it is looked for in all that has
+                // come since the paste began.
+                buf.push_str(rest);
+                if let Some(i) = buf.find(PASTE_END) {
+                    let after = buf.split_off(i);
+                    let text = self.paste.take().unwrap_or_default();
+                    out.push(In::Paste(text));
+                    out.extend(self.read(&after[PASTE_END.len()..]));
                 }
-                continue;
+                break;
             }
             if let Some(r) = rest.strip_prefix(PASTE_START) {
                 self.paste = Some(String::new());
@@ -193,6 +190,12 @@ mod tests {
         assert_eq!(
             r.read("\ndrop x\x1b[201~\r"),
             vec![In::Paste("add wemby\ndrop x".into()), In::Enter]
+        );
+        // The end mark split across two reads still ends it.
+        assert_eq!(r.read("\x1b[200~hello\x1b[20"), vec![]);
+        assert_eq!(
+            r.read("1~\x03"),
+            vec![In::Paste("hello".into()), In::Ctrl('c')]
         );
     }
 }
