@@ -1,5 +1,5 @@
-//! The roster's rules: who can be dropped, which adds can be made, and the week's lineups once a
-//! player has left.
+//! The roster's rules: who can be dropped, which adds can be made, and the week's staged moves once a
+//! player has left. (`week::without_dropped` gives the lineups as they stand then.)
 //!
 //! A port of the frontend's `lib/drops.ts` and `rosterRoom` (`lib/market.ts`) ("Move browser
 //! processing to the server", step 1). The backend refuses the same cases when it makes a move
@@ -12,14 +12,7 @@ use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 
 use crate::lineup_rules::unstage;
-use crate::week::board::{Board, Staged, IR};
-
-/// A player leaving the roster, and the first day (index) he is gone.
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
-pub struct Leave {
-    pub id: i64,
-    pub from: usize,
-}
+use crate::week::board::{LineupState, Staged, IR_SLOT_ID};
 
 /// A player a move names.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -28,23 +21,11 @@ pub struct Named {
     pub name: String,
 }
 
-/// Each day's board without the players gone by then.
-pub fn without_dropped(boards: &[Option<Board>], leaves: &[Leave]) -> Vec<Option<Board>> {
-    let gone = |day: usize, id: i64| leaves.iter().any(|x| x.id == id && day >= x.from);
-    let mut out = boards.to_vec();
-    for (day, board) in out.iter_mut().enumerate() {
-        if let Some(board) = board {
-            board.players.retain(|p| !gone(day, p.player_id));
-        }
-    }
-    out
-}
-
 /// The week's staging with a player's moves taken back from the first day he is gone, each with the
 /// swap it made. Before it he still plays, so those moves stay. `boards` are the ones the staging was
 /// made on; a day without one is left alone.
 pub fn unstage_from(
-    boards: &[Option<Board>],
+    boards: &[Option<LineupState>],
     staged: &BTreeMap<usize, Staged>,
     id: i64,
     from: usize,
@@ -57,9 +38,9 @@ pub fn unstage_from(
 }
 
 /// Open roster spots: room to add without dropping anyone.
-pub fn roster_room(board: &Board) -> i64 {
-    let spots: i64 = board.slots.iter().filter(|s| s.slot_id != IR).map(|s| s.count).sum();
-    let held = board.players.iter().filter(|p| p.lineup_slot_id != IR).count() as i64;
+pub fn roster_room(board: &LineupState) -> i64 {
+    let spots: i64 = board.slots.iter().filter(|s| s.slot_id != IR_SLOT_ID).map(|s| s.count).sum();
+    let held = board.players.iter().filter(|p| p.lineup_slot_id != IR_SLOT_ID).count() as i64;
     (spots - held).max(0)
 }
 
@@ -117,12 +98,12 @@ const LANE_HOLDS: &str = "A stream lane is streaming his spot: stop it to drop h
 pub struct Drop<'a> {
     pub player: &'a Named,
     /// Today's board as ESPN holds it.
-    pub board: Option<&'a Board>,
+    pub board: Option<&'a LineupState>,
     /// Today's first tip has passed: ESPN takes the drop off tomorrow's roster and he plays out
     /// today, so today's lock doesn't hold it.
     pub after_tip: bool,
     /// Tomorrow's board, when read: after the tip he is looked for there.
-    pub tomorrow: Option<&'a Board>,
+    pub tomorrow: Option<&'a LineupState>,
     /// The add staged on the desk already drops him.
     pub in_staged_add: bool,
     /// The sample desk writes to nothing, so ESPN's own gate doesn't hold it.
@@ -177,7 +158,7 @@ pub struct Add<'a> {
     /// Who leaves; none into an open spot.
     pub drop: Option<&'a Named>,
     /// Today's board as ESPN holds it: what an add made now is checked against.
-    pub board: Option<&'a Board>,
+    pub board: Option<&'a LineupState>,
     /// Scheduled for a later day, not made now.
     pub scheduled: bool,
     /// Today's first tip has passed: an add made now counts from tomorrow.

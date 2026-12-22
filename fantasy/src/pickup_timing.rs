@@ -12,13 +12,13 @@
 
 use chrono::{NaiveDate, NaiveDateTime, NaiveTime};
 
-use crate::week::board::Board;
+use crate::week::board::LineupState;
 
 /// When a day's first NBA game tips, off that day's board: the slate's first tip, not only the two
 /// rosters'. None for another day's board, or a day without games.
-pub fn first_tip(board: &Board, day: NaiveDate) -> Option<NaiveDateTime> {
+pub fn first_tip(board: &LineupState, day: NaiveDate) -> Option<NaiveDateTime> {
     let tip = NaiveTime::parse_from_str(board.first_game_time_et.as_deref()?, "%H:%M").ok()?;
-    (board.nba_date == Some(day)).then(|| day.and_time(tip))
+    (board.nba_date.as_deref()?.parse() == Ok(day)).then(|| day.and_time(tip))
 }
 
 /// The first day (index) an add made at `now` counts when that is no longer today: past the slate's
@@ -81,8 +81,12 @@ mod tests {
         day().and_hms_opt(hour, minute, 0).unwrap()
     }
 
-    fn slate(tip: Option<&str>) -> Board {
-        Board { nba_date: Some(day()), first_game_time_et: tip.map(str::to_string), ..Default::default() }
+    fn slate(tip: Option<&str>) -> LineupState {
+        LineupState {
+            nba_date: Some(day().to_string()),
+            first_game_time_et: tip.map(str::to_string),
+            ..Default::default()
+        }
     }
 
     fn dows() -> Vec<String> {

@@ -7,10 +7,10 @@ use chrono::NaiveDate;
 use fantasy::lineup_rules::{
     moves, stage, stage_moves, swap_partner, targets, unstage, unstage_moves, validate, Move, Role,
 };
-use fantasy::roster_rules::{
-    add_refusal, drop_refusal, roster_room, unstage_from, without_dropped, Add, Drop, Holds, Leave, Named, Pending,
-};
-use fantasy::week::board::{Board, BoardPlayer, SlotDef, Staged};
+use fantasy::roster_rules::{add_refusal, drop_refusal, roster_room, unstage_from, Add, Drop, Holds, Named, Pending};
+use fantasy::week::board::{LineupPlayer, LineupSlotDef, LineupState, Staged};
+use fantasy::week::grid::Leave;
+use fantasy::week::without_dropped;
 
 const PG: i64 = 0;
 const SG: i64 = 1;
@@ -19,8 +19,8 @@ const UT: i64 = 11;
 const BE: i64 = 12;
 const IR: i64 = 13;
 
-fn player(id: i64, slot: i64, eligible: &[i64]) -> BoardPlayer {
-    BoardPlayer {
+fn player(id: i64, slot: i64, eligible: &[i64]) -> LineupPlayer {
+    LineupPlayer {
         player_id: id,
         name: format!("P{id}"),
         lineup_slot_id: slot,
@@ -29,21 +29,24 @@ fn player(id: i64, slot: i64, eligible: &[i64]) -> BoardPlayer {
     }
 }
 
-fn hurt(p: BoardPlayer) -> BoardPlayer {
-    BoardPlayer { injured: true, injury_status: Some("OUT".into()), ..p }
+fn hurt(p: LineupPlayer) -> LineupPlayer {
+    LineupPlayer { injured: true, injury_status: Some("OUT".into()), ..p }
 }
 
-fn started(p: BoardPlayer) -> BoardPlayer {
-    BoardPlayer { locked: true, game_started: true, ..p }
+fn started(p: LineupPlayer) -> LineupPlayer {
+    LineupPlayer { locked: true, game_started: true, ..p }
 }
 
 /// PG, SG, G, two UT, two bench spots and one IR.
-fn board(players: Vec<BoardPlayer>) -> Board {
+fn board(players: Vec<LineupPlayer>) -> LineupState {
     let slots = [(PG, "PG", 1), (SG, "SG", 1), (G, "G", 1), (UT, "UT", 2), (BE, "BE", 2), (IR, "IR", 1)];
-    Board {
-        nba_date: NaiveDate::from_ymd_opt(2026, 11, 10),
+    LineupState {
+        nba_date: Some(november(10).to_string()),
         players,
-        slots: slots.iter().map(|&(slot_id, slot, count)| SlotDef { slot_id, slot: slot.into(), count }).collect(),
+        slots: slots
+            .iter()
+            .map(|&(slot_id, slot, count)| LineupSlotDef { slot_id, slot: slot.into(), count })
+            .collect(),
         slot_counts: slots.iter().map(|&(id, _, count)| (id.to_string(), count)).collect(),
         can_write: true,
         ..Default::default()
@@ -51,7 +54,7 @@ fn board(players: Vec<BoardPlayer>) -> Board {
 }
 
 /// PG 1, SG 2 (his game has started), G 3, UT 4 and 5, one bench spot held by 6 (hurt), IR 7 (hurt).
-fn roster() -> Vec<BoardPlayer> {
+fn roster() -> Vec<LineupPlayer> {
     vec![
         player(1, PG, &[PG, G, UT, BE]),
         started(player(2, SG, &[SG, G, UT, BE])),
@@ -71,7 +74,7 @@ fn nothing() -> Staged {
     Staged::new()
 }
 
-fn codes(board: &Board, s: &Staged) -> Vec<&'static str> {
+fn codes(board: &LineupState, s: &Staged) -> Vec<&'static str> {
     validate(board, s).into_iter().map(|e| e.code).collect()
 }
 
@@ -133,7 +136,7 @@ mod targets_and_swaps {
     fn the_bench_takes_a_starter_past_its_count() {
         let mut players = roster();
         players[5].locked = true;
-        players.push(BoardPlayer { locked: true, ..player(8, BE, &[UT, BE]) });
+        players.push(LineupPlayer { locked: true, ..player(8, BE, &[UT, BE]) });
         let board = board(players);
         assert!(swap_partner(&board, &nothing(), 5, BE).is_none());
         let after = stage(&board, &nothing(), 5, BE);
@@ -308,7 +311,7 @@ fn waiting(add: Named, drop: Option<i64>) -> Holds {
 mod drops {
     use super::*;
 
-    fn drop<'a>(player: &'a Named, board: &'a Board) -> Drop<'a> {
+    fn drop<'a>(player: &'a Named, board: &'a LineupState) -> Drop<'a> {
         Drop { player, board: Some(board), after_tip: false, tomorrow: None, in_staged_add: false, sample: false }
     }
 
@@ -341,11 +344,11 @@ mod drops {
     #[test]
     fn a_board_that_takes_no_writes_holds_everyone_but_the_sample() {
         let murray = named(4, "Keegan Murray");
-        let empty = Board::default();
+        let empty = LineupState::default();
         let none = Drop { board: None, ..drop(&murray, &empty) };
         assert_eq!(drop_refusal(&none, &Holds::default()).unwrap(), "Dropping from here needs an ESPN team.");
         let shut =
-            Board { can_write: false, write_blocked_reason: Some("no_scoring_period".into()), ..board(roster()) };
+            LineupState { can_write: false, write_blocked_reason: Some("no_scoring_period".into()), ..board(roster()) };
         assert_eq!(
             drop_refusal(&drop(&murray, &shut), &Holds::default()).unwrap(),
             "ESPN hasn't opened today's lineup yet."
@@ -389,11 +392,11 @@ mod drops {
 mod adding {
     use super::*;
 
-    fn add<'a>(player: &'a Named, drop: Option<&'a Named>, board: &'a Board) -> Add<'a> {
+    fn add<'a>(player: &'a Named, drop: Option<&'a Named>, board: &'a LineupState) -> Add<'a> {
         Add { player, on_waivers: false, drop, board: Some(board), scheduled: false, after_tip: false, sample: false }
     }
 
-    fn full() -> Board {
+    fn full() -> LineupState {
         let mut players = roster();
         players.push(player(8, BE, &[UT, BE]));
         board(players)
@@ -457,7 +460,7 @@ mod adding {
     #[test]
     fn a_team_that_is_not_on_espn_says_so() {
         let wemby = named(90, "Victor Wembanyama");
-        let empty = Board::default();
+        let empty = LineupState::default();
         let none = Add { board: None, ..add(&wemby, None, &empty) };
         let why = |a: &Add| add_refusal(a, &Holds::default()).unwrap();
         assert_eq!(why(&none), "Add and drop from here need an ESPN team.");
