@@ -791,14 +791,21 @@ pub fn source_from_facts(
         })
         .collect();
 
-    let comparison = live
-        .and_then(|l| l.category_comparison.as_ref())
-        .or_else(|| matchup.and_then(|m| m.category_comparison.as_ref()));
+    let ended = week.ended.as_ref();
+    let comparison = match ended {
+        Some(e) => e.category_comparison.as_ref().filter(|_| e.scoring_format == "categories"),
+        None => live
+            .and_then(|l| l.category_comparison.as_ref())
+            .or_else(|| matchup.and_then(|m| m.category_comparison.as_ref())),
+    };
     let active_slot_count = match board {
         Some(b) => b.slots.iter().filter(|s| is_active_slot(s.slot_id)).map(|s| s.count).sum(),
         None => 10,
     };
     let team_name = |side: Which| -> String {
+        if let Some(e) = ended {
+            return if side == Which::Yours { &e.your_team_name } else { &e.opponent_team_name }.clone();
+        }
         let from = |m: Option<&Matchup>| {
             m.map(|m| if side == Which::Yours { &m.your_team } else { &m.opponent_team }.team_name.clone())
         };
@@ -808,6 +815,9 @@ pub fn source_from_facts(
             .unwrap_or_else(|| if side == Which::Yours { "You".into() } else { "Opponent".into() })
     };
     let current = |side: Which| -> Option<f64> {
+        if let Some(e) = ended {
+            return Some(if side == Which::Yours { e.your_score } else { e.opponent_score });
+        }
         let from = |m: Option<&Matchup>| {
             m.and_then(|m| if side == Which::Yours { &m.your_team } else { &m.opponent_team }.current_score)
         };
@@ -824,8 +834,11 @@ pub fn source_from_facts(
             .map(|(i, d)| if days[i].kind == DayKind::Past { side_of(d, side).total_fpts } else { None })
             .collect()
     };
-    let format =
-        live.map(|l| l.scoring_format.clone()).unwrap_or_else(|| matchup.and_then(|m| m.scoring_format.clone()));
+    let format = match (ended, live) {
+        (Some(e), _) => Some(e.scoring_format.clone()),
+        (None, Some(l)) => l.scoring_format.clone(),
+        (None, None) => matchup.and_then(|m| m.scoring_format.clone()),
+    };
 
     let source = WeekSource {
         period: week.matchup_period,

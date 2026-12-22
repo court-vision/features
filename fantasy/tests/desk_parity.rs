@@ -49,9 +49,9 @@ fn the_desk_matches_the_browsers() {
             let act = None;
             let got = view(&DeskRequest { week: c.facts, desk: c.desk, choices: c.choices, act, look: c.look });
             let mut got = serde_json::to_value(got.expect("a desk")).expect("json");
-            // What the browser never worked out: the source is `week_parity`'s to check.
+            // What the browser never worked out.
             let own = got.as_object_mut().expect("a desk");
-            ["source", "changed", "firstTip"].iter().for_each(|k| drop(own.remove(*k)));
+            ["changed", "firstTip"].iter().for_each(|k| drop(own.remove(*k)));
             // The browser put a day a lane missed in words of its own.
             for cell in
                 own["lanes"].as_array_mut().into_iter().flatten().flat_map(|l| l["cells"].as_array_mut()).flatten()

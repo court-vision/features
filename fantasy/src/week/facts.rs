@@ -32,6 +32,22 @@ pub struct Facts {
 pub struct WeeklyMatchup {
     pub matchup_period: i64,
     pub days: Vec<DailyMatchup>,
+    /// How a finished week ended: its names, scores and categories, with no live or current matchup.
+    #[serde(rename = "final")]
+    pub ended: Option<WeekFinal>,
+}
+
+/// A finished week's result (`WeekFinal`).
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default)]
+pub struct WeekFinal {
+    pub your_team_name: String,
+    pub opponent_team_name: String,
+    pub your_score: f64,
+    pub opponent_score: f64,
+    /// "points" or "categories".
+    pub scoring_format: String,
+    pub category_comparison: Option<CategoryComparison>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]

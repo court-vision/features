@@ -313,7 +313,8 @@ impl<'a> Desk<'a> {
             player: &self.named(id),
             board: self.espn_today(),
             after_tip: self.adds_from.is_some(),
-            tomorrow: self.adds_from.and_then(|d| self.raw.get(d)).and_then(Option::as_ref),
+            // A week read before ESPN's day turned still calls the day it turned to tomorrow.
+            tomorrow: self.adds_from.filter(|_| self.adds_from != self.today).and_then(|d| self.raw.get(d)?.as_ref()),
             in_staged_add: self.choices.add.is_some_and(|a| a.drop == Some(id)),
             sample: self.facts.sample,
         };

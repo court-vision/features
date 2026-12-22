@@ -7,6 +7,7 @@
 const FE = process.env.FRONTEND ?? process.cwd();
 const lib = (name: string) => import(`${FE}/src/lib/${name}`);
 const { sourceFromApi, sourceFromStreamer } = await lib("week-source");
+const { pastSourceFromApi } = await lib("past-week");
 const { withVerdicts } = await lib("availability");
 const { buildWeekGrid, weekRoster, defaultViewDay } = await lib("week-grid");
 const L = await lib("lineup-editor");
@@ -49,6 +50,15 @@ const dayDate = (facts: any, i: number) => facts.week.days.find((d: any) => d.da
 function scenario(facts: any, ask: any) {
   const n = facts.week.days.length;
   const kinds = Array.from({ length: n }, (_, i) => facts.week.days.find((d: any) => d.day_index === i).day_type);
+  const finished = kinds.every((k) => k === "past") && chance(0.8);
+  if (finished) {
+    // A week opened after it ended is its stored lineups and its final, nothing else.
+    const cats = facts.live?.scoring_format === "categories" || facts.matchup?.scoring_format === "categories";
+    const cmp = (facts.live ?? facts.matchup)?.category_comparison ?? null;
+    Object.assign(facts, { live: null, matchup: null, boards: null, today_day: null, verdicts: [] });
+    facts.week.final = { your_team_name: "Paint Beasts", opponent_team_name: "Rim Runners", your_score: r1(rand() * 900), opponent_score: r1(rand() * 900),
+      result: "win", scoring_format: cats ? "categories" : "points", category_comparison: chance(0.9) ? cmp : null };
+  }
   const open = kinds.flatMap((k, i) => (k === "past" ? [] : [i]));
   const closed = chance(0.08);
   for (const b of facts.boards ?? []) {
@@ -91,7 +101,7 @@ function scenario(facts: any, ask: any) {
   const now = `${today >= 0 ? dayDate(facts, today) : "2026-12-01"}T${clock}:00`;
   const snap = (d: number) => ({ day_of_matchup: d, your_score: r1(rand() * 900), opponent_score: r1(rand() * 900), your_categories: chance(0.8) ? { pts: int(0, 9) } : null, opponent_categories: chance(0.8) ? { pts: int(0, 9) } : null });
   const desk = {
-    now, sample: chance(0.1), finished: kinds.every((k) => k === "past") && chance(0.7), free_agents: free, lanes, pickups, protected: some(roster, 0.1), moves,
+    now, sample: chance(0.1), finished, free_agents: free, lanes, pickups, protected: some(roster, 0.1), moves,
     schedules: { OKC: open.filter(() => chance(0.6)).map((d) => ({ date: `${dayDate(facts, d)}`, home: chance(0.5), opponent: "DEN", status: "scheduled" })) },
     adds: chance(0.8) ? { per: pick(["matchup", "game_day"]), limit: pick([null, 4, 7]), per_game_day: pick([null, 1]), game_days: pick([null, 7]), matchup_start: chance(0.9) ? dayDate(facts, 0) : null, matchup_end: dayDate(facts, n - 1), matchup_used: int(0, 5), season_used: int(0, 40), season_limit: pick([null, 42]) } : null,
     history: Array.from({ length: n }, (_, d) => d).filter(() => chance(0.7)).map(snap),
@@ -112,7 +122,7 @@ function deskOf(facts: any, df: any, given: Choices) {
   const todayDay: number | null = facts.today_day;
   const rawToday = todayDay != null ? rawBoards[todayDay] ?? null : null;
   const rawBoard = rawToday ?? rawBoards.find((b) => !!b) ?? null;
-  const source: any = withVerdicts(sourceFromApi({ week: facts.week, live: facts.live, matchup: facts.matchup, board: rawBoard, boards: facts.boards }), facts.verdicts);
+  const source: any = facts.week.final ? pastSourceFromApi(facts.week) : withVerdicts(sourceFromApi({ week: facts.week, live: facts.live, matchup: facts.matchup, board: rawBoard, boards: facts.boards }), facts.verdicts);
   const [date, time] = df.now.split("T");
   const addFrom = M.addsCountFrom(source, rawBoard, etInstant(date, time.slice(0, 5)));
   const roster = weekRoster(source);
@@ -180,6 +190,14 @@ type Desk = ReturnType<typeof deskOf>;
 const fighterless = (x: any) => ({ headline: false, projected: false, ...x });
 const seatId = ({ player, ...x }: any) => ({ ...x, playerId: player?.id ?? null });
 const gridOut = (g: any) => ({ ...g, rows: g.rows.map(seatId), lineups: { ...g.lineups, seats: g.lineups.seats.map((day: any) => day.map((x: any) => (x ? seatId(x) : null))) } });
+const byId = (a: any, b: any) => a[0] - b[0];
+const stood = (days: any) => days.map((m: any) => (m ? [...m].sort(byId) : null));
+/** The source as the service writes it: its sets and maps as lists by id. */
+const sourceOut = (x: any) => ({
+  ...x,
+  onRoster: x.onRoster?.map((d: any) => (d ? [...d].sort((a: number, b: number) => a - b) : null)),
+  pastLineups: x.pastLineups && { you: stood(x.pastLineups.you), opp: stood(x.pastLineups.opp) },
+});
 const canSit = (p: any, slot: number) => slot === BE || (p.eligible_slot_ids.includes(slot) && (slot !== IR || L.isInjured(p)));
 
 function viewOf(d: Desk, look: any) {
@@ -294,7 +312,7 @@ function viewOf(d: Desk, look: any) {
   const statsFa = look.stats != null ? d.faById.get(look.stats) : null;
   const best = d.mode === "espn" ? r1(d.build({ mode: "best" }).projected.you - now) : 0;
   return {
-    choices: d.choices, grid: gridOut(grid), previewed, gains: { staged: r1(now - d.unstaged.projected.you), best, preview: incoming ? r1(grid.projected.you - now) : null }, addsFrom: d.addFrom,
+    choices: d.choices, source: sourceOut(source), grid: gridOut(grid), previewed, gains: { staged: r1(now - d.unstaged.projected.you), best, preview: incoming ? r1(grid.projected.you - now) : null }, addsFrom: d.addFrom,
     moves, roster: rosterMoves, tray, blocked: !df.sample && shut ? writeBlockedCopy(shut.write_blocked_reason) : null,
     rows: { staged: todayBoard ? df.moves.filter(rowStaged).map((a: any) => a.id) : [], together: todayBoard ? T.stageAllFold(todayBoard, todayStaging, T.unstagedLineupActions(df.moves, todayStaging)).rows.map((a: any) => a.id) : [] },
     lanes: df.lanes.map((l: any) => ({ id: l.id, cells: cellsOf.get(l.id).map((c: any) => c && { player: c.player, state: c.state, switch: c.switch, value: c.value }) })),
