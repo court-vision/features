@@ -399,6 +399,35 @@ fn a_late_tab_answer_stays_where_it_was_asked() {
 }
 
 #[test]
+fn a_writes_macro_is_asked_of_the_writes_own_team() {
+    let mut t = Term::new();
+    t.host.hold("week");
+    t.shell.set_world(world());
+    t.flush();
+    let worst = json!({ "picks": [{ "player": player("Tyrese Maxey", 1630178, 4431678, "roster"), "note": "lowest value" }] });
+    t.host.answer("macro", move |_| Ok(worst.clone()));
+    t.host
+        .answer("plan", |_| Err(Failure::new("the plan stops here")));
+    t.run("drop @worst");
+    // While the write reads its week, its team goes and another takes the name: the prompt goes
+    // back to /week, and the write's macro is still asked of the team it started in.
+    let w: super::data::WorldIn = serde_json::from_value(json!({
+        "teams": [{ "id": 8, "name": "Paint Beasts" }, { "id": 9, "name": "Minomjep" }],
+        "signedIn": true,
+        "user": "u1",
+    }))
+    .unwrap();
+    t.shell.set_world(w);
+    t.flush();
+    t.host.release("week", Ok(week()));
+    t.flush();
+    let macros = t.host.calls_of("macro");
+    assert_eq!(macros.len(), 1, "{}", t.all());
+    assert_eq!(macros[0]["teamId"], json!(7));
+    assert_eq!(t.host.calls_of("plan")[0]["teamId"], json!(7));
+}
+
+#[test]
 fn stats_prints_a_table_and_a_sparkline() {
     let mut t = term();
     t.host.answer("stats", |args| {

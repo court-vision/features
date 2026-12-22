@@ -8,7 +8,7 @@ use ratatui::style::Style;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use super::cmds::{macro_picks, many_doc, num, read_team, signed};
+use super::cmds::{macro_picks_in, many_doc, num, read_team, signed};
 use super::data::{Plan, PlanMove, PlanPlayer, Sent, TeamWeek};
 use super::paths::{fold, match_players, parse_macro, Macro, ShellPlayer, ShellTeam, Where};
 use super::print::{bold, dim, down, err, mid, note, plain, up, warn, Block, Doc, Seg, Table};
@@ -174,14 +174,24 @@ fn pool(w: &TeamWeek, r#where: Where) -> Vec<ShellPlayer> {
         .collect()
 }
 
-/// The one player a macro names from `among`.
+/// Where a write acts: its team and day folder, fixed when it started.
+#[derive(Clone, Copy)]
+struct At<'a> {
+    team: &'a ShellTeam,
+    day: Option<usize>,
+}
+
+/// The one player a macro names from `among`, in the write's own team and day.
 async fn macro_one(
     cx: &Cx,
+    at: At<'_>,
     m: &Macro,
     among: &[ShellPlayer],
     whose: &str,
 ) -> Result<ShellPlayer, Miss> {
-    let picks = macro_picks(cx, &m.word).await.map_err(Miss::new)?;
+    let picks = macro_picks_in(cx, m, at.team, at.day)
+        .await
+        .map_err(Miss::new)?;
     let mine: Vec<ShellPlayer> = picks
         .picks
         .iter()
@@ -205,6 +215,7 @@ async fn macro_one(
 /// `count` players from what the line names: one segment each, or one run of words split in two.
 async fn pick(
     cx: &Cx,
+    at: At<'_>,
     segs: &[Segment],
     count: usize,
     among: &[ShellPlayer],
@@ -232,7 +243,7 @@ async fn pick(
     let mut out = vec![];
     for seg in segs {
         out.push(match seg {
-            Segment::Macro(m) => macro_one(cx, m, among, whose).await?,
+            Segment::Macro(m) => macro_one(cx, at, m, among, whose).await?,
             Segment::Words(w) => name_one(among, &w.join(" "), whose)?,
         });
     }
@@ -280,21 +291,23 @@ pub(crate) async fn run(cx: &Cx, cmd: &str, words: &[String]) {
         Ok(d) => d,
         Err(e) => return cx.print(vec![err(cmd, format!("{} has {e}", team.slug))]),
     };
+    // Macros on the line are asked of this team and day, not wherever the prompt is by then.
+    let at = At { team: &team, day };
     let mine = pool(&week, Where::Roster);
     let whose = "player of yours";
     let op: Result<Value, Miss> = match cmd {
-        "swap" => pick(cx, &line.main, 2, &mine, whose)
+        "swap" => pick(cx, at, &line.main, 2, &mine, whose)
             .await
             .map(|p| json!({ "kind": "swap", "a": p[0].espn_id, "b": p[1].espn_id })),
-        "start" | "bench" => pick(cx, &line.main, 1, &mine, whose)
+        "start" | "bench" => pick(cx, at, &line.main, 1, &mine, whose)
             .await
             .map(|p| json!({ "kind": cmd, "p": p[0].espn_id })),
-        "drop" => pick(cx, &line.main, 1, &mine, whose)
+        "drop" => pick(cx, at, &line.main, 1, &mine, whose)
             .await
             .map(|p| json!({ "kind": "drop", "p": p[0].espn_id })),
         _ => {
             // An add names a free agent: they are read the first time one is named.
-            let mut fa = pick(cx, &line.main, 1, &pool(&week, Where::Fa), "free agent").await;
+            let mut fa = pick(cx, at, &line.main, 1, &pool(&week, Where::Fa), "free agent").await;
             if matches!(&fa, Err(m) if m.many.is_empty()) && !week.market_ready {
                 cx.live(vec![note("reading free agents…")]);
                 match cx.market(team.id).await {
@@ -302,14 +315,14 @@ pub(crate) async fn run(cx: &Cx, cmd: &str, words: &[String]) {
                     Err(e) => return cx.land(vec![err(cmd, e)]),
                 }
                 cx.live(vec![]);
-                fa = pick(cx, &line.main, 1, &pool(&week, Where::Fa), "free agent").await;
+                fa = pick(cx, at, &line.main, 1, &pool(&week, Where::Fa), "free agent").await;
             }
             match (fa, &line.drop) {
                 (Err(m), _) => Err(m),
                 (Ok(_), Some(d)) if d.is_empty() => {
                     Err(Miss::new("drop who? add <free agent> drop <player>"))
                 }
-                (Ok(f), Some(d)) => pick(cx, d, 1, &mine, whose)
+                (Ok(f), Some(d)) => pick(cx, at, d, 1, &mine, whose)
                     .await
                     .map(|o| json!({ "kind": "add", "fa": f[0].espn_id, "drop": o[0].espn_id })),
                 (Ok(f), None) => Ok(json!({ "kind": "add", "fa": f[0].espn_id, "drop": null })),

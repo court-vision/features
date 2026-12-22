@@ -13,8 +13,8 @@ use serde_json::json;
 
 use super::data::{DayKind, DayPts, Found, Picks, Seat, TeamStanding, TeamWeek, Who};
 use super::paths::{
-    fold, match_players, parse_macro, path_text, place_path, resolve_path, unquote, ArgKind, Place,
-    ShellPlayer, ShellTeam, Where, DESK_DIRS, MACROS, WEEK_DIR,
+    fold, match_players, parse_macro, path_text, place_path, resolve_path, unquote, ArgKind, Macro,
+    Place, ShellPlayer, ShellTeam, Where, DESK_DIRS, MACROS, WEEK_DIR,
 };
 use super::print::{
     acc, bold, dim, down, err, live, mid, note, plain, up, warn, Block, Doc, Seg, Table,
@@ -945,8 +945,8 @@ async fn open(cx: &Cx, rest: &str) {
 // Macros
 // ---------------------------------------------------------------------------
 
-/// The day folder the prompt is in, as an index of the week read (None: the week as a whole).
-/// What a macro names in the cwd's team, as the app works it out.
+/// What a macro names in the cwd's team (and the day folder the prompt is in), as the app works
+/// it out.
 pub(crate) async fn macro_picks(cx: &Cx, word: &str) -> Result<Picks, String> {
     let Some(m) = parse_macro(word) else {
         return Err(format!("no macro {word}: macros lists them"));
@@ -964,6 +964,17 @@ pub(crate) async fn macro_picks(cx: &Cx, word: &str) -> Result<Picks, String> {
     let day = cx
         .day_at(&asked)
         .map_err(|e| format!("{} has {e}", team.slug))?;
+    macro_picks_in(cx, &m, &team, day).await
+}
+
+/// What a macro names in the team and day given (a write's own, fixed when it started), wherever
+/// the prompt is by the time it is asked.
+pub(crate) async fn macro_picks_in(
+    cx: &Cx,
+    m: &Macro,
+    team: &ShellTeam,
+    day: Option<usize>,
+) -> Result<Picks, String> {
     cx.live(vec![note(if m.name == "fa" {
         "reading free agents…".to_string()
     } else {
