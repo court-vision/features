@@ -704,6 +704,18 @@ impl Shell {
     // -----------------------------------------------------------------------
 
     fn tab(&self, back: bool) {
+        // A line from the history showing in gray after the caret: Tab takes it, as → does.
+        let took = !back
+            && self.core.update(|st| {
+                let ghost = st.ghost();
+                if !ghost.is_empty() {
+                    st.line.insert(&ghost);
+                }
+                !ghost.is_empty()
+            });
+        if took {
+            return;
+        }
         // Tab through the menu that is open.
         let walked = self.core.update(|st| {
             let Some(m) = st.menu.as_mut() else {
@@ -1126,7 +1138,7 @@ impl State {
         vec![acc(cwd), dim(" ❯ ")]
     }
 
-    /// A line from the history that starts with what is typed: shown after the caret, → takes it.
+    /// A line from the history that starts with what is typed: shown after the caret, → or ⇥ takes it.
     fn ghost(&self) -> String {
         let text = self.line.text();
         if text.is_empty() || self.menu.is_some() || !self.line.at_end() || self.job.is_some() {

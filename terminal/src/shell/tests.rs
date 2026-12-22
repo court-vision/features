@@ -334,6 +334,33 @@ fn an_add_reads_the_free_agents() {
 }
 
 #[test]
+fn tab_takes_the_gray_guess_from_history() {
+    let mut t = term();
+    t.run("stats Victor Wembanyama");
+    // What is typed starts a line from the history: the rest shows in gray after the caret.
+    t.keys("st");
+    let row = "/week/paint-beasts ❯ stats Victor Wembanyama";
+    assert_eq!(t.cursor_row().1, row);
+    let typed = "/week/paint-beasts ❯ st".chars().count() as u16;
+    assert_eq!(t.cursor_col(), typed);
+    // Tab takes it: the caret goes to its end, and Enter runs it.
+    t.keys("\t");
+    assert_eq!(
+        (t.cursor_row().1.as_str(), t.cursor_col()),
+        (row, row.chars().count() as u16)
+    );
+    t.keys("\r");
+    assert_eq!(
+        t.all().matches("❯ stats Victor Wembanyama").count(),
+        2,
+        "it ran again"
+    );
+    // ⇧⇥ walks completions back as before and never takes the guess.
+    t.keys("st").keys("\x1b[Z");
+    assert!(!t.cursor_row().1.contains("Victor"), "{:?}", t.screen());
+}
+
+#[test]
 fn tab_completes_and_lists() {
     let mut t = term();
     t.keys("cd t").keys("\t");

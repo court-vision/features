@@ -202,6 +202,11 @@ impl Term {
         text.join("\n")
     }
 
+    /// The cursor's column.
+    pub fn cursor_col(&self) -> u16 {
+        self.vt.screen().cursor_position().1
+    }
+
     /// The row the cursor is on, and the text of it.
     pub fn cursor_row(&self) -> (u16, String) {
         let (r, c) = self.vt.screen().cursor_position();
