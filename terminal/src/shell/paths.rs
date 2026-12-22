@@ -848,7 +848,9 @@ fn name_completion(line: &str, from: usize, pool: &[ShellPlayer]) -> Option<Comp
         i = j;
     }
     for s in i..tokens.len() {
-        let hits = tab_players(pool, &joined(s, tokens.len()));
+        // A name begun with a quote is matched without it (Tab's name replaces both).
+        let q = joined(s, tokens.len());
+        let hits = tab_players(pool, q.trim_start_matches(['"', '\'']));
         if !hits.is_empty() {
             return listed(tokens[s].0, pick_players(hits, " "));
         }
@@ -889,7 +891,9 @@ fn next_in_write(
     arg_start: usize,
 ) -> Option<Completion> {
     let line = c.line;
-    let words: Vec<&str> = words_at(line, arg_start).into_iter().map(|t| t.1).collect();
+    // The words as a command reads them: a quoted name is one.
+    let words = tokenize(&line[arg_start..]);
+    let words: Vec<&str> = words.iter().map(String::as_str).collect();
     let flagged = words.iter().any(|w| w.starts_with('-'));
     let drop_at = if kind == ArgKind::Add {
         words.iter().position(|w| fold(w) == "drop")
@@ -1041,10 +1045,11 @@ pub fn complete(c: &CompleteIn) -> Option<Completion> {
             if arg.starts_with('@') {
                 return macro_completion(arg, arg_start, c.macro_picks);
             }
-            let hits = if arg.trim().is_empty() {
+            let q = arg.trim_start_matches(['"', '\'']);
+            let hits = if q.trim().is_empty() {
                 all_players(c.players)
             } else {
-                tab_players(c.players, arg)
+                tab_players(c.players, q)
             };
             listed(arg_start, pick_players(hits, ""))
         }
@@ -1316,6 +1321,12 @@ mod tests {
         assert_eq!(values("swap "), vec!["Tyrese Maxey ", "Derrick White "]);
         assert_eq!(values("swap Tyrese Maxey "), vec!["Derrick White "]);
         assert_eq!(values("swap maxey "), vec!["Derrick White "]);
+        // A quoted name is one player, as the command reads it.
+        assert_eq!(values("swap \"Tyrese Maxey\" "), vec!["Derrick White "]);
+        assert_eq!(
+            values("add 'Coby White' drop \"Derrick White\" "),
+            vec!["-y ", "--yes ", "--dry "]
+        );
         assert_eq!(
             values("swap Tyrese Maxey Derrick White "),
             vec!["-y ", "--yes ", "--dry "]
@@ -1419,6 +1430,12 @@ mod tests {
         assert_eq!(c.candidates[0].value, "Coby White ");
         let c = tab("add Coby White drop wh", &pool).unwrap();
         assert_eq!(c.candidates[0].value, "Derrick White ");
+        let c = tab("swap \"tyr", &pool).unwrap();
+        assert_eq!(
+            (c.start, c.candidates[0].value.as_str()),
+            (5, "Tyrese Maxey "),
+            "a name begun with a quote: Tab's name takes the quote's place"
+        );
         let c = tab("swap --d", &pool).unwrap();
         assert_eq!(c.candidates[0].value, "--dry ");
         let c = tab("stats @w", &pool).unwrap();
