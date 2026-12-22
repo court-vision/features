@@ -1,0 +1,404 @@
+//! The terminal's layout of a team's week (`TeamWeek`, the shell's `data.rs`): the matchup, each
+//! day with its lineup as ESPN holds it, tonight's games, and who the shell can name. The same data
+//! the web pane's page reader made in the browser (`components/week/terminal-week.ts`), so the
+//! shell reads it unchanged. Tip times print in the reader's zone.
+
+use chrono::{Datelike, NaiveDate, NaiveTime, TimeZone, Timelike};
+use chrono_tz::Tz;
+use serde::{Deserialize, Serialize};
+
+use super::grid::{CellState, GridCell, Incoming, SeatGroup, WeekGrid};
+use super::source::{DayKind, StatLine, WeekSource};
+
+/// Who the layout is for: the team as our app names it, and the reader's time zone.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default)]
+pub struct TerminalAsk {
+    pub team_id: i64,
+    pub team_name: String,
+    /// IANA zone ("America/Chicago"); ET when missing or unknown.
+    pub tz: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Who {
+    pub name: String,
+    pub nba_id: Option<i64>,
+    pub espn_id: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Game {
+    /// none, out, dnp, live, final or pre.
+    pub state: String,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Seat {
+    pub slot: String,
+    pub active: bool,
+    pub player: Option<Who>,
+    pub game: Option<Game>,
+    pub value: Option<f64>,
+    pub played: bool,
+    pub notes: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Points {
+    pub actual: Option<f64>,
+    pub projected: Option<f64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Day {
+    pub key: String,
+    pub label: String,
+    pub index: usize,
+    pub today: bool,
+    pub date: String,
+    pub kind: DayKind,
+    pub starts: u32,
+    pub you: Points,
+    pub opp: Points,
+    pub lineup: Vec<Seat>,
+    pub dime: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Side {
+    pub name: String,
+    pub now: Option<f64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Pair {
+    pub you: Option<f64>,
+    pub opp: Option<f64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShellPlayer {
+    pub name: String,
+    pub team: Option<String>,
+    /// "PG/SG"
+    pub pos: Option<String>,
+    pub nba_id: Option<i64>,
+    pub espn_id: Option<i64>,
+    /// roster, opp or fa.
+    pub r#where: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Tonight {
+    pub espn_id: i64,
+    pub line: Option<StatLine>,
+    pub fpts: Option<f64>,
+    pub label: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TeamWeek {
+    pub team_id: i64,
+    pub failed: Option<String>,
+    pub label: String,
+    pub period: i64,
+    pub range: Option<String>,
+    pub you: Side,
+    pub opp: Side,
+    pub projected: Pair,
+    pub days: Vec<Day>,
+    pub players: Vec<ShellPlayer>,
+    /// The free agents are named once the market is read (the terminal's macros read it).
+    pub market_ready: bool,
+    pub tonight: Vec<Tonight>,
+    pub dime: Option<String>,
+}
+
+const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const BASE_POSITIONS: [&str; 5] = ["PG", "SG", "SF", "PF", "C"];
+
+fn read_date(date: &str) -> Option<NaiveDate> {
+    let ok = date.len() == 10 && date.as_bytes()[4] == b'-' && date.as_bytes()[7] == b'-';
+    ok.then(|| NaiveDate::parse_from_str(date, "%Y-%m-%d").ok()).flatten()
+}
+
+/// `^(\d{1,2}):(\d{2})`, at most 23:59.
+fn read_clock(hhmm: &str) -> Option<(u32, u32)> {
+    let end = hhmm.find(|c: char| !c.is_ascii_digit()).unwrap_or(hhmm.len());
+    if end == 0 || end > 2 {
+        return None;
+    }
+    let rest = hhmm[end..].strip_prefix(':')?;
+    let m = rest.get(..2).filter(|m| m.chars().all(|c| c.is_ascii_digit()))?;
+    let (h, m) = (hhmm[..end].parse().ok()?, m.parse().ok()?);
+    (h <= 23 && m <= 59).then_some((h, m))
+}
+
+/// An ET tip ("19:30") on its NBA date as the reader's clock, compact ("6:30P"); "+1" when the
+/// reader's calendar has already moved to the next day. The clock as written when it can't be read.
+pub fn tip(hhmm: Option<&str>, date: &str, tz: Tz) -> String {
+    let Some(hhmm) = hhmm.filter(|s| !s.is_empty()) else { return String::new() };
+    let (Some(day), Some((h, m))) = (read_date(date), read_clock(hhmm)) else { return hhmm.to_string() };
+    let Some(time) = NaiveTime::from_hms_opt(h, m, 0) else { return hhmm.to_string() };
+    let Some(at) = chrono_tz::America::New_York.from_local_datetime(&day.and_time(time)).earliest() else {
+        return hhmm.to_string();
+    };
+    let wall = at.with_timezone(&tz);
+    let hour = wall.hour();
+    let h12 = if hour % 12 == 0 { 12 } else { hour % 12 };
+    let mut text = format!("{h12}:{:02}{}", wall.minute(), if hour >= 12 { "P" } else { "A" });
+    let shift = (wall.date_naive() - day).num_days();
+    if shift != 0 {
+        text.push_str(&format!("{}{}", if shift > 0 { "+" } else { "\u{2212}" }, shift.abs()));
+    }
+    text
+}
+
+/// "vs LAL" -> "LAL", "@ LAL" -> "@LAL".
+pub fn opp_short(opp: Option<&str>) -> String {
+    let Some(opp) = opp else { return String::new() };
+    let lower = opp.to_lowercase();
+    if lower.starts_with("vs") && opp[2..].starts_with(char::is_whitespace) {
+        return opp[2..].trim_start().to_string();
+    }
+    match opp.strip_prefix('@') {
+        Some(rest) if rest.starts_with(char::is_whitespace) => format!("@{}", rest.trim_start()),
+        _ => opp.to_string(),
+    }
+}
+
+/// "Dec 14 – 20" for a period, "Dec 28 – Jan 3" across a month.
+pub fn period_range(first: &str, last: &str) -> Option<String> {
+    let (f, l) = (read_date(first)?, read_date(last)?);
+    let month = |d: NaiveDate| MONTHS[d.month0() as usize];
+    let tail = if month(f) == month(l) { l.day().to_string() } else { format!("{} {}", month(l), l.day()) };
+    Some(format!("{} {} \u{2013} {tail}", month(f), f.day()))
+}
+
+/// A game in the lineup as the Week desk words it.
+fn game_of(cell: &GridCell, tz: Tz) -> Game {
+    let opp = opp_short(cell.opp.as_deref());
+    let (state, text) = match cell.state {
+        CellState::None => ("none", "no game".to_string()),
+        CellState::Out => ("out", format!("{opp} OUT")),
+        CellState::Dnp => ("dnp", format!("{opp} DNP")),
+        CellState::Live => ("live", format!("{opp} {}", cell.note.as_deref().unwrap_or("live"))),
+        CellState::Final => ("final", format!("{opp} final")),
+        CellState::Upcoming => {
+            ("pre", format!("{opp} {}", tip(cell.note.as_deref(), cell.date.as_deref().unwrap_or(""), tz)))
+        }
+    };
+    Game { state: state.into(), text }
+}
+
+/// The shell's day folders: "tue", or "tue-12-15" when a week has two Tuesdays.
+fn day_keys(source: &WeekSource) -> Vec<(String, String)> {
+    let dows: Vec<String> = source.days.iter().map(|d| d.dow.to_lowercase()).collect();
+    source
+        .days
+        .iter()
+        .zip(&dows)
+        .map(|(d, dow)| {
+            let (m, day) = read_date(&d.date).map_or((0, 0), |x| (x.month(), x.day()));
+            let twice = dows.iter().filter(|x| *x == dow).count() > 1;
+            let key = if twice { format!("{dow}-{m}-{day}") } else { dow.clone() };
+            (key, format!("{} {m}/{day}", d.dow))
+        })
+        .collect()
+}
+
+fn positions_of(eligible: &[i64]) -> Option<String> {
+    let names: Vec<&str> =
+        BASE_POSITIONS.iter().enumerate().filter(|(i, _)| eligible.contains(&(*i as i64))).map(|(_, p)| *p).collect();
+    (!names.is_empty()).then(|| names.join("/"))
+}
+
+/// The terminal's layout of the week. `incoming` are the previewed free agents the grid seats.
+pub fn team_week(source: &WeekSource, grid: &WeekGrid, incoming: &[Incoming], ask: &TerminalAsk) -> TeamWeek {
+    let tz: Tz = ask.tz.as_deref().and_then(|t| t.parse().ok()).unwrap_or(chrono_tz::America::New_York);
+    let (team_id, team_name) = (ask.team_id, ask.team_name.as_str());
+    let player = |id: i64| {
+        source
+            .mine
+            .iter()
+            .chain(&source.arriving)
+            .chain(&source.gone.mine)
+            .chain(incoming.iter().map(|x| &x.player))
+            .find(|p| p.id == id)
+            .map(|p| Who { name: p.name.clone(), nba_id: p.nba_id, espn_id: Some(p.id) })
+            .unwrap_or_else(|| Who { name: format!("Player {id}"), nba_id: None, espn_id: Some(id) })
+    };
+    let keys = day_keys(source);
+    let days = source
+        .days
+        .iter()
+        .enumerate()
+        .map(|(i, day)| {
+            let you = grid.you.get(i);
+            let opp = grid.opp.get(i);
+            let seats = grid.lineups.seats.get(i);
+            let lineup = grid
+                .lineups
+                .slots
+                .iter()
+                .enumerate()
+                .filter_map(|(r, slot)| {
+                    let active = slot.group == SeatGroup::Active;
+                    let Some(seat) = seats.and_then(|s| s.get(r)).and_then(Option::as_ref) else {
+                        return active.then(|| Seat {
+                            slot: slot.slot.clone(),
+                            active,
+                            player: None,
+                            game: None,
+                            value: None,
+                            played: false,
+                            notes: vec![],
+                        });
+                    };
+                    let cell = &seat.cell;
+                    let tag = cell.tag.map(|t| {
+                        serde_json::to_value(t).ok().and_then(|v| v.as_str().map(str::to_lowercase)).unwrap_or_default()
+                    });
+                    let notes = [
+                        tag,
+                        (seat.staged || seat.incoming).then(|| "staged".to_string()),
+                        seat.dropped.filter(|d| *d).map(|_| "dropping".to_string()),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .collect();
+                    Some(Seat {
+                        slot: slot.slot.clone(),
+                        active,
+                        player: Some(player(seat.player_id)),
+                        game: Some(game_of(cell, tz)),
+                        value: cell.value,
+                        played: matches!(cell.state, CellState::Final | CellState::Live),
+                        notes,
+                    })
+                })
+                .collect();
+            let (key, label) = keys[i].clone();
+            Day {
+                key,
+                label,
+                index: i,
+                today: day.kind == DayKind::Today,
+                date: day.date.clone(),
+                kind: day.kind,
+                starts: you.map_or(0, |t| t.starts),
+                you: Points { actual: you.and_then(|t| t.actual), projected: you.and_then(|t| t.projected) },
+                opp: Points { actual: opp.and_then(|t| t.actual), projected: opp.and_then(|t| t.projected) },
+                lineup,
+                dime: Some(format!(
+                    "team {team_id} ({team_name}), week {}, {} {}{}, lineups as set on ESPN",
+                    source.period,
+                    day.dow,
+                    day.date,
+                    if day.kind == DayKind::Today { " (today)" } else { "" }
+                )),
+            }
+        })
+        .collect();
+
+    let mut players: Vec<ShellPlayer> = source
+        .mine
+        .iter()
+        .chain(&source.arriving)
+        .map(|p| ShellPlayer {
+            name: p.name.clone(),
+            team: Some(p.team.clone()),
+            pos: positions_of(&p.eligible),
+            nba_id: p.nba_id,
+            espn_id: Some(p.id),
+            r#where: "roster".into(),
+        })
+        .collect();
+    players.extend(source.opponents.iter().map(|p| ShellPlayer {
+        name: p.name.clone(),
+        team: Some(p.team.clone()),
+        pos: None,
+        nba_id: p.nba_id,
+        espn_id: Some(p.id),
+        r#where: "opp".into(),
+    }));
+
+    let tonight = match source.today_index {
+        None => Vec::new(),
+        Some(t) => {
+            let date = source.days.get(t).map_or("", |d| d.date.as_str());
+            let mine = source.mine.iter().chain(&source.arriving).map(|p| (p.id, p.games.get(t)));
+            let theirs = source.opponents.iter().map(|o| (o.id, o.games.get(t)));
+            mine.chain(theirs)
+                .filter_map(|(id, g)| {
+                    let g = g.and_then(Option::as_ref)?;
+                    let when = match g.status {
+                        super::source::GameStatus::Live => g.clock.clone().unwrap_or_else(|| "live".into()),
+                        super::source::GameStatus::Final => "final".into(),
+                        super::source::GameStatus::Scheduled => tip(g.time.as_deref(), date, tz),
+                    };
+                    Some(Tonight {
+                        espn_id: id,
+                        line: g.line.clone(),
+                        fpts: g.fpts,
+                        label: format!("{} {when}{}", opp_short(g.opp.as_deref()), if g.out { " · out" } else { "" }),
+                    })
+                })
+                .collect()
+        }
+    };
+
+    TeamWeek {
+        team_id,
+        failed: None,
+        label: format!("{team_name} · week {}", source.period),
+        period: source.period,
+        range: match (source.days.first(), source.days.last()) {
+            (Some(f), Some(l)) => period_range(&f.date, &l.date),
+            _ => None,
+        },
+        you: Side { name: source.you.name.clone(), now: Some(grid.now.you) },
+        opp: Side { name: source.opp.name.clone(), now: Some(grid.now.opp) },
+        projected: Pair { you: Some(grid.projected.you), opp: Some(grid.projected.opp) },
+        days,
+        players,
+        market_ready: false,
+        tonight,
+        dime: Some(format!(
+            "team {team_id} ({team_name}), week {}, the whole week, lineups as set on ESPN",
+            source.period
+        )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tips_print_in_the_readers_zone() {
+        let chicago: Tz = "America/Chicago".parse().unwrap();
+        let paris: Tz = "Europe/Paris".parse().unwrap();
+        assert_eq!(tip(Some("19:30"), "2026-12-15", chicago), "6:30P");
+        assert_eq!(tip(Some("19:30"), "2026-12-15", paris), "1:30A+1");
+        assert_eq!(tip(Some("12:00"), "2026-12-15", chrono_tz::America::New_York), "12:00P");
+        assert_eq!(tip(Some("TBD"), "2026-12-15", chicago), "TBD");
+        assert_eq!(tip(None, "2026-12-15", chicago), "");
+    }
+
+    #[test]
+    fn opponents_and_ranges_read_as_the_desk_prints_them() {
+        assert_eq!(opp_short(Some("vs LAL")), "LAL");
+        assert_eq!(opp_short(Some("@ SAS")), "@SAS");
+        assert_eq!(opp_short(None), "");
+        assert_eq!(period_range("2026-12-14", "2026-12-20").as_deref(), Some("Dec 14 \u{2013} 20"));
+        assert_eq!(period_range("2026-12-28", "2027-01-03").as_deref(), Some("Dec 28 \u{2013} Jan 3"));
+    }
+}

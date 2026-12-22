@@ -13,6 +13,7 @@ pub mod facts;
 pub mod grid;
 pub mod plan;
 pub mod source;
+pub mod terminal;
 
 use std::collections::{BTreeMap, HashSet};
 
@@ -23,6 +24,7 @@ use board::{normalize, LineupState, Staged};
 use facts::Facts;
 use grid::{build_week_grid, default_view_day, DayBoard, GridInput, Incoming, Leave, Mode, WeekGrid};
 use source::{source_from_facts, WeekSource};
+use terminal::{team_week, TeamWeek, TerminalAsk};
 
 /// The code a request the backend never sends is refused with.
 pub const BAD: &str = "WEEK_BAD_REQUEST";
@@ -52,6 +54,8 @@ pub struct WeekAsk {
 pub struct WeekRequest {
     pub facts: Facts,
     pub ask: WeekAsk,
+    /// Also lay the week out for the terminal (`TeamWeek`).
+    pub terminal: Option<TerminalAsk>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -59,6 +63,8 @@ pub struct WeekRequest {
 pub struct WeekAnswer {
     pub source: WeekSource,
     pub grid: WeekGrid,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub terminal: Option<TeamWeek>,
 }
 
 /// Each day's board without the players gone by then (`withoutDropped` in the desk's `drops.ts`).
@@ -136,5 +142,6 @@ pub fn answer(req: &WeekRequest) -> Result<WeekAnswer, Refused> {
         mode: ask.mode,
         held: &held,
     });
-    Ok(WeekAnswer { source, grid })
+    let terminal = req.terminal.as_ref().map(|t| team_week(&source, &grid, &ask.incoming, t));
+    Ok(WeekAnswer { source, grid, terminal })
 }
