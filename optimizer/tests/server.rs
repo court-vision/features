@@ -706,6 +706,9 @@ async fn a_teams_week_is_laid_out_for_the_desk_and_the_terminal() {
         json!({"ask": {"view_day": 9}, "facts": {"week": {"days": [day(0, "2026-12-22", "Tue")]}}}),
     )
     .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(answer["code"], "WEEK_BAD_ASK");
+    let (status, answer) = call(app(Some("t")), "POST", "/v1/week", Some("t"), json!({"facts": {"week": 3}})).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(answer["code"], "WEEK_BAD_REQUEST");
 }
