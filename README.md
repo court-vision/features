@@ -740,6 +740,34 @@ cargo test --release --test stats
 Everything below describes the Go service that ran here until 2026-11. It is kept as it was, unbuilt:
 the root `Dockerfile` now builds the optimizer, so its Docker instructions no longer apply.
 
+### The Week desk (`fantasy/src/desk/`, on `fantasy/src/week/`)
+
+The desk in one answer, so the browser only draws it. The browser keeps the user's `choices` (staged
+moves by day, the days autoslot planned, staged drops, the add in the tray) and sends them with every
+ask; a press goes beside them as an `act`, and the answer carries the choices it leaves.
+
+- **A press** (`choices.rs`): a swap's other half, the moves a drop takes back, a planned week held
+  against an earlier day's edit, today's moves staged together, what a send leaves.
+- **What is drawn** (`view.rs`): the week with everything staged on it and what is previewed, every
+  move of every open day with its gain (so a drag shows its answer with no wait), why a player can't be
+  dropped or streamed, the tray a day at a time with what stops a send, the lanes, the race and the
+  matchup.
+- **The market** (`pool.rs`): the free agents ranked by what each adds to the week or a day, everyone
+  one of them could replace, or everyone who could take a roster player's place.
+
+| Route | Body | Answer |
+|---|---|---|
+| `POST /v1/desk` | `{week: <the facts of /v1/week>, desk: {now, finished, sample, free_agents, schedules, lanes, pickups, protected, adds, moves, history}, choices: {staged, held, drops, add, mode, view_day}, act: {do: move \| unmove \| clear \| row \| unrow \| rows \| autoslot \| drop \| undrop \| add \| sent \| reset, …} \| null, look: {add, lane, matchup, stats}}` | `choices`, `changed`, `source`, `grid`, `previewed`, `gains`, `moves` (day, player, places), `roster`, `tray`, `blocked`, `rows`, `lanes`, `adds`, `race`, `matchup`, `stats`, `addsFrom`, `firstTip` |
+| `POST /v1/desk/pool` | `{week, desk, choices, pool: [free agents], ask: {ask: week \| day \| drops \| replace, …}}` | `day`, `room`, `open`, `priced`, `rows` (best first: `worth`, `strip`, `best`), `drops` |
+
+Nothing here reads a clock or the engine's state. A request that names a day the week doesn't have
+answers 400 `WEEK_BAD_REQUEST`. **Parity** (`fantasy/tests/desk_parity.rs`): random weeks with random
+choices, presses and searches, each answered by the browser's own functions (`fixtures/gen_desk.ts`).
+
+```bash
+cargo test --release --test desk --test desk_parity
+```
+
 ## Tech Stack
 
 - **Language**: Go 1.22+

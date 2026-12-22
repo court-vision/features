@@ -49,13 +49,13 @@ pub struct RowMove {
 
 impl Row {
     /// Whether it stages lineup moves, and can.
-    fn stages(&self) -> bool {
+    pub fn stages(&self) -> bool {
         matches!(self.kind.as_str(), "start" | "scratch" | "ir_in" | "ir_out")
             && !self.moves.is_empty()
             && !self.blocked()
     }
 
-    /// The add it stages into the tray, made now.
+    /// The add it stages into the tray, made now; none for lineup moves, or one that can't be made.
     pub fn add(&self) -> Option<AddPick> {
         let add = self.transaction.filter(|_| matches!(self.kind.as_str(), "add" | "add_drop") && !self.blocked())?;
         Some(AddPick { player: add.pickup.player_id, drop: add.drop_player_id, ..AddPick::default() })

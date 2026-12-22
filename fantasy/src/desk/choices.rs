@@ -35,6 +35,14 @@ pub struct Choices {
     pub view_day: Option<usize>,
 }
 
+impl Choices {
+    /// Every day they name.
+    pub fn days(&self) -> impl Iterator<Item = usize> + '_ {
+        let from = self.add.and_then(|a| a.from);
+        self.staged.keys().chain(&self.held).copied().chain(from).chain(self.view_day)
+    }
+}
+
 /// A free agent picked up: kept in the tray, or previewed under the pointer.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default)]
@@ -100,6 +108,18 @@ pub enum Act {
     Reset,
 }
 
+impl Act {
+    /// Every day it names.
+    pub fn days(&self) -> Vec<usize> {
+        match self {
+            Act::Move { day, .. } | Act::Unmove { day, .. } | Act::Clear { day } => vec![*day],
+            Act::Autoslot { days, .. } | Act::Sent { days, .. } => days.clone(),
+            Act::Add { pick } => pick.and_then(|p| p.from).into_iter().collect(),
+            _ => Vec::new(),
+        }
+    }
+}
+
 /// The choices after an act, and the days autoslot changed.
 #[derive(Clone, Debug, Default, Serialize, PartialEq)]
 pub struct Acted {
@@ -137,9 +157,9 @@ pub fn apply(desk: &Desk, act: &Act) -> Acted {
                 let staged = desk.staging(day);
                 if let Some(pick) = row.add() {
                     pick_up(desk, &mut next, on.then_some(pick));
-                } else if on {
+                } else if on && row.stages() {
                     set_day(desk, &mut next, day, stage_row(b, staged, row));
-                } else {
+                } else if row.stages() {
                     set_day(desk, &mut next, day, unstage_row(b, staged, row, &desk.facts.moves));
                 }
             }

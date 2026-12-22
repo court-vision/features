@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
+use super::check_days;
 use super::choices::Choices;
 use super::market::{
     drop_candidates, drop_price, open_spots, ranking_drops, strip, FreeAgent, Gain, Strip, Worth, RANKED,
@@ -14,6 +15,7 @@ use crate::pickup_timing::one_day_target;
 use crate::week::facts::Facts;
 use crate::week::grid::week_roster;
 use crate::week::source::DayKind;
+use crate::Refused;
 
 /// The most free agents weighed against one roster player.
 const REPLACING: usize = 80;
@@ -73,7 +75,14 @@ pub struct PoolRow {
     pub best: Option<Gain>,
 }
 
-pub fn answer(req: &PoolRequest) -> PoolAnswer {
+pub fn answer(req: &PoolRequest) -> Result<PoolAnswer, Refused> {
+    let asked = match req.ask {
+        PoolAsk::Week => [None, None],
+        PoolAsk::Day { day } => [Some(day), None],
+        PoolAsk::Drops { day, from, .. } => [day, from],
+        PoolAsk::Replace { from, .. } => [from, None],
+    };
+    check_days(&req.week, req.choices.days().chain(asked.into_iter().flatten()))?;
     let desk = Desk::new(&req.week, &req.desk, req.choices.clone());
     let base = desk.base();
     let open = open_spots(&base);
@@ -124,7 +133,7 @@ pub fn answer(req: &PoolRequest) -> PoolAnswer {
         }
     }
     out.open = open;
-    out
+    Ok(out)
 }
 
 fn sort_rows(rows: &mut [PoolRow], day: Option<usize>) {
@@ -153,11 +162,11 @@ impl<'d> Drops<'d> {
         drop_candidates(source, anchor(boards, *today), k, &kept)
     }
 
-    /// The weakest few, an open spot when there is one, and whoever was picked from the roster.
+    /// The weakest few, an open spot when there is one, and what was picked already.
     fn offered(&self, room: i64, picked: Option<Option<i64>>) -> Vec<Option<i64>> {
         let open = (room > 0).then_some(None);
         let mut out: Vec<Option<i64>> = self.cheapest(OFFERED).into_iter().map(Some).chain(open).collect();
-        out.extend(picked.filter(|p| p.is_some() && !out.contains(p)));
+        out.extend(picked.filter(|p| !out.contains(p)));
         out
     }
 

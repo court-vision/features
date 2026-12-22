@@ -1,0 +1,105 @@
+//! The whole Week desk (`desk::view`, its presses, the market's answers) against the desk as the browser
+//! worked it out, on random weeks with random choices on them. `fixtures/desk_parity.json.gz` holds the
+//! cases (`fixtures/gen_desk.ts` made them); set `DESK_PARITY` to a plain JSON file of more to check
+//! those instead.
+
+mod answers;
+
+use fantasy::desk::choices::{apply, Act, Choices};
+use fantasy::desk::pool::{answer, PoolAsk, PoolRequest};
+use fantasy::desk::state::{Desk, DeskFacts};
+use fantasy::desk::view::{view, DeskRequest, Look};
+use fantasy::week::facts::Facts;
+use serde::Deserialize;
+use serde_json::Value;
+
+#[derive(Deserialize)]
+struct Case {
+    facts: Facts,
+    desk: DeskFacts,
+    choices: Choices,
+    look: Look,
+    view: Value,
+    acts: Vec<Pressed>,
+    asks: Vec<Asked>,
+}
+
+#[derive(Deserialize)]
+struct Pressed {
+    act: Act,
+    choices: Value,
+    changed: Value,
+}
+
+#[derive(Deserialize)]
+struct Asked {
+    ask: PoolAsk,
+    answer: Value,
+}
+
+fn cases() -> Vec<Case> {
+    answers::cases("DESK_PARITY", "desk_parity.json.gz")
+}
+
+#[test]
+fn the_desk_matches_the_browsers() {
+    answers::check(
+        "desks",
+        cases().into_iter().map(|c| {
+            let act = None;
+            let got = view(&DeskRequest { week: c.facts, desk: c.desk, choices: c.choices, act, look: c.look });
+            let mut got = serde_json::to_value(got.expect("a desk")).expect("json");
+            // What the browser never worked out: the source is `week_parity`'s to check.
+            let own = got.as_object_mut().expect("a desk");
+            ["source", "changed", "firstTip"].iter().for_each(|k| drop(own.remove(*k)));
+            // The browser put a day a lane missed in words of its own.
+            for cell in
+                own["lanes"].as_array_mut().into_iter().flatten().flat_map(|l| l["cells"].as_array_mut()).flatten()
+            {
+                if let Some(cell) = cell.as_object_mut() {
+                    cell.retain(|k, _| k != "failed" && k != "detail");
+                }
+            }
+            let mut out = Vec::new();
+            answers::diff("", &c.view, &got, &mut out);
+            out
+        }),
+    );
+}
+
+#[test]
+fn a_press_leaves_what_the_browser_left() {
+    answers::check(
+        "desks",
+        cases().iter().map(|c| {
+            let desk = Desk::new(&c.facts, &c.desk, c.choices.clone());
+            let mut out = Vec::new();
+            for p in &c.acts {
+                let got = apply(&desk, &p.act);
+                let at = format!("{:?}", p.act);
+                answers::diff(&at, &p.choices, &serde_json::to_value(got.choices).expect("json"), &mut out);
+                answers::diff(&format!("{at} changed"), &p.changed, &serde_json::json!(got.changed), &mut out);
+            }
+            out
+        }),
+    );
+}
+
+#[test]
+fn the_market_matches_the_browsers() {
+    answers::check(
+        "markets",
+        cases().into_iter().map(|c| {
+            let pool = c.desk.free_agents.clone();
+            let mut req =
+                PoolRequest { week: c.facts, desk: c.desk, choices: c.choices, pool, ask: PoolAsk::default() };
+            let mut out = Vec::new();
+            for a in c.asks {
+                req.ask = a.ask;
+                let got = serde_json::to_value(answer(&req).expect("an answer")).expect("json");
+                answers::diff(&format!("{:?}", a.ask), &a.answer, &got, &mut out);
+            }
+            out
+        }),
+    );
+}

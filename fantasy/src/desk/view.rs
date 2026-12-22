@@ -11,6 +11,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use chrono::{NaiveDate, NaiveDateTime};
 use serde::{Deserialize, Serialize};
 
+use super::check_days;
 use super::choices::{apply, Act, Acted, AddPick, Choices};
 use super::duel::{duel_days, week_bars, week_summary, DuelDay, StatBar, WeekSummary};
 use super::lanes::{lane_cells, lane_stretches, projected_player, room_refusal, LaneCell};
@@ -26,6 +27,7 @@ use crate::week::board::{slot_of, LineupState, Staged, IR_SLOT_ID, SLOT_ORDER};
 use crate::week::facts::Facts;
 use crate::week::grid::{round1, week_roster, Incoming, Leave, Mode, WeekGrid};
 use crate::week::source::{DayKind, SourcePlayer, WeekSource};
+use crate::Refused;
 
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
@@ -182,7 +184,9 @@ pub struct MatchupView {
 }
 
 /// The desk for a request.
-pub fn view(req: &DeskRequest) -> DeskView {
+pub fn view(req: &DeskRequest) -> Result<DeskView, Refused> {
+    let acted = req.act.iter().flat_map(Act::days);
+    check_days(&req.week, req.choices.days().chain(acted).chain(req.look.add.and_then(|a| a.from)))?;
     let desk = Desk::new(&req.week, &req.desk, req.choices.clone());
     let (desk, changed) = match &req.act {
         Some(act) => {
@@ -191,7 +195,7 @@ pub fn view(req: &DeskRequest) -> DeskView {
         }
         None => (desk, Vec::new()),
     };
-    draw(desk, &req.look, changed)
+    Ok(draw(desk, &req.look, changed))
 }
 
 fn draw(desk: Desk, look: &Look, changed: Vec<usize>) -> DeskView {

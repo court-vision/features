@@ -24,6 +24,7 @@ use engine::service::Engine;
 
 use crate::board_routes;
 use crate::day_routes;
+use crate::desk_routes;
 use crate::draft_routes;
 use crate::engine_routes;
 use crate::game_routes;
@@ -98,6 +99,8 @@ pub fn router(config: Config) -> Router {
         .route("/v1/morning/try", post(engine_routes::morning_try))
         .route("/v1/preseason", post(preseason_routes::preseason))
         .route("/v1/week", post(week_routes::week))
+        .route("/v1/desk", post(desk_routes::desk))
+        .route("/v1/desk/pool", post(desk_routes::market))
         .route_layer(middleware::from_fn_with_state(config.clone(), require_token));
     Router::new()
         .route("/health", get(health))
