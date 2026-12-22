@@ -185,6 +185,28 @@ mod staging {
     }
 
     #[test]
+    fn an_undo_takes_back_the_moves_that_filled_his_slot() {
+        // 8 took PG from 1, who then took G from 3: each has the next one's slot.
+        let open = &[PG, G, UT, BE];
+        let three = board(vec![player(1, PG, open), player(3, G, open), player(8, BE, open), player(9, BE, open)]);
+        let round = stage(&three, &stage(&three, &nothing(), 8, PG), 1, G);
+        assert_eq!(round, staged([(1, G), (3, BE), (8, PG)]));
+        for id in [1, 3, 8] {
+            let after = unstage(&three, &round, id);
+            assert_eq!(validate(&three, &after), vec![], "undoing {id}");
+        }
+        assert_eq!(unstage(&three, &round, 1), nothing());
+        // G was open: 1 moved there and 8 took his slot. Back at PG, he has 8's.
+        let two = board(vec![player(1, PG, open), player(8, BE, open), player(9, BE, open)]);
+        let run = stage(&two, &stage(&two, &nothing(), 1, G), 8, PG);
+        assert_eq!(run, staged([(1, G), (8, PG)]));
+        assert_eq!(unstage(&two, &run, 1), nothing());
+        assert_eq!(unstage(&two, &run, 8), staged([(1, G)]));
+        // Dropped instead, he leaves the slot to 8.
+        assert_eq!(unstage_from(&[Some(two)], &BTreeMap::from([(0, run)]), 1, 0)[&0], staged([(8, PG)]));
+    }
+
+    #[test]
     fn a_plans_moves_stage_and_come_back_as_a_whole() {
         let board = board(roster());
         let plan = [(6, UT), (4, BE), (99, UT), (1, PG)];
@@ -409,6 +431,17 @@ mod adding {
         assert_eq!(why(&add(&wemby, Some(&murray), &full())), None);
         assert_eq!(why(&add(&wemby, None, &full())).unwrap(), "Your roster is full: pick someone to drop.");
         assert_eq!(why(&add(&wemby, None, &board(roster()))), None);
+    }
+
+    #[test]
+    fn dropping_a_player_on_ir_makes_no_room() {
+        let (wemby, hurt) = (named(90, "Victor Wembanyama"), named(7, "Kawhi Leonard"));
+        let why = |a: &Add| add_refusal(a, &Holds::default());
+        assert_eq!(
+            why(&add(&wemby, Some(&hurt), &full())).unwrap(),
+            "Your roster is full, and dropping Kawhi Leonard from IR frees no spot."
+        );
+        assert_eq!(why(&add(&wemby, Some(&hurt), &board(roster()))), None);
     }
 
     #[test]

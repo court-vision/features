@@ -97,6 +97,7 @@ pub fn router(config: Config) -> Router {
         .route("/v1/rerun", post(engine_routes::rerun))
         .route("/v1/morning", post(engine_routes::morning))
         .route("/v1/morning/try", post(engine_routes::morning_try))
+        .route("/v1/morning/score", post(engine_routes::morning_score))
         .route("/v1/preseason", post(preseason_routes::preseason))
         .route("/v1/week", post(week_routes::week))
         .route("/v1/desk", post(desk_routes::desk))

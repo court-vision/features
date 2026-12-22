@@ -27,7 +27,7 @@ use crate::model::{
     vacancies, Availability, GameAhead, KnownPart, Line, NotePart, Positions, Projection, Vacancies, LINE_KEYS,
     USAGE_LINE,
 };
-use crate::snapshot::{build_rows, projection_version, Build, Inputs, Row, Run, StatLine};
+use crate::snapshot::{build_rows, projection_version, Build, Inputs, Row, Run, StatLine, StoredLine};
 
 /// One game of the schedule: (day, home, away).
 pub type Game = (NaiveDate, String, String);
@@ -234,7 +234,7 @@ pub struct Refused {
     pub reason: String,
 }
 
-fn refuse<T>(reason: impl Into<String>) -> Result<T, Refused> {
+pub(crate) fn refuse<T>(reason: impl Into<String>) -> Result<T, Refused> {
     Err(Refused { reason: reason.into() })
 }
 
@@ -392,7 +392,7 @@ pub struct Window {
     pub value: Option<f64>,
 }
 
-fn weight_line(weights: &BTreeMap<String, f64>) -> Result<Line, Refused> {
+pub(crate) fn weight_line(weights: &BTreeMap<String, f64>) -> Result<Line, Refused> {
     let mut out = [0.0; 12];
     for (stat, w) in weights {
         let Some(k) = LINE_KEYS.iter().position(|s| s == stat) else {
@@ -406,7 +406,7 @@ fn weight_line(weights: &BTreeMap<String, f64>) -> Result<Line, Refused> {
     Ok(out)
 }
 
-fn weigh(line: &Line, weights: &Line) -> f64 {
+pub(crate) fn weigh(line: &Line, weights: &Line) -> f64 {
     line.iter().zip(weights).map(|(v, w)| v * w).sum()
 }
 
@@ -438,15 +438,20 @@ pub fn run_on(timeline: &[Run], day: NaiveDate) -> Option<&Run> {
 /// per-minute rates that day (`Row::rates_on`) over the run's minutes, the stats that follow the
 /// ball scaled by its usage.
 pub fn priced_on(row: &Row, day: NaiveDate) -> Priced {
-    let Some(run) = run_on(&row.raw.timeline, day) else {
-        return Priced { chance: 0.0, minutes: row.line.min, line: row.line.stats.to_line() };
+    price_stored(&row.raw.timeline, &row.line, &row.rates_on(day), day)
+}
+
+/// `priced_on` from the parts of a stored row it reads: the timeline, the line for a day the
+/// timeline does not price, and his per-minute rates that day.
+pub fn price_stored(timeline: &[Run], stored: &StoredLine, rates: &Line, day: NaiveDate) -> Priced {
+    let Some(run) = run_on(timeline, day) else {
+        return Priced { chance: 0.0, minutes: stored.min, line: stored.stats.to_line() };
     };
     let chance = run.3.clamp(0.0, 1.0);
     if run.4 < 0.0 {
-        return Priced { chance, minutes: row.line.min, line: row.line.stats.to_line() };
+        return Priced { chance, minutes: stored.min, line: stored.stats.to_line() };
     }
     let (minutes, usage) = (run.4, if run.5 > 0.0 { run.5 } else { 1.0 });
-    let rates = row.rates_on(day);
     let mut line = [0.0; 12];
     for (k, v) in line.iter_mut().enumerate() {
         *v = rates[k] * minutes * if USAGE_LINE[k] { usage } else { 1.0 };

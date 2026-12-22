@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 
-use crate::lineup_rules::unstage;
+use crate::lineup_rules::unstage_leaving;
 use crate::week::board::{LineupState, Staged, IR_SLOT_ID};
 
 /// A player a move names.
@@ -32,7 +32,7 @@ pub fn unstage_from(
 ) -> BTreeMap<usize, Staged> {
     let taken_back = |(&day, s): (&usize, &Staged)| {
         let board = boards.get(day).and_then(Option::as_ref).filter(|_| day >= from);
-        (day, board.map_or_else(|| s.clone(), |b| unstage(b, s, id)))
+        (day, board.map_or_else(|| s.clone(), |b| unstage_leaving(b, s, id)))
     };
     staged.iter().map(taken_back).collect()
 }
@@ -202,5 +202,10 @@ pub fn add_refusal(a: &Add, holds: &Holds) -> Option<String> {
     if !a.sample && !board.can_write {
         return Some(write_blocked(board.write_blocked_reason.as_deref()).to_string());
     }
-    (a.drop.is_none() && roster_room(board) == 0).then(|| "Your roster is full: pick someone to drop.".to_string())
+    if roster_room(board) > 0 {
+        return None;
+    }
+    let Some(out) = a.drop else { return Some("Your roster is full: pick someone to drop.".to_string()) };
+    let on_ir = board.players.iter().any(|p| p.player_id == out.id && p.lineup_slot_id == IR_SLOT_ID);
+    on_ir.then(|| format!("Your roster is full, and dropping {} from IR frees no spot.", out.name))
 }

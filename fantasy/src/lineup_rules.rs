@@ -18,7 +18,7 @@
 //! The backend checks every send again before it asks ESPN (`services/lineup_planner.py`,
 //! `validate_moves`); the codes and the sentences here are that check's.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use serde::{Deserialize, Serialize};
 
@@ -168,20 +168,64 @@ pub fn stage(board: &LineupState, staged: &Staged, id: i64, target: i64) -> Stag
     normalize(board, &next)
 }
 
-/// The staging with a player's move taken back, and the other half with it when it was a swap, so an
-/// undo never leaves a slot over its limit.
+/// The staging with a player's move taken back, and the other half with it when it was a swap. When
+/// others moved up behind him and his own slot is full without him, the moves that filled it come back
+/// too, so an undo never leaves a slot over its limit.
 pub fn unstage(board: &LineupState, staged: &Staged, id: i64) -> Staged {
-    let mut next = staged.clone();
-    let (Some(target), mover) = (next.remove(&id), player(board, id)) else { return next };
-    if let Some(mover) = mover {
-        let other = board.players.iter().find(|p| {
-            p.player_id != id && p.lineup_slot_id == target && next.get(&p.player_id) == Some(&mover.lineup_slot_id)
-        });
-        if let Some(other) = other {
-            next.remove(&other.player_id);
+    let mut next = unstage_leaving(board, staged, id);
+    let (Some(&target), Some(mover)) = (staged.get(&id), player(board, id)) else { return next };
+    let home = mover.lineup_slot_id;
+    if is_over(board, &next, home) {
+        // The round he was part of when there is one (each took the next one's slot), so the lineup is
+        // whole again; else the fewest moves that make room.
+        let back = moved_up(board, &next, home, |slot| slot == target)
+            .or_else(|| moved_up(board, &next, home, |slot| has_room(board, &next, slot)));
+        for other in back.unwrap_or_default() {
+            next.remove(&other);
         }
     }
     next
+}
+
+/// The staging of a day a player is gone from: his move taken back, and the other half with it when it
+/// was a swap. Whoever moved up into his slot stays there, since he leaves it.
+pub fn unstage_leaving(board: &LineupState, staged: &Staged, id: i64) -> Staged {
+    let mut next = staged.clone();
+    let (Some(target), Some(mover)) = (next.remove(&id), player(board, id)) else { return next };
+    let home = mover.lineup_slot_id;
+    let swapped = board.players.iter().find(|p| p.lineup_slot_id == target && next.get(&p.player_id) == Some(&home));
+    if let Some(other) = swapped {
+        next.remove(&other.player_id);
+    }
+    next
+}
+
+fn is_over(board: &LineupState, staged: &Staged, slot: i64) -> bool {
+    occupants(board, staged, slot).len() as i64 > slot_capacity(board, slot)
+}
+
+fn has_room(board: &LineupState, staged: &Staged, slot: i64) -> bool {
+    (occupants(board, staged, slot).len() as i64) < slot_capacity(board, slot)
+}
+
+/// The shortest run of staged moves behind a slot: who moved into it, who moved into the slot he left,
+/// and so on, up to one who left a slot that ends it.
+fn moved_up(board: &LineupState, staged: &Staged, slot: i64, ends: impl Fn(i64) -> bool) -> Option<Vec<i64>> {
+    let mut seen = BTreeSet::from([slot]);
+    let mut runs = VecDeque::from([(slot, Vec::new())]);
+    while let Some((into, run)) = runs.pop_front() {
+        for p in board.players.iter().filter(|p| staged.get(&p.player_id) == Some(&into)) {
+            let left = p.lineup_slot_id;
+            let run: Vec<i64> = run.iter().copied().chain([p.player_id]).collect();
+            if ends(left) {
+                return Some(run);
+            }
+            if seen.insert(left) {
+                runs.push_back((left, run));
+            }
+        }
+    }
+    None
 }
 
 /// The staging with each listed player put in his slot (a plan's moves, or one of today's moves). A

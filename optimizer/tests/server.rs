@@ -407,6 +407,44 @@ async fn a_morning_built_to_order_needs_a_request_it_can_read_and_a_database() {
     }
 }
 
+/// A stored morning scored against a night: everything it needs is in the request, so it answers
+/// with the engine off, and refuses what it can't read or score.
+#[tokio::test]
+async fn a_stored_morning_is_scored_from_its_request_alone() {
+    let line = |min: f64, pts: f64| {
+        json!({"min": min, "pts": pts, "reb": 0, "ast": 0, "stl": 0, "blk": 0, "tov": 0, "fgm": 0, "fga": 0,
+               "fg3m": 0, "fg3a": 0, "ftm": 0, "fta": 0})
+    };
+    let mut rates = line(0.0, 0.8);
+    rates.as_object_mut().unwrap().remove("min");
+    let raw = json!({"version": "v1", "games": 50.0, "team": "SAS", "rates": rates, "prior": "cv",
+                     "timeline": [["2026-12-06", "2027-04-11", 53, 0.9, 30.0, 1.0]],
+                     "parts": {"games_played": 20, "streak": 0}});
+    let player = json!({"player_id": 1641705, "line": line(30.0, 24.0), "raw": raw, "age": 22.9,
+                        "average": {"games": 20, "line": line(31.0, 25.0)}, "had": line(30.0, 28.0)});
+    let night = json!({"as_of": "2026-12-06", "game_date": "2026-12-06", "weights": {"pts": 1.0}, "players": [player]});
+    let path = "/v1/morning/score";
+
+    let (status, _) = call(app(Some("t")), "POST", path, None, night.clone()).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, answer) = call(app(Some("t")), "POST", path, Some("t"), night.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!((&answer["players"], &answer["played"], &answer["versions"]), (&json!(1), &json!(1), &json!(["v1"])));
+    assert_eq!(answer["score"]["points"]["off"], json!(4.0));
+    assert_eq!(answer["score"]["against_average"]["points"]["average"]["off"], json!(3.0));
+    assert_eq!(answer["nights"][0]["had_points"], json!(28.0));
+
+    let mut backwards = night.clone();
+    backwards["game_date"] = json!("2026-12-05");
+    let mut extra = night.clone();
+    extra["season"] = json!("2026-27");
+    for (body, why) in [(backwards, "before the morning"), (extra, "unknown field"), (json!(1), "ScoreRequest")] {
+        let (status, answer) = call(app(Some("t")), "POST", path, Some("t"), body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(answer["error"].as_str().unwrap().contains(why), "{answer}");
+    }
+}
+
 /// The standard league's scoring, as the data platform sends it from cv-core.
 fn board_scoring() -> Value {
     json!({

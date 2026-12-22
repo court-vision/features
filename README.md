@@ -168,6 +168,13 @@ from: a stored snapshot still reaches that state through `POST /v1/rerun`, where
 beside its own rows of a moment before. There is no Python answer behind either: without the engine
 the data platform's run fails and the next one asks again.
 
+**A stored morning scored (`engine/src/scorecard.rs`):** once a night's box scores are in, the data
+platform sends the rows it stored on a morning with what each player did, and `POST /v1/morning/score`
+answers with how far off they were. The rows are priced for the night the way every reader prices
+them, so the same rows can be judged on that night or on one weeks later. The answer is sums, so any
+stretch of nights is scored by adding them up. The data platform stores each night's in
+`nba.model_scores` and shows them on its Model page.
+
 **The season as the engine reads it (step 6c):** asked with `"reading": true`, `POST /v1/morning` also
 answers with `reading`: every player the model holds (the team it projects him under, his games, his
 established minutes a game, the minutes of his last five games, how many of his team's games he has
@@ -229,6 +236,7 @@ with no position (so his minutes count as before). The lift is `position_lift` i
 | `POST /v1/rerun` | gofer's events: rebuild, and answer once the new state is published (503 when Postgres can't be read) |
 | `POST /v1/morning` | The data platform's morning: `{season, as_of, notes: ["hand"], ["analyst"] or both, reading?}` -> every player's stored-shape row per build, what was read, and with `"reading": true` the season as the model reads it (400 for a request it can't build, 503 when Postgres can't be read) |
 | `POST /v1/morning/try` | One player as he stands and as a note would leave him: `{season, as_of, analyst_notes, player_id, note}` -> `before`, `after` (line, games, timeline) and how the note stands; both sides null when he is not projected |
+| `POST /v1/morning/score` | How a stored morning did on a night: `{as_of, game_date, weights, players: [{player_id, line, raw, age, average, had}]}` -> sums of the misses in points, minutes and each stat, his season's average scored beside them, the chance to play in bins, the same by group, and each player's night (400 for a request it can't score; reads no table) |
 
 | Module | What it holds |
 |---|---|
@@ -237,6 +245,7 @@ with no position (so his minutes count as before). The lift is `position_lift` i
 | `snapshot` | A morning's build, and each player's row as `nba.player_projections` stores it (`cv_live`) |
 | `contract` | `lines`, `explain`, `state` and `changes`: what a caller asks and what comes back |
 | `morning` | A morning built to order for the data platform (its rows, by hand and with the analyst's notes; the season as the model reads it), and a note tried on a player |
+| `scorecard` | A stored morning's rows against a night's box scores: the misses summed, by measure, by group and player by player |
 | `preseason` | The preseason projection, from the request alone: the statistical line, the blend with ESPN's, the adjustments |
 | `coefficients` | The fitted coefficients: the data platform's file, bundled (`coefficients/`) |
 | `load` | A morning's inputs and the stored rows, read from Postgres as the data platform reads them |
