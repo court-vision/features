@@ -178,6 +178,11 @@ pub struct LineupState {
     /// The ESPN day this board is for.
     pub nba_date: Option<String>,
     pub scoring_period_id: Option<i64>,
+    /// The first tip on the whole slate that day ("19:00", Eastern).
+    pub first_game_time_et: Option<String>,
+    /// Whether ESPN takes changes for this team now, and why it doesn't.
+    pub can_write: bool,
+    pub write_blocked_reason: Option<String>,
     /// Id-keyed ("11": 3).
     pub slot_counts: std::collections::BTreeMap<String, i64>,
     /// Ordered rows for rendering.
@@ -207,6 +212,8 @@ pub struct LineupPlayer {
     pub has_game_today: bool,
     pub opponent: Option<String>,
     pub game_time_et: Option<String>,
+    pub game_started: bool,
+    /// He can't be moved: his game has started, or ESPN locked him.
     pub locked: bool,
     pub avg_points: f64,
     pub live_season: Option<f64>,

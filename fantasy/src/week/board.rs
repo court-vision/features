@@ -47,7 +47,12 @@ pub type Staged = BTreeMap<i64, i64>;
 
 /// Where every player sits once the staged moves are applied (player id -> slot id).
 pub fn assignment(state: &LineupState, staged: &Staged) -> HashMap<i64, i64> {
-    state.players.iter().map(|p| (p.player_id, staged.get(&p.player_id).copied().unwrap_or(p.lineup_slot_id))).collect()
+    state.players.iter().map(|p| (p.player_id, slot_of(p, staged))).collect()
+}
+
+/// Where one player sits once the staged moves are applied.
+pub fn slot_of(p: &LineupPlayer, staged: &Staged) -> i64 {
+    staged.get(&p.player_id).copied().unwrap_or(p.lineup_slot_id)
 }
 
 /// The staged moves that still differ from the board (and name a player on it).
