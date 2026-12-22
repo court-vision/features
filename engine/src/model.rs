@@ -777,9 +777,10 @@ pub fn development_bucket(age: Option<f64>) -> Option<&'static str> {
     [("u22", 22.0), ("u24", 24.0)].into_iter().find(|(_, limit)| age <= *limit).map(|(name, _)| name)
 }
 
-fn development_of(age: Option<f64>, coeffs: &Coefficients) -> f64 {
+/// What `development` (bucket -> growth) multiplies the volumes of a player of `age` by.
+fn development_of(age: Option<f64>, development: &HashMap<String, f64>) -> f64 {
     match development_bucket(age) {
-        Some(name) => 1.0 + coeffs.development.get(name).copied().unwrap_or(0.0),
+        Some(name) => 1.0 + development.get(name).copied().unwrap_or(0.0),
         None => 1.0,
     }
 }
@@ -818,10 +819,92 @@ pub fn prior_totals(prior: &Prior) -> Totals {
     Totals::with_twos(line, prior.minutes * games)
 }
 
+/// How the league has produced so far this season against its projections: what a projection's
+/// per-minute volumes and percentages are multiplied by to sit at the league's level.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Level {
+    pub as_of: NaiveDate,
+    /// Indexed as the line; only `VOLUME_KEYS` are read.
+    pub volumes: Line,
+    /// `FG2`, `FG3`, `FT`.
+    pub shooting: [f64; 3],
+}
+
+/// How much of the near rates counts in a game on `day`, priced on `as_of`: all of them that day,
+/// half as much every `half_life` days after it.
+pub fn near_share(as_of: NaiveDate, day: NaiveDate, half_life: f64) -> f64 {
+    pyfloat::pow(0.5, (day - as_of).num_days().max(0) as f64 / half_life)
+}
+
+/// The season's rates with `share` of the way to the near ones taken.
+pub fn blend_rates(season: &Line, near: &Line, share: f64) -> Line {
+    let mut out = [0.0; 12];
+    for (k, v) in out.iter_mut().enumerate() {
+        *v = season[k] + share * (near[k] - season[k]);
+    }
+    out
+}
+
+/// A percentage as the projection gives it, from few attempts partly the league's usual one.
+fn prior_pct(prior: &Totals, which: usize) -> f64 {
+    let (made, tried) = prior.shooting(which);
+    (made + PCT_PAD * LEAGUE_PCT[which]) / (tried + PCT_PAD)
+}
+
+/// The league's level on the morning; `None` when the coefficients have no near rates.
+///
+/// Every projected player's season so far, against what his projection says for the minutes he has
+/// played, summed over the league: a stat the whole league is short of its projections in is one
+/// they are high in, whoever they are about. The first nights say little, so the level counts half
+/// at `near_level_minutes` of play.
+pub fn league_level(morning: &Morning, coeffs: &Coefficients) -> Option<Level> {
+    if coeffs.near_rates_half_life == 0.0 {
+        return None;
+    }
+    let (mut made, mut said) = ([0.0; 12], [0.0; 12]);
+    let (mut hit, mut due) = ([0.0; 3], [0.0; 3]);
+    let mut minutes = 0.0;
+    for state in morning.players.values() {
+        let Some(prior) = &state.prior else { continue };
+        if state.n() == 0 {
+            continue;
+        }
+        let season = Totals::with_twos(state.totals, state.total_minutes);
+        let prior = prior_totals(prior);
+        let prior_minutes = pyfloat::max(prior.min, 1.0);
+        minutes += season.min;
+        for &k in &VOLUME_KEYS {
+            made[k] += season.line[k];
+            said[k] += season.min * prior.line[k] / prior_minutes;
+        }
+        for which in 0..3 {
+            let (s_made, s_tried) = season.shooting(which);
+            let (p_made, p_tried) = prior.shooting(which);
+            hit[which] += s_made;
+            due[which] += s_tried * (p_made + PCT_PAD * LEAGUE_PCT[which]) / (p_tried + PCT_PAD);
+        }
+    }
+    let counts = if minutes != 0.0 { minutes / (minutes + coeffs.near_level_minutes) } else { 0.0 };
+    let level = |did: f64, says: f64| if says > 0.0 { 1.0 + counts * (did / says - 1.0) } else { 1.0 };
+    let mut volumes = [1.0; 12];
+    for &k in &VOLUME_KEYS {
+        volumes[k] = level(made[k], said[k]);
+    }
+    let mut shooting = [1.0; 3];
+    for (which, v) in shooting.iter_mut().enumerate() {
+        *v = level(hit[which], due[which]);
+    }
+    Some(Level { as_of: morning.as_of, volumes, shooting })
+}
+
 /// His per-minute line at his usual share of the offense: this season's games against the
 /// projection, a weight per stat. `generic` is the pool's projection totals, the prior of a player
 /// nothing projects.
-pub fn rates_of(state: &PlayerState, coeffs: &Coefficients, generic: Option<&Totals>) -> Line {
+///
+/// With the league's `level` they are his near rates, what he does now: the projection's part is
+/// taken at that level, and a young player has the growth of tonight's game (`near_development`)
+/// instead of the rest of the season's.
+pub fn rates_of(state: &PlayerState, coeffs: &Coefficients, generic: Option<&Totals>, level: Option<&Level>) -> Line {
     let season = Totals::with_twos(state.totals, state.total_minutes);
     let prior = match (&state.prior, generic) {
         (Some(p), _) => prior_totals(p),
@@ -829,11 +912,12 @@ pub fn rates_of(state: &PlayerState, coeffs: &Coefficients, generic: Option<&Tot
         (None, None) => season,
     };
     let prior_minutes = pyfloat::max(prior.min, 1.0);
-    let grow = development_of(state.age, coeffs);
+    let grow = development_of(state.age, if level.is_some() { &coeffs.near_development } else { &coeffs.development });
     let mut rate = [0.0; 12];
     for &k in &VOLUME_KEYS {
         let w = coeffs.volume_weights[k];
-        rate[k] = (season.line[k] + w * prior.line[k] / prior_minutes) / (season.min + w);
+        let before = w * prior.line[k] / prior_minutes * level.map_or(1.0, |l| l.volumes[k]);
+        rate[k] = (season.line[k] + before) / (season.min + w);
         if k != TOV {
             rate[k] *= grow;
         }
@@ -842,8 +926,7 @@ pub fn rates_of(state: &PlayerState, coeffs: &Coefficients, generic: Option<&Tot
     let mut pct = [0.0; 3];
     for (which, p) in pct.iter_mut().enumerate() {
         let w = coeffs.shooting_weights[which];
-        let (made, tried) = prior.shooting(which);
-        let before = (made + PCT_PAD * LEAGUE_PCT[which]) / (tried + PCT_PAD);
+        let before = pyfloat::min(prior_pct(&prior, which) * level.map_or(1.0, |l| l.shooting[which]), 1.0);
         let (s_made, s_tried) = season.shooting(which);
         *p = (s_made + w * before) / (s_tried + w);
     }
@@ -942,6 +1025,17 @@ pub struct KnownPart {
     pub note: Option<i64>,
 }
 
+/// What a player does per minute now, and how fast it gives way to the season's.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct NearRates {
+    /// Per minute, at his usual share of the offense (`rates_of` at a level).
+    pub rates: Line,
+    /// Days ahead after which they count half.
+    pub half_life: f64,
+    /// The morning they are of.
+    pub as_of: NaiveDate,
+}
+
 /// One player's live projection.
 #[derive(Clone, Debug)]
 pub struct Projection {
@@ -953,8 +1047,10 @@ pub struct Projection {
     pub minutes: f64,
     /// When he plays.
     pub per_game: Line,
-    /// Per minute, at his usual share of the offense.
+    /// Per minute over the season, at his usual share of the offense.
     pub rates: Line,
+    /// What he does per minute now, when the coefficients have it.
+    pub near: Option<NearRates>,
     pub games_ahead: Vec<GameAhead>,
     /// His minutes in each of `games_ahead` were every regular of his team available, as the role
     /// part and any note in force price them: what the absences around him add is the difference.
@@ -967,11 +1063,21 @@ pub struct Projection {
 }
 
 impl Projection {
+    /// Per minute in a game on `day`: his near rates on the morning's own day, closing to the
+    /// season's as the days go by.
+    pub fn rates_on(&self, day: NaiveDate) -> Line {
+        match &self.near {
+            None => self.rates,
+            Some(near) => blend_rates(&self.rates, &near.rates, near_share(near.as_of, day, near.half_life)),
+        }
+    }
+
     /// His line in one remaining game, if he plays it.
     pub fn game_line(&self, game: &GameAhead) -> Line {
+        let rates = self.rates_on(game.day);
         let mut out = [0.0; 12];
         for (k, v) in out.iter_mut().enumerate() {
-            *v = self.rates[k] * game.minutes * if USAGE_LINE[k] { game.usage } else { 1.0 };
+            *v = rates[k] * game.minutes * if USAGE_LINE[k] { game.usage } else { 1.0 };
         }
         out
     }
@@ -1232,7 +1338,9 @@ fn noted(game: &GameAhead, note: &RoleNote, hold: f64) -> GameAhead {
 }
 
 /// One player's projection. `note` is the role part of his season note in force, and
-/// `teammate_chances` the chance the teammate it depends on plays each of `days`.
+/// `teammate_chances` the chance the teammate it depends on plays each of `days`. `level` is the
+/// league's on the morning (`league_level`): without it every game reads the season's rates.
+#[allow(clippy::too_many_arguments)]
 pub fn project_player(
     state: &PlayerState,
     outlook: &Outlook,
@@ -1241,9 +1349,15 @@ pub fn project_player(
     generic: Option<&Totals>,
     note: Option<&RoleNote>,
     teammate_chances: Option<&[f64]>,
+    level: Option<&Level>,
 ) -> Projection {
     let role = role_of(state, coeffs);
-    let rates = rates_of(state, coeffs, generic);
+    let rates = rates_of(state, coeffs, generic, None);
+    let near = level.filter(|_| coeffs.near_rates_half_life != 0.0).map(|level| NearRates {
+        rates: rates_of(state, coeffs, generic, Some(level)),
+        half_life: coeffs.near_rates_half_life,
+        as_of: level.as_of,
+    });
     let n = days.len().min(outlook.chances.len()).min(outlook.missing.len()).min(outlook.missing_usage.len());
     let mut ahead: Vec<GameAhead> = (0..n)
         .map(|i| GameAhead {
@@ -1287,6 +1401,7 @@ pub fn project_player(
         minutes: 0.0,
         per_game: [0.0; 12],
         rates,
+        near,
         games_ahead: ahead,
         available_minutes,
         noted_gain,
@@ -1370,13 +1485,14 @@ pub fn project(
 ) -> IndexMap<i64, Projection> {
     let looks = outlooks(morning, coeffs, known, statuses);
     let generic = generic_prior(morning);
+    let level = league_level(morning, coeffs);
     let mut out = IndexMap::new();
     for (&pid, state) in &morning.players {
         let days = days_of(morning, state);
         let note = notes.get(&pid);
         let teammate = note.and_then(|n| n.depends_on).and_then(|d| morning.players.get(&d));
         let waits_on = teammate.filter(|t| t.team == state.team).map(|t| looks[&t.player_id].chances.as_slice());
-        let mut p = project_player(state, &looks[&pid], days, coeffs, generic.as_ref(), note, waits_on);
+        let mut p = project_player(state, &looks[&pid], days, coeffs, generic.as_ref(), note, waits_on, level.as_ref());
         if let Some(info) = known.get(&pid) {
             p.parts.known = Some(KnownPart {
                 out_next: info.out_next,

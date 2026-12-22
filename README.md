@@ -232,7 +232,7 @@ with no position (so his minutes count as before). The lift is `position_lift` i
 
 | Module | What it holds |
 |---|---|
-| `model` | Skill per minute, role by who is missing and where he plays, the chance he plays each game left |
+| `model` | Skill per minute (now, at the level the league is playing to, and over the season), role by who is missing and where he plays, the chance he plays each game left |
 | `notes` | What a season note means on a morning; the analyst's notes under the ones written by hand |
 | `snapshot` | A morning's build, and each player's row as `nba.player_projections` stores it (`cv_live`) |
 | `contract` | `lines`, `explain`, `state` and `changes`: what a caller asks and what comes back |

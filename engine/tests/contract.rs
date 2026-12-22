@@ -7,7 +7,7 @@ use indexmap::IndexMap;
 use serde_json::{json, Value};
 
 use engine::coefficients::Coefficients;
-use engine::contract::{changes, explain, lines, state_info, ChangeKind, LinesRequest, State, View};
+use engine::contract::{changes, explain, lines, priced_on, state_info, ChangeKind, LinesRequest, State, View};
 use engine::model::{Availability, BoxLine, Prior};
 use engine::notes::Note;
 use engine::snapshot::{build, Inputs};
@@ -81,11 +81,24 @@ fn inputs(known: HashMap<i64, Availability>) -> Inputs {
 }
 
 fn state(version: u64, known: HashMap<i64, Availability>) -> State {
-    let coeffs = coefficients();
+    state_on(version, known, &coefficients())
+}
+
+/// The coefficients with near rates that halve every two days, and with none.
+fn near_rates(half_life: f64) -> Coefficients {
+    let mut coeffs = coefficients();
+    coeffs.development = HashMap::from([("u24".to_string(), 0.04)]);
+    coeffs.near_development = HashMap::from([("u24".to_string(), 0.0)]);
+    coeffs.near_level_minutes = 0.0;
+    coeffs.near_rates_half_life = half_life;
+    coeffs
+}
+
+fn state_on(version: u64, known: HashMap<i64, Availability>, coeffs: &Coefficients) -> State {
     let inputs = inputs(known);
-    let built = build(&inputs, &coeffs);
+    let built = build(&inputs, coeffs);
     let at = NaiveDateTime::new(d("2026-12-06"), chrono::NaiveTime::from_hms_opt(8, 0, 0).unwrap());
-    State::new(version, at, &inputs, built, &coeffs, &schedule())
+    State::new(version, at, &inputs, built, coeffs, &schedule())
 }
 
 fn request(players: Vec<i64>, weights: Option<BTreeMap<String, f64>>) -> LinesRequest {
@@ -146,8 +159,9 @@ fn a_cup_final_night_is_priced_though_the_projection_leaves_it_out() {
     );
     let (cup, before) = (&wemby.nights[2], &wemby.nights[1]);
     assert_eq!(cup.opponent.as_deref(), Some("NYK"));
-    // priced on the run it falls in, as the backend prices a stored timeline
-    assert_eq!((cup.chance, cup.minutes, cup.line), (before.chance, before.minutes, before.line));
+    // priced on the run it falls in, at what he does per minute that day
+    assert_eq!((cup.chance, cup.minutes), (before.chance, before.minutes));
+    assert_eq!(cup.line.unwrap().to_line(), priced_on(&s.rows[&1], cup.date).line);
     assert_eq!(wemby.window.as_ref().unwrap().team_games, 4);
 
     // the same morning without that night: his projection is the same, his served nights are not
@@ -269,6 +283,60 @@ fn explain_reads_the_parts() {
 }
 
 #[test]
+fn a_game_is_priced_on_what_he_does_now_and_a_later_one_on_the_season() {
+    let s = state_on(1, HashMap::new(), &near_rates(2.0));
+    let p = &s.projections[&1];
+    let near = p.near.as_ref().unwrap();
+    assert_eq!(p.rates_on(d("2026-12-06")), near.rates);
+    // two days on, half of the way back to the season's; far ahead, all of it
+    let (halfway, far) = (p.rates_on(d("2026-12-08")), p.rates_on(d("2027-04-10")));
+    for k in 0..12 {
+        assert!((halfway[k] - (near.rates[k] + p.rates[k]) / 2.0).abs() < 1e-12);
+        assert!((far[k] - p.rates[k]).abs() < 1e-12);
+    }
+
+    // the league has rebounded more than projected, and he is young: tonight's line has the first
+    // and not the second
+    assert!(near.rates[1] > p.rates[1] / 1.04);
+
+    // the stored row prices the same nights, and so does the contract
+    let row = &s.rows[&1];
+    let stored = row.raw.near.as_ref().unwrap();
+    assert_eq!(stored.half_life_days, 2.0);
+    let answer = lines(&s, &request(vec![1], None)).unwrap();
+    for (game, night) in p.games_ahead.iter().zip(&answer.players[0].nights) {
+        let (want, stored) = (p.game_line(game), priced_on(row, game.day).line);
+        assert_eq!(night.line.unwrap().to_line(), stored);
+        for k in 0..12 {
+            assert!((stored[k] - want[k]).abs() < 0.1, "{k}: {} is not {}", stored[k], want[k]);
+        }
+    }
+    let raw = serde_json::to_value(&row.raw).unwrap();
+    assert_eq!(raw["near"]["half_life_days"], 2.0);
+    assert_eq!(raw["near"]["rates"].as_object().unwrap().len(), 12);
+    let skill = explain(&s, 1).unwrap().skill;
+    assert_eq!(skill.near_rates.unwrap().to_line(), near.rates);
+    assert_eq!(skill.rates.to_line(), p.rates);
+
+    // without them every game reads the season's, and the row says nothing of them
+    let s = state_on(1, HashMap::new(), &near_rates(0.0));
+    let p = &s.projections[&1];
+    assert!(p.near.is_none() && explain(&s, 1).unwrap().skill.near_rates.is_none());
+    assert_eq!(p.rates_on(d("2026-12-06")), p.rates);
+    assert!(serde_json::to_value(&s.rows[&1].raw).unwrap().get("near").is_none());
+}
+
+#[test]
+fn a_change_in_what_he_does_now_is_a_change() {
+    let before = state_on(1, HashMap::new(), &near_rates(7.0));
+    let mut after = before.clone();
+    after.version = 2;
+    after.projections.get_mut(&1).unwrap().near.as_mut().unwrap().rates[1] *= 1.05;
+    let moved = changes(&before, &after);
+    assert_eq!(moved.players.iter().map(|c| (c.player_id, c.kind)).collect::<Vec<_>>(), [(1, ChangeKind::Moved)]);
+}
+
+#[test]
 fn state_and_changes() {
     let before = state(1, HashMap::new());
     let after = state(2, HashMap::from([(1, Availability { out_next: true, ..Default::default() })]));
@@ -342,10 +410,11 @@ fn a_game_added_after_the_build_is_served_on_the_morning_rows() {
         wemby.nights.iter().map(|n| n.date).collect::<Vec<_>>(),
         [d("2026-12-06"), d("2026-12-08"), d("2026-12-09"), d("2026-12-10")]
     );
-    // priced on the run it falls in, as the backend prices the stored timeline on its live schedule
+    // priced on the run it falls in, at what he does per minute that day
     let (added, before) = (&wemby.nights[2], &wemby.nights[1]);
     assert_eq!(added.opponent.as_deref(), Some("NYK"));
-    assert_eq!((added.chance, added.minutes, added.line), (before.chance, before.minutes, before.line));
+    assert_eq!((added.chance, added.minutes), (before.chance, before.minutes));
+    assert_eq!(added.line.unwrap().to_line(), priced_on(&later.rows[&1], added.date).line);
 
     // a caller asking what moved hears about SAS's players only
     let moved = changes(&morning, &later);

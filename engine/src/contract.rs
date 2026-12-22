@@ -434,9 +434,9 @@ pub fn run_on(timeline: &[Run], day: NaiveDate) -> Option<&Run> {
     timeline.iter().take_while(|run| run.0 <= day).last().or_else(|| timeline.first())
 }
 
-/// His chance and line on `day` from his stored row, exactly as the backend's snapshot reader
-/// (`live_projection.chance_on`, `run_line`) prices them: the run's chance, and his stored
-/// per-minute rates over the run's minutes, the stats that follow the ball scaled by its usage.
+/// His chance and line on `day` from his stored row: the run's chance, and his stored
+/// per-minute rates that day (`Row::rates_on`) over the run's minutes, the stats that follow the
+/// ball scaled by its usage.
 pub fn priced_on(row: &Row, day: NaiveDate) -> Priced {
     let Some(run) = run_on(&row.raw.timeline, day) else {
         return Priced { chance: 0.0, minutes: row.line.min, line: row.line.stats.to_line() };
@@ -446,7 +446,7 @@ pub fn priced_on(row: &Row, day: NaiveDate) -> Priced {
         return Priced { chance, minutes: row.line.min, line: row.line.stats.to_line() };
     }
     let (minutes, usage) = (run.4, if run.5 > 0.0 { run.5 } else { 1.0 });
-    let rates = row.raw.rates.to_line();
+    let rates = row.rates_on(day);
     let mut line = [0.0; 12];
     for (k, v) in line.iter_mut().enumerate() {
         *v = rates[k] * minutes * if USAGE_LINE[k] { usage } else { 1.0 };
@@ -566,8 +566,10 @@ pub struct Explain {
 /// What he does per minute, and what it was read from.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Skill {
-    /// Per minute, at his usual share of the offense.
+    /// Per minute over the rest of the season, at his usual share of the offense.
     pub rates: StatLine,
+    /// The same now: what a game today is priced on, closing to `rates` over the days after it.
+    pub near_rates: Option<StatLine>,
     pub games_played: usize,
     pub season_minutes: Option<f64>,
     pub prior_minutes: Option<f64>,
@@ -609,6 +611,7 @@ pub fn explain(state: &State, player_id: i64) -> Option<Explain> {
         state: state.reference(),
         skill: Skill {
             rates: StatLine::from_line(&p.rates),
+            near_rates: p.near.as_ref().map(|near| StatLine::from_line(&near.rates)),
             games_played: parts.games_played,
             season_minutes: parts.season_minutes,
             prior_minutes: parts.prior_minutes,
@@ -749,6 +752,7 @@ pub fn changes(from: &State, to: &State) -> Changes {
                     || priced_moved
                     || faced_moved
                     || then.rates != now.rates
+                    || then.near.map(|n| n.rates) != now.near.map(|n| n.rates)
                     || then.team != now.team;
                 if moved {
                     players.push(Change {
