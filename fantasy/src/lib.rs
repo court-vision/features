@@ -24,10 +24,17 @@
 //! z-scores, the category value they make, and that value leaned toward a matchup's close
 //! categories. It reads no engine state at all: the backend sends the lines.
 //!
+//! "Move browser processing to the server" brings the Week desk's own rules here from the browser. Its
+//! step 1 is the lineup's (`lineup_rules`: where a player can sit, what a swap moves, why a lineup
+//! can't be sent), the roster's (`roster_rules`: why a drop or an add is refused), the adds left
+//! (`adds`) and when an add counts (`pickup_timing`). They read one ESPN lineup (`week::board`) and no
+//! engine state.
+//!
 //! The wall: this crate depends on the engine, never the reverse, and the engine never sees a
 //! league. Nothing here reads a database, ESPN or a clock: the engine's state and the request are
 //! the inputs, and the same inputs give the same answer.
 
+pub mod adds;
 pub mod boards;
 pub mod categories;
 pub mod congestion;
@@ -35,15 +42,18 @@ pub mod day;
 pub mod draft;
 pub mod fit;
 pub mod ledger;
+pub mod lineup_rules;
 pub mod matchup;
 pub mod mock;
 pub mod moves;
 pub mod odds;
+pub mod pickup_timing;
 pub mod playoffs;
 pub mod price;
 pub mod projection;
 pub mod recap;
 pub mod request;
+pub mod roster_rules;
 pub mod scoring;
 pub mod seat;
 pub mod stats;
