@@ -243,7 +243,7 @@ pub enum Strip {
     Busy,
 }
 
-/// His week, a day at a time. `first_day`: the first day an add made now counts.
+/// His week, a day at a time. `first_day`: the first day he would count.
 pub fn strip(fa: &FreeAgent, days: &[WeekDay], open: &[usize], first_day: Option<usize>) -> Vec<Strip> {
     let day = |d: &WeekDay| {
         if !fa.game_days.contains(&d.index) {

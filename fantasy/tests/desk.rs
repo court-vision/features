@@ -836,6 +836,28 @@ mod the_matchup {
     }
 
     #[test]
+    fn a_player_is_priced_for_the_night_he_plays_as_the_grid_prices_him() {
+        let (mut s, g) = matchup();
+        s.mine[1].day_avg = Some(vec![None, Some(8.5)]);
+        let days = duel_days(&s, &g, &[]);
+        let ut = &days[1].rows[1];
+        assert_eq!((ut.you.as_ref().unwrap().fpts, ut.edge), (Some(8.5), Some(Leader::Opp)));
+        // What he scored on Monday is what he scored.
+        assert_eq!(days[0].rows[0].you.as_ref().unwrap().fpts, Some(24.5));
+    }
+
+    #[test]
+    fn whoever_counts_alone_in_a_spot_leads_it_below_zero_too() {
+        let (mut s, g) = matchup();
+        for fpts in [24.5, 0.0, -1.0, -2.5] {
+            s.mine[1].games[0] = Some(game(GameStatus::Final, Some(fpts)));
+            let alone = &duel_days(&s, &g, &[])[0].rows[0];
+            assert!(alone.opp.is_none());
+            assert_eq!(alone.edge, Some(Leader::You), "{fpts}");
+        }
+    }
+
+    #[test]
     fn a_finished_day_seats_both_sides_as_they_stood() {
         let (s, mut g) = matchup();
         let days = duel_days(&s, &g, &[]);
@@ -1002,6 +1024,22 @@ mod the_race {
         let r = race(&source(Some(2), vec![], vec![]), &midweek(), &[snap(1, 41.0, 30.0)], false);
         assert_eq!((r.points[2].you, r.points[2].opp, r.points[2].from), (76.0, 80.0, Some(From::Week)));
         assert_eq!(r.from_espn, 1);
+    }
+
+    #[test]
+    fn a_finished_week_ends_on_its_official_score_whatever_its_days_add_up_to() {
+        let mut g = grid(week(None), vec![]);
+        g.you = vec![total(Some(50.0), 50.0); 7];
+        g.opp = vec![total(Some(49.0), 49.0); 7];
+        let mut s = source(None, vec![], vec![]);
+        (s.you.current, s.opp.current) = (Some(352.5), Some(360.0));
+        let r = race(&s, &g, &[], true);
+        assert_eq!((r.end.you, r.end.opp, r.end.margin), (352.5, 360.0, -7.5));
+        assert_eq!(r.changes.iter().map(|c| (c.day, c.to)).collect::<Vec<_>>(), [(6, Leader::Opp)]);
+        // The days before it, and each day's own points, stay as they were stored.
+        assert_eq!((r.points[6].margin, r.days[6].you, r.days[6].opp, r.days[6].margin), (6.0, 50.0, 49.0, -7.5));
+        // With no official score on record, the days have the word.
+        assert_eq!(race(&source(None, vec![], vec![]), &g, &[], true).end.margin, 7.0);
     }
 
     #[test]

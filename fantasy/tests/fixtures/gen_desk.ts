@@ -2,7 +2,10 @@
 // them, worked out as the Week desk's component worked them out in the browser (WeekTerminal.tsx and
 // Market.tsx, their memos written out here as plain functions). One rule is newer than the browser's
 // (James, 2026-12-22): a later day is planned from the lineup carried into it, and sent from it
-// (`hold`, `shown`, `setDay`). Run from a frontend checkout of fc37023 (December 22, 2026), the last
+// (`hold`, `shown`, `setDay`). Four slips of the browser's are put right here as they are in Rust: the
+// matchup view prices a player by the night, as the grid does (`matchupDay`), whoever counts alone in a
+// spot leads it, below zero too (`edgeOf`), a finished points race ends on the official score (`ended`),
+// and a free agent's games before a scheduled swap are too soon to count (`row` in `poolOf`). Run from a frontend checkout of fc37023 (December 22, 2026), the last
 // that works the week out in the browser:
 //   FRONTEND=$PWD bun ../features/fantasy/tests/fixtures/gen_week.ts 12 23 /tmp/week.json
 //   FRONTEND=$PWD bun ../features/fantasy/tests/fixtures/gen_desk.ts /tmp/week.json 23 /tmp/desk.json
@@ -12,7 +15,7 @@ const lib = (name: string) => import(`${FE}/src/lib/${name}`);
 const { sourceFromApi, sourceFromStreamer } = await lib("week-source");
 const { pastSourceFromApi } = await lib("past-week");
 const { withVerdicts } = await lib("availability");
-const { buildWeekGrid, weekRoster, defaultViewDay } = await lib("week-grid");
+const { avgOn, buildWeekGrid, weekRoster, defaultViewDay } = await lib("week-grid");
 const L = await lib("lineup-editor");
 const { withoutDropped, unstageEverywhere, dropBlockedReason, addDropBlockedReason } = await lib("drops");
 const A = await lib("week-autoslot");
@@ -325,10 +328,10 @@ function viewOf(d: Desk, look: any) {
   const cats = source.format === "categories" && source.categories?.length;
   const history = df.history;
   const cols = cats ? (df.finished ? R.categoryFinalRace(source.categories, grid.days, source.weekCategories) : R.categoryRace(source.categories, grid.days, history, source.weekCategories)) : [];
-  const race = cats ? R.categoryRacePoints(cols) : R.buildRace({ days: grid.days, you: grid.you, opp: grid.opp, now: grid.now, history });
+  const race = cats ? R.categoryRacePoints(cols) : ended(R.buildRace({ days: grid.days, you: grid.you, opp: grid.opp, now: grid.now, history }), df.finished ? source : null);
   let matchup = null;
   if (look.matchup) {
-    const days = source.days.map((x: any) => buildMatchupDay(source, grid, x.index));
+    const days = source.days.map((x: any) => matchupDay(source, grid, x.index));
     matchup = { days: days.map((x: any) => ({ ...x, bars: dayBars(x, source).map(fighterless) })), week: weekSummary(source, d.unstaged), now: d.unstaged.now, projected: d.unstaged.projected, bars: weekBars(days, source, grid).map(fighterless) };
   }
   const adds = matchupAdds(df.adds, d.pendingPickups.map((p: any) => p.nba_date), landsOn);
@@ -342,6 +345,26 @@ function viewOf(d: Desk, look: any) {
     adds: adds && { ...adds, room: addsRoom(adds) }, race: { ...race, columns: cols }, matchup,
     stats: statsFa ? sourceFromStreamer(statsFa, source.days, df.schedules[statsFa.team] ?? null, d.addFrom) : null,
   };
+}
+
+/** A day of the matchup, your players priced for that night and whoever counts alone in a spot leading it. */
+function matchupDay(source: any, grid: any, day: number) {
+  const tonight = (seat: any) => seat && { ...seat, player: { ...seat.player, avg: avgOn(seat.player, day) } };
+  const seats = grid.lineups.seats.map((line: any, i: number) => (i === day ? line.map(tonight) : line));
+  const out = buildMatchupDay(source, { ...grid, lineups: { ...grid.lineups, seats } }, day);
+  const edgeOf = (r: any) => (!r.you?.counts === !r.opp?.counts ? r.edge : r.you?.counts ? "you" : "opp");
+  return { ...out, rows: out.rows.map((r: any) => ({ ...r, edge: edgeOf(r) })) };
+}
+
+/** A race of a week that is over (`source`) ends on the official score, whatever its stored days add up to. */
+function ended(race: any, source: any) {
+  const [you, opp] = [source?.you.current, source?.opp.current];
+  if (you == null || opp == null) return race;
+  const end = { ...race.end, you: r1(you), opp: r1(opp), margin: r1(you - opp) };
+  const points = [...race.points.slice(0, -1), end];
+  const widest = (side: number) => points.reduce((b: any, p: any) => (p.margin * side > (b?.margin ?? 0) * side ? p : b), null);
+  const days = race.days.map((d: any, i: number) => (i === race.days.length - 1 ? { ...d, margin: end.margin } : d));
+  return { ...race, points, days, end, changes: R.leadChanges(points), best: { you: widest(1), opp: widest(-1) } };
 }
 
 /** The market's three asks (Market.tsx, and the desk's replace menu). */
@@ -358,7 +381,7 @@ function poolOf(d: Desk, ask: any) {
   const gain = (fa: any, id: number, from: number | null) => M.gainOf(d.base, d.build({ incoming: d.coming(fa, id, from) }), id);
   const out = (g: any) => g && { drop: g.dropId === NO_DROP ? null : g.dropId, week: g.week, byDay: g.byDay };
   const priced = cheapest(7).some((id: number) => seasonOf(id) != null);
-  const row = (fa: any, day: number | null, from: number | null, best: any) => ({ player: fa.player_id, worth: faValue(fa, day, from), strip: M.stripFor(fa, source.days, open, d.addFrom), best });
+  const row = (fa: any, day: number | null, from: number | null, best: any) => ({ player: fa.player_id, worth: faValue(fa, day, from), strip: M.stripFor(fa, source.days, open, from), best });
   const answer: any = { day: null, room, open, priced, rows: [], drops: [] };
   const byGain = (day: number | null) => (a: any, b: any) => (day != null ? (b.byDay[day] ?? 0) - (a.byDay[day] ?? 0) : 0) || b.week - a.week;
   if (ask.ask === "week" || ask.ask === "day") {
