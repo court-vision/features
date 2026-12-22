@@ -177,6 +177,8 @@ pub fn add_refusal(a: &Add, holds: &Holds) -> Option<String> {
         let what = if a.scheduled { "Scheduling a pickup needs" } else { "Add and drop from here need" };
         return Some(format!("{what} an ESPN team."));
     };
+    let tomorrow = a.tomorrow.filter(|_| a.after_tip);
+    let roster = tomorrow.unwrap_or(board);
     if let Some(out) = a.drop.filter(|out| holds.protected.contains(&out.id)) {
         return Some(protected(&out.name));
     }
@@ -191,11 +193,14 @@ pub fn add_refusal(a: &Add, holds: &Holds) -> Option<String> {
             return Some(LANE_HOLDS.to_string());
         }
         // After today's first tip he leaves tomorrow, so his game tonight doesn't hold the add.
-        if !a.scheduled && !a.after_tip {
-            match board.players.iter().find(|p| p.player_id == out.id) {
-                None => return Some(format!("{} isn't on today's roster.", out.name)),
-                Some(p) if p.locked => return Some(format!("{} is locked until his game ends.", out.name)),
-                Some(_) => {}
+        if !a.scheduled {
+            match (roster.players.iter().find(|p| p.player_id == out.id), tomorrow) {
+                (None, Some(_)) => return Some(format!("{} isn't on tomorrow's roster.", out.name)),
+                (None, None) if !a.after_tip => return Some(format!("{} isn't on today's roster.", out.name)),
+                (Some(p), _) if p.locked && !a.after_tip => {
+                    return Some(format!("{} is locked until his game ends.", out.name));
+                }
+                _ => {}
             }
         }
     }
@@ -205,7 +210,6 @@ pub fn add_refusal(a: &Add, holds: &Holds) -> Option<String> {
     if !a.sample && !board.can_write {
         return Some(write_blocked(board.write_blocked_reason.as_deref()).to_string());
     }
-    let roster = a.tomorrow.filter(|_| a.after_tip).unwrap_or(board);
     if roster_room(roster) > 0 {
         return None;
     }

@@ -98,7 +98,7 @@ pub enum Act {
     Add {
         pick: Option<AddPick>,
     },
-    /// What a send made: those days' moves, those drops, the add with the drop it rode on.
+    /// What a send made: those days' moves, those drops (the one an add rode on among them), the add.
     Sent {
         days: Vec<usize>,
         drops: Vec<i64>,
@@ -181,12 +181,16 @@ pub fn apply(desk: &Desk, act: &Act) -> Acted {
             }
         }
         Act::Undrop { player } => next.drops.retain(|id| id != player),
-        Act::Add { pick } => pick_up(desk, &mut next, *pick),
+        Act::Add { pick } => {
+            if pick.is_none_or(|p| desk.free_agent(p.player).is_some()) {
+                pick_up(desk, &mut next, *pick);
+            }
+        }
         Act::Sent { days, drops, add } => {
             days.iter().for_each(|&day| clear(&mut next, day));
+            // The drop an add rode on is among them: the boards read since the send no longer say which it was.
             next.drops.retain(|id| !drops.contains(id));
             if *add {
-                next.drops.retain(|&id| Some(id) != desk.paired);
                 next.add = None;
             }
         }

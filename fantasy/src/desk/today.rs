@@ -103,19 +103,28 @@ pub fn stage_row(board: &LineupState, staged: &Staged, row: &Row) -> Staged {
 }
 
 /// The staging with a row taken back: only the players still where it put them, then whoever that took off
-/// another staged row goes back where that row puts him.
+/// another staged row goes back where that row puts him, while there is room for him.
 pub fn unstage_row(board: &LineupState, staged: &Staged, row: &Row, rows: &[Row]) -> Staged {
     let mine: Vec<i64> = row.moves.iter().filter(|m| landed(m, staged)).map(|m| m.player_id).collect();
     let mut next = unstage_moves(board, staged, &mine);
-    let mut others: Vec<&Row> =
-        rows.iter().filter(|r| r.id != row.id && r.stages() && r.subject_staged(&next)).collect();
+    let still = |r: &&Row| r.moves.first().is_some_and(|m| landed(m, staged) && !mine.contains(&m.player_id));
+    let mut others: Vec<&Row> = rows.iter().filter(|r| r.id != row.id && r.stages()).filter(still).collect();
     others.sort_by_key(|r| r.order());
     for r in others {
         let lost = |m: &&RowMove| staged.contains_key(&m.player_id) && !next.contains_key(&m.player_id);
         let back = pairs(r.moves.iter().filter(lost));
-        next = stage_moves(board, &next, &back);
+        let tried = stage_moves(board, &next, &back);
+        if r.subject_staged(&next) || problems(board, &tried).is_subset(&problems(board, &next)) {
+            next = tried;
+        }
     }
     next
+}
+
+/// What a staging breaks, each problem as one that can be compared.
+fn problems(board: &LineupState, staged: &Staged) -> HashSet<(Option<i64>, &'static str, String)> {
+    let found = validate(board, staged).into_iter();
+    found.map(|MoveError { player_id, code, message }| (player_id, code, message)).collect()
 }
 
 /// The rows that can be staged together on what is staged now, and the staging they make. The backend
@@ -124,18 +133,12 @@ pub fn unstage_row(board: &LineupState, staged: &Staged, row: &Row, rows: &[Row]
 pub fn stage_all<'a>(board: &LineupState, staged: &Staged, rows: &'a [Row]) -> (Staged, Vec<&'a Row>) {
     let mut left: Vec<&Row> = rows.iter().filter(|r| r.stages() && !r.is_staged(staged)).collect();
     left.sort_by_key(|r| r.order());
-    let problems = |s: &Staged| -> HashSet<(Option<i64>, &'static str, String)> {
-        validate(board, s)
-            .into_iter()
-            .map(|MoveError { player_id, code, message }| (player_id, code, message))
-            .collect()
-    };
     let mut next = staged.clone();
-    let mut known = problems(&next);
+    let mut known = problems(board, &next);
     let mut taken = Vec::new();
     for row in left {
         let tried = stage_row(board, &next, row);
-        let found = problems(&tried);
+        let found = problems(board, &tried);
         if found.is_subset(&known) {
             (next, known) = (tried, found);
             taken.push(row);

@@ -463,6 +463,16 @@ mod adding {
     }
 
     #[test]
+    fn after_the_tip_a_drop_already_gone_from_tomorrow_frees_nothing() {
+        let (wemby, gone) = (named(90, "Victor Wembanyama"), named(8, "Moussa Diabate"));
+        let (today, tomorrow) = (full(), board(roster()));
+        let late = Add { after_tip: true, tomorrow: Some(&tomorrow), ..add(&wemby, Some(&gone), &today) };
+        let why = |a: &Add| add_refusal(a, &Holds::default());
+        assert_eq!(why(&late).unwrap(), "Moussa Diabate isn't on tomorrow's roster.");
+        assert_eq!(why(&Add { after_tip: false, ..late }), None);
+    }
+
+    #[test]
     fn dropping_a_player_on_ir_makes_no_room() {
         let (wemby, hurt) = (named(90, "Victor Wembanyama"), named(7, "Kawhi Leonard"));
         let why = |a: &Add| add_refusal(a, &Holds::default());

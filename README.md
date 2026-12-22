@@ -742,13 +742,6 @@ built. `optimizer/tests/stats.rs` runs the route.
 cargo test --release --test stats
 ```
 
----
-
-# The Go lineup generator (retired)
-
-Everything below describes the Go service that ran here until 2026-11. It is kept as it was, unbuilt:
-the root `Dockerfile` now builds the optimizer, so its Docker instructions no longer apply.
-
 ### The Week desk (`fantasy/src/desk/`, on `fantasy/src/week/`)
 
 The desk in one answer, so the browser only draws it. The browser keeps the user's `choices` (staged
@@ -776,6 +769,13 @@ choices, presses and searches, each answered by the browser's own functions (`fi
 ```bash
 cargo test --release --test desk --test desk_parity
 ```
+
+---
+
+# The Go lineup generator (retired)
+
+Everything below describes the Go service that ran here until 2026-11. It is kept as it was, unbuilt:
+the root `Dockerfile` now builds the optimizer, so its Docker instructions no longer apply.
 
 ## Tech Stack
 
