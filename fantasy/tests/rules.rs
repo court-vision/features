@@ -423,7 +423,16 @@ mod adding {
     use super::*;
 
     fn add<'a>(player: &'a Named, drop: Option<&'a Named>, board: &'a LineupState) -> Add<'a> {
-        Add { player, on_waivers: false, drop, board: Some(board), scheduled: false, after_tip: false, sample: false }
+        Add {
+            player,
+            on_waivers: false,
+            drop,
+            board: Some(board),
+            scheduled: false,
+            after_tip: false,
+            tomorrow: None,
+            sample: false,
+        }
     }
 
     fn full() -> LineupState {
@@ -439,6 +448,18 @@ mod adding {
         assert_eq!(why(&add(&wemby, Some(&murray), &full())), None);
         assert_eq!(why(&add(&wemby, None, &full())).unwrap(), "Your roster is full: pick someone to drop.");
         assert_eq!(why(&add(&wemby, None, &board(roster()))), None);
+    }
+
+    #[test]
+    fn after_the_tip_an_add_joins_tomorrows_roster() {
+        let wemby = named(90, "Victor Wembanyama");
+        let (today, tomorrow) = (full(), board(roster()));
+        let why = |a: &Add| add_refusal(a, &Holds::default());
+        // Someone dropped tonight plays the night out, and his spot is open from tomorrow.
+        let late = Add { after_tip: true, tomorrow: Some(&tomorrow), ..add(&wemby, None, &today) };
+        assert_eq!(why(&late), None);
+        // Unread, today's board stands in for it.
+        assert_eq!(why(&Add { tomorrow: None, ..late }).unwrap(), "Your roster is full: pick someone to drop.");
     }
 
     #[test]

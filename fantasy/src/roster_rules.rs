@@ -163,6 +163,9 @@ pub struct Add<'a> {
     pub scheduled: bool,
     /// Today's first tip has passed: an add made now counts from tomorrow.
     pub after_tip: bool,
+    /// Tomorrow's board, when read: after the tip the add joins that roster, where whoever was dropped
+    /// tonight has left his spot open.
+    pub tomorrow: Option<&'a LineupState>,
     pub sample: bool,
 }
 
@@ -202,10 +205,11 @@ pub fn add_refusal(a: &Add, holds: &Holds) -> Option<String> {
     if !a.sample && !board.can_write {
         return Some(write_blocked(board.write_blocked_reason.as_deref()).to_string());
     }
-    if roster_room(board) > 0 {
+    let roster = a.tomorrow.filter(|_| a.after_tip).unwrap_or(board);
+    if roster_room(roster) > 0 {
         return None;
     }
     let Some(out) = a.drop else { return Some("Your roster is full: pick someone to drop.".to_string()) };
-    let on_ir = board.players.iter().any(|p| p.player_id == out.id && p.lineup_slot_id == IR_SLOT_ID);
+    let on_ir = roster.players.iter().any(|p| p.player_id == out.id && p.lineup_slot_id == IR_SLOT_ID);
     on_ir.then(|| format!("Your roster is full, and dropping {} from IR frees no spot.", out.name))
 }

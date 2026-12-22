@@ -2,11 +2,12 @@
 // them, worked out as the Week desk's component worked them out in the browser (WeekTerminal.tsx and
 // Market.tsx, their memos written out here as plain functions). One rule is newer than the browser's
 // (James, 2026-12-22): a later day is planned from the lineup carried into it, and sent from it
-// (`hold`, `shown`, `setDay`). Four slips of the browser's are put right here as they are in Rust: the
+// (`hold`, `shown`, `setDay`). Five slips of the browser's are put right here as they are in Rust: the
 // matchup view prices a player by the night, as the grid does (`matchupDay`), whoever counts alone in a
 // spot leads it, below zero too (`edgeOf`), a finished points race ends on the official score (`ended`),
-// and a free agent's games before a scheduled swap are too soon to count (`row` in `poolOf`). Run from a frontend checkout of fc37023 (December 22, 2026), the last
-// that works the week out in the browser:
+// a free agent's games before a scheduled swap are too soon to count (`row` in `poolOf`), and an add
+// made after the day's first tip needs a spot on tomorrow's roster, not on today's (`tomorrow`). Run from
+// a frontend checkout of fc37023 (December 22, 2026), the last that works the week out in the browser:
 //   FRONTEND=$PWD bun ../features/fantasy/tests/fixtures/gen_week.ts 12 23 /tmp/week.json
 //   FRONTEND=$PWD bun ../features/fantasy/tests/fixtures/gen_desk.ts /tmp/week.json 23 /tmp/desk.json
 //   gzip -9n < /tmp/desk.json > ../features/fantasy/tests/fixtures/desk_parity.json.gz
@@ -144,8 +145,10 @@ function deskOf(facts: any, df: any, given: Choices) {
   const roster = weekRoster(source);
   const pinned = given.add ? { faId: given.add.player, replaces: given.add.drop ?? NO_DROP, from: given.add.from, held: given.add.took ?? undefined } : null;
   const { drops, mode } = given;
-  const onBoard = (id: number) => rawToday.players.find((p: any) => p.player_id === id);
-  const paired = !pinned || pinned.replaces !== NO_DROP || !rawToday || M.rosterRoom(rawToday) > 0 ? null : drops.find((id) => !!onBoard(id) && onBoard(id).lineup_slot_id !== IR) ?? null;
+  const tomorrow = addFrom != null && addFrom !== todayDay ? rawBoards[addFrom] ?? null : null;
+  const joins = rawToday && (tomorrow ?? rawToday);
+  const joining = (id: number) => joins.players.find((p: any) => p.player_id === id);
+  const paired = !pinned || pinned.replaces !== NO_DROP || !joins || M.rosterRoom(joins) > 0 ? null : drops.find((id) => !!joining(id) && joining(id).lineup_slot_id !== IR) ?? null;
   const pairedFrom = paired != null ? pinned!.from ?? addFrom : null;
   const dropFrom = addFrom ?? todayDay;
   const leaves = dropFrom == null ? [] : drops.map((id) => ({ id, from: id === paired && pairedFrom != null ? pairedFrom : dropFrom }));
@@ -209,7 +212,7 @@ function deskOf(facts: any, df: any, given: Choices) {
     return dropBlockedReason({ player: { id, name: nameOf(id) }, board: rawToday, laneHolders, protectedIds, scheduled: p ? { add: p.add.name, day: dayLabel(p.nba_date) } : null, pinnedDrops: pinned?.replaces === id, demo: df.sample, afterTip: addFrom != null, tomorrow: addFrom != null ? rawBoards[addFrom] ?? null : null });
   };
   const choices: Choices = { ...given, staged: stagedByDay, held: [...held].sort((a, b) => a - b) };
-  return { facts, df, choices, rawBoards, todayDay, rawToday, rawBoard, source, addFrom, roster, pinned, drops, mode, paired, dropFrom, leaves, boards, played, held, stagedByDay, staging, shown, isRaw, beforeSend, pending, board, build, base, unstaged, weekFor, weekWith, faById, coming, now, laneHolders, protectedIds, pendingPickups, nameOf, dayLabel, dropReason };
+  return { facts, df, choices, rawBoards, todayDay, rawToday, tomorrow, rawBoard, source, addFrom, roster, pinned, drops, mode, paired, dropFrom, leaves, boards, played, held, stagedByDay, staging, shown, isRaw, beforeSend, pending, board, build, base, unstaged, weekFor, weekWith, faById, coming, now, laneHolders, protectedIds, pendingPickups, nameOf, dayLabel, dropReason };
 }
 type Desk = ReturnType<typeof deskOf>;
 
@@ -301,7 +304,7 @@ function viewOf(d: Desk, look: any) {
     const { replaces, from } = d.pinned;
     const rides = d.paired != null ? { id: d.paired, name: d.nameOf(d.paired) } : null;
     const out = swapOut ? { id: swapOut.id, name: swapOut.name } : rides;
-    const refusal = addDropBlockedReason({ today: d.rawToday, from, afterTip: d.addFrom != null, add: { id: fa.player_id, name: fa.name, waivers: fa.acquisition_status === "waivers" }, out, protectedIds: d.protectedIds, laneHolders: d.laneHolders, pending: d.pendingPickups, dayLabel: d.dayLabel, room: M.rosterRoom(d.rawToday), demo: df.sample });
+    const refusal = addDropBlockedReason({ today: d.rawToday, from, afterTip: d.addFrom != null, add: { id: fa.player_id, name: fa.name, waivers: fa.acquisition_status === "waivers" }, out, protectedIds: d.protectedIds, laneHolders: d.laneHolders, pending: d.pendingPickups, dayLabel: d.dayLabel, room: M.rosterRoom(d.tomorrow ?? d.rawToday), demo: df.sample });
     const lands = from ?? d.addFrom;
     const leaving = swapOut ?? (rides ? d.roster.find((p: any) => p.id === rides.id) ?? null : null);
     const numbered = d.rawBoard != null;
@@ -375,7 +378,7 @@ function poolOf(d: Desk, ask: any) {
   const cheapest = (k: number) => M.dropCandidates(kept, d.board, k, d.protectedIds);
   const seasonOf = (id: number) => d.roster.find((p: any) => p.id === id)?.season ?? null;
   const avgOf = (id: number) => d.roster.find((p: any) => p.id === id)?.avg ?? null;
-  const rb = d.rawToday ?? d.board;
+  const rb = d.tomorrow ?? d.rawToday ?? d.board;
   const room = M.rosterRoom(rb && d.drops.length ? { ...rb, players: rb.players.filter((p: any) => !d.drops.includes(p.player_id)) } : rb);
   const heldDrops = new Set([...d.laneHolders, ...d.pendingPickups.flatMap((p: any) => (p.drop ? [p.drop.player_id] : []))]);
   const gain = (fa: any, id: number, from: number | null) => M.gainOf(d.base, d.build({ incoming: d.coming(fa, id, from) }), id);

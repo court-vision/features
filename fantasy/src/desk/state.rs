@@ -116,7 +116,8 @@ impl<'a> Desk<'a> {
         // A day already played, or not read, holds no plan.
         choices.held.retain(|&d| d >= first_open && raw.get(d).is_some_and(Option::is_some));
 
-        let paired = paired_drop(&choices, today_of(raw, today));
+        let joins = today_of(raw, today).map(|b| tomorrow_of(raw, today, adds_from).unwrap_or(b));
+        let paired = paired_drop(&choices, joins);
         let paired_from = choices.add.and_then(|a| a.from).or(drops_from);
         let leave = |&id: &i64| Some(Leave { id, from: if Some(id) == paired { paired_from } else { drops_from }? });
         let leaves: Vec<Leave> = choices.drops.iter().filter_map(leave).collect();
@@ -188,6 +189,11 @@ impl<'a> Desk<'a> {
     /// Today's board as ESPN holds it: what an add or a drop made now is checked against.
     pub fn espn_today(&self) -> Option<&'a LineupState> {
         today_of(self.raw, self.today)
+    }
+
+    /// Tomorrow's board as ESPN holds it, once an add or a drop made now counts from there.
+    pub fn tomorrow(&self) -> Option<&'a LineupState> {
+        tomorrow_of(self.raw, self.today, self.adds_from)
     }
 
     /// A day's staged moves, only those that still differ from its board.
@@ -362,8 +368,7 @@ impl<'a> Desk<'a> {
             player: &self.named(id),
             board: self.espn_today(),
             after_tip: self.adds_from.is_some(),
-            // A week read before ESPN's day turned still calls the day it turned to tomorrow.
-            tomorrow: self.adds_from.filter(|_| self.adds_from != self.today).and_then(|d| self.raw.get(d)?.as_ref()),
+            tomorrow: self.tomorrow(),
             in_staged_add: self.choices.add.is_some_and(|a| a.drop == Some(id)),
             sample: self.facts.sample,
         };
@@ -379,7 +384,8 @@ impl<'a> Desk<'a> {
 
     /// Open roster spots once every staged drop is made.
     pub fn room(&self) -> i64 {
-        let Some(b) = self.espn_today().or(anchor(&self.boards, self.today)) else { return 0 };
+        let today = || self.espn_today().or(anchor(&self.boards, self.today));
+        let Some(b) = self.tomorrow().or_else(today) else { return 0 };
         let mut b = b.clone();
         b.players.retain(|p| !self.choices.drops.contains(&p.player_id));
         roster_room(&b)
@@ -404,6 +410,12 @@ fn staging_on(boards: &[Option<LineupState>], staged: &BTreeMap<usize, Staged>) 
     boards.iter().enumerate().map(day).collect()
 }
 
+/// The board of the day adds count from, when that isn't today. A week read before ESPN's day turned still
+/// calls the day it turned to tomorrow.
+fn tomorrow_of(boards: &[Option<LineupState>], today: Option<usize>, from: Option<usize>) -> Option<&LineupState> {
+    from.filter(|_| from != today).and_then(|d| boards.get(d)?.as_ref())
+}
+
 /// The first day an add made now counts, once today's first tip has passed or a game of either roster
 /// has started. None while today still counts.
 fn adds_from(source: &WeekSource, board: Option<&LineupState>, now: Option<NaiveDateTime>) -> Option<usize> {
@@ -418,10 +430,10 @@ fn adds_from(source: &WeekSource, board: Option<&LineupState>, now: Option<Naive
     adds_count_from(today, tip, now.unwrap_or(NaiveDateTime::MIN), started)
 }
 
-/// The staged drop an add into an open spot needs, with the roster full: the first of someone on it (a
-/// player on IR frees no spot).
-fn paired_drop(choices: &Choices, today: Option<&LineupState>) -> Option<i64> {
-    let board = today.filter(|b| choices.add.is_some_and(|a| a.drop.is_none()) && roster_room(b) == 0)?;
+/// The staged drop an add into an open spot needs, with the roster it joins full: the first of someone on
+/// it (a player on IR frees no spot).
+fn paired_drop(choices: &Choices, joins: Option<&LineupState>) -> Option<i64> {
+    let board = joins.filter(|b| choices.add.is_some_and(|a| a.drop.is_none()) && roster_room(b) == 0)?;
     let frees = |id: i64| board.players.iter().any(|p| p.player_id == id && p.lineup_slot_id != IR_SLOT_ID);
     choices.drops.iter().copied().find(|&id| frees(id))
 }
