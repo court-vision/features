@@ -1166,13 +1166,14 @@ impl State {
             return true;
         }
         let cwd = self.cwd.clone().unwrap_or_default();
-        let arg = words
-            .iter()
-            .skip(1)
-            .find(|w| *w == "-" || !w.starts_with('-'));
+        // The word the command runs: each of them reads its first word, whatever it looks like.
+        let arg = words.get(1);
         let segs = match arg {
-            // `cd -` goes back, and `ls @out` lists a macro: neither names a folder.
-            Some(a) if a == "-" || a.starts_with('@') => return true,
+            // `cd -` goes back, and `ls @out` lists a macro: neither names a folder. Only `cd` goes
+            // back and only `ls` lists, so `nav -` or `cd @out` is a folder that isn't there.
+            Some(a) if (cmd == "cd" && a == "-") || (cmd == "ls" && a.starts_with('@')) => {
+                return true;
+            }
             Some(a) => paths::resolve_path(&cwd, a),
             // A bare `cd` goes home; a bare `ls` or `nav` is about here.
             None if cmd == "cd" => vec![WEEK_DIR.to_string()],

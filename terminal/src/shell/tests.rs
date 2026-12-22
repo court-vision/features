@@ -382,6 +382,19 @@ fn the_gray_guess_leads_somewhere_from_here() {
 }
 
 #[test]
+fn the_gray_guess_checks_the_word_the_command_runs() {
+    let mut t = term();
+    t.run("cd ..")
+        .run("cd @missing")
+        .run("cd --bad /week/paint-beasts");
+    assert_eq!(t.cursor_row().1, "/week ❯");
+    // `cd` runs its first word: `@missing` and `--bad` are folders that aren't there, so neither line
+    // is a guess (only `ls` lists a macro, only `cd` goes back with `-`). The guess is a team.
+    t.keys("cd ");
+    assert_eq!(t.cursor_row().1, "/week ❯ cd paint-beasts/");
+}
+
+#[test]
 fn the_folder_guess_is_never_where_the_prompt_is() {
     let mut t = term();
     t.run("cd tue");
