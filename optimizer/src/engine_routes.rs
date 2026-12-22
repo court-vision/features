@@ -1,7 +1,7 @@
 //! The pricing engine's contract, served beside the optimizers (the "Pricing engine service" plan):
 //! `POST /v1/lines`, `GET /v1/players/{id}/explain`, `GET /v1/state`,
 //! `GET /v1/changes?since=<version>` and `GET /v1/rows`, each answered from one state, the newest the
-//! engine built; and `POST /v1/rerun`, which cron-runner calls with the events it routes to the
+//! engine built; and `POST /v1/rerun`, which gofer calls with the events it routes to the
 //! engine. Without a database URL the engine never runs: the reads answer 503, and a rerun answers
 //! 200 with nothing done, so its events do not pile up.
 //!
@@ -140,7 +140,7 @@ pub async fn rows(State(config): State<Config>) -> Response {
     .into_response()
 }
 
-/// A batch of events from cron-runner: `{"trigger": "event", "events": [{"id", "kind", "keys", "at"}]}`,
+/// A batch of events from gofer: `{"trigger": "event", "events": [{"id", "kind", "keys", "at"}]}`,
 /// or no body at all on a clock run (the day turning). Every kind is answered alike (a new stored
 /// morning is built and compared, anything else reruns on the day as it stands), so the events are
 /// only counted and named in the log.
@@ -153,9 +153,9 @@ pub struct Rerun {
 }
 
 /// Rebuild from what the tables hold now, and answer once the new state is published: 200 with what
-/// was done, 503 when the database could not be read (cron-runner keeps the events and asks again).
+/// was done, 503 when the database could not be read (gofer keeps the events and asks again).
 pub async fn rerun(State(config): State<Config>, body: axum::body::Bytes) -> Response {
-    // cron-runner's clock runs send an empty body (with its JSON content type)
+    // gofer's clock runs send an empty body (with its JSON content type)
     let req = if body.iter().all(u8::is_ascii_whitespace) {
         Rerun { trigger: Some("clock".into()), events: Vec::new() }
     } else {

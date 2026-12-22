@@ -1,7 +1,7 @@
 //! The engine as a service: it prices every player from what the tables hold now, and keeps the
 //! state it built for `lines`, `rows`, `explain`, `state` and `changes`. It rebuilds when told to.
 //!
-//! Nothing here polls. cron-runner calls `POST /v1/rerun` with the events written to `ops.events`
+//! Nothing here polls. gofer calls `POST /v1/rerun` with the events written to `ops.events`
 //! (a verdict, a note, a schedule change, a player's team, a stored snapshot, a game's box score at
 //! its final, last night's box scores) and as the day turns, and each call is one
 //! `Engine::refresh`: a newly stored morning is built beside the stored snapshot and compared

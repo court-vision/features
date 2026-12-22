@@ -13,7 +13,7 @@ its code stays here, but nothing builds or runs it.
 Beside it is **`engine/`**, the pricing engine: one place that estimates what an NBA player will do, and
 knows nothing about fantasy. It is being built in steps (the "Pricing engine service" plan) and runs
 inside the same binary: it prices every player from what Postgres holds now (a game counts as played
-the moment it is final), rebuilds whenever cron-runner tells it something changed or the day turned,
+the moment it is final), rebuilds whenever gofer tells it something changed or the day turned,
 checks each morning the data platform stores against its own build, and serves the backend's prices.
 
 **`terminal/`** is not part of the service: Court Vision's terminal views in Rust (ratatui), compiled to
@@ -127,7 +127,7 @@ snapshot (`live_projection.run_on` and `run_line`), on every game fantasy counts
 the backend's comparison (`services/engine_client.py`, endpoint `engine_lines` on the Latency tab) can
 call any difference a bug.
 
-**Steps 3 and 4 (prices read it; reruns on events):** nothing polls. cron-runner listens to the events
+**Steps 3 and 4 (prices read it; reruns on events):** nothing polls. gofer listens to the events
 written to `ops.events` (a verdict, a note, a schedule change, a player's team, a stored snapshot, last
 night's box scores) and calls `POST /v1/rerun` with them. A newly stored morning is built beside the
 stored snapshot and compared; anything else rebuilds the current morning from what the tables hold now
@@ -144,12 +144,12 @@ morning matches. On start the engine builds the newest stored morning by itself,
 is the fantasy day (`service::fantasy_day`: it turns at 3 AM Eastern, as ESPN's does; never before the
 stored morning), and the loader reads the game log through that day: a game of the day has lines only
 once it is over (the data platform's live-stats run writes them at the final and records a
-`box_scores.stored` event, which cron-runner reruns on), so it counts as played and its teams' games
+`box_scores.stored` event, which gofer reruns on), so it counts as played and its teams' games
 ahead start the next day (`build_morning`'s `finished`, in lockstep with the data platform); their
 players read their availability verdicts as the next day will, so one the NBA's report already wrote
 for tomorrow's game counts over tonight's (`load::known_absences`'s `turned`). Its night
 is still served, priced as the player's next game the way the row's timeline prices it, so the nights
-keep the backend's shape. cron-runner also reruns as the day turns. A newly stored morning is still
+keep the backend's shape. gofer also reruns as the day turns. A newly stored morning is still
 built beside and compared (`engine_shadow`; `behind`, with nothing compared, when the day has already
 turned past it), and the state is published whatever the comparison says: `morning.matched` is a
 check on the port, not a gate. The backend prices from the engine whenever it answers on a day no
@@ -226,7 +226,7 @@ with no position (so his minutes count as before). The lift is `position_lift` i
 | `GET /v1/state` | The state answering now (`basis`, `morning`), and the last morning's comparison (`shadow`, `problem`) |
 | `GET /v1/changes?since=N` | Who moved between two kept states |
 | `GET /v1/rows` | Every player's row as `nba.player_projections` stores it, from the state answering, with that state |
-| `POST /v1/rerun` | cron-runner's events: rebuild, and answer once the new state is published (503 when Postgres can't be read) |
+| `POST /v1/rerun` | gofer's events: rebuild, and answer once the new state is published (503 when Postgres can't be read) |
 | `POST /v1/morning` | The data platform's morning: `{season, as_of, notes: ["hand"], ["analyst"] or both, reading?}` -> every player's stored-shape row per build, what was read, and with `"reading": true` the season as the model reads it (400 for a request it can't build, 503 when Postgres can't be read) |
 | `POST /v1/morning/try` | One player as he stands and as a note would leave him: `{season, as_of, analyst_notes, player_id, note}` -> `before`, `after` (line, games, timeline) and how the note stands; both sides null when he is not projected |
 

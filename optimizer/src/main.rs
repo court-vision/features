@@ -51,7 +51,7 @@ async fn main() {
 }
 
 /// The pricing engine, when the service has a database to read. It builds the newest stored
-/// morning on start, then rebuilds when cron-runner calls `POST /v1/rerun`; it reads the analyst's
+/// morning on start, then rebuilds when gofer calls `POST /v1/rerun`; it reads the analyst's
 /// notes unless `ENGINE_ANALYST_LIVE` is `false`, as the data platform does while its analyst is
 /// live.
 fn start_engine() -> Option<std::sync::Arc<engine::service::Engine>> {
