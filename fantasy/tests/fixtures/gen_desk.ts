@@ -449,7 +449,8 @@ function pressed(d: Desk, act: any): { choices: Choices; changed: number[] } {
   return { choices: { staged, held: [...held].sort((x, y) => x - y), drops, add, mode, view_day: d.choices.view_day }, changed };
 }
 
-const weeks = JSON.parse(await Bun.file(weeksArg).text());
+// A week with no days has no desk: the page says there is no matchup.
+const weeks = JSON.parse(await Bun.file(weeksArg).text()).filter((w: any) => w.request.facts.week.days.length);
 const cases = weeks.map(({ request: { facts, ask } }: any) => {
   const { desk, choices, look, roster, open, n } = scenario(facts, ask);
   const d = deskOf(facts, desk, choices);

@@ -116,9 +116,15 @@ function scenario(k: number) {
     return out;
   };
 
+  // Most weeks ESPN carries a day's lineup into the next (so a staged day carries too); a day
+  // with its own edit is seated afresh, newcomers on the bench.
+  const carries = chance(0.7);
+  let lastSeating: Map<number, number> | null = null;
   const boardFor = (i: number) => {
     const ps = mine.filter((p) => onDay(p, i));
-    const seating = seat(ps);
+    const before = lastSeating;
+    const seating = carries && before && chance(0.75) ? new Map(ps.map((p) => [p.id, before.get(p.id) ?? 12])) : seat(ps);
+    lastSeating = seating;
     const d = days[i];
     return {
       nba_date: chance(0.95) ? d.date : days[(i + 1) % n].date,
@@ -344,6 +350,14 @@ function expectedOf({ facts, ask, terminal }: any) {
 const cases = [];
 for (let k = 0; k < COUNT; k++) {
   const request = scenario(k);
+  cases.push({ request, expected: expectedOf(request) });
+}
+// Edges random weeks don't reach: a week with no days read (a roster and nothing else), with
+// and without a board, and with its own day 0 asked back.
+for (const [withBoard, view] of [[false, null], [true, null], [true, 0]] as const) {
+  const request: any = scenario(0);
+  request.facts = { ...request.facts, week: { ...request.facts.week, days: [] }, boards: withBoard ? request.facts.boards : [], today_day: null, verdicts: [] };
+  request.ask = { ...request.ask, view_day: view, staged: {}, held: [], dropping: [], incoming: [] };
   cases.push({ request, expected: expectedOf(request) });
 }
 await Bun.write(outArg ?? "/tmp/weekparity/cases.json", JSON.stringify(cases));

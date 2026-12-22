@@ -468,7 +468,8 @@ fn build(input: &GridInput, part: Part) -> WeekGrid {
         let carried = if d.kind == DayKind::Future && d.index > 0 { roster_sets[d.index - 1].clone() } else { None };
         roster_sets.push(own.or(carried));
     }
-    let rostered = |id: i64, day: usize| roster_sets[day].as_ref().is_none_or(|s| s.contains(&id));
+    // A day the week doesn't have (an empty week's default view) reads as a day not read.
+    let rostered = |id: i64, day: usize| roster_sets.get(day).and_then(Option::as_ref).is_none_or(|s| s.contains(&id));
     // Players dropped since a finished day are on that day's lineup, and nowhere else.
     let gone_ids: HashSet<i64> = source.gone.mine.iter().map(|p| p.id).collect();
     let roster: Vec<&SourcePlayer> = current.iter().copied().chain(source.gone.mine.iter()).collect();
@@ -570,6 +571,11 @@ fn build(input: &GridInput, part: Part) -> WeekGrid {
     let ir_ids: HashSet<i64> = board
         .map(|b| b.players.iter().filter(|p| p.lineup_slot_id == IR_SLOT_ID).map(|p| p.player_id).collect())
         .unwrap_or_default();
+    // In IR on a day: as ESPN has that day set (its own board, or carried), else as today's board has it.
+    let ir_on = |id: i64, day: usize| match as_set_by_day.get(day).and_then(Option::as_ref).and_then(|m| m.get(&id)) {
+        Some(slot) => *slot == IR_SLOT_ID,
+        None => ir_ids.contains(&id),
+    };
 
     let eligible_of = |p: &SourcePlayer| -> Vec<i64> {
         match board_by_id.get(&p.id) {
@@ -662,7 +668,7 @@ fn build(input: &GridInput, part: Part) -> WeekGrid {
         let players = pool_on(d.index);
         let cands: Vec<PlanCandidate> = players
             .iter()
-            .filter(|p| Some(p.id) != out && !ir_ids.contains(&p.id))
+            .filter(|p| Some(p.id) != out && !ir_on(p.id, d.index))
             .filter(|p| game_on(p, d.index).is_some_and(|g| !g.out && g.status != GameStatus::Final))
             .map(|p| PlanCandidate { id: p.id, avg: avg_on(p, d.index), eligible: eligible_of(p) })
             .collect();
@@ -679,7 +685,7 @@ fn build(input: &GridInput, part: Part) -> WeekGrid {
             if plan.contains_key(&p.id) {
                 continue;
             }
-            if ir_ids.contains(&p.id) {
+            if ir_on(p.id, d.index) {
                 plan.insert(p.id, IR_SLOT_ID);
                 continue;
             }
@@ -851,8 +857,9 @@ fn build(input: &GridInput, part: Part) -> WeekGrid {
             rows.push(later_row(p));
         }
     } else if let (true, Some((vb, vst))) = (board_rows, view_board) {
-        // The day's lineup as it will stand: its own staged moves, or the ones carried into it.
-        let carried: Staged = match as_set_by_day.get(view_day).and_then(Option::as_ref) {
+        // The day's lineup as it will stand: its own staged moves or the ones carried into it, with a
+        // previewed pickup seated (and anyone he moves).
+        let carried: Staged = match day_assign.get(view_day).and_then(Option::as_ref) {
             Some(eff) => vb
                 .players
                 .iter()
@@ -904,16 +911,16 @@ fn build(input: &GridInput, part: Part) -> WeekGrid {
         let mut benched: Vec<&SourcePlayer> = current
             .iter()
             .copied()
-            .filter(|p| !has_row(&rows, p.id) && !ir_ids.contains(&p.id) && rostered(p.id, view_day))
+            .filter(|p| !has_row(&rows, p.id) && !ir_on(p.id, view_day) && rostered(p.id, view_day))
             .collect();
         benched.sort_by(by_game_then_avg(view_day));
         for p in benched {
             rows.push(row_for(p, RowKind::Player, Some(BENCH_SLOT_ID), "BE".into()));
         }
-        for p in current.iter().filter(|p| ir_ids.contains(&p.id)) {
+        for p in current.iter().filter(|p| ir_on(p.id, view_day)) {
             rows.push(row_for(p, RowKind::Player, Some(IR_SLOT_ID), "IR".into()));
         }
-        for p in current.iter().filter(|p| !ir_ids.contains(&p.id) && !rostered(p.id, view_day)) {
+        for p in current.iter().filter(|p| !ir_on(p.id, view_day) && !rostered(p.id, view_day)) {
             rows.push(later_row(p));
         }
     }
@@ -1123,11 +1130,8 @@ fn build(input: &GridInput, part: Part) -> WeekGrid {
             };
             let mut groups: HashMap<i64, Vec<&SourcePlayer>> = HashMap::new();
             for p in players {
-                let slot = assign.get(&p.id).copied().unwrap_or(if ir_ids.contains(&p.id) {
-                    IR_SLOT_ID
-                } else {
-                    BENCH_SLOT_ID
-                });
+                let slot =
+                    assign.get(&p.id).copied().unwrap_or(if ir_on(p.id, d.index) { IR_SLOT_ID } else { BENCH_SLOT_ID });
                 groups.entry(slot).or_default().push(p);
             }
             for list in groups.values_mut() {

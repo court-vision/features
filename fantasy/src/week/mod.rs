@@ -90,12 +90,35 @@ fn anchor(boards: &[Option<LineupState>], today: Option<usize>) -> Option<&Lineu
     today.and_then(|t| boards.get(t)).and_then(Option::as_ref).or_else(|| boards.iter().flatten().next())
 }
 
-/// Refuses an ask that names a day the week doesn't have.
+/// The most seats a board may lay out, every slot's count together (bench and IR included). ESPN's
+/// leagues use under 30; the grid builds a row per seat for every day, so a larger board is refused
+/// before anything is built.
+pub const MAX_BOARD_SEATS: i64 = 64;
+
+/// Refuses facts no league has, before anything is laid out from them.
+pub fn check_facts(facts: &Facts) -> Result<(), Refused> {
+    let mut boards = facts.boards.iter().flatten().flatten();
+    let oversized = |b: &LineupState| {
+        b.slots.iter().any(|s| s.count < 0)
+            || b.slots.iter().try_fold(0i64, |sum, s| sum.checked_add(s.count)).is_none_or(|n| n > MAX_BOARD_SEATS)
+    };
+    if boards.any(oversized) {
+        return Err(Refused::new(
+            BAD,
+            format!("a board lays out more than {MAX_BOARD_SEATS} seats, or a slot fewer than none"),
+        ));
+    }
+    Ok(())
+}
+
+/// Refuses an ask that names a day the week doesn't have, and facts no league has.
 pub fn check(req: &WeekRequest) -> Result<(), Refused> {
     let n = req.facts.week.days.len();
     let ask = &req.ask;
+    check_facts(&req.facts)?;
     let bad = |what: &str| Err(Refused::new(BAD_ASK, format!("{what} names a day the week doesn't have")));
-    if n > 0 && ask.view_day.is_some_and(|d| d >= n) {
+    // An empty week's own view is day 0 (what its answer names), so a desk may send that back.
+    if ask.view_day.is_some_and(|d| d >= n.max(1)) {
         return bad("view_day");
     }
     if ask.staged.keys().any(|d| *d >= n) || ask.held.iter().any(|d| *d >= n) {
@@ -103,6 +126,10 @@ pub fn check(req: &WeekRequest) -> Result<(), Refused> {
     }
     if ask.dropping.iter().any(|l| l.from >= n) {
         return bad("a drop");
+    }
+    // A stretch runs from `from` (a day of the week) up to `until` (exclusive: the week's end at most).
+    if ask.incoming.iter().any(|x| x.from.is_some_and(|f| f >= n) || x.until.is_some_and(|u| u > n)) {
+        return bad("a previewed player's stretch");
     }
     if ask.incoming.iter().any(|x| x.player.games.len() != n) {
         return Err(Refused::new(BAD_ASK, "a previewed player's games must cover every day of the week"));
