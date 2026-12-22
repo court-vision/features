@@ -26,7 +26,7 @@ use crate::roster_rules::{add_refusal, unstage_from, write_blocked, Add, Named};
 use crate::week::board::{slot_of, LineupState, Staged, IR_SLOT_ID, SLOT_ORDER};
 use crate::week::facts::Facts;
 use crate::week::grid::{round1, week_roster, Incoming, Leave, Mode, WeekGrid};
-use crate::week::source::{DayKind, SourcePlayer, WeekSource};
+use crate::week::source::{DayKind, PerSide, SourcePlayer, WeekSource};
 use crate::Refused;
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -154,6 +154,8 @@ pub struct TrayAdd {
     pub gain: f64,
     /// Made now, then on each later day he plays.
     pub timings: Vec<Timing>,
+    /// Why it can't be made as it stands: one of its day's `problems`.
+    pub refusal: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, PartialEq)]
@@ -178,8 +180,10 @@ pub struct LaneDays {
 #[derive(Clone, Debug, Serialize, PartialEq)]
 pub struct MatchupView {
     pub days: Vec<DuelDay>,
-    /// The week so far, as ESPN holds it.
+    /// The week so far, as ESPN holds it, with the score it stands at and the one it is heading for.
     pub week: WeekSummary,
+    pub now: PerSide<f64>,
+    pub projected: PerSide<f64>,
     pub bars: Vec<StatBar>,
 }
 
@@ -224,6 +228,8 @@ fn draw(desk: Desk, look: &Look, changed: Vec<usize>) -> DeskView {
         let shown = duel_days(&desk.source, &grid, &previewed);
         MatchupView {
             week: week_summary(&desk.source, &duel_days(&desk.source, &unstaged, &[])),
+            now: unstaged.now,
+            projected: unstaged.projected,
             bars: week_bars(&desk.source, &grid, &shown),
             days: shown,
         }
@@ -392,19 +398,19 @@ fn tray(desk: &Desk, now: f64) -> Vec<TrayDay> {
         column.drops = alone.into_iter().map(|id| desk.named(id)).collect();
     }
 
-    if let Some((add, refusal)) = staged_add(desk) {
+    if let Some(add) = staged_add(desk) {
         // Made now it sits in today's column.
         let day = add.from.or(desk.today);
         let column = columns.entry(day).or_insert_with(|| TrayDay { day, ..TrayDay::default() });
         column.gain += add.gain;
-        column.problems.extend(refusal);
+        column.problems.extend(add.refusal.clone());
         column.add = Some(add);
     }
     columns.into_values().map(|c| TrayDay { gain: round1(c.gain), ..c }).collect()
 }
 
-/// The add in the tray, and why it can't be made as it stands.
-fn staged_add(desk: &Desk) -> Option<(TrayAdd, Option<String>)> {
+/// The add in the tray.
+fn staged_add(desk: &Desk) -> Option<TrayAdd> {
     let pick = desk.choices.add?;
     let fa = desk.free_agent(pick.player)?;
     let roster = week_roster(&desk.source);
@@ -442,7 +448,7 @@ fn staged_add(desk: &Desk) -> Option<(TrayAdd, Option<String>)> {
     later.sort_unstable();
     later.dedup();
     let timings = std::iter::once(None).chain(later.into_iter().map(Some));
-    let add = TrayAdd {
+    Some(TrayAdd {
         player,
         drop,
         rides: pick.drop.is_none() && desk.paired.is_some(),
@@ -452,8 +458,8 @@ fn staged_add(desk: &Desk) -> Option<(TrayAdd, Option<String>)> {
         timing,
         gain: gain(pick.from),
         timings: timings.map(|day| Timing { day, gain: gain(day) }).collect(),
-    };
-    Some((add, refusal))
+        refusal,
+    })
 }
 
 /// A day a pickup can be scheduled for: one ahead that ESPN numbers, and not the one an add made now
@@ -461,7 +467,7 @@ fn staged_add(desk: &Desk) -> Option<(TrayAdd, Option<String>)> {
 fn schedulable(desk: &Desk, day: usize) -> bool {
     let numbered = desk.raw.iter().flatten().any(|b| b.scoring_period_id.is_some());
     let ahead = desk.source.days.get(day).is_some_and(|d| d.kind == DayKind::Future);
-    ahead && numbered && !desk.facts.sample && Some(day) != desk.adds_from
+    ahead && numbered && Some(day) != desk.adds_from
 }
 
 /// What an add does to the week, made on a day (none: now). One riding on a staged drop counts that drop

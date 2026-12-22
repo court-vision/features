@@ -300,7 +300,7 @@ function viewOf(d: Desk, look: any) {
     const refusal = addDropBlockedReason({ today: d.rawToday, from, afterTip: d.addFrom != null, add: { id: fa.player_id, name: fa.name, waivers: fa.acquisition_status === "waivers" }, out, protectedIds: d.protectedIds, laneHolders: d.laneHolders, pending: d.pendingPickups, dayLabel: d.dayLabel, room: M.rosterRoom(d.rawToday), demo: df.sample });
     const lands = from ?? d.addFrom;
     const leaving = swapOut ?? (rides ? d.roster.find((p: any) => p.id === rides.id) ?? null : null);
-    const numbered = !df.sample && d.rawBoard != null;
+    const numbered = d.rawBoard != null;
     const days = source.days.filter((x: any) => numbered && x.kind === "future" && x.index !== d.addFrom && fa.game_days.includes(x.index)).map((x: any) => x.index);
     if (from != null && !days.includes(from)) days.push(from);
     days.sort((a: number, b: number) => a - b);
@@ -310,7 +310,7 @@ function viewOf(d: Desk, look: any) {
     columns.set(day, {
       ...c, gain: c.gain + gain, problems: refusal ? [...c.problems, refusal] : c.problems,
       add: { player: { id: fa.player_id, name: fa.name }, drop: out, rides: rides != null, from, lands, games: fa.game_days.filter((x: number) => lands == null || x >= lands).length,
-        timing: from != null ? pickupTiming(source.days, from, leaving, source.todayIndex, d.addFrom) : null, gain, timings: [null, ...days].map((x) => ({ day: x, gain: r1(swapGain(fa, replaces, x)) })) },
+        timing: from != null ? pickupTiming(source.days, from, leaving, source.todayIndex, d.addFrom) : null, gain, timings: [null, ...days].map((x) => ({ day: x, gain: r1(swapGain(fa, replaces, x)) })), refusal: refusal ?? null },
     });
     landsOn = [lands != null ? source.days[lands]?.date ?? null : d.rawToday?.nba_date ?? null];
   }
@@ -328,7 +328,7 @@ function viewOf(d: Desk, look: any) {
   let matchup = null;
   if (look.matchup) {
     const days = source.days.map((x: any) => buildMatchupDay(source, grid, x.index));
-    matchup = { days: days.map((x: any) => ({ ...x, bars: dayBars(x, source).map(fighterless) })), week: weekSummary(source, d.unstaged), bars: weekBars(days, source, grid).map(fighterless) };
+    matchup = { days: days.map((x: any) => ({ ...x, bars: dayBars(x, source).map(fighterless) })), week: weekSummary(source, d.unstaged), now: d.unstaged.now, projected: d.unstaged.projected, bars: weekBars(days, source, grid).map(fighterless) };
   }
   const adds = matchupAdds(df.adds, d.pendingPickups.map((p: any) => p.nba_date), landsOn);
   const statsFa = look.stats != null ? d.faById.get(look.stats) : null;
