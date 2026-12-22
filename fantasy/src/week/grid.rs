@@ -199,7 +199,7 @@ pub struct Seat {
 }
 
 /// Every day's lineup, spot by spot: `seats[day][row]` is who sits in `slots[row]` that day.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DailyLineups {
     pub slots: Vec<SlotRowDef>,
@@ -209,7 +209,7 @@ pub struct DailyLineups {
     pub as_it_stood: Vec<bool>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WeekGrid {
     pub days: Vec<WeekDay>,
@@ -384,7 +384,39 @@ fn seat_incoming_best(input: SeatInput) -> HashSet<i64> {
     movers.iter().filter(|p| p.id != fa.id && before.get(&p.id) != assign.get(&p.id)).map(|p| p.id).collect()
 }
 
+/// The week as the grid draws it.
 pub fn build_week_grid(input: &GridInput) -> WeekGrid {
+    build(input, Part::Whole)
+}
+
+/// Where your week finishes, and each day of it: the grid's `projected.you` and `you`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Finish {
+    pub week: f64,
+    pub days: Vec<DayTotal>,
+}
+
+/// The finish without the grid. What a move is worth is asked for every move there is, so this
+/// leaves out what only the drawing needs.
+pub fn week_finish(input: &GridInput) -> Finish {
+    build(input, Part::Totals).finish()
+}
+
+impl WeekGrid {
+    pub fn finish(&self) -> Finish {
+        Finish { week: self.projected.you, days: self.you.clone() }
+    }
+}
+
+/// How much of a week to build.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Part {
+    Whole,
+    /// No words in the cells, no spot-by-spot lineups.
+    Totals,
+}
+
+fn build(input: &GridInput, part: Part) -> WeekGrid {
     let GridInput { source, board, staged, day_boards: day_boards_in, incoming, dropping, view_day, mode, held } =
         *input;
     let days = &source.days;
@@ -678,16 +710,19 @@ pub fn build_week_grid(input: &GridInput) -> WeekGrid {
         let off_day = d.kind != DayKind::Past
             && (gone_ids.contains(&p.id) || (!in_ids.contains(&p.id) && !rostered(p.id, d.index)));
         let Some(g) = g.filter(|_| !off_roster(p, d.index) && !off_day) else { return GridCell::none() };
-        let base = |state: CellState, value: Option<f64>, counts: bool, tag: Option<CellTag>| GridCell {
-            state,
-            line: g.line.clone(),
-            value,
-            opp: g.opp.clone(),
-            note: g.time.clone(),
-            date: Some(d.date.clone()),
-            counts,
-            tag,
-            ruling: g.ruling.clone(),
+        let base = |state: CellState, value: Option<f64>, counts: bool, tag: Option<CellTag>| {
+            let seen = GridCell { state, value, counts, tag, ..GridCell::none() };
+            if part == Part::Totals {
+                return seen;
+            }
+            GridCell {
+                line: g.line.clone(),
+                opp: g.opp.clone(),
+                note: g.time.clone(),
+                date: Some(d.date.clone()),
+                ruling: g.ruling.clone(),
+                ..seen
+            }
         };
         if d.kind == DayKind::Past {
             // As it stood, only the active spots counted; with no record, every game shows as counted.
@@ -1026,6 +1061,28 @@ pub fn build_week_grid(input: &GridInput) -> WeekGrid {
         })
         .collect();
 
+    // Now = the provider's official score; the finish adds what is still to play.
+    let played = |totals: &[DayTotal]| -> f64 {
+        totals.iter().zip(days).filter(|(_, d)| d.kind != DayKind::Future).map(|(t, _)| t.actual.unwrap_or(0.0)).sum()
+    };
+    let now_you = source.you.current.unwrap_or_else(|| played(&you));
+    let now_opp = source.opp.current.unwrap_or_else(|| played(&opp));
+    let ahead = |totals: &[DayTotal]| -> f64 {
+        totals
+            .iter()
+            .zip(days)
+            .map(|(t, d)| match d.kind {
+                DayKind::Future => t.projected.unwrap_or(0.0),
+                DayKind::Today => t.projected.unwrap_or(0.0) - t.actual.unwrap_or(0.0),
+                DayKind::Past => 0.0,
+            })
+            .sum()
+    };
+    let projected = PerSide { you: round1(now_you + ahead(&you)), opp: round1(now_opp + ahead(&opp)) };
+    if part == Part::Totals {
+        return WeekGrid { you, opp, projected, ..WeekGrid::default() };
+    }
+
     // ---- every day's lineup, spot by spot ----
     // Order inside a slot: the day's own ESPN lineup order (or the nearest earlier one).
     let order_of = |day_index: usize| -> HashMap<i64, usize> {
@@ -1155,24 +1212,6 @@ pub fn build_week_grid(input: &GridInput) -> WeekGrid {
         .map(|d| d.kind != DayKind::Past && day_boards[d.index].is_some() && (as_set || Some(d.index) == board_day))
         .collect();
 
-    // Now = the provider's official score; the finish adds what is still to play.
-    let played = |totals: &[DayTotal]| -> f64 {
-        totals.iter().zip(days).filter(|(_, d)| d.kind != DayKind::Future).map(|(t, _)| t.actual.unwrap_or(0.0)).sum()
-    };
-    let now_you = source.you.current.unwrap_or_else(|| played(&you));
-    let now_opp = source.opp.current.unwrap_or_else(|| played(&opp));
-    let ahead = |totals: &[DayTotal]| -> f64 {
-        totals
-            .iter()
-            .zip(days)
-            .map(|(t, d)| match d.kind {
-                DayKind::Future => t.projected.unwrap_or(0.0),
-                DayKind::Today => t.projected.unwrap_or(0.0) - t.actual.unwrap_or(0.0),
-                DayKind::Past => 0.0,
-            })
-            .sum()
-    };
-
     WeekGrid {
         days: days.clone(),
         view_day,
@@ -1185,7 +1224,7 @@ pub fn build_week_grid(input: &GridInput) -> WeekGrid {
             as_it_stood: (0..n).map(|d| stood_on(d).is_some()).collect(),
         },
         now: PerSide { you: round1(now_you), opp: round1(now_opp) },
-        projected: PerSide { you: round1(now_you + ahead(&you)), opp: round1(now_opp + ahead(&opp)) },
+        projected,
         starts_left: PerSide { you: you.iter().map(|t| t.starts).sum(), opp: opp.iter().map(|t| t.starts).sum() },
         you,
         opp,

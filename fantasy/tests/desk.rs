@@ -447,7 +447,7 @@ mod the_market {
         after.you[2].projected = Some(45.5);
         after.you[3].projected = Some(5.0);
         after.projected.you = 120.5;
-        let gain = Gain::of(&base, &after, Some(7));
+        let gain = Gain::of(&base.finish(), &after.finish(), Some(7));
         assert_eq!((gain.drop, gain.week), (Some(7), 20.5));
         assert_eq!(gain.by_day, [0.0, 0.0, 25.5, -5.0, 0.0, 0.0, 0.0]);
     }

@@ -84,11 +84,12 @@ pub fn answer(req: &PoolRequest) -> Result<PoolAnswer, Refused> {
     };
     check_days(&req.week, req.choices.days().chain(asked.into_iter().flatten()))?;
     let desk = Desk::new(&req.week, &req.desk, req.choices.clone());
-    let base = desk.base();
-    let open = open_spots(&base);
+    let grid = desk.base();
+    let base = grid.finish();
+    let open = open_spots(&grid);
     let days = &desk.source.days;
     let gain = |fa: &FreeAgent, drop: Option<i64>, from: Option<usize>| {
-        Gain::of(&base, &desk.grid_with(&[desk.coming(fa, drop, from)]), drop)
+        Gain::of(&base, &desk.finish_with(&[desk.coming(fa, drop, from)]), drop)
     };
     let row = |fa: &FreeAgent, day: Option<usize>, from: Option<usize>, best: Option<Gain>| PoolRow {
         player: fa.player_id,

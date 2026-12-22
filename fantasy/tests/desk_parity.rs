@@ -10,6 +10,7 @@ use fantasy::desk::pool::{answer, PoolAsk, PoolRequest};
 use fantasy::desk::state::{Desk, DeskFacts};
 use fantasy::desk::view::{view, DeskRequest, Look};
 use fantasy::week::facts::Facts;
+use fantasy::week::grid::week_roster;
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -102,4 +103,18 @@ fn the_market_matches_the_browsers() {
             out
         }),
     );
+}
+
+#[test]
+fn a_weeks_finish_is_its_grids() {
+    for (i, c) in cases().iter().enumerate() {
+        let desk = Desk::new(&c.facts, &c.desk, c.choices.clone());
+        assert_eq!(desk.finish_with(&[]), desk.base().finish(), "week {i}");
+        for fa in &c.desk.free_agents {
+            for drop in [None, week_roster(&desk.source).first().map(|p| p.id)] {
+                let coming = [desk.coming(fa, drop, None)];
+                assert_eq!(desk.finish_with(&coming), desk.grid_with(&coming).finish(), "week {i}, {}", fa.name);
+            }
+        }
+    }
 }

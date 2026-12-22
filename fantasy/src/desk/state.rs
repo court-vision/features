@@ -22,7 +22,8 @@ use crate::roster_rules::{drop_refusal, roster_room, Drop, Holds, Named, Pending
 use crate::week::board::{normalize, LineupState, Staged, IR_SLOT_ID};
 use crate::week::facts::Facts;
 use crate::week::grid::{
-    build_week_grid, default_view_day, week_roster, DayBoard, GridInput, Incoming, Leave, Mode, WeekGrid,
+    build_week_grid, default_view_day, week_finish, week_roster, DayBoard, Finish, GridInput, Incoming, Leave, Mode,
+    WeekGrid,
 };
 use crate::week::source::{source_from_facts, DayGame, DayKind, GameStatus, WeekDay, WeekSource};
 use crate::week::without_dropped;
@@ -223,7 +224,8 @@ impl<'a> Desk<'a> {
         self.choices.held.iter().copied().collect()
     }
 
-    fn grid(&self, v: Version) -> WeekGrid {
+    /// The grid's question for a version of the week, asked of `of`.
+    fn ask<T>(&self, v: Version, of: impl Fn(&GridInput) -> T) -> T {
         let day_boards: Vec<Option<DayBoard>> = v
             .boards
             .iter()
@@ -231,7 +233,7 @@ impl<'a> Desk<'a> {
             .map(|(b, s)| b.as_ref().map(|board| DayBoard { board, staged: s.clone() }))
             .collect();
         let none = Staged::new();
-        build_week_grid(&GridInput {
+        of(&GridInput {
             source: &self.source,
             board: anchor(v.boards, self.today),
             staged: self.today.and_then(|t| v.staging.get(t)).unwrap_or(&none),
@@ -244,20 +246,28 @@ impl<'a> Desk<'a> {
         })
     }
 
+    fn grid(&self, v: Version) -> WeekGrid {
+        self.ask(v, build_week_grid)
+    }
+
+    fn finish(&self, v: Version) -> Finish {
+        self.ask(v, week_finish)
+    }
+
     /// The projected week with these drops, staging and pickup.
     pub fn week_with(&self, leaves: &[Leave], staged: &BTreeMap<usize, Staged>, coming: &[Incoming]) -> f64 {
         let boards = without_dropped(self.raw, leaves);
         let staging = staging_on(&boards, staged);
         let held = self.held();
         let v = Version { boards: &boards, staging: &staging, leaves, incoming: coming, ..self.version(&held) };
-        self.grid(v).projected.you
+        self.finish(v).week
     }
 
     /// The projected week with one day's staging changed.
     pub fn week_with_day(&self, day: usize, staged: &Staged, held: &HashSet<usize>) -> f64 {
         let mut staging = self.staging.clone();
         staging[day] = staged.clone();
-        self.grid(Version { staging: &staging, ..self.version(held) }).projected.you
+        self.finish(Version { staging: &staging, ..self.version(held) }).week
     }
 
     /// A free agent as the grid seats him: made now, he counts from the day an add made now does.
@@ -272,9 +282,14 @@ impl<'a> Desk<'a> {
         self.grid(Version { incoming: coming, ..self.version(&self.held()) })
     }
 
-    /// The week with every day's best lineup.
-    pub fn at_best(&self) -> WeekGrid {
-        self.grid(Version { mode: Mode::Best, ..self.version(&self.held()) })
+    /// Where the week finishes with these free agents on it (none: as the desk has it staged).
+    pub fn finish_with(&self, coming: &[Incoming]) -> Finish {
+        self.finish(Version { incoming: coming, ..self.version(&self.held()) })
+    }
+
+    /// Where the week finishes with every day's best lineup.
+    pub fn at_best(&self) -> f64 {
+        self.finish(Version { mode: Mode::Best, ..self.version(&self.held()) }).week
     }
 
     /// The week as the desk has it staged, with no preview.

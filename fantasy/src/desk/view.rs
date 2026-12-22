@@ -210,7 +210,7 @@ fn draw(desk: Desk, look: &Look, changed: Vec<usize>) -> DeskView {
     let preview = (!coming.is_empty()).then(|| desk.grid_with(&coming));
     let gains = Gains {
         staged: round1(now - unstaged.projected.you),
-        best: if desk.choices.mode == Mode::Espn { round1(desk.at_best().projected.you - now) } else { 0.0 },
+        best: if desk.choices.mode == Mode::Espn { round1(desk.at_best() - now) } else { 0.0 },
         preview: preview.as_ref().map(|g| round1(g.projected.you - now)),
     };
     let moves = moves_left(&desk, &base);
@@ -468,7 +468,7 @@ fn schedulable(desk: &Desk, day: usize) -> bool {
 fn add_gain(desk: &Desk, fa: &FreeAgent, drop: Option<i64>, from: Option<usize>) -> f64 {
     let coming = [desk.coming(fa, drop, from)];
     let (Some(paired), Some(today)) = (desk.paired, desk.today) else {
-        return round1(desk.grid_with(&coming).projected.you - desk.base().projected.you);
+        return round1(desk.finish_with(&coming).week - desk.finish_with(&[]).week);
     };
     let staged = &desk.choices.staged;
     let without: Vec<Leave> = desk.leaves.iter().copied().filter(|l| l.id != paired).collect();

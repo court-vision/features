@@ -153,7 +153,7 @@ pub struct Side {
     pub current: Option<f64>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct PerSide<T> {
     pub you: T,
     pub opp: T,

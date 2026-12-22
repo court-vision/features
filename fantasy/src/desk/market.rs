@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use crate::week::board::{LineupState, IR_SLOT_ID};
-use crate::week::grid::{round1, CellState, Incoming, SeatGroup, WeekGrid};
+use crate::week::grid::{round1, CellState, DayTotal, Finish, Incoming, SeatGroup, WeekGrid};
 use crate::week::source::{
     is_out_status, slots_from_positions, DayGame, DayKind, GameStatus, SourcePlayer, WeekDay, WeekSource,
 };
@@ -142,17 +142,13 @@ pub struct Gain {
 }
 
 impl Gain {
-    /// The grid with the move less the grid without it.
-    pub fn of(base: &WeekGrid, after: &WeekGrid, drop: Option<i64>) -> Gain {
-        let day = |(i, d): (usize, &crate::week::grid::DayTotal)| {
-            let before = base.you.get(i).and_then(|b| b.projected).unwrap_or(0.0);
+    /// The week with the move less the week without it.
+    pub fn of(base: &Finish, after: &Finish, drop: Option<i64>) -> Gain {
+        let day = |(i, d): (usize, &DayTotal)| {
+            let before = base.days.get(i).and_then(|b| b.projected).unwrap_or(0.0);
             round1(d.projected.unwrap_or(0.0) - before)
         };
-        Gain {
-            drop,
-            week: round1(after.projected.you - base.projected.you),
-            by_day: after.you.iter().enumerate().map(day).collect(),
-        }
+        Gain { drop, week: round1(after.week - base.week), by_day: after.days.iter().enumerate().map(day).collect() }
     }
 
     /// What it is ranked on: a day's change when one is asked for, else the week's.
