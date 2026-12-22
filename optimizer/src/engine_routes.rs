@@ -17,6 +17,10 @@
 //! A request they never send answers 400; with the engine off, or the tables unreadable, 503, and
 //! the data platform's run fails so that the next one asks again. Neither stores anything, and
 //! neither moves the state the other routes answer from.
+//!
+//! `POST /v1/morning/score` (`engine::scorecard::ScoreRequest`) says how a stored morning did: the
+//! rows of that morning and a night's box scores, both in the request, in; how far off the rows
+//! were out. It reads no table and no state, so it answers with the engine off.
 
 use std::sync::Arc;
 
@@ -30,6 +34,7 @@ use axum::Json;
 use chrono::NaiveDate;
 use engine::contract::{self, LinesRequest};
 use engine::morning::{self, MorningRequest, TryRequest};
+use engine::scorecard::{self, ScoreRequest};
 use engine::service::Engine;
 use engine::snapshot::Inputs;
 use serde::{Deserialize, Serialize};
@@ -298,4 +303,28 @@ pub async fn morning_try(State(config): State<Config>, req: Result<Json<TryReque
         build_ms,
     );
     timed(&answer, read_ms, build_ms)
+}
+
+/// A stored morning's rows against one night's box scores: how far off they were. Sums over a few
+/// hundred players, so it runs on the request's own thread with no permit.
+pub async fn morning_score(req: Result<Json<ScoreRequest>, JsonRejection>) -> Response {
+    let req = match req {
+        Ok(Json(req)) => req,
+        Err(e) => return error(StatusCode::BAD_REQUEST, &e.body_text()),
+    };
+    let started = Instant::now();
+    let answer = match scorecard::score(&req) {
+        Ok(answer) => answer,
+        Err(refused) => return error(StatusCode::BAD_REQUEST, &refused.reason),
+    };
+    let ms = started.elapsed().as_secs_f64() * 1000.0;
+    tracing::info!(
+        event = "engine_morning_scored",
+        as_of = %answer.as_of,
+        game_date = %answer.game_date,
+        players = answer.players,
+        played = answer.played,
+        ms,
+    );
+    Json(answer).into_response()
 }
