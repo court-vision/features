@@ -828,7 +828,7 @@ pub struct CompleteIn<'a> {
 
 /// A command's own words that start with `word`: its flags once `-` is typed, else the week's days
 /// (in a team whose week is read) and the words it knows. One already on the line isn't offered.
-fn word_completion(
+pub(super) fn word_completion(
     c: &CompleteIn,
     kind: ArgKind,
     arg_start: usize,
@@ -1137,7 +1137,7 @@ pub fn name_typed(c: &CompleteIn) -> Option<String> {
             second_name(c.line, arg, c.players).map_or(arg, |(_, _, from)| from)
         }
         ArgKind::Player => arg,
-        ArgKind::View => super::game::name_start(c.line, arg),
+        ArgKind::View => super::game::name_start(c.line, arg)?,
         ArgKind::Plays => super::plays::name_start(c.line, arg, word)?,
         _ => return None,
     };

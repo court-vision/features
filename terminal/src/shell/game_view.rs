@@ -15,31 +15,29 @@ use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::symbols::Marker;
 use ratatui::text::{Line as Row, Span};
-use ratatui::widgets::{Axis, Block, BorderType, Chart, Dataset, GraphType, Paragraph};
+use ratatui::widgets::{Axis, Block, Chart, Dataset, GraphType, Paragraph};
 use ratatui::Frame;
 use serde::Deserialize;
-use serde_json::Value;
-use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+use serde_json::{json, Value};
+use unicode_width::UnicodeWidthStr;
 
 use super::dime::epoch_seconds;
-use super::plays::{
-    clock_of, clock_text, day_text, hang, lay, lines_of, now, period_name, said, team_of, Change,
-    Game, Keep, Kind, Laid, Line, Look, Night, People, Person, Plays, Side, KEPT,
+use super::full::{
+    self, answer, cut, draw_keys, empty, name_color, picker, spans, strip, tabs, toggled, Call,
+    Log, Reading, Reads, Then, Wire, TICK_MS,
 };
-use super::print::{self, dim, initial, plain, Seg};
+use super::plays::{
+    clock_of, clock_text, day_text, hang, lines_of, now, period_name, said, team_of, Change, Game,
+    Keep, Kind, Line, Look, Night, People, Person, Play, Plays, Side, KEPT,
+};
+use super::print::{self, dim, initial, plain};
 use crate::data::{PlayerStats, ViewInput};
 use crate::view::{
-    fit_sides, middle, num, too_small, wrap, Flow, Key, Screen, StatsView, ACCENT, FORM, MUTED,
-    SOFT, TEXT, UP,
+    fit_sides, num, too_small, Flow, Key, Screen, StatsView, ACCENT, FORM, MUTED, SOFT, TEXT, UP,
 };
 
 /// A live game's own read is asked for again once a push finds it this many seconds old.
 const FRESH_S: i64 = 30;
-/// A read that failed is asked again this much later, then twice that, and so on, this many times.
-const RETRY_MS: u32 = 4000;
-const RETRIES: u32 = 4;
-/// How often a live game is read while nothing pushes.
-const TICK_MS: u32 = 30_000;
 
 // ---------------------------------------------------------------------------
 // The answers
@@ -48,30 +46,30 @@ const TICK_MS: u32 = 30_000;
 /// One player's line (the game's read, and the live wire's sheet, which doesn't say his team).
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default)]
-struct BoxLine {
-    player_id: i64,
-    player_name: String,
-    team: Option<String>,
-    game_id: Option<String>,
-    min: f64,
-    fpts: f64,
-    pts: f64,
-    reb: f64,
-    ast: f64,
-    stl: f64,
-    blk: f64,
-    tov: f64,
-    fgm: f64,
-    fga: f64,
-    fg3m: f64,
-    ftm: f64,
-    fta: f64,
+pub(super) struct BoxLine {
+    pub(super) player_id: i64,
+    pub(super) player_name: String,
+    pub(super) team: Option<String>,
+    pub(super) game_id: Option<String>,
+    pub(super) min: f64,
+    pub(super) fpts: f64,
+    pub(super) pts: f64,
+    pub(super) reb: f64,
+    pub(super) ast: f64,
+    pub(super) stl: f64,
+    pub(super) blk: f64,
+    pub(super) tov: f64,
+    pub(super) fgm: f64,
+    pub(super) fga: f64,
+    pub(super) fg3m: f64,
+    pub(super) ftm: f64,
+    pub(super) fta: f64,
 }
 
 /// Where a game stood at a moment.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default)]
-struct Moment {
+pub(super) struct Moment {
     captured_at: String,
     /// 0 before the clock first ran.
     #[serde(deserialize_with = "or_default")]
@@ -121,12 +119,12 @@ impl Moment {
 /// A game's own read (`GET /v1/games/{date}/{game_id}`).
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
-struct Detail {
+pub(super) struct Detail {
     game: Game,
     home_periods: Vec<i64>,
     away_periods: Vec<i64>,
     score_history: Vec<Moment>,
-    lines: Vec<BoxLine>,
+    pub(super) lines: Vec<BoxLine>,
     /// `live` while they are the live feed's, `settled` once the league's box score is stored.
     lines_source: Option<String>,
 }
@@ -134,18 +132,18 @@ struct Detail {
 /// The night's sheet, whole or what changed of it (the live wire's `snapshot`, `lines`, `final`).
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
-struct Sheet {
-    game_date: String,
-    games: Vec<SheetGame>,
-    lines: Vec<BoxLine>,
+pub(super) struct Sheet {
+    pub(super) game_date: String,
+    pub(super) games: Vec<SheetGame>,
+    pub(super) lines: Vec<BoxLine>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
-struct SheetGame {
-    game_id: String,
+pub(super) struct SheetGame {
+    pub(super) game_id: String,
     #[serde(flatten)]
-    now: Moment,
+    pub(super) now: Moment,
 }
 
 /// A team's next game (`GET /v1/teams/{team}/live-game`): only who may miss it is read here.
@@ -171,7 +169,7 @@ struct Hurt {
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-enum Col {
+pub(super) enum Col {
     Name,
     Min,
     Pts,
@@ -186,7 +184,7 @@ enum Col {
     Fpts,
 }
 
-const COLS: [Col; 12] = [
+pub(super) const COLS: [Col; 12] = [
     Col::Name,
     Col::Min,
     Col::Pts,
@@ -202,7 +200,7 @@ const COLS: [Col; 12] = [
 ];
 
 /// What a narrow box gives up, first to last. The column it is sorted by always stays.
-const DROPS: [Col; 7] = [
+pub(super) const DROPS: [Col; 7] = [
     Col::Ft,
     Col::Fg3,
     Col::Fg,
@@ -213,10 +211,10 @@ const DROPS: [Col; 7] = [
 ];
 
 /// The least room a name gets before a column goes.
-const NAME_W: u16 = 13;
+pub(super) const NAME_W: u16 = 13;
 
 impl Col {
-    fn head(self) -> &'static str {
+    pub(super) fn head(self) -> &'static str {
         match self {
             Col::Name => "PLAYER",
             Col::Min => "MIN",
@@ -234,7 +232,7 @@ impl Col {
     }
 
     /// Its width, with the gap before it.
-    fn width(self) -> u16 {
+    pub(super) fn width(self) -> u16 {
         match self {
             Col::Name => NAME_W,
             Col::Fg | Col::Ft => 6,
@@ -244,7 +242,7 @@ impl Col {
         }
     }
 
-    fn value(self, l: &BoxLine) -> f64 {
+    pub(super) fn value(self, l: &BoxLine) -> f64 {
         match self {
             Col::Name => 0.0,
             Col::Min => l.min,
@@ -261,7 +259,7 @@ impl Col {
         }
     }
 
-    fn text(self, l: &BoxLine) -> String {
+    pub(super) fn text(self, l: &BoxLine) -> String {
         match self {
             Col::Fg => format!("{}/{}", num(l.fgm), num(l.fga)),
             Col::Ft => format!("{}/{}", num(l.ftm), num(l.fta)),
@@ -309,7 +307,7 @@ fn columns(width: u16, sort: Col) -> (Vec<Col>, u16) {
 
 /// What the view wants read. Its command asks, and hands the answer back as an event.
 #[derive(Debug, Clone, PartialEq)]
-pub(super) enum Want {
+enum Want {
     /// A game's own read, by its place in the night.
     Detail(usize),
     Plays(usize),
@@ -324,46 +322,6 @@ pub(super) enum Want {
     Tick(u32),
     /// Another game is on screen: its name for the pane's head.
     Title(String),
-}
-
-/// One read of a game: whether it is out, wanted again once it is back, and how the last one went.
-#[derive(Debug, Clone, Default)]
-struct Reading {
-    out: bool,
-    again: bool,
-    done: bool,
-    failed: Option<String>,
-    fails: u32,
-}
-
-impl Reading {
-    /// Whether to ask now: a read that is out is asked again when it is back.
-    fn ask(&mut self) -> bool {
-        if self.out {
-            self.again = true;
-            return false;
-        }
-        self.out = true;
-        true
-    }
-
-    /// It came back; whether it was wanted again meanwhile.
-    fn back(&mut self) -> bool {
-        self.out = false;
-        self.done = true;
-        self.failed = None;
-        self.fails = 0;
-        std::mem::take(&mut self.again)
-    }
-
-    /// It failed: how long until it is tried again, a few times and ever later.
-    fn failed(&mut self, why: String) -> Option<u32> {
-        self.out = false;
-        self.again = false;
-        self.failed = Some(why);
-        self.fails += 1;
-        (self.fails <= RETRIES).then(|| RETRY_MS << (self.fails - 1))
-    }
 }
 
 /// A game, and what is held of it.
@@ -383,12 +341,7 @@ struct Held {
     moments: Vec<Moment>,
     /// What the last push that changed a line changed.
     changed: HashSet<(i64, Col)>,
-    plays: Plays,
-    plays_read: Reading,
-    /// Changes to the plays that wait for the read that is out.
-    waiting: Vec<Change>,
-    /// The stream dropped since its plays were read, so some may be missing.
-    stale: bool,
+    log: Log,
     /// Who may miss it, each side's, before the tip.
     out: [Out; 2],
 }
@@ -413,12 +366,29 @@ impl Out {
     }
 }
 
-fn stage(status: &str) -> u8 {
+pub(super) fn stage(status: &str) -> u8 {
     match status {
         "final" => 3,
         "in_progress" => 2,
         _ => 1,
     }
+}
+
+/// Where a push (or a read) says a game stands. It never goes back to an earlier stage.
+pub(super) fn stands(g: &mut Game, m: &Moment) {
+    let status = match m.game_status {
+        3 => "final",
+        2 => "in_progress",
+        _ => "scheduled",
+    };
+    if stage(status) < stage(&g.status) || status == "scheduled" {
+        return;
+    }
+    g.status = status.into();
+    g.away_score = Some(m.away_score);
+    g.home_score = Some(m.home_score);
+    g.period = Some(m.period).filter(|p| *p > 0);
+    g.game_clock = m.game_clock.clone().filter(|c| !c.is_empty());
 }
 
 impl Held {
@@ -446,24 +416,6 @@ impl Held {
 
     fn score(&self, side: usize) -> i64 {
         [self.game.away_score, self.game.home_score][side].unwrap_or(0)
-    }
-
-    /// Where a push (or a read) says it stands. A game never goes back to an earlier stage.
-    fn stands(&mut self, m: &Moment) {
-        let status = match m.game_status {
-            3 => "final",
-            2 => "in_progress",
-            _ => "scheduled",
-        };
-        if stage(status) < stage(&self.game.status) || status == "scheduled" {
-            return;
-        }
-        let g = &mut self.game;
-        g.status = status.into();
-        g.away_score = Some(m.away_score);
-        g.home_score = Some(m.home_score);
-        g.period = Some(m.period).filter(|p| *p > 0);
-        g.game_clock = m.game_clock.clone().filter(|c| !c.is_empty());
     }
 
     /// Keeps a pushed moment for the margin: one that says what the last one did only moves the
@@ -525,7 +477,7 @@ impl Held {
     /// The team a line is on: its own word, else the plays'.
     fn plays_for<'a>(&'a self, l: &'a BoxLine) -> Option<&'a str> {
         l.team.as_deref().or_else(|| {
-            let p = self.plays.plays.iter().rev();
+            let p = self.log.held.plays.iter().rev();
             p.filter(|p| p.player_id == Some(l.player_id))
                 .find_map(|p| p.team.as_deref())
         })
@@ -569,7 +521,7 @@ impl Held {
     }
 }
 
-fn status_text(g: &Game, look: &Look) -> String {
+pub(super) fn status_text(g: &Game, look: &Look) -> String {
     match g.status.as_str() {
         "final" => match g.period {
             Some(p) if p > 4 => format!("Final/{}", period_name(p)),
@@ -618,18 +570,6 @@ impl Pane {
             _ => None,
         }
     }
-}
-
-/// The stream of the night's pushes.
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum Wire {
-    /// None is held: the night is over, or not tonight.
-    None,
-    /// It isn't up yet, or dropped and is asked for again.
-    Away,
-    Up,
-    /// It ended by itself, or can't be held: the games are read on a timer.
-    Ended,
 }
 
 /// Whose plays are listed.
@@ -747,12 +687,18 @@ impl GameView {
         self.named = Some((id, name.to_string()));
     }
 
-    pub fn wants(&mut self) -> Vec<Want> {
+    fn wants(&mut self) -> Vec<Want> {
         std::mem::take(&mut self.wants)
     }
 
     fn held(&self) -> &Held {
         &self.night[self.at]
+    }
+
+    /// The stream is held already, by the view this one opens over.
+    pub fn joined(&mut self, wire: Wire) {
+        self.wire = wire;
+        self.tick();
     }
 
     pub fn title(&self) -> String {
@@ -761,16 +707,6 @@ impl GameView {
 
     pub fn game(&self) -> &Game {
         &self.held().game
-    }
-
-    /// A game's date and id, for what is asked of it.
-    pub fn named(&self, i: usize) -> (String, Option<String>) {
-        let g = &self.night[i].game;
-        (self.date.clone(), g.game_id.clone())
-    }
-
-    pub fn team(&self, i: usize, side: usize) -> String {
-        self.night[i].team(side).to_string()
     }
 
     /// The score, or when it tips, for the line the view leaves in the terminal.
@@ -790,8 +726,7 @@ impl GameView {
 
     fn read_plays(&mut self, i: usize) {
         let h = &mut self.night[i];
-        if h.game.game_id.is_some() && h.plays_read.ask() {
-            h.stale = false;
+        if h.game.game_id.is_some() && h.log.ask() {
             self.wants.push(Want::Plays(i));
         }
     }
@@ -826,7 +761,7 @@ impl GameView {
             self.read_detail(i);
         }
         let h = &self.night[i];
-        if tipped && (!h.plays_read.done || h.stale) {
+        if tipped && (!h.log.read.done || h.log.stale) {
             self.read_plays(i);
         }
         if !tipped {
@@ -851,7 +786,7 @@ impl GameView {
     }
 
     /// An answer, or a push.
-    pub fn event(&mut self, e: &Value) {
+    fn take(&mut self, e: &Value) {
         let game = || {
             let id = e["game"].as_str()?;
             let is = |h: &Held| h.game.game_id.as_deref() == Some(id);
@@ -863,7 +798,7 @@ impl GameView {
                 self.wire = Wire::Up;
                 // Nothing says what was pushed while it was away.
                 for h in &mut self.night {
-                    h.stale = h.plays_read.done || h.plays_read.out;
+                    h.log.lapsed();
                 }
                 self.catch_up();
             }
@@ -937,11 +872,14 @@ impl GameView {
             }
             "_plays" => {
                 let Some(i) = game() else { return };
-                let read = why().map_or_else(
-                    || Ok(serde_json::from_value::<Plays>(e["data"].clone()).unwrap_or_default()),
-                    Err,
-                );
-                self.plays(i, read);
+                match self.night[i]
+                    .log
+                    .back(answer::<Option<Plays>>(e).map(Option::unwrap_or_default))
+                {
+                    Then::Nothing => {}
+                    Then::Ask => self.read_plays(i),
+                    Then::Later(ms) => self.wants.push(Want::Again("plays", i, ms)),
+                }
             }
             "_again" => {
                 let Some(i) = game() else { return };
@@ -986,11 +924,9 @@ impl GameView {
             return;
         }
         // It tipped while it was on screen.
-        if !self.night[self.at].plays_read.done && !self.night[self.at].plays_read.out {
-            let h = &self.night[self.at];
-            if h.plays_read.failed.is_none() {
-                self.read_plays(self.at);
-            }
+        let read = &self.night[self.at].log.read;
+        if !read.done && !read.out && read.failed.is_none() {
+            self.read_plays(self.at);
         }
     }
 
@@ -998,7 +934,7 @@ impl GameView {
     fn catch_up(&mut self) {
         let i = self.at;
         let h = &self.night[i];
-        if h.over() && h.ended() && h.plays.r#final {
+        if h.over() && h.ended() && h.log.held.r#final {
             return;
         }
         // One just asked for is as new as this: the sheet brings the rest.
@@ -1018,7 +954,7 @@ impl GameView {
         for g in &sheet.games {
             let is = |h: &&mut Held| h.game.game_id.as_ref() == Some(&g.game_id);
             if let Some(h) = self.night.iter_mut().find(is) {
-                h.stands(&g.now);
+                stands(&mut h.game, &g.now);
                 h.moment(&g.now);
             }
         }
@@ -1066,48 +1002,7 @@ impl GameView {
         let Some(i) = self.night.iter().position(is) else {
             return;
         };
-        let h = &mut self.night[i];
-        if h.plays_read.out {
-            return h.waiting.push(change);
-        }
-        if !h.plays_read.done {
-            return;
-        }
-        match lay(&h.plays, &change) {
-            Laid::Held => {}
-            Laid::Next(plays) => h.plays = plays,
-            Laid::Missed if i == self.at => {
-                h.waiting.push(change);
-                self.read_plays(i);
-            }
-            Laid::Missed => h.stale = true,
-        }
-    }
-
-    /// A read of the plays came back, with the changes that waited for it.
-    fn plays(&mut self, i: usize, read: Result<Plays, String>) {
-        let h = &mut self.night[i];
-        let mut again = false;
-        match read {
-            Ok(read) => {
-                again = h.plays_read.back();
-                if read.rev >= h.plays.rev {
-                    h.plays = read;
-                }
-            }
-            Err(why) => {
-                if let Some(ms) = h.plays_read.failed(why) {
-                    self.wants.push(Want::Again("plays", i, ms));
-                }
-            }
-        }
-        let h = &mut self.night[i];
-        for change in std::mem::take(&mut h.waiting) {
-            if let Laid::Next(plays) = lay(&h.plays, &change) {
-                h.plays = plays;
-            }
-        }
-        if again {
+        if self.night[i].log.change(change, i == self.at) {
             self.read_plays(i);
         }
     }
@@ -1180,7 +1075,7 @@ impl GameView {
     /// The plays listed, newest first, under their periods. A period's points, and who a basket put
     /// in front, are told from every play, listed or not.
     fn items(&self) -> Vec<Item> {
-        let all = &self.held().plays.plays;
+        let all = &self.held().log.held.plays;
         let mut swings: HashMap<i64, Swing> = HashMap::new();
         let mut periods: Vec<(i64, i64, i64)> = vec![];
         let (mut away, mut home, mut leader) = (0, 0, 0);
@@ -1393,9 +1288,7 @@ impl GameView {
                 self.listed_anew();
             }
             Key::Char(c @ '1'..='9') => {
-                let picked = Kind::ALL[c as usize - '1' as usize];
-                let is = |k: &Kind| self.kinds.contains(k) != (*k == picked);
-                self.kinds = Kind::ALL.into_iter().filter(is).collect();
+                self.kinds = toggled(&self.kinds, c);
                 self.picking = true;
                 self.listed_anew();
             }
@@ -1418,6 +1311,57 @@ impl GameView {
             Key::Char(_) => {}
         }
         Flow::Go
+    }
+}
+
+impl Reads for GameView {
+    fn calls(&mut self) -> Vec<Call> {
+        let wants = self.wants();
+        wants.into_iter().map(|w| self.call(w)).collect()
+    }
+
+    fn event(&mut self, e: &Value) {
+        self.take(e);
+    }
+}
+
+impl GameView {
+    /// How the host is asked for something the view wants.
+    fn call(&self, want: Want) -> Call {
+        let id = |i: usize| self.night[i].game.game_id.clone();
+        let game = |i: usize| json!({ "date": self.date, "gameId": id(i) });
+        let again =
+            |what: &str, i: usize| json!({ "event": "_again", "game": id(i), "what": what });
+        match want {
+            Want::Title(title) => Call::title(title),
+            Want::Detail(i) => Call::new(
+                "game_detail",
+                game(i),
+                json!({ "event": "_detail", "game": id(i) }),
+            ),
+            Want::Plays(i) => Call::new(
+                "game_plays",
+                game(i),
+                json!({ "event": "_plays", "game": id(i) }),
+            ),
+            Want::Out(i, side) => Call::new(
+                "team_live",
+                json!({ "team": self.night[i].team(side) }),
+                json!({ "event": "_out", "game": id(i), "side": side }),
+            ),
+            Want::Player(id) => Call::new(
+                "stats",
+                json!({ "nbaId": id }),
+                json!({ "event": "_player", "id": id }),
+            ),
+            Want::Night => Call::new(
+                "games",
+                json!({ "date": null }),
+                json!({ "event": "_night" }),
+            ),
+            Want::Again(what, i, ms) => Call::new("sleep", json!({ "ms": ms }), again(what, i)),
+            Want::Tick(ms) => Call::new("sleep", json!({ "ms": ms }), json!({ "event": "_tick" })),
+        }
     }
 }
 
@@ -1583,7 +1527,6 @@ impl GameView {
         vec![(one, area)]
     }
 
-    /// A panel's frame: the one the keys go to is lit.
     fn frame(
         &self,
         pane: Pane,
@@ -1591,24 +1534,7 @@ impl GameView {
         right: Vec<Span<'static>>,
         w: u16,
     ) -> Block<'static> {
-        let edge = if self.focus == pane { ACCENT } else { MUTED };
-        let mut left = vec![Span::raw(" ")];
-        left.extend(title);
-        left.push(Span::raw(" "));
-        // What goes on the right gives way on a narrow panel.
-        let wide = |s: &[Span]| s.iter().map(Span::width).sum::<usize>();
-        let fits = wide(&left) + wide(&right) + 6 <= w as usize;
-        let block = Block::bordered()
-            .border_type(BorderType::Rounded)
-            .border_style(Style::new().fg(edge))
-            .title(Row::from(left));
-        if right.is_empty() || !fits {
-            return block;
-        }
-        let mut end = vec![Span::raw(" ")];
-        end.extend(right);
-        end.push(Span::raw(" "));
-        block.title(Row::from(end).alignment(Alignment::Right))
+        full::frame(self.focus == pane, title, right, w)
     }
 
     /// The night's games in a line, the one on screen lit; as many around it as fit.
@@ -1646,37 +1572,8 @@ impl GameView {
                 Span::styled(format!(" {status} "), when),
             ]
         };
-        let wide = |s: &[Span]| s.iter().map(Span::width).sum::<usize>();
-        let all: Vec<Vec<Span>> = (0..self.night.len()).map(of).collect();
-        let (mut from, mut to) = (self.at, self.at + 1);
-        // "‹" and "›" where there are more.
-        let room = area.width as usize - 2;
-        let mut used = wide(&all[self.at]);
-        loop {
-            let right = all.get(to).map(|s| wide(s) + 1);
-            let left = from.checked_sub(1).map(|i| wide(&all[i]) + 1);
-            if let Some(w) = right.filter(|w| used + w <= room) {
-                used += w;
-                to += 1;
-            } else if let Some(w) = left.filter(|w| used + w <= room) {
-                used += w;
-                from -= 1;
-            } else {
-                break;
-            }
-        }
-        let quiet = Style::new().fg(MUTED);
-        let mut line = vec![Span::styled(if from > 0 { "‹" } else { " " }, quiet)];
-        for (i, spans) in all.into_iter().enumerate().take(to).skip(from) {
-            if i > from {
-                line.push(Span::styled("│", quiet));
-            }
-            line.extend(spans);
-        }
-        if to < self.night.len() {
-            line.push(Span::styled("›", quiet));
-        }
-        f.render_widget(Row::from(line), area);
+        let all = (0..self.night.len()).map(of).collect();
+        f.render_widget(strip(all, self.at, area.width), area);
     }
 
     /// Where the game stands: its clock (green while it runs), or Final.
@@ -1897,37 +1794,20 @@ impl GameView {
             return;
         }
         let h = self.held();
-        let mut line = vec![];
-        for (i, p) in PANES.into_iter().enumerate() {
-            if i > 0 {
-                line.push(Span::styled("│", Style::new().fg(MUTED)));
-            }
+        let names = PANES.map(|p| {
             let name = match p {
                 Pane::Plays => "Plays",
                 Pane::Margin => "Margin",
                 _ => h.team(p.side().unwrap_or(0)),
             };
-            let style = if p == self.focus {
-                Style::new()
-                    .fg(ACCENT)
-                    .add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
-            } else {
-                Style::new().fg(SOFT)
-            };
-            line.push(Span::raw(" "));
-            line.push(Span::styled(name.to_string(), style));
-            line.push(Span::raw(" "));
-        }
-        f.render_widget(Row::from(line), area);
+            (name.to_string(), p == self.focus)
+        });
+        f.render_widget(tabs(names.into()), area);
     }
 
     /// How a player's name looks: yours, theirs, or anyone's.
     fn named_style(&self, id: i64, plain: Color) -> Style {
-        match self.people.get(&id).map(|m| m.side) {
-            Some(Side::Asked | Side::Yours) => Style::new().fg(ACCENT),
-            Some(Side::Theirs) => Style::new().fg(FORM),
-            None => Style::new().fg(plain),
-        }
+        Style::new().fg(name_color(&self.people, id, plain))
     }
 
     fn draw_box(&self, f: &mut Frame, area: Rect, side: usize) {
@@ -2150,30 +2030,8 @@ impl GameView {
     /// The kinds of play to pick from, by number, with how many there are of whoever is picked: with
     /// one player picked they read as his line.
     fn picker(&self, width: u16) -> Vec<Row<'static>> {
-        let plays = &self.held().plays.plays;
-        let cells = Kind::ALL.into_iter().enumerate().map(|(i, k)| {
-            let keep = self.keep(vec![k]);
-            let n = plays.iter().filter(|p| keep.takes(p)).count();
-            let style = if self.kinds.contains(&k) {
-                Style::new()
-                    .fg(ACCENT)
-                    .add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
-            } else if n == 0 {
-                Style::new().fg(MUTED)
-            } else {
-                Style::new().fg(SOFT)
-            };
-            vec![
-                Span::styled(format!("{} ", i + 1), Style::new().fg(MUTED)),
-                Span::styled(k.word(), style),
-                Span::styled(format!(" {n}"), Style::new().fg(MUTED)),
-            ]
-        });
-        let mut rows = wrap(cells.collect(), width.saturating_sub(2), 3);
-        for r in &mut rows {
-            r.spans.insert(0, Span::raw(" "));
-        }
-        rows
+        let plays: Vec<&Play> = self.held().log.held.plays.iter().collect();
+        picker(&self.kinds, |k| self.keep(k), &plays, width)
     }
 
     fn draw_plays(&self, f: &mut Frame, area: Rect) {
@@ -2249,14 +2107,14 @@ impl GameView {
         f.render_widget(block, area);
         f.render_widget(Paragraph::new(picker), picks);
         if items.is_empty() {
-            let read = &h.plays_read;
+            let read = &h.log.read;
             let why = if h.to_tip() {
                 "the plays come here as they happen".into()
             } else if let Some(why) = read.failed.as_ref().filter(|_| !read.done) {
                 format!("couldn't read the plays: {why}")
             } else if !read.done {
                 "reading the plays…".into()
-            } else if self.narrowed().is_some() && !h.plays.plays.is_empty() {
+            } else if self.narrowed().is_some() && !h.log.held.plays.is_empty() {
                 self.keep(self.kinds.clone()).none()
             } else if h.over() {
                 "no plays are kept of this game".into()
@@ -2484,7 +2342,7 @@ impl GameView {
             return Some((said.clone(), FORM));
         }
         let h = self.held();
-        let failed = [&h.detail_read, &h.plays_read]
+        let failed = [&h.detail_read, &h.log.read]
             .into_iter()
             .find_map(|r| r.failed.clone());
         if let Some(why) = failed {
@@ -2529,85 +2387,15 @@ impl GameView {
         if games {
             keys.insert(3.min(keys.len()), ("[ ]", "game"));
         }
-        let right = match self.says() {
-            Some((text, color)) => vec![Span::styled(format!("{text} "), Style::new().fg(color))],
-            None => vec![],
-        };
-        // Closing it is always said; the rest as it fits.
-        let w = |s: &[Span]| s.iter().map(Span::width).sum::<usize>();
-        let one = |(k, what): (&'static str, &'static str)| {
-            vec![
-                Span::raw(" "),
-                Span::styled(k, Style::new().fg(TEXT).add_modifier(Modifier::BOLD)),
-                Span::styled(format!(" {what} "), Style::new().fg(MUTED)),
-            ]
-        };
-        let close = one(("q", "close"));
-        let room = (area.width as usize).saturating_sub(w(&close) + w(&right));
-        let mut line = vec![];
-        for k in keys {
-            let k = one(k);
-            if w(&line) + w(&k) > room {
-                break;
-            }
-            line.extend(k);
-        }
-        line.extend(close);
-        f.render_widget(Row::from(line), area);
-        f.render_widget(Row::from(right).alignment(Alignment::Right), area);
+        draw_keys(f, area, keys, "close", self.says());
     }
-}
-
-/// A line in the middle of a panel with nothing to show.
-fn empty(f: &mut Frame, area: Rect, why: &str) {
-    if area.height == 0 {
-        return;
-    }
-    let rows = (why.width() as u16).div_ceil(area.width.max(1)).max(1);
-    f.render_widget(
-        Paragraph::new(why.to_string())
-            .style(Style::new().fg(MUTED))
-            .alignment(Alignment::Center)
-            .wrap(ratatui::widgets::Wrap { trim: true }),
-        middle(area, rows.min(area.height)),
-    );
-}
-
-/// A text in exactly `w` columns.
-fn cut(text: &str, w: usize) -> String {
-    let have = text.width();
-    if have <= w {
-        return format!("{text}{}", " ".repeat(w - have));
-    }
-    let mut out = String::new();
-    let mut used = 0;
-    for c in text.chars() {
-        let cw = c.width().unwrap_or(0);
-        if used + cw + 1 > w {
-            break;
-        }
-        used += cw;
-        out.push(c);
-    }
-    out.push('…');
-    out + &" ".repeat(w.saturating_sub(used + 1))
-}
-
-fn spans(b: &print::Block) -> Row<'static> {
-    let segs: &[Seg] = match b {
-        print::Block::Line(s) => s,
-        _ => &[],
-    };
-    Row::from_iter(segs.iter().map(|s| Span::styled(s.text.clone(), s.style)))
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::full::tests::{keys, screen};
     use super::*;
     use crate::view::{MIN_COLS, MIN_ROWS};
-    use ratatui::backend::TestBackend;
-    use ratatui::Terminal;
-    use serde_json::json;
 
     const WEMBY: i64 = 1641705;
     const CASTLE: i64 = 1642264;
@@ -2744,30 +2532,6 @@ mod tests {
         assert_eq!(v.wants(), [Want::Plays(0)]);
         say(&mut v, "_plays", plays(40));
         v
-    }
-
-    fn screen(v: &GameView, w: u16, h: u16) -> String {
-        let mut t = Terminal::new(TestBackend::new(w, h)).unwrap();
-        t.draw(|f| v.draw(f)).unwrap();
-        let buf = t.backend().buffer().clone();
-        let row = |y: u16| (0..w).map(|x| buf[(x, y)].symbol()).collect::<String>();
-        (0..h).map(row).collect::<Vec<_>>().join("\n")
-    }
-
-    fn keys(v: &mut GameView, keys: &str) {
-        for c in keys.chars() {
-            let key = match c {
-                '←' => Key::Left,
-                '→' => Key::Right,
-                '↑' => Key::Up,
-                '↓' => Key::Down,
-                '\t' => Key::Tab,
-                '\r' => Key::Enter,
-                '\x1b' => Key::Esc,
-                c => Key::Char(c),
-            };
-            assert_eq!(v.key(key), Flow::Go, "{c:?}");
-        }
     }
 
     fn names(v: &GameView, side: usize) -> Vec<&str> {
@@ -3052,7 +2816,7 @@ mod tests {
         let many: Vec<Value> = (1..=60)
             .map(|i| play(i, 1, "SAS", (WEMBY, "V. Wembanyama"), "rebound", [0, 0, 0]))
             .collect();
-        v.night[0].plays =
+        v.night[0].log.held =
             serde_json::from_value(json!({ "rev": 50, "final": false, "plays": many })).unwrap();
         keys(&mut v, "dddd");
         assert_eq!(v.play, Some(20));

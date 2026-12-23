@@ -363,7 +363,7 @@ impl Game {
         self.home_team == team || self.away_team == team
     }
 
-    fn name(&self) -> String {
+    pub(super) fn name(&self) -> String {
         format!("{} at {}", self.away_team, self.home_team)
     }
 }
@@ -394,6 +394,8 @@ pub(super) struct Play {
     pub(super) period: i64,
     /// "PT07M23.00S"
     pub(super) clock: String,
+    /// When it happened, by the league's clock ("2026-12-23T01:42:10Z").
+    pub(super) happened_at: Option<String>,
     pub(super) kind: String,
     pub(super) team: Option<String>,
     pub(super) player_id: Option<i64>,
@@ -558,7 +560,8 @@ impl Keep {
         p.kind != "game"
             && (self.team.is_none() || p.team == self.team)
             && if self.kinds.is_empty() {
-                !self.theirs_only || self.people.keys().any(|id| p.has(*id))
+                let his = |id: &i64| self.people.contains_key(id);
+                !self.theirs_only || p.player_id.iter().chain(&p.players).any(his)
             } else {
                 self.kinds
                     .iter()
@@ -1149,6 +1152,7 @@ pub(super) fn day_text(date: &str) -> String {
 }
 
 /// How the lines are laid out: the screen, the app's address for links, the viewer's clock.
+#[derive(Clone)]
 pub(super) struct Look {
     pub(super) cols: u16,
     pub(super) origin: String,
@@ -1156,6 +1160,18 @@ pub(super) struct Look {
 }
 
 impl Look {
+    /// As the screen and the viewer's clock are now.
+    pub(super) fn now(cx: &Cx) -> Look {
+        cx.st(|s| Look {
+            cols: s.cols,
+            origin: s.origin.clone(),
+            clock: Clock {
+                offset_min: s.tz_offset,
+                name: s.tz_name.clone(),
+            },
+        })
+    }
+
     /// "7:30 PM ET"
     pub(super) fn tip(&self, g: &Game) -> Option<String> {
         let at = eastern(&g.game_date, g.start_time_et.as_deref()?)?;
@@ -1974,14 +1990,7 @@ pub(crate) async fn run(cx: &Cx, args: &[String]) {
     let stream = cx.stream();
     let took = |news: News| {
         // Read at each print: the screen may have been resized since the last.
-        let look = cx.st(|s| Look {
-            cols: s.cols,
-            origin: s.origin.clone(),
-            clock: Clock {
-                offset_min: s.tz_offset,
-                name: s.tz_name.clone(),
-            },
-        });
+        let look = Look::now(cx);
         for i in news.read {
             let feed = feed.borrow();
             let g = &feed.games[i].game;
@@ -2141,18 +2150,22 @@ pub(super) mod tests {
 
     /// A shell in a team's folder, with tonight's games; its first plays are `plays` at rev 40.
     pub(in crate::shell) fn term(games: Value, plays: Vec<Value>) -> Term {
-        let mut t = Term::new();
-        t.host.answer("week", |_| {
-            Ok(json!({
-                "teamId": 7, "label": "Paint Beasts · week 10", "days": [],
-                "you": { "name": "Paint Beasts" }, "opp": { "name": "Lvl. 9 Ogres" },
-                "players": [
-                    player("Victor Wembanyama", WEMBY, "SAS", "roster"),
-                    player("Cooper Flagg", FLAGG, "DAL", "opp"),
-                    player("Coby White", 1629632, "CHI", "fa"),
-                ],
-            }))
+        let week = json!({
+            "teamId": 7, "label": "Paint Beasts · week 10", "days": [],
+            "you": { "name": "Paint Beasts" }, "opp": { "name": "Lvl. 9 Ogres" },
+            "players": [
+                player("Victor Wembanyama", WEMBY, "SAS", "roster"),
+                player("Cooper Flagg", FLAGG, "DAL", "opp"),
+                player("Coby White", 1629632, "CHI", "fa"),
+            ],
         });
+        term_in(week, games, plays)
+    }
+
+    /// The same in a team whose week is this one.
+    pub(in crate::shell) fn term_in(week: Value, games: Value, plays: Vec<Value>) -> Term {
+        let mut t = Term::new();
+        t.host.answer("week", move |_| Ok(week.clone()));
         t.host.answer("games", move |_| {
             Ok(json!({ "date": "2026-12-22", "games": games }))
         });

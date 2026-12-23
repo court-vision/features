@@ -121,7 +121,7 @@ impl Watch {
     }
 
     fn take(&mut self, next: MatchupRead) {
-        let news = changed(&self.now, &next);
+        let news = changed(self.now.day.as_ref(), next.day.as_ref());
         if !news.is_empty() {
             self.news = news;
         }
@@ -132,7 +132,7 @@ impl Watch {
 
     /// Whether a push has a line of a player on either side.
     fn touched(&self, sheet: &Value) -> bool {
-        let ours: HashSet<i64> = men(&self.now)
+        let ours: HashSet<i64> = men(self.now.day.as_ref())
             .filter_map(|(m, _)| m.player.nba_id)
             .collect();
         players_in(sheet).any(|id| ours.contains(&id))
@@ -208,14 +208,17 @@ fn going(d: &MatchDay) -> bool {
 }
 
 /// Everyone in the day's spots, and whether he is yours.
-fn men(m: &MatchupRead) -> impl Iterator<Item = (&Man, bool)> {
-    let rows = m.day.iter().flat_map(|d| &d.rows);
+pub(super) fn men(day: Option<&MatchDay>) -> impl Iterator<Item = (&Man, bool)> {
+    let rows = day.into_iter().flat_map(|d| &d.rows);
     rows.flat_map(|r| [(r.you.as_ref(), true), (r.opp.as_ref(), false)])
         .filter_map(|(man, mine)| Some((man?, mine)))
 }
 
 /// Whose points are other than they were, the biggest change first.
-fn changed(before: &MatchupRead, now: &MatchupRead) -> Vec<(String, bool, f64)> {
+pub(super) fn changed(
+    before: Option<&MatchDay>,
+    now: Option<&MatchDay>,
+) -> Vec<(String, bool, f64)> {
     let scored = |m: &Man| m.points.filter(|_| !m.projected).unwrap_or(0.0);
     let mut out: Vec<(String, bool, f64)> = men(now)
         .filter_map(|(man, mine)| {

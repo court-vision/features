@@ -39,7 +39,7 @@ cv logout
 - **`plays`** needs no sign-in outside a team's folder. It follows the live wire until the games end
   or ⌃C; into a pipe it prints what has happened so far. Words after the name keep only some kinds of
   play: `plays spurs rebounds`, `plays wembanyama threes blocks`, `plays steals`. `view` needs no sign-in
-  there either.
+  there either, except for a team's matchup.
 - **`matchup --watch`** follows it the same way.
 - `CV_API` points it at another API (https, or one on this computer), `CV_WIRE` at another live wire
   and `CV_APP` at another app; each API has a sign-in of its own. `NO_COLOR` turns the colors off.
@@ -90,6 +90,17 @@ a word before it settles a name that could be either (`view player washington`):
   The plays keep the kinds and the players you pick, by the same rules as `plays` and Scout. ⏎ on a
   player opens his season over the game. As much of it is on screen as fits: three panels across, two
   over two, or one at a time.
+- **Your matchup** (`view matchup`, `view .`, `view paint-beasts`; a day of it: `view matchup thu`;
+  `src/shell/matchup_view.rs`): both lineups spot against spot with each player's line and points, the
+  plays of every game the matchup's players are in as one story by the time each happened, and the
+  week day by day (the categories, in a category league). `[` and `]` turn the day, `p` keeps one
+  player's plays, `o` opens his game and ⏎ his season over the matchup. Lines and plays change with
+  each push; the points are the server's, by the league's own scoring, read again when a push has a
+  line of one of its players. A finished day's plays are read once, when the day is opened.
+
+What the two live views share (the plays they hold and how they catch up after a gap, their frames
+and keys, the picker of kinds and players) is `src/shell/full.rs`, and `game.rs` runs both on one
+stream (`Reads`: a view says what it is missing and is handed each answer).
 
 A view (`Screen` in `src/view.rs`) only draws and answers keys; its command does the reading. Colors
 are named by the terminal's palette (cyan, green, dark gray), so the pane's theme, or your
@@ -111,8 +122,10 @@ terminal's, decides how it looks.
 | `src/shell/dime.rs` | `dime`: Dime's answer as it streams |
 | `src/shell/watch.rs` | `matchup --watch`: the matchup redrawn as the live wire pushes box scores |
 | `src/shell/plays.rs` | `plays`: a game's plays (your matchup's, every game's) as the live wire pushes them |
-| `src/shell/game.rs` | `view`: which view was asked for, and what a game's view reads and is pushed |
+| `src/shell/game.rs` | `view`: which view was asked for, and what a live view reads and is pushed |
 | `src/shell/game_view.rs` | the game view: what it holds, its keys, its drawing |
+| `src/shell/matchup_view.rs` | the matchup view, the same |
+| `src/shell/full.rs` | what the two live views share |
 | `src/shell/data.rs` | the host's answers, as the shell reads them |
 | `src/shell/tests.rs` | the shell end to end: keys in, a terminal model's screen out (vt100) |
 | `src/view.rs` | what a full-screen view is, and the stats view |
