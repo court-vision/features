@@ -108,7 +108,7 @@ pub fn call(kind: &str, a: &Value, zone: &str) -> Option<Call> {
         "search" => (
             Ask::get("/v1/players/search")
                 .query("q", a["q"].as_str()?)
-                .query("limit", 12),
+                .query("limit", a["limit"].as_i64().unwrap_or(12)),
             Answer::Field("players"),
         ),
         "games" => {
@@ -426,6 +426,11 @@ mod tests {
             "search",
             json!({ "q": "wemb" }),
             "GET /v1/players/search?q=wemb&limit=12",
+        );
+        is(
+            "search",
+            json!({ "q": "wemb", "limit": 50 }),
+            "GET /v1/players/search?q=wemb&limit=50",
         );
         is(
             "terminal",

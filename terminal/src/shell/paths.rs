@@ -79,13 +79,15 @@ pub struct ShellDay {
     pub today: bool,
 }
 
-/// Where the app has a player: on your roster, the other side's, or the market's.
+/// Where the app has a player: on your roster, the other side's, or the market's; one only the
+/// player directory names (`Nba`) could be on any team of your league, or none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Where {
     Roster,
     Opp,
     Fa,
+    Nba,
 }
 
 /// A player the shell can name.
@@ -591,6 +593,7 @@ fn where_order(w: Where) -> u8 {
         Where::Roster => 0,
         Where::Opp => 1,
         Where::Fa => 2,
+        Where::Nba => 3,
     }
 }
 
@@ -632,11 +635,12 @@ pub fn all_players(players: &[ShellPlayer]) -> Vec<&ShellPlayer> {
 /// "SG · OKC · yours"
 pub fn player_note(p: &ShellPlayer) -> String {
     let whose = match p.r#where {
-        Where::Roster => "yours",
-        Where::Opp => "theirs",
-        Where::Fa => "free agent",
+        Where::Roster => Some("yours"),
+        Where::Opp => Some("theirs"),
+        Where::Fa => Some("free agent"),
+        Where::Nba => None,
     };
-    [p.pos.as_deref(), p.team.as_deref(), Some(whose)]
+    [p.pos.as_deref(), p.team.as_deref(), whose]
         .into_iter()
         .flatten()
         .filter(|s| !s.is_empty())
@@ -1091,6 +1095,29 @@ fn next_in_write(
         });
     }
     listed(line.len(), next)
+}
+
+/// The player's name being typed at the end of the line, where the command takes any player there
+/// is: what Tab looks up in the player directory when `players` names nobody. Two letters at least,
+/// as the commands themselves ask. A write names only your players and the free agents, so none.
+pub fn name_typed(c: &CompleteIn) -> Option<String> {
+    let body = c.line.trim_start();
+    let lead = c.line.len() - body.len();
+    let space = body.find(char::is_whitespace)?;
+    let name = fold(&body[..space]);
+    let (_, kind, _) = c.commands.iter().find(|(n, _, _)| *n == name)?;
+    let after = &body[space..];
+    let arg = lead + space + (after.len() - after.trim_start().len());
+    let word = arg + c.line[arg..].rfind(' ').map_or(0, |i| i + 1);
+    let from = match kind {
+        ArgKind::Player => arg,
+        ArgKind::View => super::game::name_start(c.line, arg),
+        ArgKind::Plays => super::plays::name_start(c.line, arg, word)?,
+        _ => return None,
+    };
+    let q = c.line[from..].trim_start_matches(['"', '\'']).trim();
+    let names = !q.starts_with(['@', '-']) && q.chars().count() >= 2;
+    names.then(|| fold(q))
 }
 
 /// What Tab offers for the end of the line: the commands, then for each what it takes. A player

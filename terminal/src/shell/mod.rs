@@ -32,7 +32,7 @@ mod watch;
 mod writes;
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::future::{poll_fn, Future};
 use std::pin::Pin;
 use std::rc::Rc;
@@ -51,7 +51,7 @@ use input::{In, Reader};
 use line::Line;
 use paths::{
     path_text, place_of, place_path, place_team, shell_teams, Candidate, Place, ShellDay,
-    ShellTeam, World, WEEK_DIR,
+    ShellPlayer, ShellTeam, World, WEEK_DIR,
 };
 use print::{acc, dim, paint, plain, rows, Block, Doc, Mark, Row, Seg};
 
@@ -152,7 +152,7 @@ impl Failure {
 /// | `terminal` | `{teamId, what, query}` | what the server answers `today`, `matchup`, `fa`, `roster`, `games`, `pickups` or `news` with ([`data::MatchupRead`] and the like): `GET /v1/internal/terminal/{teamId}/{what}?query`, or with no team `GET /v1/terminal/{what}?query` (`games` and `news` only). The host adds the reader's zone (`tz`); an answer with no data is a failure with its message |
 /// | `overview` | `{}` | `[`[`data::TeamStanding`]`]` |
 /// | `stats` | `{nbaId}` or `{espnId}` | the API's player stats, or null |
-/// | `search` | `{q}` | `[`[`data::Found`]`]` |
+/// | `search` | `{q, limit}` (no limit: 12) | `[`[`data::Found`]`]` |
 /// | `dime_new` | `{teamId}` | `{id}`: a new chat |
 /// | `dime_turn` | `{conversationId, question, place, stream}` | nothing once the stream ends; its events come through [`Shell::event`], with `{"event": "_sent"}` once the question is taken and `{"event": "_open"}` once the chat holds it |
 /// | `dime_stop` | `{stream}` | nothing: stop reading that stream |
@@ -342,6 +342,9 @@ pub(crate) struct State {
     macro_tab: HashMap<String, Vec<Candidate>>,
     /// Counts the times `macro_tab` was forgotten, so a late answer can tell it is stale.
     macro_gen: u64,
+    /// The players the directory found, by the letters looked up, for Tab: None while they are
+    /// looked for. Kept and dropped as `macro_tab` is.
+    name_tab: BTreeMap<String, Option<Vec<ShellPlayer>>>,
     streams: HashMap<u32, StreamQ>,
     /// Questions ⌃C let go of before the server's answer began, by their streams.
     let_go: HashMap<u32, LetGo>,
@@ -408,6 +411,7 @@ impl Shell {
             tab_when_ready: None,
             macro_tab: HashMap::new(),
             macro_gen: 0,
+            name_tab: BTreeMap::new(),
             streams: HashMap::new(),
             let_go: HashMap::new(),
             waiters: vec![],
@@ -874,7 +878,51 @@ impl Shell {
                 return;
             }
         }
+        // A name nobody here has: the player directory knows every player there is.
+        if let Some(name) = self.core.update(|st| st.unknown_name(&before)) {
+            let asked = self.core.update(|st| {
+                st.tab_when_ready = Some((line.clone(), back));
+                st.name_tab.contains_key(&name)
+            });
+            if !asked {
+                self.read_names(name);
+            }
+            return;
+        }
         self.core.update(|st| st.complete(&line, &before, back));
+    }
+
+    /// Looks `name` up in the player directory for Tab, which runs again with the answer.
+    fn read_names(&self, name: String) {
+        let q = paths::called(&name).unwrap_or(&name);
+        let call = self
+            .core
+            .host
+            .call("search", json!({ "q": q, "limit": paths::PICK_MAX }));
+        let asked = self.core.update(|st| {
+            st.name_tab.insert(name.clone(), None);
+            st.macro_gen
+        });
+        let core = self.core.clone();
+        self.core.host.spawn(Box::pin(async move {
+            let found = call
+                .await
+                .ok()
+                .and_then(|v| serde_json::from_value::<Vec<data::Found>>(v).ok());
+            core.update(|st| {
+                if st.macro_gen != asked {
+                    return;
+                }
+                // With no answer, the next Tab asks again.
+                let Some(found) = found else {
+                    st.name_tab.remove(&name);
+                    return;
+                };
+                let players = found.iter().map(data::Found::player).collect();
+                st.name_tab.insert(name, Some(players));
+                st.retab();
+            });
+        }));
     }
 
     fn read_market(&self, team: i64) {
@@ -1145,10 +1193,11 @@ impl State {
         )
     }
 
-    /// Macro picks are good for one line: each line run forgets them, and answers still on
-    /// their way are dropped.
+    /// Macro picks (and the names Tab looked up) are good for one line: each line run forgets
+    /// them, and answers still on their way are dropped.
     fn forget_macros(&mut self) {
         self.macro_tab.clear();
+        self.name_tab.clear();
         self.macro_gen += 1;
     }
 
@@ -1395,12 +1444,14 @@ impl State {
         self.frame();
     }
 
-    /// Tab on the line as it stands.
-    fn complete(&mut self, line: &str, before: &str, back: bool) {
-        let players = self
-            .cwd_week()
-            .map(|w| w.players.clone())
-            .unwrap_or_default();
+    /// What `f` makes of the command the caret is in, with these players to name, and where on the
+    /// line that command starts.
+    fn at_caret<R>(
+        &self,
+        before: &str,
+        players: &[ShellPlayer],
+        f: impl FnOnce(&paths::CompleteIn) -> R,
+    ) -> (usize, R) {
         // The command the caret is in: after a `|`, or the one that `at thu` or `watch` runs.
         let piped = pipe::last_start(before);
         let from = piped.unwrap_or(0) + unix::inner_start(&before[piped.unwrap_or(0)..]);
@@ -1413,14 +1464,60 @@ impl State {
         let cwd = self.cwd.clone().unwrap_or_default();
         let world = self.world();
         let picks_of = |word: &str| self.macro_tab.get(&self.macro_key(word)).cloned();
-        let c = paths::complete(&paths::CompleteIn {
+        let c = paths::CompleteIn {
             line: &before[from..],
             commands: &commands,
             world,
             cwd: &cwd,
-            players: &players,
+            players,
             macro_picks: Some(&picks_of),
-        });
+        };
+        (from, f(&c))
+    }
+
+    /// What Tab offers with the players here: the cwd's team's week's.
+    fn offered_here(&self, before: &str) -> (usize, Option<paths::Completion>) {
+        let week = self.cwd_week();
+        let players = week.as_ref().map_or(&[][..], |w| &w.players);
+        self.at_caret(before, players, paths::complete)
+    }
+
+    /// The name typed that nobody here has, until the player directory has answered for it.
+    fn unknown_name(&self, before: &str) -> Option<String> {
+        if self.offered_here(before).1.is_some() {
+            return None;
+        }
+        let name = self.at_caret(before, &[], paths::name_typed).1?;
+        match self.name_tab.get(&name) {
+            Some(Some(_)) => None,
+            _ => Some(name),
+        }
+    }
+
+    /// What Tab offers: from the players here, else from those the player directory found.
+    fn offered(&self, before: &str) -> (usize, Option<paths::Completion>) {
+        let (from, here) = self.offered_here(before);
+        if here.is_some() {
+            return (from, here);
+        }
+        let Some(name) = self.at_caret(before, &[], paths::name_typed).1 else {
+            return (from, None);
+        };
+        // Those found for this name first, then for the ones before it: after `plays victor
+        // wembanyama` and a space come the plays to see of him.
+        let own = self.name_tab.get(&name).into_iter();
+        let found: Vec<ShellPlayer> = own
+            .chain(self.name_tab.values())
+            .flatten()
+            .flatten()
+            .cloned()
+            .collect();
+        self.at_caret(before, &found, paths::complete)
+    }
+
+    /// Tab on the line as it stands.
+    fn complete(&mut self, line: &str, before: &str, back: bool) {
+        let (from, c) = self.offered(before);
         let Some(mut c) = c else {
             if self.tab_when_ready.as_ref().map(|w| w.0.as_str()) != Some(line) {
                 self.tab_when_ready = None;
