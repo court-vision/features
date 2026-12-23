@@ -109,7 +109,7 @@ pub(crate) const TABLE: [(&str, ArgKind, &str); 26] = [
     (
         "view",
         ArgKind::View,
-        "full screen until q: a player's season, or a game live (view spurs, view game)",
+        "a player's season, or a game live, on the full screen until q",
     ),
     (
         "open",
