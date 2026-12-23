@@ -189,7 +189,8 @@ fn passed(cell: Option<&LaneCell>) -> bool {
 
 /// The projection as previewed free agents: each run of days a free agent holds the spot, replacing the
 /// lane's holder. Days already played, days the lane passed on and days the holder keeps add nothing.
-/// `player` gives a free agent as the grid knows him, his add counting from a day on.
+/// `player` gives a free agent as the grid knows him, his add counting from a day on: that of his first
+/// run, so that one who comes back later is the same player with all his games.
 pub fn lane_stretches(
     lane: &Lane,
     cells: &[Option<LaneCell>],
@@ -220,7 +221,8 @@ pub fn lane_stretches(
         }
         open = next.map(|p| p.player_id);
         if let Some(p) = next {
-            out.push(Incoming { player: player(p, d.index), replaces: holder, from: Some(d.index), until: None });
+            let first = out.iter().find(|x| x.player.id == p.player_id).and_then(|x| x.from).unwrap_or(d.index);
+            out.push(Incoming { player: player(p, first), replaces: holder, from: Some(d.index), until: None });
         }
     }
     out

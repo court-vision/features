@@ -334,6 +334,92 @@ fn an_add_reads_the_free_agents() {
 }
 
 #[test]
+fn the_gray_guess_is_the_right_arrows_and_tab_completes() {
+    let mut t = term();
+    t.run("stats Victor Wembanyama");
+    // What is typed starts a line from the history: the rest shows in gray after the caret.
+    t.keys("st");
+    let row = "/week/paint-beasts ❯ stats Victor Wembanyama";
+    assert_eq!(t.cursor_row().1, row);
+    let typed = "/week/paint-beasts ❯ st".chars().count() as u16;
+    assert_eq!(t.cursor_col(), typed);
+    // Tab completes the command instead (stats and start), and the guess hides while it lists.
+    t.keys("\t");
+    assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯ stats");
+    // Esc puts back what was typed, and the guess with it; → takes it, the caret at its end.
+    t.keys("\x1b");
+    assert_eq!(t.cursor_row().1, row);
+    t.keys("\x1b[C");
+    assert_eq!(
+        (t.cursor_row().1.as_str(), t.cursor_col()),
+        (row, row.chars().count() as u16)
+    );
+    t.keys("\r");
+    assert_eq!(
+        t.all().matches("❯ stats Victor Wembanyama").count(),
+        2,
+        "it ran again"
+    );
+    // ⌃E takes it too.
+    t.keys("st").keys("\x05");
+    assert_eq!(t.cursor_row().1, row);
+}
+
+#[test]
+fn the_gray_guess_leads_somewhere_from_here() {
+    let mut t = term();
+    t.run("cd /").run("cd week");
+    assert_eq!(t.cursor_row().1, "/week ❯");
+    // From /week, `cd week` leads nowhere: the guess is a team (the folder Tab offers first).
+    t.keys("cd ");
+    assert_eq!(t.cursor_row().1, "/week ❯ cd paint-beasts/");
+    t.keys("\x1b[C").keys("\r");
+    assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯");
+    // In a team, the guess is today's day.
+    t.keys("cd ");
+    assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯ cd tue/");
+    // Back in /week, the history's guess is the team gone into, not `cd ..` (up, out of /week)
+    // until a folder is typed.
+    t.keys("\x15").run("cd ..").keys("c");
+    assert_eq!(t.cursor_row().1, "/week ❯ cd paint-beasts/");
+    t.keys("d .");
+    assert_eq!(t.cursor_row().1, "/week ❯ cd ..");
+}
+
+#[test]
+fn the_gray_guess_checks_the_word_the_command_runs() {
+    let mut t = term();
+    t.run("cd ..")
+        .run("cd @missing")
+        .run("cd --bad /week/paint-beasts");
+    assert_eq!(t.cursor_row().1, "/week ❯");
+    // `cd` runs its first word: `@missing` and `--bad` are folders that aren't there, so neither line
+    // is a guess (only `ls` lists a macro, only `cd` goes back with `-`). The guess is a team.
+    t.keys("cd ");
+    assert_eq!(t.cursor_row().1, "/week ❯ cd paint-beasts/");
+}
+
+#[test]
+fn the_folder_guess_is_never_where_the_prompt_is() {
+    let mut t = term();
+    t.run("cd tue");
+    assert_eq!(t.cursor_row().1, "/week/paint-beasts/tue ❯");
+    // Today's day is where the prompt is: no guess, and → leaves the line as typed.
+    t.keys("cd ../");
+    assert_eq!(t.cursor_row().1, "/week/paint-beasts/tue ❯ cd ../");
+    t.keys("\x1b[C");
+    assert_eq!(t.cursor_row().1, "/week/paint-beasts/tue ❯ cd ../");
+    // Tab lists the days.
+    t.keys("\t");
+    let s = t.screen();
+    let at = s.iter().position(|r| r.ends_with("❯ cd ../mon/")).unwrap();
+    assert!(
+        s[at + 1].contains("mon/") && s[at + 2].contains("tue/"),
+        "{s:?}"
+    );
+}
+
+#[test]
 fn tab_completes_and_lists() {
     let mut t = term();
     t.keys("cd t").keys("\t");
@@ -343,14 +429,20 @@ fn tab_completes_and_lists() {
         "the week's days are folders"
     );
     t.keys("\x15").keys("s").keys("\t");
-    // stats, start, swap: a menu under the prompt.
+    // stats, swap, start: a picker under the prompt, the first lit and on the line.
     let s = t.screen();
-    let at = s.iter().position(|r| r.ends_with("❯ s")).unwrap();
+    let at = s.iter().position(|r| r.ends_with("❯ stats")).unwrap();
     assert!(
         s[at + 1].contains("stats") && s[at + 2].contains("swap") && s[at + 3].contains("start"),
         "{s:?}"
     );
+    assert!(s[at + 4].contains("1 of 3"), "{s:?}");
+    // ⇥ and ↓ go down, ⇧⇥ and ↑ go up, and each puts its choice on the line.
     t.keys("\t");
+    assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯ swap");
+    t.keys("\x1b[B");
+    assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯ start");
+    t.keys("\x1b[A").keys("\x1b[Z");
     assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯ stats");
     t.keys("\x1b");
     assert_eq!(
@@ -363,6 +455,176 @@ fn tab_completes_and_lists() {
         t.cursor_row().1,
         "/week/paint-beasts ❯ stats Victor Wembanyama"
     );
+}
+
+#[test]
+fn tab_builds_a_write_up_from_letters() {
+    let mut t = term();
+    t.host.answer("market", |_| {
+        let mut w = week();
+        w["marketReady"] = json!(true);
+        let ps = w["players"].as_array_mut().unwrap();
+        ps.push(player("Bronny James", 1642355, 5105031, "fa"));
+        ps.push(player("LeBron James", 2544, 1966, "fa"));
+        Ok(w)
+    });
+    // `bron` is in two free agents' names: a picker, the closer fit lit and on the line.
+    t.keys("add bron").keys("\t");
+    let s = t.screen();
+    let at = s
+        .iter()
+        .position(|r| r.ends_with("❯ add Bronny James"))
+        .unwrap_or_else(|| panic!("{s:?}"));
+    assert!(
+        s[at + 1].contains("Bronny James") && s[at + 1].contains("C · SAS · free agent"),
+        "{s:?}"
+    );
+    assert!(s[at + 2].contains("LeBron James"), "{s:?}");
+    assert!(s[at + 3].contains("1 of 2"), "{s:?}");
+    // Tab goes to the next; Enter takes it, and runs nothing.
+    t.keys("\t").keys("\r");
+    assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯ add LeBron James");
+    assert_eq!(t.all().matches("❯ add").count(), 1, "{}", t.all());
+    // Tab after a name puts what can come next: `drop` (the one choice), then one of yours.
+    t.keys("\t");
+    assert_eq!(
+        t.cursor_row().1,
+        "/week/paint-beasts ❯ add LeBron James drop"
+    );
+    t.keys("\t");
+    assert_eq!(
+        t.cursor_row().1,
+        "/week/paint-beasts ❯ add LeBron James drop Victor Wembanyama"
+    );
+    t.keys("\x1b[B").keys("\r");
+    let whole = "/week/paint-beasts ❯ add LeBron James drop Tyrese Maxey";
+    assert_eq!(t.cursor_row().1, whole);
+    // The write is whole: Tab adds nothing, and never `-y` (the y/N stays).
+    t.keys("\t");
+    assert_eq!(t.cursor_row().1, whole);
+    assert!(
+        !t.screen().iter().any(|r| r.contains(" of ")),
+        "{:?}",
+        t.screen()
+    );
+    // The flags come with a `-`, the one that sends nothing first.
+    t.keys("-").keys("\t");
+    assert_eq!(t.cursor_row().1, format!("{whole} --dry"));
+    // Typing lets the picker go and goes on from the choice lit.
+    t.keys("x");
+    assert_eq!(t.cursor_row().1, format!("{whole} --dry x"));
+    assert!(
+        !t.screen().iter().any(|r| r.contains(" of 3 ·")),
+        "{:?}",
+        t.screen()
+    );
+    assert_eq!(
+        t.all().matches("❯ add").count(),
+        1,
+        "nothing ran: {}",
+        t.all()
+    );
+}
+
+#[test]
+fn one_match_goes_straight_on_the_line() {
+    let mut t = term();
+    t.keys("swap wemb").keys("\t");
+    assert_eq!(
+        t.cursor_row().1,
+        "/week/paint-beasts ❯ swap Victor Wembanyama"
+    );
+    // The one other player of yours is all a swap can take next.
+    t.keys("\t");
+    assert_eq!(
+        t.cursor_row().1,
+        "/week/paint-beasts ❯ swap Victor Wembanyama Tyrese Maxey"
+    );
+}
+
+/// The test terminal with 20 free agents on the market.
+fn twenty_free_agents() -> Term {
+    let t = term();
+    t.host.answer("market", |_| {
+        let mut w = week();
+        w["marketReady"] = json!(true);
+        let ps = w["players"].as_array_mut().unwrap();
+        for i in 0..20 {
+            ps.push(player(
+                &format!("Free Agent {i:02}"),
+                9000 + i,
+                8000 + i,
+                "fa",
+            ));
+        }
+        Ok(w)
+    });
+    t
+}
+
+#[test]
+fn a_waiting_tab_keeps_its_way() {
+    let mut t = twenty_free_agents();
+    // The free agents aren't read yet: ⇧⇥ waits for them, then lights the last, as it would have.
+    t.keys("add ").keys("\x1b[Z");
+    assert_eq!(t.host.calls_of("market").len(), 1);
+    assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯ add Free Agent 19");
+    assert!(
+        t.screen().iter().any(|r| r.contains("20 of 20")),
+        "{:?}",
+        t.screen()
+    );
+}
+
+#[test]
+fn the_picker_fits_and_follows_a_resize() {
+    let mut t = twenty_free_agents();
+    t.keys("add ").keys("\t");
+    for _ in 0..11 {
+        t.keys("\x1b[B");
+    }
+    assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯ add Free Agent 11");
+    // Twelve rows show six choices: the lit one is among them.
+    resize_to(&mut t, 80, 12);
+    let s = t.screen();
+    assert!(s.iter().any(|r| r.contains("12 of 20")), "{s:?}");
+    assert!(
+        s.iter()
+            .any(|r| r.trim_start().starts_with("Free Agent 11")),
+        "{s:?}"
+    );
+    // Four rows: the prompt, two choices and the picker's last line, the prompt still on screen.
+    resize_to(&mut t, 80, 4);
+    let s = t.screen();
+    assert_eq!(s.len(), 4, "{s:?}");
+    assert!(s[0].ends_with("❯ add Free Agent 11"), "{s:?}");
+    assert!(s[3].contains("12 of 20"), "{s:?}");
+}
+
+#[test]
+fn the_picker_scrolls_to_the_choice_lit() {
+    let mut t = twenty_free_agents();
+    t.keys("add ").keys("\t");
+    assert!(
+        t.screen().iter().any(|r| r.contains("1 of 20")),
+        "{:?}",
+        t.screen()
+    );
+    // ⇧⇥ from the first goes round to the last, and the window follows it.
+    t.keys("\x1b[Z");
+    let s = t.screen();
+    assert!(s.iter().any(|r| r.contains("20 of 20")), "{s:?}");
+    assert!(
+        s.iter()
+            .any(|r| r.trim_start().starts_with("Free Agent 19")),
+        "{s:?}"
+    );
+    assert!(
+        !s.iter()
+            .any(|r| r.trim_start().starts_with("Free Agent 00")),
+        "{s:?}"
+    );
+    assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯ add Free Agent 19");
 }
 
 #[test]

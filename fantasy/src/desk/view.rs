@@ -429,6 +429,7 @@ fn staged_add(desk: &Desk) -> Option<TrayAdd> {
             board: desk.espn_today(),
             scheduled: pick.from.is_some(),
             after_tip: desk.adds_from.is_some(),
+            tomorrow: desk.tomorrow(),
             sample: desk.facts.sample,
         },
         &desk.holds(),

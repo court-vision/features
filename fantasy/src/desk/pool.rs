@@ -94,7 +94,7 @@ pub fn answer(req: &PoolRequest) -> Result<PoolAnswer, Refused> {
     let row = |fa: &FreeAgent, day: Option<usize>, from: Option<usize>, best: Option<Gain>| PoolRow {
         player: fa.player_id,
         worth: fa.worth(day, from),
-        strip: strip(fa, days, &open, desk.adds_from),
+        strip: strip(fa, days, &open, from),
         best,
     };
     let picks = Drops::of(&desk);

@@ -15,7 +15,7 @@ use serde::Serialize;
 use crate::week::board::slot_name;
 use crate::week::grid::{round1, Seat, SeatGroup, WeekGrid};
 use crate::week::source::{
-    DayGame, DayKind, GameStatus, MatchupCategory, PerSide, SourceOpponent, SourcePlayer, StatLine, WeekSource,
+    avg_on, DayGame, DayKind, GameStatus, MatchupCategory, PerSide, SourceOpponent, SourcePlayer, StatLine, WeekSource,
 };
 
 /// One player in a day's duel.
@@ -147,7 +147,7 @@ fn scored(game: Option<&DayGame>) -> Option<f64> {
     game.filter(|g| g.status != GameStatus::Scheduled).and_then(|g| g.fpts)
 }
 
-/// His points that day: scored, else his per-game figure when he has a game he isn't out of.
+/// His points that day: scored, else what he is expected to make when he has a game he isn't out of.
 fn points(game: Option<&DayGame>, avg: f64) -> Option<f64> {
     scored(game).or_else(|| game.filter(|g| !g.out).map(|_| avg))
 }
@@ -167,7 +167,7 @@ fn your_fighter(p: &SourcePlayer, seat: &Seat, day: usize) -> Fighter {
         injury: p.injury.clone(),
         game: game.cloned(),
         counts: !outgoing && seat.cell.counts && game.is_some_and(|g| !g.out),
-        fpts: points(game, p.avg),
+        fpts: points(game, avg_on(p, day)),
         projected: scored(game).is_none(),
         staged: seat.staged,
         incoming: seat.incoming,
@@ -214,13 +214,11 @@ fn side_day<'a>(fighters: impl Iterator<Item = &'a Fighter>, actual: Option<f64>
 /// Who is ahead in a spot: both counted, more points; one alone leads.
 fn edge(you: Option<&Fighter>, opp: Option<&Fighter>) -> Option<Leader> {
     let counted = |f: Option<&Fighter>| f.filter(|f| f.counts).map(|f| f.fpts.unwrap_or(0.0));
-    let (you, opp) = (counted(you), counted(opp));
-    if you.is_none() && opp.is_none() {
-        return None;
-    }
-    match you.unwrap_or(-1.0).partial_cmp(&opp.unwrap_or(-1.0)) {
-        Some(Ordering::Greater) => Some(Leader::You),
-        Some(Ordering::Less) => Some(Leader::Opp),
+    match (counted(you), counted(opp)) {
+        (Some(you), Some(opp)) if you > opp => Some(Leader::You),
+        (Some(you), Some(opp)) if you < opp => Some(Leader::Opp),
+        (Some(_), None) => Some(Leader::You),
+        (None, Some(_)) => Some(Leader::Opp),
         _ => None,
     }
 }

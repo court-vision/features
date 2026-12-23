@@ -7,7 +7,7 @@ use fantasy::desk::{autoslot, duel, lanes, market, race};
 use fantasy::week::board::{LineupPlayer, LineupSlotDef, LineupState, Staged};
 use fantasy::week::grid::{CellState, DailyLineups, DayTotal, GridCell, Leave, Seat, SeatGroup, SlotRowDef, WeekGrid};
 use fantasy::week::source::{
-    DayGame, DayKind, GameStatus, Gone, MatchupCategory, PerSide, Side, SourceOpponent, SourcePlayer, StatLine,
+    DayGame, DayKind, GameStatus, Gone, MatchupCategory, PerSide, Ruling, Side, SourceOpponent, SourcePlayer, StatLine,
     WeekCategory, WeekDay, WeekSource,
 };
 
@@ -280,7 +280,8 @@ mod the_lineups_sent {
 /// it starts from that lineup, and the day sends only what is its own.
 mod a_later_day {
     use super::*;
-    use fantasy::desk::choices::{apply, Act, Choices};
+    use fantasy::desk::choices::{apply, Act, AddPick, Choices};
+    use fantasy::desk::market::FreeAgent;
     use fantasy::desk::state::{Desk, DeskFacts};
     use fantasy::desk::view::{view, DeskRequest, DeskView, Look};
     use fantasy::week::facts::{DailyMatchup, Facts, Matchup, MatchupPlayer, MatchupTeam, WeeklyMatchup};
@@ -399,6 +400,36 @@ mod a_later_day {
     }
 
     #[test]
+    fn an_unknown_free_agent_leaves_the_add_in_the_tray_alone() {
+        let week = facts();
+        let known = FreeAgent { player_id: 90, ..Default::default() };
+        let desk = DeskFacts { free_agents: vec![known], ..Default::default() };
+        let pick = |player, drop| Some(AddPick { player, drop, ..Default::default() });
+        let kept = Choices { add: pick(90, Some(X)), ..Default::default() };
+        let after = |pick| apply(&Desk::new(&week, &desk, kept.clone()), &Act::Add { pick }).choices.add;
+        assert_eq!(after(pick(91, None)), kept.add);
+        assert_eq!(after(pick(90, Some(Y))), pick(90, Some(Y)));
+        assert_eq!(after(None), None);
+    }
+
+    #[test]
+    fn a_send_lets_go_only_of_the_drops_it_names() {
+        // Y left with the add and ESPN refused X's drop: the roster read since is full, so the add on it
+        // would ride on X now.
+        let mut week = facts();
+        for board in week.boards.iter_mut().flatten().flatten() {
+            board.slots.iter_mut().filter(|s| s.slot_id == BE).for_each(|s| s.count = 2);
+        }
+        let desk =
+            DeskFacts { free_agents: vec![FreeAgent { player_id: 90, ..Default::default() }], ..Default::default() };
+        let add = Some(AddPick { player: 90, ..Default::default() });
+        let read = Desk::new(&week, &desk, Choices { drops: vec![X, Y], add, ..Default::default() });
+        assert_eq!(read.paired, Some(X));
+        let after = apply(&read, &Act::Sent { days: vec![], drops: vec![Y], add: true }).choices;
+        assert_eq!((after.drops, after.add), (vec![X], None));
+    }
+
+    #[test]
     fn with_nothing_carried_in_its_moves_are_staged_as_they_are() {
         let choices = press(&[w_for_z()]);
         assert_eq!(choices.staged, BTreeMap::from([(LATER, Staged::from([(W, UT), (Z, BE)]))]));
@@ -438,6 +469,33 @@ fn hurt(p: LineupPlayer) -> LineupPlayer {
 
 fn after(b: &LineupState, staged: &Staged) -> BTreeMap<i64, i64> {
     b.players.iter().map(|p| (p.player_id, *staged.get(&p.player_id).unwrap_or(&p.lineup_slot_id))).collect()
+}
+
+mod todays_moves {
+    use super::*;
+    use fantasy::desk::today::{stage_row, unstage_row, Row, RowMove};
+
+    fn row(id: &str, kind: &str, moves: &[(i64, i64)]) -> Row {
+        let moves = moves.iter().map(|&(player_id, to_slot_id)| RowMove { player_id, to_slot_id }).collect();
+        Row { id: id.into(), kind: kind.into(), moves, ..Default::default() }
+    }
+
+    #[test]
+    fn one_taken_back_leaves_another_that_still_fits() {
+        // Player 1 starts, out; 2 takes his spot, and 1 goes to IR or the bench for it.
+        let players = vec![hurt(seated(1, UT, &[UT, IR], 10.0)), seated(2, BE, &[UT], 20.0)];
+        let b = board(&[(UT, 1), (BE, 3), (IR, 1)], players);
+        let to_ir = row("ir", "ir_in", &[(1, IR)]);
+        let start = |also: &[(i64, i64)]| row("start", "start", &[&[(2, UT)], also].concat());
+        let left = |start: Row| {
+            let staged = [&to_ir, &start].iter().fold(Staged::new(), |s, r| stage_row(&b, &s, r));
+            assert_eq!(staged, Staged::from([(1, IR), (2, UT)]));
+            unstage_row(&b, &staged, &to_ir, &[to_ir.clone(), start])
+        };
+        assert_eq!(left(start(&[(1, BE)])), Staged::from([(1, BE), (2, UT)]));
+        // With 1 back in the spot, a start that doesn't bench him has no room.
+        assert_eq!(left(start(&[])), Staged::new());
+    }
 }
 
 mod open_spots_filled {
@@ -517,6 +575,28 @@ mod open_spots_filled {
         // The best per game is priced low that night (a likely rest); without prices he starts.
         assert_eq!(starters([Some(4.0), Some(21.0), Some(12.0)]), [2, 3]);
         assert_eq!(starters([None; 3]), [1, 2]);
+    }
+
+    #[test]
+    fn a_player_out_now_starts_a_later_day_only_when_he_is_ruled_in_for_it() {
+        let b = board(&[(G, 1), (BE, 3)], vec![hurt(seated(1, BE, &[G], 0.0)), seated(2, BE, &[G], 0.0)]);
+        let starter = |ruling: Option<Ruling>| {
+            let later = |ruling| vec![None, Some(DayGame { ruling, ..game(GameStatus::Scheduled, None) })];
+            let players = vec![
+                SourcePlayer { games: later(ruling), ..mine(1, 30.0) },
+                SourcePlayer { games: later(None), ..mine(2, 10.0) },
+            ];
+            let out = after(&b, &best_day_staging(&b, &source(Some(0), players, vec![]), 1));
+            out.into_iter().find(|&(_, slot)| slot == G).map(|(id, _)| id)
+        };
+        let back = Ruling {
+            verdict: "available".into(),
+            decided_by: None,
+            reason: None,
+            expected_return: None,
+            changed_at: None,
+        };
+        assert_eq!([starter(Some(back)), starter(None)], [Some(1), Some(2)]);
     }
 }
 
@@ -744,6 +824,18 @@ mod a_stream_lane {
     }
 
     #[test]
+    fn a_free_agent_who_comes_back_is_the_same_player_from_his_first_run_on() {
+        let days = week(Some(1));
+        let back = lane(vec![], projection(1, &[A, B, A]));
+        let asked = std::cell::RefCell::new(Vec::new());
+        lane_stretches(&back, &lane_cells(&back, &days), &days, |p, from| {
+            asked.borrow_mut().push((p.player_id, from));
+            mine(p.player_id, 20.0)
+        });
+        assert_eq!(asked.into_inner(), [(A, 1), (B, 2), (A, 1)]);
+    }
+
+    #[test]
     fn a_day_it_passed_on_keeps_the_spots_player_whatever_the_projection_said() {
         let runs = |event| stretches(&lane(vec![event], projection(2, &[A, A, A])));
         for passed in [switch(2, A, "failed"), blocked(2, A, "already_scheduled"), event("keep", 2)] {
@@ -833,6 +925,28 @@ mod the_matchup {
         // Level at G; at UT an expected 22 is ahead of 9 so far.
         assert_eq!((today.rows[0].edge, today.rows[1].edge), (None, Some(Leader::You)));
         assert!(today.rows[1].you.as_ref().unwrap().projected);
+    }
+
+    #[test]
+    fn a_player_is_priced_for_the_night_he_plays_as_the_grid_prices_him() {
+        let (mut s, g) = matchup();
+        s.mine[1].day_avg = Some(vec![None, Some(8.5)]);
+        let days = duel_days(&s, &g, &[]);
+        let ut = &days[1].rows[1];
+        assert_eq!((ut.you.as_ref().unwrap().fpts, ut.edge), (Some(8.5), Some(Leader::Opp)));
+        // What he scored on Monday is what he scored.
+        assert_eq!(days[0].rows[0].you.as_ref().unwrap().fpts, Some(24.5));
+    }
+
+    #[test]
+    fn whoever_counts_alone_in_a_spot_leads_it_below_zero_too() {
+        let (mut s, g) = matchup();
+        for fpts in [24.5, 0.0, -1.0, -2.5] {
+            s.mine[1].games[0] = Some(game(GameStatus::Final, Some(fpts)));
+            let alone = &duel_days(&s, &g, &[])[0].rows[0];
+            assert!(alone.opp.is_none());
+            assert_eq!(alone.edge, Some(Leader::You), "{fpts}");
+        }
     }
 
     #[test]
@@ -1002,6 +1116,22 @@ mod the_race {
         let r = race(&source(Some(2), vec![], vec![]), &midweek(), &[snap(1, 41.0, 30.0)], false);
         assert_eq!((r.points[2].you, r.points[2].opp, r.points[2].from), (76.0, 80.0, Some(From::Week)));
         assert_eq!(r.from_espn, 1);
+    }
+
+    #[test]
+    fn a_finished_week_ends_on_its_official_score_whatever_its_days_add_up_to() {
+        let mut g = grid(week(None), vec![]);
+        g.you = vec![total(Some(50.0), 50.0); 7];
+        g.opp = vec![total(Some(49.0), 49.0); 7];
+        let mut s = source(None, vec![], vec![]);
+        (s.you.current, s.opp.current) = (Some(352.5), Some(360.0));
+        let r = race(&s, &g, &[], true);
+        assert_eq!((r.end.you, r.end.opp, r.end.margin), (352.5, 360.0, -7.5));
+        assert_eq!(r.changes.iter().map(|c| (c.day, c.to)).collect::<Vec<_>>(), [(6, Leader::Opp)]);
+        // The days before it, and each day's own points, stay as they were stored.
+        assert_eq!((r.points[6].margin, r.days[6].you, r.days[6].opp, r.days[6].margin), (6.0, 50.0, 49.0, -7.5));
+        // With no official score on record, the days have the word.
+        assert_eq!(race(&source(None, vec![], vec![]), &g, &[], true).end.margin, 7.0);
     }
 
     #[test]

@@ -245,7 +245,8 @@ pub fn idle_today(p: &LineupPlayer) -> bool {
 }
 
 /// The best lineup for a later day, as staging on that day's ESPN lineup: everyone healthy with a game
-/// seated to make the most projected points, at that night's price where the day's board has one.
+/// seated to make the most projected points, at that night's price where the day's board has one. A player
+/// out now plays a later game only when that game's own ruling says he can.
 /// Players who don't play keep a spot that's still free, and the spots still open go to bench players
 /// who don't play either (`fill_open_spots`). IR is untouched.
 pub fn best_day_staging(board: &LineupState, source: &WeekSource, day: usize) -> Staged {
@@ -254,7 +255,8 @@ pub fn best_day_staging(board: &LineupState, source: &WeekSource, day: usize) ->
     let on_ir = |p: &LineupPlayer| p.lineup_slot_id == IR_SLOT_ID;
     let plays = |p: &LineupPlayer| {
         let game = of(p.player_id).and_then(|m| m.games.get(day)).and_then(Option::as_ref);
-        !on_ir(p) && game.is_some_and(|g| !g.out) && !is_out_status(p.injury_status.as_deref())
+        let out_now = is_out_status(p.injury_status.as_deref());
+        !on_ir(p) && game.is_some_and(|g| !g.out && (g.ruling.is_some() || !out_now))
     };
     let slots: Vec<PlanSlot> = board
         .slots

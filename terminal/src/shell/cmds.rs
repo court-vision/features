@@ -1054,9 +1054,9 @@ fn help(cx: &Cx, args: &[String]) {
     let mut doc = vec![Block::Table(t)];
     if one.is_none() {
         let keys = if cx.home() == "cli" {
-            "⇥ completes commands, places and names · ↑↓ history · ⌃L clears · ⌃D quits"
+            "⇥ completes commands, places and names (any letters of one), ⇥ again walks the choices · → takes the gray guess from your history · ↑↓ history · ⌃L clears · ⌃D quits"
         } else {
-            "⇥ completes commands, places and names · ↑↓ history · ⌃L clears · esc gives the page its keys · ` closes"
+            "⇥ completes commands, places and names (any letters of one), ⇥ again walks the choices · → takes the gray guess from your history · ↑↓ history · ⌃L clears · esc gives the page its keys · ` closes"
         };
         let desks: Vec<String> = DESK_DIRS.iter().map(|d| format!("/{}", d.name)).collect();
         for line in [

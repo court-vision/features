@@ -236,13 +236,14 @@ struct Job {
 struct Menu {
     start: usize,
     candidates: Vec<Candidate>,
-    /// The one lit (and on the line); None before the first Tab through them.
+    /// The one lit, and on the line.
     index: Option<usize>,
     /// The line up to the caret as it stood when the menu opened, for Esc.
     base: String,
     /// What followed the caret.
     tail: String,
-    column: bool,
+    /// The first of the rows shown: the picker scrolls to keep the lit one in view.
+    top: usize,
 }
 
 /// What a stream's host pushed, waiting for its reader.
@@ -280,8 +281,9 @@ pub(crate) struct State {
     menu: Option<Menu>,
     job: Option<Job>,
     dime_last: HashMap<String, i64>,
-    /// A line whose Tab waits on an answer (the free agents, a macro): Tab runs again when it comes.
-    tab_when_ready: Option<String>,
+    /// A line whose Tab waits on an answer (the free agents, a macro), and whether it was ⇧⇥: Tab
+    /// runs again, the same way, when it comes.
+    tab_when_ready: Option<(String, bool)>,
     /// A macro's players, by its word and the day, for Tab (dropped after each command).
     macro_tab: HashMap<String, Vec<Candidate>>,
     /// Counts the times `macro_tab` was forgotten, so a late answer can tell it is stale.
@@ -524,10 +526,16 @@ impl Shell {
     }
 
     fn prompt_key(&self, k: In) {
-        // Anything but Tab lets the menu go (Esc and Enter decide what stays on the line).
+        // Anything but the menu's keys lets it go, keeping what is lit on the line (Esc and Enter
+        // decide what stays). ↑ and ↓ move through it as ⇧⇥ and ⇥ do.
         let menu_open = self.core.st.borrow().menu.is_some();
-        if menu_open && !matches!(k, In::Tab | In::BackTab | In::Esc | In::Enter) {
+        let walks = matches!(k, In::Up | In::Down | In::Ctrl('p') | In::Ctrl('n'));
+        if menu_open && !walks && !matches!(k, In::Tab | In::BackTab | In::Esc | In::Enter) {
             self.core.update(|st| st.menu = None);
+        }
+        if menu_open && walks {
+            self.tab(matches!(k, In::Up | In::Ctrl('p')));
+            return;
         }
         match k {
             In::Enter => {
@@ -704,6 +712,7 @@ impl Shell {
     // -----------------------------------------------------------------------
 
     fn tab(&self, back: bool) {
+        // Tab completes; the gray guess from the history is → and ⌃E's (James, 2026-12-22).
         // Tab through the menu that is open.
         let walked = self.core.update(|st| {
             let Some(m) = st.menu.as_mut() else {
@@ -725,6 +734,7 @@ impl Shell {
             let tail = m.tail.clone();
             let at = lead.chars().count();
             st.line.set_at(&join_tail(&lead, &tail), at);
+            st.scroll_menu();
             true
         });
         if walked {
@@ -738,7 +748,7 @@ impl Shell {
                 .update(|st| st.cwd_week().filter(|w| !w.market_ready).map(|w| w.team_id));
             if let Some(team) = want {
                 self.core
-                    .update(|st| st.tab_when_ready = Some(line.clone()));
+                    .update(|st| st.tab_when_ready = Some((line.clone(), back)));
                 self.read_market(team);
             }
         }
@@ -749,7 +759,7 @@ impl Shell {
                 .update(|st| st.macro_tab.contains_key(&st.macro_key(&word)));
             if !known && self.core.update(|st| st.cwd_week().is_some()) {
                 self.core
-                    .update(|st| st.tab_when_ready = Some(line.clone()));
+                    .update(|st| st.tab_when_ready = Some((line.clone(), back)));
                 self.read_macro_tab(word);
                 return;
             }
@@ -1126,18 +1136,88 @@ impl State {
         vec![acc(cwd), dim(" ❯ ")]
     }
 
-    /// A line from the history that starts with what is typed: shown after the caret, → takes it.
+    /// A gray guess after the caret, → or ⌃E takes it (Tab completes): the latest line from the history that starts
+    /// with what is typed and still leads somewhere from here, or else for `cd`, the folder Tab
+    /// would offer first (James, Dec 22: in /week, `cd ` should guess a team, never `week`).
     fn ghost(&self) -> String {
         let text = self.line.text();
         if text.is_empty() || self.menu.is_some() || !self.line.at_end() || self.job.is_some() {
             return String::new();
         }
         for h in self.history.iter().rev() {
-            if h.len() > text.len() && h.starts_with(&text) {
+            if h.len() > text.len() && h.starts_with(&text) && self.leads_somewhere(h, &text) {
                 return h[text.len()..].to_string();
             }
         }
-        String::new()
+        self.folder_guess(&text).unwrap_or_default()
+    }
+
+    /// Whether a line from the history leads somewhere from the prompt's folder: `cd`, `ls` and
+    /// `nav` must name a place there is from here, and `cd` one other than where the prompt is.
+    /// Before any of `cd`'s folder is typed, only a folder under this one fits (a team in /week).
+    fn leads_somewhere(&self, line: &str, typed: &str) -> bool {
+        let words = paths::tokenize(line);
+        let Some(cmd) = words.first().map(|w| paths::fold(w)) else {
+            return true;
+        };
+        if !matches!(cmd.as_str(), "cd" | "ls" | "nav") {
+            return true;
+        }
+        let cwd = self.cwd.clone().unwrap_or_default();
+        // The word the command runs: each of them reads its first word, whatever it looks like.
+        let arg = words.get(1);
+        let segs = match arg {
+            // `cd -` goes back, and `ls @out` lists a macro: neither names a folder. Only `cd` goes
+            // back and only `ls` lists, so `nav -` or `cd @out` is a folder that isn't there.
+            Some(a) if (cmd == "cd" && a == "-") || (cmd == "ls" && a.starts_with('@')) => {
+                return true;
+            }
+            Some(a) => paths::resolve_path(&cwd, a),
+            // A bare `cd` goes home; a bare `ls` or `nav` is about here.
+            None if cmd == "cd" => vec![WEEK_DIR.to_string()],
+            None => return true,
+        };
+        let Ok(place) = place_of(&self.world(), &segs) else {
+            return false;
+        };
+        let to = place_path(&place);
+        if cmd != "cd" {
+            return true;
+        }
+        if paths::tokenize(typed).len() <= 1 {
+            return to.len() > cwd.len() && to.starts_with(&cwd);
+        }
+        to != cwd
+    }
+
+    /// `cd ` and the start of a folder, with nothing from the history: the folder Tab would offer
+    /// first (today's, among a week's days), if it leads somewhere from here.
+    fn folder_guess(&self, text: &str) -> Option<String> {
+        let rest = text.strip_prefix("cd ")?;
+        if rest.contains(char::is_whitespace) {
+            return None;
+        }
+        let cwd = self.cwd.clone().unwrap_or_default();
+        let c = paths::complete(&paths::CompleteIn {
+            line: text,
+            commands: &cmds::TABLE,
+            world: self.world(),
+            cwd: &cwd,
+            players: &[],
+            macro_picks: None,
+        })?;
+        let typed = &text[c.start..];
+        let today = c
+            .candidates
+            .iter()
+            .find(|x| x.note.as_deref().is_some_and(|n| n.ends_with("· today")));
+        let pick = today.or_else(|| c.candidates.first())?;
+        // The same test as the history's lines: a guess that leaves the prompt where it is (today's
+        // day, from inside it) is no guess.
+        pick.value
+            .strip_prefix(typed)
+            .filter(|g| !g.is_empty() && self.leads_somewhere(&format!("{text}{g}"), text))
+            .map(str::to_string)
     }
 
     fn history_walk(&mut self, up: bool) {
@@ -1180,7 +1260,7 @@ impl State {
     }
 
     /// Tab on the line as it stands.
-    fn complete(&mut self, line: &str, before: &str, _back: bool) {
+    fn complete(&mut self, line: &str, before: &str, back: bool) {
         let players = self
             .cwd_week()
             .map(|w| w.players.clone())
@@ -1197,50 +1277,45 @@ impl State {
             macro_picks: Some(&picks_of),
         });
         let Some(c) = c else {
-            if self.tab_when_ready.as_deref() != Some(line) {
+            if self.tab_when_ready.as_ref().map(|w| w.0.as_str()) != Some(line) {
                 self.tab_when_ready = None;
             }
             return;
         };
         self.tab_when_ready = None;
         let tail = line[before.len()..].to_string();
-        let typed = &before[c.start..];
-        if c.candidates.len() == 1 {
-            let lead = format!("{}{}", &before[..c.start], c.candidates[0].value);
-            let at = lead.chars().count();
-            self.line.set_at(&join_tail(&lead, &tail), at);
+        // One choice goes on the line. Several open the picker with the first lit and on the line
+        // (the last for ⇧⇥), as zsh's menu-select does in sprite (James, 2026-12-22).
+        let n = c.candidates.len();
+        let i = if back { n - 1 } else { 0 };
+        let lead = format!("{}{}", &before[..c.start], c.candidates[i].value);
+        let at = lead.chars().count();
+        self.line.set_at(&join_tail(&lead, &tail), at);
+        if n == 1 {
             return;
         }
-        let values: Vec<String> = c.candidates.iter().map(|x| x.value.clone()).collect();
-        let shared = paths::shared_start(&values);
-        let base = if shared.chars().count() > typed.chars().count() {
-            format!("{}{}", &before[..c.start], shared)
-        } else {
-            before.to_string()
-        };
-        let at = base.chars().count();
-        self.line.set_at(&format!("{base}{tail}"), at);
         self.menu = Some(Menu {
             start: c.start,
             candidates: c.candidates,
-            index: None,
-            base,
+            index: Some(i),
+            base: before.to_string(),
             tail,
-            column: c.column,
+            top: 0,
         });
+        self.scroll_menu();
     }
 
     /// A Tab that waited (on the free agents, a macro's players) runs once its answer is in, if the
     /// line still stands as it was.
     fn retab(&mut self) {
-        let Some(want) = self.tab_when_ready.clone() else {
+        let Some((want, back)) = self.tab_when_ready.clone() else {
             return;
         };
         if self.job.is_some() || self.menu.is_some() || self.line.text() != want {
             return;
         }
         let before = self.line.before();
-        self.complete(&want, &before, false);
+        self.complete(&want, &before, back);
         self.frame();
     }
 
@@ -1515,75 +1590,64 @@ impl State {
         true
     }
 
+    /// How many of Tab's choices show at once.
+    fn menu_window(&self) -> usize {
+        // Half the screen, and never so many that the prompt and the picker's last line don't fit.
+        let rows = self.rows as usize;
+        (rows / 2).clamp(3, 12).min(rows.saturating_sub(2)).max(1)
+    }
+
+    /// Moves the picker's window so the lit choice is in it.
+    fn scroll_menu(&mut self) {
+        let shown = self.menu_window();
+        let Some(m) = self.menu.as_mut() else { return };
+        let at = m.index.unwrap_or(0);
+        if at < m.top {
+            m.top = at;
+        } else if at >= m.top + shown {
+            m.top = at + 1 - shown;
+        }
+    }
+
+    /// Tab's picker under the prompt: a row per choice with its note, the lit one reversed, as many
+    /// as fit with the rest scrolled to, and a line that says where in the list it is.
     fn menu_rows(&self) -> Vec<Row> {
         let Some(m) = &self.menu else { return vec![] };
         let cols = self.cols as usize;
-        let max_rows = ((self.rows as usize) / 2).clamp(3, 12);
+        let n = m.candidates.len();
+        let shown = self.menu_window().min(n);
+        // The window as last scrolled, moved if a resize left the lit choice outside it.
+        let at = m.index.unwrap_or(0);
+        let top = m
+            .top
+            .min(n - shown)
+            .clamp((at + 1).saturating_sub(shown), at);
         let pick = |i: usize| (self.home == "pane").then(|| format!("cv:pick/{i}"));
-        let lit = |i: usize, s: Seg| {
-            if m.index == Some(i) {
-                Seg {
-                    style: s.style.add_modifier(ratatui::style::Modifier::REVERSED),
-                    ..s
-                }
-            } else {
-                s
-            }
-        };
+        let label_w = m
+            .candidates
+            .iter()
+            .map(|c| c.label.width())
+            .max()
+            .unwrap_or(0);
         let mut doc: Doc = vec![];
-        let with_notes = m.column || m.candidates.len() <= max_rows;
-        if with_notes {
-            let label_w = m
-                .candidates
-                .iter()
-                .map(|c| c.label.width())
-                .max()
-                .unwrap_or(0);
-            for (i, c) in m.candidates.iter().enumerate().take(max_rows) {
-                let mut segs = vec![lit(
-                    i,
-                    plain(format!(" {:<label_w$} ", c.label)).linked(pick(i)),
-                )];
-                if let Some(n) = &c.note {
-                    segs.push(dim(format!(" {n}")));
-                }
-                doc.push(Block::Line(trim_to(segs, cols)));
+        for (i, c) in m.candidates.iter().enumerate().skip(top).take(shown) {
+            let mut row = plain(format!(" {:<label_w$} ", c.label)).linked(pick(i));
+            if m.index == Some(i) {
+                row.style = row.style.add_modifier(ratatui::style::Modifier::REVERSED);
             }
-        } else {
-            let w = m
-                .candidates
-                .iter()
-                .map(|c| c.label.width())
-                .max()
-                .unwrap_or(1)
-                + 2;
-            let per = (cols / w).max(1);
-            let rows_needed = m.candidates.len().div_ceil(per);
-            for r in 0..rows_needed.min(max_rows) {
-                let mut segs = vec![];
-                for col in 0..per {
-                    let i = col * rows_needed + r;
-                    if let Some(c) = m.candidates.get(i) {
-                        segs.push(lit(
-                            i,
-                            plain(format!(" {:<width$}", c.label, width = w - 1)).linked(pick(i)),
-                        ));
-                    }
-                }
-                doc.push(Block::Line(trim_to(segs, cols)));
+            let mut segs = vec![row];
+            if let Some(note) = &c.note {
+                segs.push(dim(format!(" {note}")));
             }
+            doc.push(Block::Line(trim_to(segs, cols)));
         }
-        let shown = if with_notes {
-            max_rows.min(m.candidates.len())
-        } else {
-            usize::MAX
-        };
-        if m.candidates.len() > shown {
-            doc.push(Block::Line(vec![dim(format!(
-                " … {} more: type more of it",
-                m.candidates.len() - shown
-            ))]));
-        }
+        doc.push(Block::Line(trim_to(
+            vec![dim(format!(
+                " {} of {n} · ⇥ ↓ next · ⇧⇥ ↑ back · ⏎ take · esc undo",
+                at + 1
+            ))],
+            cols,
+        )));
         rows(&paint(&doc, self.cols))
     }
 }

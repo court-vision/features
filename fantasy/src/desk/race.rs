@@ -104,11 +104,13 @@ fn point(x: f64, you: f64, opp: f64, kind: PointKind, from: Option<From>) -> Rac
     RacePoint { x, you: round1(you), opp: round1(opp), margin: round1(you - opp), kind, from }
 }
 
-/// The matchup's race, in points or in categories won. `finished`: a week opened after it ended, whose
-/// category race is its one final column, since no nightly snapshot holds a week's last day.
+/// The matchup's race, in points or in categories won. `finished`: a week opened after it ended. It ends
+/// on its official score, whatever its stored days add up to, and its category race is its one final
+/// column, since no nightly snapshot holds a week's last day.
 pub fn race(source: &WeekSource, grid: &WeekGrid, history: &[Snapshot], finished: bool) -> Race {
     if source.format != "categories" || source.categories.is_empty() {
-        return points_race(grid, history);
+        let score = source.you.current.zip(source.opp.current).filter(|_| finished);
+        return points_race(grid, history, score);
     }
     let now = source.week_categories.as_deref().unwrap_or_default();
     let columns = if finished {
@@ -128,7 +130,7 @@ pub fn race(source: &WeekSource, grid: &WeekGrid, history: &[Snapshot], finished
     finish(points, Vec::new(), columns)
 }
 
-fn points_race(grid: &WeekGrid, history: &[Snapshot]) -> Race {
+fn points_race(grid: &WeekGrid, history: &[Snapshot], score: Option<(f64, f64)>) -> Race {
     let mut points = vec![START];
     let mut days = Vec::new();
     let (mut you, mut opp) = (0.0, 0.0);
@@ -170,6 +172,10 @@ fn points_race(grid: &WeekGrid, history: &[Snapshot]) -> Race {
             margin: round1(you - opp),
             projected: d.kind != DayKind::Past,
         });
+    }
+    if let (Some((you, opp)), Some(last), Some(day)) = (score, points.last_mut(), days.last_mut()) {
+        *last = point(last.x, you, opp, last.kind, last.from);
+        day.margin = last.margin;
     }
     finish(points, days, Vec::new())
 }

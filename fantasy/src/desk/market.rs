@@ -21,9 +21,9 @@ use crate::week::source::{
     is_out_status, slots_from_positions, DayGame, DayKind, GameStatus, SourcePlayer, WeekDay, WeekSource,
 };
 
-/// How many of the pool a list ranks: one grid for each free agent and candidate drop, and the pool
-/// beyond this is rarely worth it.
-pub const RANKED: usize = 120;
+/// How many of the pool a list ranks, one grid for each free agent and candidate drop: every one the
+/// backend reads, since a free agent about to break out can be the last of them.
+pub const RANKED: usize = 150;
 
 /// A free agent as the backend's search gives him (`StreamerPlayerResp`).
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
@@ -243,7 +243,7 @@ pub enum Strip {
     Busy,
 }
 
-/// His week, a day at a time. `first_day`: the first day an add made now counts.
+/// His week, a day at a time. `first_day`: the first day he would count.
 pub fn strip(fa: &FreeAgent, days: &[WeekDay], open: &[usize], first_day: Option<usize>) -> Vec<Strip> {
     let day = |d: &WeekDay| {
         if !fa.game_days.contains(&d.index) {
