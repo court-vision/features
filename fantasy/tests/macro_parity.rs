@@ -53,10 +53,8 @@ fn ask(name: &str, day: Option<usize>) -> MacroAsk {
 }
 
 fn picks(a: &MacroAnswer) -> Vec<i64> {
-    match a {
-        MacroAnswer::Picks { picks, .. } => picks.iter().filter_map(|p| p.player.espn_id).collect(),
-        MacroAnswer::Error { error } => panic!("an error: {error}"),
-    }
+    let picks = a.picks.as_ref().unwrap_or_else(|| panic!("an error: {:?}", a.error));
+    picks.iter().filter_map(|p| p.player.espn_id).collect()
 }
 
 /// The first week of the fixture where `fits` holds, as a request.
@@ -84,8 +82,7 @@ fn a_macro_the_terminal_doesnt_have_is_not_an_ask() {
 
 #[test]
 fn fa_weighs_only_the_first_forty_of_the_search() {
-    let mut req =
-        week_where("fa", |r| matches!(answer(r), Ok(MacroAnswer::Picks { ref picks, .. }) if !picks.is_empty()));
+    let mut req = week_where("fa", |r| answer(r).is_ok_and(|a| a.picks.is_some_and(|p| !p.is_empty())));
     let best = req.pool.iter().max_by_key(|f| f.game_days.len()).expect("a free agent").clone();
     let filler = FreeAgent { player_id: 1, game_days: vec![], live_values: None, ..best.clone() };
     let mut pool: Vec<FreeAgent> = (0..40).map(|i| FreeAgent { player_id: 10 + i, ..filler.clone() }).collect();
@@ -99,18 +96,19 @@ fn fa_weighs_only_the_first_forty_of_the_search() {
 
 #[test]
 fn worst_never_names_a_protected_player() {
-    let mut req = week_where("worst", |r| matches!(answer(r), Ok(MacroAnswer::Picks { .. })));
+    let mut req = week_where("worst", |r| answer(r).is_ok_and(|a| a.picks.is_some()));
     let first = picks(&answer(&req).expect("an answer"))[0];
     req.desk.protected.insert(first);
-    match answer(&req).expect("an answer") {
-        MacroAnswer::Picks { picks, .. } => assert_ne!(picks[0].player.espn_id, Some(first)),
-        MacroAnswer::Error { error } => assert_eq!(error, "nobody on your roster can be dropped now"),
+    let next = answer(&req).expect("an answer");
+    match &next.error {
+        Some(error) => assert_eq!(error, "nobody on your roster can be dropped now"),
+        None => assert_ne!(picks(&next)[0], first),
     }
 }
 
 #[test]
 fn an_opponent_past_any_roster_is_refused() {
-    let mut req = week_where("opp", |r| matches!(answer(r), Ok(MacroAnswer::Picks { .. })));
+    let mut req = week_where("opp", |r| answer(r).is_ok_and(|a| a.picks.is_some()));
     let long = "W".repeat(fantasy::terminal::macros::MAX_TEAM_NAME + 1);
     // Every place the facts name the opponent.
     fn rename(v: &mut Value, to: &str) {

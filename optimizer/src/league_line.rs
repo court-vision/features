@@ -14,8 +14,8 @@ use chrono::NaiveDate;
 use fantasy::price::{Player, Priced};
 use fantasy::request::LeagueRequest;
 use fantasy::Refused;
-use serde::Deserialize;
-use serde_json::{json, Value};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
 
 use crate::stream_line::{LineFreeAgent, LineMatchup, LinePlayer, LineRequest, MAX_LANES};
 
@@ -25,7 +25,7 @@ fn default_rehold() -> i64 {
 
 /// One matchup of the window: its days (consecutive, ascending) and the adds its lanes may use
 /// (None: no limit).
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
 pub struct LineMatchupIn {
     pub days: Vec<NaiveDate>,
     #[serde(default)]
@@ -34,7 +34,7 @@ pub struct LineMatchupIn {
 
 /// One of your players, as the line needs him beside the league request's row: the active slots he
 /// may fill (ESPN ids), and whether he is locked or on IR.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
 pub struct LinePlayerIn {
     pub espn_id: i64,
     pub eligible: Vec<i64>,
@@ -46,7 +46,7 @@ pub struct LinePlayerIn {
 
 /// A free agent a lane could take: his slots, and the first day he can hold a spot when waivers hold
 /// him.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
 pub struct LineFreeAgentIn {
     pub espn_id: i64,
     pub eligible: Vec<i64>,
@@ -56,7 +56,7 @@ pub struct LineFreeAgentIn {
 
 /// What the line needs beside the league: `players` are your roster's, in the request's order, and
 /// `free_agents` the request's free agents, in its order.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
 pub struct LineIn {
     pub matchups: Vec<LineMatchupIn>,
     /// (ESPN slot id, count) in the league's own order, which sets the order of the model's rows.
@@ -68,6 +68,18 @@ pub struct LineIn {
     pub players: Vec<LinePlayerIn>,
     #[serde(default)]
     pub free_agents: Vec<LineFreeAgentIn>,
+}
+
+/// One of your players as the line's answer shows him.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+pub struct ShownPlayer {
+    pub espn_id: Option<i64>,
+    /// His NBA id.
+    pub player_id: Option<i64>,
+    pub nba_team: Option<String>,
+    pub per_game: f64,
+    /// Whether the engine projects him.
+    pub projected: bool,
 }
 
 fn bad<T>(message: impl Into<String>) -> Result<T, Refused> {
@@ -86,7 +98,11 @@ fn day_value(p: &Player, day: NaiveDate) -> f64 {
 
 /// The line's request priced from the league, and your players as the answer shows them (his points
 /// per game, NBA team, whether the engine projects him), in the roster's order.
-pub fn line_request(req: &LeagueRequest, priced: &Priced, line: &LineIn) -> Result<(LineRequest, Vec<Value>), Refused> {
+pub fn line_request(
+    req: &LeagueRequest,
+    priced: &Priced,
+    line: &LineIn,
+) -> Result<(LineRequest, Vec<ShownPlayer>), Refused> {
     let Some(mine) = req.mine else {
         return bad("the line is worked out for your team: the league request names none");
     };
@@ -146,14 +162,12 @@ pub fn line_request(req: &LeagueRequest, priced: &Priced, line: &LineIn) -> Resu
     let shown = roster
         .players
         .iter()
-        .map(|p| {
-            json!({
-                "espn_id": p.espn_id,
-                "player_id": p.player_id,
-                "nba_team": p.team,
-                "per_game": p.per_game,
-                "projected": p.projected,
-            })
+        .map(|p| ShownPlayer {
+            espn_id: p.espn_id,
+            player_id: p.player_id,
+            nba_team: p.team.clone(),
+            per_game: p.per_game,
+            projected: p.projected,
         })
         .collect();
     let request = LineRequest {

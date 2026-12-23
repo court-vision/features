@@ -8,6 +8,7 @@
 
 use std::collections::BTreeMap;
 
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::duel::Leader;
@@ -15,7 +16,8 @@ use crate::week::grid::{round1, DayTotal, WeekGrid};
 use crate::week::source::{DayKind, MatchupCategory, WeekCategory, WeekDay, WeekSource};
 
 /// One morning's stored score (`DailyScorePoint`).
-#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, JsonSchema)]
+#[schemars(rename = "ScoreSnapshot")]
 #[serde(default)]
 pub struct Snapshot {
     /// The day of the matchup it was taken on, before that day's games.
@@ -26,7 +28,9 @@ pub struct Snapshot {
     pub opponent_categories: Option<BTreeMap<String, f64>>,
 }
 
-#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+/// What a point of the race is: its start, a finished day, now, or a day ahead.
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq, JsonSchema)]
+#[schemars(rename = "RacePointKind")]
 #[serde(rename_all = "lowercase")]
 pub enum PointKind {
     Start,
@@ -36,14 +40,16 @@ pub enum PointKind {
 }
 
 /// Where a finished day's totals came from: ESPN's nightly snapshot, or the week's own day totals.
-#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq, JsonSchema)]
+#[schemars(rename = "DayTotalsFrom")]
 #[serde(rename_all = "lowercase")]
 pub enum From {
     Espn,
     Week,
 }
 
-#[derive(Clone, Copy, Debug, Serialize, PartialEq)]
+/// The score at one point of the week.
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, JsonSchema)]
 pub struct RacePoint {
     /// On the week's axis: 0 before the first day, i + 1 the end of day i; now sits halfway through
     /// today.
@@ -55,7 +61,8 @@ pub struct RacePoint {
     pub from: Option<From>,
 }
 
-#[derive(Clone, Debug, Serialize, PartialEq)]
+/// One day of the race.
+#[derive(Clone, Debug, Serialize, PartialEq, JsonSchema)]
 pub struct RaceDay {
     #[serde(flatten)]
     pub day: WeekDay,
@@ -67,7 +74,8 @@ pub struct RaceDay {
     pub projected: bool,
 }
 
-#[derive(Clone, Copy, Debug, Serialize, PartialEq)]
+/// A lead that changed hands.
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, JsonSchema)]
 pub struct LeadChange {
     /// Where on the week's axis the margin crossed zero, and the day it happened in.
     pub x: f64,
@@ -77,13 +85,15 @@ pub struct LeadChange {
 }
 
 /// The widest lead each side has held; the projection doesn't count.
-#[derive(Clone, Copy, Debug, Serialize, PartialEq)]
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, JsonSchema)]
+#[schemars(rename = "WidestLeads")]
 pub struct Widest {
     pub you: Option<RacePoint>,
     pub opp: Option<RacePoint>,
 }
 
-#[derive(Clone, Debug, Serialize, PartialEq)]
+/// The matchup's score over the week, and where it is heading.
+#[derive(Clone, Debug, Serialize, PartialEq, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Race {
     pub points: Vec<RacePoint>,
@@ -234,7 +244,7 @@ fn lead_changes(points: &[RacePoint]) -> Vec<LeadChange> {
 }
 
 /// One category's standing at the end of a day.
-#[derive(Clone, Copy, Debug, Serialize, PartialEq)]
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, JsonSchema)]
 pub struct CategoryCell {
     pub you: Option<f64>,
     pub opp: Option<f64>,
@@ -242,7 +252,7 @@ pub struct CategoryCell {
 }
 
 /// Every category's standing at the end of a finished day, or today so far.
-#[derive(Clone, Debug, Serialize, PartialEq)]
+#[derive(Clone, Debug, Serialize, PartialEq, JsonSchema)]
 pub struct CategoryColumn {
     pub day: usize,
     pub x: f64,

@@ -31,6 +31,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::NaiveDate;
 use engine::pyfloat;
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -93,7 +94,7 @@ fn cv() -> String {
 }
 
 /// One of the league's categories, with the label the room shows.
-#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize, JsonSchema)]
 pub struct CategoryIn {
     pub key: String,
     #[serde(default)]
@@ -107,7 +108,7 @@ pub struct CategoryIn {
 }
 
 /// The league the room drafts for.
-#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize, JsonSchema)]
 pub struct LeagueIn {
     /// points | categories | roto
     pub format: String,
@@ -134,7 +135,7 @@ pub struct LeagueIn {
     pub position_limits: BTreeMap<String, i64>,
     #[serde(default)]
     pub provider: Option<String>,
-    /// The league's matchup periods as synced (`playoffs::playoff_window` reads them).
+    /// The league's matchup periods as synced: where its playoffs fall is read off them.
     #[serde(default)]
     pub matchup_periods: Option<Value>,
     /// How many regular-season games one playoff-week game counts as; snapped to the steps offered.
@@ -143,7 +144,7 @@ pub struct LeagueIn {
 }
 
 /// One player of the pool before this season's games: a projection, else his last season.
-#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize, JsonSchema)]
 pub struct PriorIn {
     pub player_id: i64,
     /// Per game, by canonical key.
@@ -166,7 +167,7 @@ pub struct PriorIn {
 }
 
 /// One player's season so far, per game.
-#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize, JsonSchema)]
 pub struct SeasonRowIn {
     pub player_id: i64,
     pub gp: i64,
@@ -179,7 +180,7 @@ pub struct SeasonRowIn {
 }
 
 /// What is on file about one player beside his line.
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, JsonSchema)]
 pub struct PersonIn {
     pub player_id: i64,
     /// Where he plays now (`nba.player_profiles`).
@@ -214,7 +215,7 @@ pub struct PersonIn {
 }
 
 /// The room: who is drafted, by which seat, and whose pick is next.
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, JsonSchema)]
 pub struct RoomIn {
     #[serde(default)]
     pub my_slot: Option<i64>,
@@ -247,7 +248,7 @@ pub struct RoomIn {
 }
 
 /// `POST /v1/draft/board`.
-#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize, JsonSchema)]
 pub struct DraftRequest {
     pub season: String,
     /// The day an in-season board counts from (the backend's rule: after opening night, and not an
@@ -343,7 +344,7 @@ pub fn live_from(state: &engine::contract::State, season: &str, first_day: Naive
 // ---- the answer --------------------------------------------------------------------------------
 
 /// His team's games inside the league's playoff weeks.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
 pub struct PlayoffGames {
     pub games: i64,
     /// On light nights.
@@ -352,7 +353,8 @@ pub struct PlayoffGames {
 }
 
 /// One valued player, in big-board order.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+#[schemars(rename = "DraftPlayer")]
 pub struct PlayerOut {
     pub player_id: i64,
     /// His place over the full pool, drafted players included.
@@ -389,7 +391,7 @@ pub struct PlayerOut {
 }
 
 /// A player ESPN ranks that no stat line can value.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
 pub struct MarketOnlyOut {
     pub player_id: i64,
     pub team: Option<String>,
@@ -400,7 +402,8 @@ pub struct MarketOnlyOut {
 }
 
 /// One term of a pick card.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+#[schemars(rename = "PickCardComponent")]
 pub struct Component {
     pub key: &'static str,
     pub label: &'static str,
@@ -410,7 +413,8 @@ pub struct Component {
 }
 
 /// One pick card: a candidate with the whole score taken apart.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+#[schemars(rename = "PickCard")]
 pub struct Card {
     pub player_id: i64,
     pub primary_position: Option<String>,
@@ -427,7 +431,8 @@ pub struct Card {
     pub reason: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+/// Where the roster stands in each category, against an average team's pace.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
 pub struct FitOut {
     pub needs: Vec<Need>,
     pub punts: Vec<String>,
@@ -435,7 +440,8 @@ pub struct FitOut {
     pub seats_drafted: usize,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+/// The roster's players on one NBA team, who play the same nights.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
 pub struct StackOut {
     pub team: String,
     pub count: usize,
@@ -443,7 +449,7 @@ pub struct StackOut {
 }
 
 /// The roster's own lineup pressure.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
 pub struct CongestionOut {
     pub benched_per_week: f64,
     pub benched_season: f64,
@@ -456,7 +462,8 @@ pub struct CongestionOut {
     pub evaluated: usize,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+/// The league's playoff weeks and the games in them.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
 pub struct PlayoffsOut {
     pub weeks: Vec<i64>,
     pub rounds: Vec<Vec<i64>>,
@@ -470,7 +477,7 @@ pub struct PlayoffsOut {
 }
 
 /// What a board held in season valued differently.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
 pub struct InSeasonOut {
     pub games_from: NaiveDate,
     /// What built the values: the live projection's name, or the blend's.
@@ -486,14 +493,17 @@ pub struct InSeasonOut {
     pub injured_since_projection: usize,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+/// Where the pool's lines came from, in players.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, JsonSchema)]
+#[schemars(rename = "DraftCounts")]
 pub struct Counts {
     pub pool: usize,
     pub projection: usize,
     pub baseline: usize,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+/// The room's board: every player valued, the pick cards, and what they were scored on.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
 pub struct DraftAnswer {
     /// Every valued player, best first (the order `cv_rank` counts).
     pub players: Vec<PlayerOut>,

@@ -12,28 +12,19 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use chrono::{Duration, NaiveDate};
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Map, Value};
 
 use crate::price::{Player, Priced, Roster};
-use crate::projection::{project, Moved};
+use crate::projection::{project, MatchupProjection, MatchupStatus, Moved, TeamProjection};
 use crate::request::LeagueRequest;
 use crate::values::{final_matchup, window_days, Day};
 use crate::{r1, round, Refused};
 
 const POSITIONS: [&str; 5] = ["PG", "SG", "SF", "PF", "C"];
-const SIDE_FIELDS: [&str; 7] = [
-    "regular_season_week",
-    "regular_season_rank",
-    "playoff_week",
-    "playoff_rank",
-    "projected_wins",
-    "playoff_odds",
-    "title_odds",
-];
 
 /// A move named by ESPN ids. `partner` is the league team on the other side of a trade.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct MoveIn {
     #[serde(default)]
     pub give: Vec<i64>,
@@ -48,6 +39,127 @@ pub struct MoveIn {
     /// The day it counts from; tomorrow when not given.
     #[serde(default)]
     pub from_day: Option<NaiveDate>,
+}
+
+/// A move tested: the league with and without it, for both teams it touches.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+pub struct MoveTest {
+    /// The day the move counts from.
+    pub from_day: NaiveDate,
+    #[serde(rename = "move")]
+    pub mv: AppliedMove,
+    pub you: MovedTeam,
+    /// The other side of a trade.
+    pub partner: Option<MovedTeam>,
+    /// Your matchups still to be decided.
+    pub matchups: Vec<MovedMatchup>,
+    /// The seasons played out for the odds; 0 once the playoffs are on.
+    pub simulations: usize,
+    pub in_playoffs: bool,
+    /// Weeks with games the NBA hasn't set yet.
+    pub incomplete_weeks: Vec<i64>,
+}
+
+/// The move as it was tested, with what the partner had to do to fit it.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+pub struct AppliedMove {
+    pub partner_league_team_id: Option<i64>,
+    pub partner_name: Option<String>,
+    pub give: Vec<MovePlayer>,
+    pub get: Vec<MovePlayer>,
+    pub add: Vec<MovePlayer>,
+    pub drop: Vec<MovePlayer>,
+    /// Whom the partner drops to fit the trade.
+    pub partner_drops: Vec<MovePlayer>,
+    /// Whom the partner picks up into a spot the trade opened.
+    pub partner_adds: Vec<MovePlayer>,
+    /// Roster spots the move leaves you.
+    pub open_spots: usize,
+}
+
+/// A player in a move.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+pub struct MovePlayer {
+    pub name: String,
+    pub espn_id: Option<i64>,
+    /// His NBA id.
+    pub player_id: Option<i64>,
+    pub nba_team: Option<String>,
+    pub positions: Vec<&'static str>,
+    /// The ESPN lineup slot he is in; null for a free agent.
+    pub slot: Option<String>,
+    pub per_game: f64,
+    /// His worth over the rest of the fantasy season; null without an ESPN id.
+    pub season_value: Option<f64>,
+    /// His worth over the window searched; null in a move test, which has no window.
+    pub window_value: Option<f64>,
+    /// Whether the engine projects him.
+    pub projected: bool,
+}
+
+/// A team before and after a move.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+pub struct MovedTeam {
+    pub league_team_id: i64,
+    pub team_name: String,
+    pub before: Outlook,
+    pub after: Outlook,
+    pub change: OutlookChange,
+}
+
+/// A team's average weeks still to come and its odds.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+pub struct Outlook {
+    pub regular_season_week: Option<f64>,
+    pub regular_season_rank: Option<usize>,
+    pub playoff_week: Option<f64>,
+    pub playoff_rank: Option<usize>,
+    pub projected_wins: Option<f64>,
+    pub playoff_odds: Option<f64>,
+    pub title_odds: Option<f64>,
+}
+
+/// An outlook after a move less the one before it; null where either is. A rank that falls is an
+/// improvement.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+pub struct OutlookChange {
+    pub regular_season_week: Option<f64>,
+    pub regular_season_rank: Option<i64>,
+    pub playoff_week: Option<f64>,
+    pub playoff_rank: Option<i64>,
+    pub projected_wins: Option<f64>,
+    pub playoff_odds: Option<f64>,
+    pub title_odds: Option<f64>,
+}
+
+/// One of your matchups before and after a move.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+pub struct MovedMatchup {
+    pub matchup: i64,
+    pub status: MatchupStatus,
+    pub playoffs: bool,
+    /// The calendar weeks it is played over.
+    pub weeks: Vec<i64>,
+    pub start: Option<NaiveDate>,
+    pub end: Option<NaiveDate>,
+    /// Whether one of its weeks has games the NBA hasn't set yet.
+    pub schedule_incomplete: bool,
+    /// Your opponent's name; null when it isn't known yet.
+    pub opponent: Option<String>,
+    pub opponent_league_team_id: Option<i64>,
+    pub before: MatchupOutlook,
+    pub after: MatchupOutlook,
+}
+
+/// How a matchup looks for you.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+pub struct MatchupOutlook {
+    /// Your projected score.
+    pub you: Option<f64>,
+    /// Its rank in the league; 1 is best.
+    pub rank: Option<usize>,
+    pub opponent_score: Option<f64>,
+    pub win_chance: Option<f64>,
 }
 
 fn refuse<T>(code: &str, message: impl Into<String>) -> Result<T, Refused> {
@@ -255,65 +367,66 @@ pub fn positions(slots: &BTreeSet<String>) -> Vec<&'static str> {
 }
 
 /// A player in a move: his points per game and his worth over the rest of the season.
-pub fn player_row(p: &Player, value: &HashMap<i64, f64>) -> Value {
-    json!({
-        "name": p.name,
-        "espn_id": p.espn_id,
-        "player_id": p.player_id,
-        "nba_team": p.team,
-        "positions": positions(&p.slots),
-        "slot": p.slot,
-        "per_game": r1(p.per_game),
-        "season_value": p.espn_id.map(|id| r1(value.get(&id).copied().unwrap_or(0.0))),
-        "window_value": Value::Null,
-        "projected": p.projected,
-    })
-}
-
-fn side(before: &Value, after: &Value) -> Value {
-    let (mut b, mut a, mut change) = (Map::new(), Map::new(), Map::new());
-    for k in SIDE_FIELDS {
-        let (x, y) = (before[k].clone(), after[k].clone());
-        let diff = match (x.as_f64(), y.as_f64()) {
-            (Some(x), Some(y)) if !x.is_nan() && !y.is_nan() => {
-                if k.ends_with("odds") {
-                    json!(round(y - x, 3))
-                } else if k.ends_with("rank") {
-                    json!(y as i64 - x as i64)
-                } else {
-                    json!(round(y - x, 1))
-                }
-            }
-            _ => Value::Null,
-        };
-        b.insert(k.into(), x);
-        a.insert(k.into(), y);
-        change.insert(k.into(), diff);
+pub fn player_row(p: &Player, value: &HashMap<i64, f64>) -> MovePlayer {
+    MovePlayer {
+        name: p.name.clone(),
+        espn_id: p.espn_id,
+        player_id: p.player_id,
+        nba_team: p.team.clone(),
+        positions: positions(&p.slots),
+        slot: p.slot.clone(),
+        per_game: r1(p.per_game),
+        season_value: p.espn_id.map(|id| r1(value.get(&id).copied().unwrap_or(0.0))),
+        window_value: None,
+        projected: p.projected,
     }
-    json!({
-        "league_team_id": before["league_team_id"],
-        "team_name": before["team_name"],
-        "before": b,
-        "after": a,
-        "change": change,
-    })
 }
 
-fn matchup_view(row: &Value) -> Value {
-    json!({
-        "you": row.get("you").cloned().unwrap_or(Value::Null),
-        "rank": row.get("rank").cloned().unwrap_or(Value::Null),
-        "opponent_score": row.get("opponent_score").cloned().unwrap_or(Value::Null),
-        "win_chance": row.get("win_chance").cloned().unwrap_or(Value::Null),
-    })
+fn outlook(t: &TeamProjection) -> Outlook {
+    Outlook {
+        regular_season_week: t.regular_season_week,
+        regular_season_rank: t.regular_season_rank,
+        playoff_week: t.playoff_week,
+        playoff_rank: t.playoff_rank,
+        projected_wins: t.projected_wins,
+        playoff_odds: t.playoff_odds,
+        title_odds: t.title_odds,
+    }
 }
 
-fn team_row(result: &Value, tid: i64) -> Option<&Value> {
-    result["teams"].as_array()?.iter().find(|t| t["league_team_id"].as_i64() == Some(tid))
+fn side(before: &TeamProjection, after: &TeamProjection) -> MovedTeam {
+    let (b, a) = (outlook(before), outlook(after));
+    let less = |x: Option<f64>, y: Option<f64>, digits| Some(round(y? - x?, digits));
+    let places = |x: Option<usize>, y: Option<usize>| Some(y? as i64 - x? as i64);
+    let change = OutlookChange {
+        regular_season_week: less(b.regular_season_week, a.regular_season_week, 1),
+        regular_season_rank: places(b.regular_season_rank, a.regular_season_rank),
+        playoff_week: less(b.playoff_week, a.playoff_week, 1),
+        playoff_rank: places(b.playoff_rank, a.playoff_rank),
+        projected_wins: less(b.projected_wins, a.projected_wins, 1),
+        playoff_odds: less(b.playoff_odds, a.playoff_odds, 3),
+        title_odds: less(b.title_odds, a.title_odds, 3),
+    };
+    MovedTeam {
+        league_team_id: before.league_team_id,
+        team_name: before.team_name.clone(),
+        before: b,
+        after: a,
+        change,
+    }
+}
+
+fn matchup_view(row: &MatchupProjection) -> MatchupOutlook {
+    MatchupOutlook {
+        you: row.benchmark.you,
+        rank: row.benchmark.rank,
+        opponent_score: row.opponent_score,
+        win_chance: row.win_chance,
+    }
 }
 
 /// The league projected with and without the move, for both teams it touches.
-pub fn move_test(req: &LeagueRequest, priced: &Priced, mv: &MoveIn) -> Result<Value, Refused> {
+pub fn move_test(req: &LeagueRequest, priced: &Priced, mv: &MoveIn) -> Result<MoveTest, Refused> {
     let today = req.today;
     let from_day = mv.from_day.unwrap_or(today + Duration::days(1)).max(today);
     let final_m = final_matchup(req.regular_season_matchups, req.playoff_teams, priced.rosters.len());
@@ -325,51 +438,55 @@ pub fn move_test(req: &LeagueRequest, priced: &Priced, mv: &MoveIn) -> Result<Va
     let after = project(req, priced, Some(&Moved { rosters: &applied.rosters, from: from_day }));
 
     let mine = req.mine.expect("apply_move checked it");
-    let row = |result: &Value, tid: i64| team_row(result, tid).cloned().unwrap_or(Value::Null);
-    let you = side(&row(&before, mine), &row(&after, mine));
+    let side_of = |tid: i64| {
+        let row = |teams: &[TeamProjection]| teams.iter().find(|t| t.league_team_id == tid).cloned();
+        let (before, after) = (row(&before.teams)?, row(&after.teams)?);
+        Some(side(&before, &after))
+    };
+    let you = side_of(mine).expect("apply_move found your roster");
     let trade = !mv.give.is_empty() || !mv.get.is_empty();
-    let them = trade.then(|| {
-        let partner = mv.partner.expect("apply_move checked it");
-        side(&row(&before, partner), &row(&after, partner))
-    });
+    let them = trade
+        .then(|| side_of(mv.partner.expect("apply_move checked it")).expect("apply_move found the partner's roster"));
 
-    let after_m: HashMap<i64, &Value> = after["matchups"]
-        .as_array()
-        .map(|ms| ms.iter().filter_map(|m| m["matchup"].as_i64().map(|n| (n, m))).collect())
-        .unwrap_or_default();
-    let mut matchups = Vec::new();
-    for m in before["matchups"].as_array().into_iter().flatten() {
-        if m["status"] == "final" {
-            continue;
-        }
-        let Some(a) = m["matchup"].as_i64().and_then(|n| after_m.get(&n)) else { continue };
-        matchups.push(json!({
-            "matchup": m["matchup"], "status": m["status"], "playoffs": m["playoffs"], "weeks": m["weeks"],
-            "start": m["start"], "end": m["end"], "schedule_incomplete": m["schedule_incomplete"],
-            "opponent": m.get("opponent").cloned().unwrap_or(Value::Null),
-            "opponent_league_team_id": m.get("opponent_league_team_id").cloned().unwrap_or(Value::Null),
-            "before": matchup_view(m), "after": matchup_view(a),
-        }));
-    }
+    let after_m: HashMap<i64, &MatchupProjection> = after.matchups.iter().map(|m| (m.matchup, m)).collect();
+    let matchups = before
+        .matchups
+        .iter()
+        .filter(|m| m.status != MatchupStatus::Final)
+        .filter_map(|m| after_m.get(&m.matchup).map(|a| (m, *a)))
+        .map(|(m, a)| MovedMatchup {
+            matchup: m.matchup,
+            status: m.status,
+            playoffs: m.playoffs,
+            weeks: m.weeks.clone(),
+            start: m.start,
+            end: m.end,
+            schedule_incomplete: m.schedule_incomplete,
+            opponent: m.opponent.clone(),
+            opponent_league_team_id: m.opponent_league_team_id,
+            before: matchup_view(m),
+            after: matchup_view(a),
+        })
+        .collect();
     let rows = |ps: &[Player]| ps.iter().map(|p| player_row(p, &value)).collect::<Vec<_>>();
-    Ok(json!({
-        "from_day": from_day.to_string(),
-        "move": {
-            "partner_league_team_id": if trade { mv.partner } else { None },
-            "partner_name": them.as_ref().map(|t| t["team_name"].clone()),
-            "give": rows(&applied.give),
-            "get": rows(&applied.get),
-            "add": rows(&applied.add),
-            "drop": rows(&applied.drop),
-            "partner_drops": rows(&applied.partner_drops),
-            "partner_adds": rows(&applied.partner_adds),
-            "open_spots": applied.open_spots,
+    Ok(MoveTest {
+        from_day,
+        mv: AppliedMove {
+            partner_league_team_id: if trade { mv.partner } else { None },
+            partner_name: them.as_ref().map(|t| t.team_name.clone()),
+            give: rows(&applied.give),
+            get: rows(&applied.get),
+            add: rows(&applied.add),
+            drop: rows(&applied.drop),
+            partner_drops: rows(&applied.partner_drops),
+            partner_adds: rows(&applied.partner_adds),
+            open_spots: applied.open_spots,
         },
-        "you": you,
-        "partner": them,
-        "matchups": matchups,
-        "simulations": after["simulations"],
-        "in_playoffs": after["in_playoffs"],
-        "incomplete_weeks": after["incomplete_weeks"],
-    }))
+        you,
+        partner: them,
+        matchups,
+        simulations: after.simulations,
+        in_playoffs: after.in_playoffs,
+        incomplete_weeks: after.incomplete_weeks,
+    })
 }

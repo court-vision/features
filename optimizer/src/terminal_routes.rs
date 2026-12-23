@@ -22,51 +22,54 @@
 use axum::extract::rejection::JsonRejection;
 use axum::extract::State;
 use axum::http::StatusCode;
-use axum::response::Response;
 use axum::Json;
-use fantasy::terminal::macros::{self, MacroRequest};
-use fantasy::terminal::plans::{self, PlanRequest};
-use fantasy::terminal::read::{self, ReadRequest};
+use fantasy::terminal::macros::{self, MacroAnswer, MacroRequest};
+use fantasy::terminal::plans::{self, PlanAnswer, PlanRequest};
+use fantasy::terminal::read::{self, ReadAnswer, ReadRequest};
 use fantasy::week::{check_facts, BAD};
 
-use crate::board_routes::{error, respond, to_json};
+use crate::answer::{Answer, Refusal, WithMs};
+use crate::board_routes::respond;
 use crate::server::Config;
 
-pub async fn macro_picks(State(config): State<Config>, req: Result<Json<MacroRequest>, JsonRejection>) -> Response {
-    let req = match req {
-        Ok(Json(req)) => req,
-        Err(e) => return error(StatusCode::BAD_REQUEST, &e.body_text(), Some(BAD)),
-    };
+/// Who one of the terminal's macros names on a team's week as ESPN holds it, each with a note, or why it
+/// names nobody.
+pub async fn macro_picks(
+    State(config): State<Config>,
+    req: Result<Json<MacroRequest>, JsonRejection>,
+) -> Answer<WithMs<MacroAnswer>> {
+    let Json(req) = req.map_err(Refusal::unreadable(BAD))?;
     if let Err(refused) = check_facts(&req.week) {
-        return error(StatusCode::BAD_REQUEST, &refused.message, Some(&refused.code));
+        return Err(Refusal::coded(StatusCode::BAD_REQUEST, &refused.message, Some(&refused.code)));
     }
     let players = req.pool.len();
-    respond(config, "terminal_macro", players, move || macros::answer(&req).and_then(to_json)).await
+    respond(config, "terminal_macro", players, move || macros::answer(&req)).await
 }
 
-pub async fn read(State(config): State<Config>, req: Result<Json<ReadRequest>, JsonRejection>) -> Response {
-    let req = match req {
-        Ok(Json(req)) => req,
-        Err(e) => return error(StatusCode::BAD_REQUEST, &e.body_text(), Some(BAD)),
-    };
+/// One of the reads it takes to manage a team day to day: the matchup spot against spot, the free agents
+/// and what each adds, the roster, the night's games and the pickups.
+pub async fn read(
+    State(config): State<Config>,
+    req: Result<Json<ReadRequest>, JsonRejection>,
+) -> Answer<WithMs<ReadAnswer>> {
+    let Json(req) = req.map_err(Refusal::unreadable(BAD))?;
     if let Err(refused) = check_facts(&req.week) {
-        return error(StatusCode::BAD_REQUEST, &refused.message, Some(&refused.code));
+        return Err(Refusal::coded(StatusCode::BAD_REQUEST, &refused.message, Some(&refused.code)));
     }
     let players = req.pool.len();
-    respond(config, "terminal_read", players, move || read::answer(&req).and_then(to_json)).await
+    respond(config, "terminal_read", players, move || read::answer(&req)).await
 }
 
-/// A write's plan. The body is the macro's, with the write to plan as the ask (`ask`: the team's name,
-/// the prompt's day, the op, the reader's zone); the answer is the plan and its write, or why the write
-/// can't be made (`fantasy::terminal::plans`).
-pub async fn write_plan(State(config): State<Config>, req: Result<Json<PlanRequest>, JsonRejection>) -> Response {
-    let req = match req {
-        Ok(Json(req)) => req,
-        Err(e) => return error(StatusCode::BAD_REQUEST, &e.body_text(), Some(BAD)),
-    };
+/// What a write would do on a team's week as ESPN holds it, and the write that makes it; or why it
+/// can't be made.
+pub async fn write_plan(
+    State(config): State<Config>,
+    req: Result<Json<PlanRequest>, JsonRejection>,
+) -> Answer<WithMs<PlanAnswer>> {
+    let Json(req) = req.map_err(Refusal::unreadable(BAD))?;
     if let Err(refused) = check_facts(&req.week) {
-        return error(StatusCode::BAD_REQUEST, &refused.message, Some(&refused.code));
+        return Err(Refusal::coded(StatusCode::BAD_REQUEST, &refused.message, Some(&refused.code)));
     }
     let players = req.pool.len();
-    respond(config, "terminal_plan", players, move || plans::answer(&req).and_then(to_json)).await
+    respond(config, "terminal_plan", players, move || plans::answer(&req)).await
 }

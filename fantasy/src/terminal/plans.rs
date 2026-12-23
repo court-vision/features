@@ -14,6 +14,7 @@ use std::collections::{BTreeMap, HashSet};
 
 use chrono::NaiveDate;
 use chrono_tz::Tz;
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::macros::{day_label, game_label, BASE_POSITIONS, MAX_TEAM_NAME};
@@ -35,8 +36,10 @@ use crate::week::BAD;
 use crate::Refused;
 
 /// One write asked of a team's week, with the facts the desk reads for it.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[schemars(rename = "WritePlanRequest")]
 pub struct PlanRequest {
+    /// The team's week, as `/v1/week` takes it.
     pub week: Facts,
     /// The stream lanes, pickups still to be made, protections and add limits a write is checked
     /// against, and the pool's teams' games.
@@ -45,10 +48,13 @@ pub struct PlanRequest {
     /// The free agents the market's search lists for the week: an `add` names one of them.
     #[serde(default)]
     pub pool: Vec<FreeAgent>,
+    /// The write, and where it was typed.
     pub ask: PlanAsk,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+/// The write that was typed, and where.
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[schemars(rename = "WriteAsk")]
 pub struct PlanAsk {
     /// The team's name, as the plan prints it.
     pub team: String,
@@ -62,7 +68,8 @@ pub struct PlanAsk {
 }
 
 /// A write, its players by ESPN id.
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, JsonSchema)]
+#[schemars(rename = "WriteOp")]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum PlanOp {
     /// Each takes the other's spot.
@@ -82,16 +89,23 @@ pub enum PlanOp {
     },
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
-#[serde(untagged)]
-pub enum PlanAnswer {
-    Planned { plan: Box<Plan>, write: Write },
-    Error { error: String },
+/// What a write will do and the write that makes it: `plan` with `write`, or `error` alone.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, JsonSchema)]
+#[schemars(rename = "WritePlanAnswer")]
+pub struct PlanAnswer {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plan: Option<Box<Plan>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub write: Option<Write>,
+    /// Why it can't be made, for the person who typed it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 /// What a write will do, as the shell prints it. Its `id`, which names the kept plan to its send, is the
 /// backend's to give.
-#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, JsonSchema)]
+#[schemars(rename = "WritePlan")]
 #[serde(rename_all = "camelCase")]
 pub struct Plan {
     /// `lineup`, `add` or `drop`.
@@ -121,7 +135,8 @@ pub struct Plan {
 }
 
 /// A player in a plan.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+#[schemars(rename = "WritePlanPlayer")]
 #[serde(rename_all = "camelCase")]
 pub struct PlanPlayer {
     pub who: Who,
@@ -133,7 +148,8 @@ pub struct PlanPlayer {
 }
 
 /// One move of a lineup plan.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+#[schemars(rename = "WritePlanMove")]
 #[serde(rename_all = "camelCase")]
 pub struct PlanMove {
     pub who: Who,
@@ -150,7 +166,8 @@ pub struct PlanMove {
 }
 
 /// The write that makes a plan, as the backend's write paths take it.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+#[schemars(rename = "PlannedWrite")]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum Write {
     /// Lineup moves on one ESPN day (`LineupEditorService.apply_manual`).
@@ -171,8 +188,8 @@ pub fn answer(req: &PlanRequest) -> Result<PlanAnswer, Refused> {
     let desk = Desk::new(&req.week, &req.desk, Choices::default());
     let planner = Planner::new(&desk, &req.pool, &req.ask);
     Ok(match planner.plan() {
-        Ok((plan, write)) => PlanAnswer::Planned { plan: Box::new(plan), write },
-        Err(error) => PlanAnswer::Error { error },
+        Ok((plan, write)) => PlanAnswer { plan: Some(Box::new(plan)), write: Some(write), error: None },
+        Err(error) => PlanAnswer { error: Some(error), ..PlanAnswer::default() },
     })
 }
 

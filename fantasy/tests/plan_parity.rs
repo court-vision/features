@@ -12,7 +12,7 @@ mod answers;
 use fantasy::desk::choices::Choices;
 use fantasy::desk::market::FreeAgent;
 use fantasy::desk::state::{Desk, DeskFacts};
-use fantasy::terminal::plans::{answer, PlanAnswer, PlanAsk, PlanOp, PlanRequest, Write};
+use fantasy::terminal::plans::{answer, PlanAsk, PlanOp, PlanRequest, Write};
 use fantasy::week::facts::Facts;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -57,9 +57,9 @@ fn the_plans_match_the_panes() {
                 let add = matches!(a.ask.op, PlanOp::Add { .. });
                 req.ask = a.ask;
                 let got = answer(&req).expect("an answer");
-                let got = match got {
-                    PlanAnswer::Planned { plan, .. } => json!({ "plan": plan }),
-                    PlanAnswer::Error { error } => json!({ "error": error }),
+                let got = match got.error {
+                    None => json!({ "plan": got.plan }),
+                    Some(error) => json!({ "error": error }),
                 };
                 let (want_error, got_error) = (a.answer["error"].as_str(), got["error"].as_str());
                 let refused_alike = want_error == got_error;
@@ -95,10 +95,7 @@ fn week_where(fits: impl Fn(&PlanRequest) -> bool) -> PlanRequest {
 }
 
 fn planned(req: &PlanRequest) -> Option<Write> {
-    match answer(req).ok()? {
-        PlanAnswer::Planned { write, .. } => Some(write),
-        PlanAnswer::Error { .. } => None,
-    }
+    answer(req).ok()?.write
 }
 
 #[test]
@@ -157,8 +154,7 @@ fn a_board_with_no_roster_version_plans_no_lineup_write() {
     for b in req.week.boards.iter_mut().flatten().flatten() {
         b.roster_version = None;
     }
-    match answer(&req).expect("an answer") {
-        PlanAnswer::Error { error } => assert_eq!(error, "ESPN hasn't opened today's lineup yet."),
-        PlanAnswer::Planned { .. } => panic!("a write with no roster version"),
-    }
+    let got = answer(&req).expect("an answer");
+    assert_eq!(got.error.as_deref(), Some("ESPN hasn't opened today's lineup yet."));
+    assert_eq!((got.plan, got.write), (None, None), "a write with no roster version");
 }

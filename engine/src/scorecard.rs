@@ -24,6 +24,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use chrono::NaiveDate;
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::contract::{price_stored, refuse, weigh, weight_line, Refused, MAX_PLAYERS};
@@ -38,10 +39,12 @@ pub const CHANCE_FROM: [f64; 8] = [0.0, 0.1, 0.3, 0.5, 0.7, 0.8, 0.9, 0.97];
 
 /// The parts of a row's `raw` that price a day, and what it says of the morning he was priced on.
 /// A stored row holds more, and older ones less: only the first three are always there.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[schemars(rename = "ScoredRow")]
 pub struct Stored {
     pub version: String,
     pub rates: StatLine,
+    /// The games ahead, in runs of alike ones: first day, last day, games, chance, minutes, usage.
     pub timeline: Vec<Run>,
     #[serde(default)]
     pub near: Option<StoredNear>,
@@ -50,7 +53,8 @@ pub struct Stored {
 }
 
 /// How he stood that morning, from the row's `parts`.
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
+#[schemars(rename = "ScoredParts")]
 pub struct Stood {
     /// His games this season.
     pub games_played: Option<i64>,
@@ -59,7 +63,8 @@ pub struct Stood {
 }
 
 /// His average so far this season, as of that morning.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[schemars(rename = "SeasonAverage")]
 #[serde(deny_unknown_fields)]
 pub struct Average {
     pub games: i64,
@@ -67,7 +72,8 @@ pub struct Average {
 }
 
 /// One player whose team played that night: his stored row, and what he did.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[schemars(rename = "ScoredPlayer")]
 #[serde(deny_unknown_fields)]
 pub struct Said {
     pub player_id: i64,
@@ -83,7 +89,7 @@ pub struct Said {
 }
 
 /// A night to score, on the rows of one morning.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ScoreRequest {
     /// The morning the rows were stored on.
@@ -97,7 +103,8 @@ pub struct ScoreRequest {
 
 /// A measure summed over the lines it was read on: what was said, what happened, the size of each
 /// miss and its square.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, JsonSchema)]
+#[schemars(rename = "Misses")]
 pub struct Miss {
     pub n: usize,
     pub said: f64,
@@ -117,7 +124,8 @@ impl Miss {
 }
 
 /// The chance to play summed: what was said, how many played, and the squared gaps.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, JsonSchema)]
+#[schemars(rename = "ChanceTotals")]
 pub struct Odds {
     pub n: usize,
     pub said: f64,
@@ -136,7 +144,8 @@ impl Odds {
 }
 
 /// The chances said from `from` up to the next bin's.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, JsonSchema)]
+#[schemars(rename = "ChanceBin")]
 pub struct Bin {
     pub from: f64,
     #[serde(flatten)]
@@ -144,14 +153,16 @@ pub struct Bin {
 }
 
 /// The line and his season's average, over the same players.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, JsonSchema)]
+#[schemars(rename = "AgainstAverage")]
 pub struct Beside {
     pub said: Miss,
     pub average: Miss,
 }
 
 /// The players alike in one way, and how the engine did on them.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+#[schemars(rename = "ScoreGroup")]
 pub struct Group {
     /// `minutes` (said), `age`, `games` (played this season) or `missed` (in a row, that morning).
     pub by: &'static str,
@@ -162,7 +173,8 @@ pub struct Group {
 }
 
 /// A night's score.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+#[schemars(rename = "NightScore")]
 pub struct Score {
     pub points: Miss,
     pub minutes: Miss,
@@ -176,7 +188,8 @@ pub struct Score {
 }
 
 /// One player's night, for the list of what was said and what happened.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+#[schemars(rename = "ScoredNight")]
 pub struct Night {
     pub player_id: i64,
     pub chance: f64,
@@ -187,7 +200,8 @@ pub struct Night {
     pub had_points: Option<f64>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+/// How the morning's projections did on the night.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
 pub struct ScoreAnswer {
     pub as_of: NaiveDate,
     pub game_date: NaiveDate,

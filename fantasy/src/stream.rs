@@ -39,6 +39,7 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{Duration, NaiveDate};
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::price::{Source, Weights};
@@ -58,7 +59,9 @@ pub const MAX_DROPS: usize = 64;
 /// The most days a board's players are priced on one by one: a matchup's (`MAX_DAYS` + 1).
 pub const MAX_SEASON_DAYS: usize = MAX_DAYS as usize + 1;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// What a streamer list is for: the rest of the week, or one day.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(rename = "StreamMode")]
 #[serde(rename_all = "lowercase")]
 pub enum Mode {
     Week,
@@ -66,7 +69,8 @@ pub enum Mode {
 }
 
 /// A free agent as the backend reads him.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[schemars(rename = "StreamFreeAgent")]
 pub struct FreeAgent {
     pub espn_id: i64,
     #[serde(default)]
@@ -84,7 +88,8 @@ pub struct FreeAgent {
 }
 
 /// A player the swap may drop, with what stands behind his board value.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[schemars(rename = "SwapDropIn")]
 pub struct DropIn {
     pub espn_id: i64,
     #[serde(default)]
@@ -106,7 +111,7 @@ pub struct DropIn {
 }
 
 /// The board's side of the day's swap.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct SwapAsk {
     /// The roster has a seat for a pickup without a drop.
     pub open_seat: bool,
@@ -127,7 +132,8 @@ pub struct SwapAsk {
     pub min_games: i64,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// The free agents of a matchup, to price and put in order.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct StreamRequest {
     pub mode: Mode,
     /// The matchup's first day: the game days count from it.
@@ -141,7 +147,7 @@ pub struct StreamRequest {
     pub target_day: Option<i64>,
     /// A points league's weights (empty for a category league).
     pub weights: BTreeMap<String, f64>,
-    /// A category league's categories (`scoring::category_weights`).
+    /// A category league's categories.
     #[serde(default)]
     pub categories: Option<Vec<Category>>,
     pub players: Vec<FreeAgent>,
@@ -150,7 +156,7 @@ pub struct StreamRequest {
 }
 
 /// A free agent priced, in the list's order.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Streamer {
     pub espn_id: i64,
     /// Priced by the engine (false: the stored average).
@@ -159,11 +165,14 @@ pub struct Streamer {
     pub live_values: Option<Vec<f64>>,
     pub live_week: Option<f64>,
     pub live_day: Option<f64>,
-    /// What one pickup is expected to score (see the module docstring), to one decimal.
+    /// What one pickup is expected to score, to one decimal: over the games he has left in a week's
+    /// list, and that day (and the next on a back-to-back) in a day's. The list is in its order.
     pub score: f64,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// What the dropped player was valued by.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(rename = "SwapBasis")]
 #[serde(rename_all = "lowercase")]
 pub enum Basis {
     /// His rest-of-season price per game.
@@ -174,7 +183,8 @@ pub enum Basis {
     Average,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// One pickup worth making today, and who makes room for him.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Swap {
     pub pickup: i64,
     /// None when a seat is open.
@@ -183,7 +193,8 @@ pub struct Swap {
     pub drop_basis: Option<Basis>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// The free agents priced, best pickup first, and the day's swap.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct StreamAnswer {
     pub players: Vec<Streamer>,
     /// How many the engine priced.
@@ -193,34 +204,36 @@ pub struct StreamAnswer {
 }
 
 /// A board's players, for their rest-of-season prices.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct SeasonRequest {
     /// The fantasy day: the season runs from it.
     pub today: NaiveDate,
     /// A points league's weights (empty for a category league).
     pub weights: BTreeMap<String, f64>,
-    /// A category league's categories (`scoring::category_weights`).
+    /// A category league's categories.
     #[serde(default)]
     pub categories: Option<Vec<Category>>,
     /// NBA ids.
     pub players: Vec<i64>,
-    /// Days to price each player on (`SeasonPrice::nights`), in order; none leaves the nights out.
+    /// Days to price each player on (`nights` in the answer), in order; none leaves the nights out.
     #[serde(default)]
     pub days: Vec<NaiveDate>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// One player's price over the rest of the season.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct SeasonPrice {
     pub nba_id: i64,
     /// Expected points per game over his team's nights left; None: the engine doesn't price him.
     pub per_game: Option<f64>,
-    /// With the request's `days`: his expected points on each (`nights_on`). Left out when no days
+    /// With the request's `days`: his expected points on each. Left out when no days
     /// were asked or the engine doesn't price him.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nights: Option<Vec<Option<f64>>>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// What each player is worth over the rest of the season.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct SeasonAnswer {
     /// In the request's order.
     pub players: Vec<SeasonPrice>,

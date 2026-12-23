@@ -7,6 +7,7 @@
 //! (`WEEK_BAD_ASK`).
 
 use chrono_tz::Tz;
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::free_agents::{self, FreeAgents, FreeAgentsAsk};
@@ -26,24 +27,28 @@ use crate::week::BAD_ASK;
 use crate::Refused;
 
 /// One ask, with the facts the backend read for it: only those the ask needs.
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
+#[schemars(rename = "TerminalReadRequest")]
 #[serde(default)]
 pub struct ReadRequest {
     /// The team's week. No days for the night's games asked outside a team.
     pub week: Facts,
+    /// The stream lanes, pickups still to be made, protections and add limits, and the pool's teams' games.
     pub desk: DeskFacts,
-    /// `FreeAgents`: the week's free agents, as the backend's search ranks them.
+    /// For `free_agents`: the week's free agents, as the backend's search ranks them.
     pub pool: Vec<FreeAgent>,
-    /// `Games`: the night's games.
+    /// For `games`: the night's games.
     pub games: Vec<NbaGame>,
-    /// `Pickups`: those still to be made, soonest first, then the last week's, newest first.
+    /// For `pickups`: those still to be made, soonest first, then the last week's, newest first.
     pub pickups: Vec<Pickup>,
+    /// What to read; the pickups when none is named.
     pub ask: ReadAsk,
     /// The reader's IANA zone, for times; ET when none or unknown.
     pub tz: Option<String>,
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
+/// What to read.
+#[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
 #[serde(tag = "what", rename_all = "snake_case")]
 pub enum ReadAsk {
     /// The pickups scheduled, and what became of the last week's.
@@ -69,8 +74,10 @@ pub enum ReadAsk {
     },
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
-#[serde(untagged)]
+/// What was read, under the ask's own word.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+#[schemars(rename = "TerminalRead")]
+#[serde(tag = "what", rename_all = "snake_case")]
 pub enum ReadAnswer {
     Matchup(Box<Matchup>),
     FreeAgents(Box<FreeAgents>),
@@ -110,7 +117,7 @@ pub(super) struct Read<'r> {
 }
 
 /// A day of the week as the shell names it.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct DayTag {
     pub index: usize,
@@ -122,7 +129,7 @@ pub struct DayTag {
 }
 
 /// The week a team's answer is about.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct WeekTag {
     pub period: i64,

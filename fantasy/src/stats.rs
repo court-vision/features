@@ -30,6 +30,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use engine::pyfloat;
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::valuation::{fmean, pvariance, Category, StatLine, LINE_FIELDS};
@@ -64,7 +65,8 @@ fn bad(message: impl Into<String>) -> Refused {
 }
 
 /// One player of the pool: his line per game, and what orders him among equal scores.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[schemars(rename = "StatsRowIn")]
 pub struct RowIn {
     pub id: i64,
     pub line: BTreeMap<String, f64>,
@@ -73,7 +75,7 @@ pub struct RowIn {
 }
 
 /// One category's projected totals in the matchup, yours and the opponent's.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
 pub struct MarginIn {
     pub key: String,
     pub you: f64,
@@ -82,13 +84,15 @@ pub struct MarginIn {
 
 /// The matchup to lean the values toward: every scored category's projected totals, and the
 /// games one streamed spot plays over the days left.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[schemars(rename = "StatsMatchupIn")]
 pub struct MatchupIn {
     pub margins: Vec<MarginIn>,
     pub games: f64,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+/// A pool of stat lines to score by category.
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
 pub struct StatsRequest {
     pub categories: Vec<Category>,
     pub rows: Vec<RowIn>,
@@ -98,7 +102,8 @@ pub struct StatsRequest {
 
 /// One player scored. `values` are what the desk shows beside the z-scores: a counting stat per
 /// game, a rate as a fraction (None with no attempts).
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+#[schemars(rename = "StatsRow")]
 pub struct RowOut {
     pub id: i64,
     pub values: BTreeMap<String, Option<f64>>,
@@ -109,14 +114,16 @@ pub struct RowOut {
 }
 
 /// One category's place in the matchup: the margin (positive when you lead) and its weight.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+#[schemars(rename = "CategoryWeight")]
 pub struct WeightOut {
     pub key: String,
     pub margin: f64,
     pub weight: f64,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+/// The pool scored by category.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
 pub struct StatsAnswer {
     /// Best first.
     pub rows: Vec<RowOut>,

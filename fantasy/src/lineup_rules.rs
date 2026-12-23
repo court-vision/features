@@ -20,6 +20,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::week::board::{
@@ -31,7 +32,8 @@ use crate::week::board::{
 const IR_STATUSES: [&str; 5] = ["OUT", "O", "IL", "IL+", "INJURY_RESERVE"];
 
 /// One slot change: from the slot ESPN's board shows to the one asked for.
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, JsonSchema)]
+#[schemars(rename = "LineupMove")]
 pub struct Move {
     pub player_id: i64,
     pub from_slot_id: i64,
@@ -52,7 +54,8 @@ impl Move {
 
 /// What a move does: bench to a starting slot, anything to the bench, or the rest (one starting slot
 /// to another, and IR). In the order moves are sent.
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord, JsonSchema)]
+#[schemars(rename = "LineupMoveRole")]
 #[serde(rename_all = "lowercase")]
 pub enum Role {
     Start,

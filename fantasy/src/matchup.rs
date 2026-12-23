@@ -42,6 +42,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{Duration, NaiveDate};
 use engine::pyfloat;
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::categories::{self, Base, Record};
@@ -67,7 +68,7 @@ fn yes() -> bool {
 }
 
 /// A player as the projection sees him.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct SidePlayer {
     /// NBA id; None when the provider's player is unmapped (never priced, never moved).
     #[serde(default)]
@@ -93,7 +94,8 @@ pub struct SidePlayer {
 
 /// One roster move: from `day` on, `add` (one of the request's `adds`) is on the roster and `drop`
 /// is off it. Either may be absent.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[schemars(rename = "WhatifMoveIn")]
 pub struct MoveIn {
     pub day: i64,
     #[serde(default)]
@@ -102,7 +104,8 @@ pub struct MoveIn {
     pub drop: Option<i64>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// A matchup under way, and the roster moves to try on it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct MatchupRequest {
     /// The matchup's first day: game days and move days count from it.
     pub start: NaiveDate,
@@ -112,7 +115,7 @@ pub struct MatchupRequest {
     pub last_day: i64,
     /// A points league's weights (empty for a category league).
     pub weights: BTreeMap<String, f64>,
-    /// A category league's categories (see the module docstring).
+    /// A category league's categories.
     #[serde(default)]
     pub categories: Option<Vec<Category>>,
     /// A category league: each side's totals so far, yours and the opponent's.
@@ -131,7 +134,8 @@ pub struct MatchupRequest {
 
 /// A move as applied: who came in and went out, the games that changed hands and what they are
 /// expected to score.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[schemars(rename = "WhatifMove")]
 pub struct Applied {
     pub day: i64,
     pub add: Option<i64>,
@@ -147,20 +151,23 @@ pub struct Applied {
 }
 
 /// Your side's projected final, before and after the moves.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[schemars(rename = "YourFinal")]
 pub struct Yours {
     pub before: f64,
     pub after: f64,
 }
 
 /// The chance the matchup is won; None with nothing scored or projected yet.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[schemars(rename = "WinChance")]
 pub struct Chance {
     pub before: Option<f64>,
     pub after: Option<f64>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// Both sides' projected finals and the chance of winning, with and without the moves.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct MatchupAnswer {
     pub you: Yours,
     /// The opponent's projected final.
@@ -176,7 +183,7 @@ pub struct MatchupAnswer {
 }
 
 /// One category's projected totals: yours before and after the moves, the opponent's.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct CategoryRow {
     pub key: String,
     pub you_before: f64,
@@ -184,7 +191,8 @@ pub struct CategoryRow {
     pub opponent: f64,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// A category league's projected totals and records.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct CategoryFigures {
     /// In the request's order.
     pub rows: Vec<CategoryRow>,

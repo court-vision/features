@@ -13,6 +13,7 @@
 
 use std::collections::BTreeSet;
 
+use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::price::Player;
@@ -49,9 +50,11 @@ pub fn starters(seats: &[String]) -> usize {
     }
 }
 
-/// One track: your team's number among every roster's.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+/// One place a team's points come from: your team's number among every roster's.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+#[schemars(rename = "PointsTrack")]
 pub struct Track {
+    /// `lineup`, `guards`, `forwards`, `centers`, `bench`, `depth` or `missed`.
     pub id: &'static str,
     /// More is better; false for the bench and missed games, where fewer is.
     pub higher: bool,
@@ -130,12 +133,14 @@ pub fn tracks(all: &[[f64; TRACKS.len()]], mine: usize, playoff_teams: usize) ->
 }
 
 /// Your starters' tiers against the league's average, added up.
-#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, JsonSchema)]
+#[schemars(rename = "StartersEdge")]
 pub struct Edge {
     /// Your Nth best less the league's average Nth best, over the tiers.
     pub total: f64,
     /// Tiers where you beat the average, of `tiers`.
     pub ahead: usize,
+    /// Your starters' tiers.
     pub tiers: usize,
     /// The tier you lead the league by most, when you lead at any.
     pub best: Option<usize>,

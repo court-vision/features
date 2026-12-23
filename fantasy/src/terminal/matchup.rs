@@ -1,6 +1,7 @@
 //! `matchup`: the score, and one day of it spot against spot. The Week desk's own duel
 //! (`desk::duel`), on the lineups as ESPN holds them.
 
+use schemars::JsonSchema;
 use serde::Serialize;
 
 use super::read::{health, who, DayTag, Read, WeekTag};
@@ -9,7 +10,9 @@ use crate::week::grid::{SeatGroup, WeekGrid};
 use crate::week::source::PerSide;
 use crate::week::terminal::{Game, Who};
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+/// The score, and one day of it spot against spot.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+#[schemars(rename = "MatchupRead")]
 #[serde(rename_all = "camelCase")]
 pub struct Matchup {
     pub week: WeekTag,
@@ -23,7 +26,8 @@ pub struct Matchup {
     pub day: Option<MatchDay>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+/// One side of the matchup.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SideScore {
     pub name: String,
@@ -34,7 +38,9 @@ pub struct SideScore {
     pub left: u32,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+/// A category league's score.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[schemars(rename = "MatchupRecord")]
 #[serde(rename_all = "camelCase")]
 pub struct Record {
     pub won: usize,
@@ -42,7 +48,8 @@ pub struct Record {
     pub tied: usize,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+/// One day, spot against spot.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct MatchDay {
     #[serde(flatten)]
@@ -55,7 +62,9 @@ pub struct MatchDay {
     pub as_today: PerSide<bool>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+/// One side's day: its points, and how many of its players are live, done and still to play.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+#[schemars(rename = "MatchDaySide")]
 #[serde(rename_all = "camelCase")]
 pub struct DaySide {
     pub actual: Option<f64>,
@@ -65,7 +74,9 @@ pub struct DaySide {
     pub to_play: usize,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+/// One lineup spot, and who is in it on each side.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+#[schemars(rename = "MatchDayRow")]
 #[serde(rename_all = "camelCase")]
 pub struct Row {
     pub slot: String,
@@ -76,7 +87,9 @@ pub struct Row {
     pub edge: Option<Leader>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+/// A player in a spot, with his night.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+#[schemars(rename = "MatchDayPlayer")]
 #[serde(rename_all = "camelCase")]
 pub struct Man {
     pub player: Who,

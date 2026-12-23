@@ -6,6 +6,7 @@
 //! prompt or the command names that a pickup can be scheduled for is weighed from that day on, as `add`
 //! in that day's folder would make it; any other from the first day an add made now counts.
 
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::macros::{free_agent, BASE_POSITIONS};
@@ -25,7 +26,8 @@ pub const DEFAULT: usize = 15;
 /// The most it lists.
 pub const MOST: usize = 50;
 
-#[derive(Clone, Debug, Default, Deserialize)]
+/// Which free agents, and how many.
+#[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct FreeAgentsAsk {
     /// The day he has to play, by index; none: anyone, by the week.
@@ -37,14 +39,17 @@ pub struct FreeAgentsAsk {
 }
 
 /// Only those on waivers, or only those free to add now.
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, JsonSchema)]
+#[schemars(rename = "WaiverStatus")]
 #[serde(rename_all = "lowercase")]
 pub enum Status {
     Waivers,
     Free,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+/// The free agents, by what each adds.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+#[schemars(rename = "FreeAgentsRead")]
 #[serde(rename_all = "camelCase")]
 pub struct FreeAgents {
     pub week: WeekTag,
@@ -66,7 +71,9 @@ pub struct FreeAgents {
     pub rows: Vec<Row>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+/// A free agent, and what he adds.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+#[schemars(rename = "FreeAgentRow")]
 #[serde(rename_all = "camelCase")]
 pub struct Row {
     pub player: ShellPlayer,

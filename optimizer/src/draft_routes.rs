@@ -32,24 +32,22 @@ use std::time::Instant;
 use axum::extract::rejection::JsonRejection;
 use axum::extract::State;
 use axum::http::StatusCode;
-use axum::response::{IntoResponse, Response};
 use axum::Json;
 use engine::contract;
-use fantasy::draft::{board, live_from, DraftRequest, Live};
-use fantasy::mock::{simulate, MockRequest};
-use fantasy::recap::{recap, RecapRequest};
+use fantasy::draft::{board, live_from, DraftAnswer, DraftRequest, Live};
+use fantasy::mock::{simulate, MockAnswer, MockRequest};
+use fantasy::recap::{recap, RecapAnswer, RecapRequest};
 use fantasy::Refused;
-use serde_json::{json, Value};
 
-use crate::board_routes::{error, to_json};
+use crate::answer::{EngineState, Refusal, WithEngine};
 use crate::server::Config;
-use crate::stream_routes::engine_json;
+use crate::stream_routes::{MaybePriced, Run};
 
 const BAD: &str = "DRAFT_BAD_REQUEST";
 
-/// The engine's state for a question about `board`: only a board held in season reads it. Err is
-/// why there is none, for the 503 the backend shows as an error.
-fn state_for(config: &Config, board: Option<&DraftRequest>) -> Result<Option<Arc<contract::State>>, String> {
+/// The engine's state for a question about `board`: only a board held in season reads it, and it is a
+/// 503 without one, which the backend shows as an error.
+fn state_for(config: &Config, board: Option<&DraftRequest>) -> Result<Option<Arc<contract::State>>, Refusal> {
     if board.and_then(|b| b.first_day).is_none() {
         return Ok(None);
     }
@@ -60,13 +58,10 @@ fn state_for(config: &Config, board: Option<&DraftRequest>) -> Result<Option<Arc
                 Some(engine) => engine.problem().unwrap_or_else(|| "no state built yet".into()),
                 None => "no DATABASE_URL on this service".into(),
             };
-            Err(format!("an in-season board needs the engine's state: {why}"))
+            let why = format!("an in-season board needs the engine's state: {why}");
+            Err(Refusal::coded(StatusCode::SERVICE_UNAVAILABLE, &why, None))
         }
     }
-}
-
-fn no_state(why: &str) -> Response {
-    error(StatusCode::SERVICE_UNAVAILABLE, why, None)
 }
 
 /// The state's rows as `board` reads them, when the state can price its day.
@@ -75,29 +70,21 @@ fn live_for(state: Option<&contract::State>, board: Option<&DraftRequest>) -> Op
     live_from(state?, &board.season, board.first_day?)
 }
 
-/// What a draft question worked out: its answer, and whether the engine's rows priced it.
-struct Worked {
-    body: Value,
-    /// The state, when its rows priced the answer: a stale one left the board on the blend.
-    state: Option<Arc<contract::State>>,
-    ms: f64,
-    waited_ms: f64,
-}
-
 /// One draft question worked out on a CPU of its own. `work` reads the state and says whether its
-/// rows priced the answer. Err is the response for a question that was refused or failed.
-async fn worked<F>(
+/// rows priced the answer: a stale one leaves the board on the blend, and its answer names no state.
+async fn worked<A, F>(
     config: Config,
     event: &'static str,
     state: Option<Arc<contract::State>>,
     work: F,
-) -> Result<Worked, Box<Response>>
+) -> Result<Run<A>, Refusal>
 where
-    F: FnOnce(Option<&contract::State>) -> Result<(Value, bool), Refused> + Send + 'static,
+    A: Send + 'static,
+    F: FnOnce(Option<&contract::State>) -> Result<(A, bool), Refused> + Send + 'static,
 {
     let queued = Instant::now();
     let Ok(permit) = config.permits.clone().acquire_owned().await else {
-        return Err(Box::new(error(StatusCode::SERVICE_UNAVAILABLE, "shutting down", None)));
+        return Err(Refusal::coded(StatusCode::SERVICE_UNAVAILABLE, "shutting down", None));
     };
     let waited_ms = queued.elapsed().as_secs_f64() * 1000.0;
     let started = Instant::now();
@@ -109,132 +96,105 @@ where
     .await;
     let ms = started.elapsed().as_secs_f64() * 1000.0;
     match result {
-        Ok(Ok((mut body, priced))) => {
-            let state = state.filter(|_| priced);
-            body["engine"] = engine_json(state.as_deref());
-            body["ms"] = json!(ms);
-            Ok(Worked { body, state, ms, waited_ms })
+        Ok(Ok((answer, priced))) => {
+            let engine = state.as_deref().filter(|_| priced).map(EngineState::from);
+            Ok(Run { body: WithEngine { answer, engine, ms }, waited_ms })
         }
         Ok(Err(refused)) => {
             tracing::warn!(event = format!("{event}_refused"), code = %refused.code, reason = %refused.message);
-            Err(Box::new(error(StatusCode::BAD_REQUEST, &refused.message, Some(&refused.code))))
+            Err(Refusal::coded(StatusCode::BAD_REQUEST, &refused.message, Some(&refused.code)))
         }
         Err(e) => {
             tracing::error!(event = format!("{event}_failed"), error = %e);
-            Err(Box::new(error(StatusCode::INTERNAL_SERVER_ERROR, "the draft question failed", None)))
+            Err(Refusal::coded(StatusCode::INTERNAL_SERVER_ERROR, "the draft question failed", None))
         }
     }
 }
 
-fn count(body: &Value, key: &str) -> usize {
-    body[key].as_array().map_or(0, Vec::len)
-}
-
-pub async fn draft_board(State(config): State<Config>, req: Result<Json<DraftRequest>, JsonRejection>) -> Response {
+pub async fn draft_board(
+    State(config): State<Config>,
+    req: Result<Json<DraftRequest>, JsonRejection>,
+) -> MaybePriced<DraftAnswer> {
     const EVENT: &str = "draft_board";
-    let req = match req {
-        Ok(Json(req)) => req,
-        Err(e) => return error(StatusCode::BAD_REQUEST, &e.body_text(), Some(BAD)),
-    };
-    let state = match state_for(&config, Some(&req)) {
-        Ok(state) => state,
-        Err(why) => return no_state(&why),
-    };
+    let Json(req) = req.map_err(Refusal::unreadable(BAD))?;
+    let state = state_for(&config, Some(&req))?;
     let players = req.players.len();
     let work = move |state: Option<&contract::State>| {
         let live = live_for(state, Some(&req));
         let answer = board(&req, live.as_ref())?;
         let priced = answer.in_season.as_ref().is_some_and(|s| s.live_as_of.is_some());
-        to_json(answer).map(|body| (body, priced))
+        Ok((answer, priced))
     };
-    match worked(config, EVENT, state, work).await {
-        Ok(Worked { body, state, ms, waited_ms }) => {
-            tracing::info!(
-                event = EVENT,
-                ms,
-                waited_ms,
-                players,
-                valued = count(&body, "players"),
-                state = state.as_ref().map(|s| s.version),
-                as_of = state.as_ref().map(|s| s.as_of.to_string())
-            );
-            Json(body).into_response()
-        }
-        Err(response) => *response,
-    }
+    let Run { body, waited_ms } = worked(config, EVENT, state, work).await?;
+    tracing::info!(
+        event = EVENT,
+        ms = body.ms,
+        waited_ms,
+        players,
+        valued = body.answer.players.len(),
+        state = body.engine.as_ref().map(|s| s.version),
+        as_of = body.engine.as_ref().map(|s| s.as_of.to_string())
+    );
+    Ok(Json(body))
 }
 
-pub async fn draft_recap(State(config): State<Config>, req: Result<Json<RecapRequest>, JsonRejection>) -> Response {
+pub async fn draft_recap(
+    State(config): State<Config>,
+    req: Result<Json<RecapRequest>, JsonRejection>,
+) -> MaybePriced<RecapAnswer> {
     const EVENT: &str = "draft_recap";
-    let req = match req {
-        Ok(Json(req)) => req,
-        Err(e) => return error(StatusCode::BAD_REQUEST, &e.body_text(), Some(BAD)),
-    };
-    let state = match state_for(&config, Some(&req.board)) {
-        Ok(state) => state,
-        Err(why) => return no_state(&why),
-    };
+    let Json(req) = req.map_err(Refusal::unreadable(BAD))?;
+    let state = state_for(&config, Some(&req.board))?;
     let picks = req.picks.len();
     let work = move |state: Option<&contract::State>| {
         let live = live_for(state, Some(&req.board));
         let answer = recap(&req, live.as_ref())?;
         let priced = answer.live_as_of.is_some();
-        to_json(answer).map(|body| (body, priced))
+        Ok((answer, priced))
     };
-    match worked(config, EVENT, state, work).await {
-        Ok(Worked { body, state, ms, waited_ms }) => {
-            tracing::info!(
-                event = EVENT,
-                ms,
-                waited_ms,
-                picks,
-                seats = count(&body, "seats"),
-                unscored = body["unscored"].as_u64(),
-                graded_by = body["graded_by"].as_str(),
-                state = state.as_ref().map(|s| s.version),
-                as_of = state.as_ref().map(|s| s.as_of.to_string())
-            );
-            Json(body).into_response()
-        }
-        Err(response) => *response,
-    }
+    let Run { body, waited_ms } = worked(config, EVENT, state, work).await?;
+    tracing::info!(
+        event = EVENT,
+        ms = body.ms,
+        waited_ms,
+        picks,
+        seats = body.answer.seats.len(),
+        unscored = body.answer.unscored,
+        graded_by = body.answer.graded_by,
+        state = body.engine.as_ref().map(|s| s.version),
+        as_of = body.engine.as_ref().map(|s| s.as_of.to_string())
+    );
+    Ok(Json(body))
 }
 
-pub async fn draft_mock(State(config): State<Config>, req: Result<Json<MockRequest>, JsonRejection>) -> Response {
+pub async fn draft_mock(
+    State(config): State<Config>,
+    req: Result<Json<MockRequest>, JsonRejection>,
+) -> MaybePriced<MockAnswer> {
     const EVENT: &str = "draft_mock";
-    let req = match req {
-        Ok(Json(req)) => req,
-        Err(e) => return error(StatusCode::BAD_REQUEST, &e.body_text(), Some(BAD)),
-    };
+    let Json(req) = req.map_err(Refusal::unreadable(BAD))?;
     // the room's board orders the queue only when there is no market to draft by
     let own_board = req.candidates.is_none();
-    let state = match state_for(&config, req.board.as_ref().filter(|_| own_board)) {
-        Ok(state) => state,
-        Err(why) => return no_state(&why),
-    };
+    let state = state_for(&config, req.board.as_ref().filter(|_| own_board))?;
     let (session, turns) = (req.session_id, req.turns.len());
     let work = move |state: Option<&contract::State>| {
         let live = live_for(state, req.board.as_ref().filter(|_| own_board));
         let answer = simulate(&req, live.as_ref())?;
         let priced = answer.live_as_of.is_some();
-        to_json(answer).map(|body| (body, priced))
+        Ok((answer, priced))
     };
-    match worked(config, EVENT, state, work).await {
-        Ok(Worked { body, state, ms, waited_ms }) => {
-            tracing::info!(
-                event = EVENT,
-                ms,
-                waited_ms,
-                session,
-                turns,
-                picks = count(&body, "picks"),
-                stopped = body["stopped"]["reason"].as_str(),
-                by_value = body["by_value"].as_bool(),
-                state = state.as_ref().map(|s| s.version),
-                as_of = state.as_ref().map(|s| s.as_of.to_string())
-            );
-            Json(body).into_response()
-        }
-        Err(response) => *response,
-    }
+    let Run { body, waited_ms } = worked(config, EVENT, state, work).await?;
+    tracing::info!(
+        event = EVENT,
+        ms = body.ms,
+        waited_ms,
+        session,
+        turns,
+        picks = body.answer.picks.len(),
+        stopped = body.answer.stopped.as_ref().map(|s| s.reason),
+        by_value = body.answer.by_value,
+        state = body.engine.as_ref().map(|s| s.version),
+        as_of = body.engine.as_ref().map(|s| s.as_of.to_string())
+    );
+    Ok(Json(body))
 }

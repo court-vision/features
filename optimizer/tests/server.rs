@@ -13,6 +13,8 @@ use optimizer::server::{router, Config};
 use optimizer::stream_line::{matchup_line, LineRequest};
 use optimizer::trade_find::{find_trades, TradeRequest};
 
+mod held;
+
 fn app(token: Option<&str>) -> axum::Router {
     router(Config::new(token.map(String::from), 2, None))
 }
@@ -25,7 +27,11 @@ async fn call(app: axum::Router, method: &str, path: &str, token: Option<&str>, 
     let res = app.oneshot(req.body(Body::from(body.to_string())).unwrap()).await.unwrap();
     let status = res.status();
     let bytes = res.into_body().collect().await.unwrap().to_bytes();
-    (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+    let answer = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    if status == StatusCode::OK {
+        held::to_the_contract(path, &body, &answer);
+    }
+    (status, answer)
 }
 
 /// One spot over two days: the free agent beats the holder on both.

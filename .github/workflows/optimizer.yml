@@ -1,13 +1,25 @@
 name: Optimizer
 
 # The Rust optimizers (optimizer/): unit tests, the HTTP routes, and parity with the backend's
-# Python stream planner on every recorded call (tests/corpus.rs).
+# Python stream planner on every recorded call (tests/corpus.rs). Then the service's contract, checked
+# against the type registry and published there: the registry generates the callers' types from it, and
+# refuses a change that a build without it can't take. It is a step here, not a workflow of its own,
+# because it needs the whole service built, HiGHS included.
 on:
   push:
     branches: [main]
     paths: ["optimizer/**", "engine/**", "fantasy/**", "Dockerfile", ".github/workflows/optimizer.yml"]
   pull_request:
     paths: ["optimizer/**", "engine/**", "fantasy/**", "Dockerfile", ".github/workflows/optimizer.yml"]
+  workflow_dispatch:
+
+# One run at a time per branch, so an older commit's contract never lands on a newer one's.
+concurrency:
+  group: optimizer-${{ github.head_ref || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
 
 jobs:
   test:
@@ -27,3 +39,11 @@ jobs:
       # Release: HiGHS's debug build is too slow for the corpus.
       - name: Tests and parity with the Python planner
         run: cargo test --release --locked -- --nocapture
+      - name: Write the contract
+        run: cargo run --release --locked --example contract --features contract > "$RUNNER_TEMP/features.json"
+      - name: Publish it
+        uses: court-vision/typestry@4a046d22aa953d4308e78b883e7e103f8f26111b
+        with:
+          service: features
+          document: ${{ runner.temp }}/features.json
+          key: ${{ secrets.TYPESTRY_DEPLOY_KEY }}

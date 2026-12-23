@@ -8,6 +8,7 @@
 
 use std::collections::BTreeMap;
 
+use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::congestion::{slot_members, ESPN_POSITIONS};
@@ -43,35 +44,46 @@ pub struct Drafted<'a> {
 }
 
 /// A drafted player: by his id, or by my pick that took him when the database doesn't know him yet.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, JsonSchema)]
+#[schemars(rename = "DraftedPlayer")]
 pub struct Who {
     pub player_id: Option<i64>,
+    /// The pick's number, only for a player with no id.
     pub pick: Option<i64>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+/// One slot of the league's lineup, and who sits in it.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+#[schemars(rename = "DraftSeat")]
 pub struct Seat {
     pub slot: String,
     /// None: the slot is open.
     pub holder: Option<Who>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+/// The seats still empty at one starting slot.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+#[schemars(rename = "OpenSeats")]
 pub struct Open {
     pub slot: String,
     pub count: usize,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+/// How many of my players are at a capped position, and how many the league allows.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+#[schemars(rename = "PositionCap")]
 pub struct Cap {
     pub position: String,
     pub count: i64,
     pub limit: i64,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+/// My drafted players in the league's lineup.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+#[schemars(rename = "DraftLineup")]
 pub struct Lineup {
-    /// The league's slots in `SLOT_ORDER`, the bench last; empty when its lineup isn't known.
+    /// Every slot of the league, the most specific first and the bench last; empty when its lineup
+    /// isn't known.
     pub seats: Vec<Seat>,
     /// Players no slot is left for.
     pub overflow: Vec<Who>,

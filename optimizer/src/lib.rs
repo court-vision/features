@@ -32,8 +32,12 @@
 //! The terminal's macros (`terminal_routes`) name players on the same week as ESPN holds it
 //! (`fantasy::terminal`): the best free agents, the cheapest drop, who is out, idle or benched. Its
 //! writes are planned there too: what a swap, start, bench, drop or add would do, and the write.
+//!
+//! What the routes take and answer is a contract (`contract`), read off the handlers' own types.
 
+pub mod answer;
 pub mod board_routes;
+pub mod contract;
 pub mod day_routes;
 pub mod desk_routes;
 pub mod draft_routes;

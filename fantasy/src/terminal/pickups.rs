@@ -2,6 +2,7 @@
 //! Why one waits or didn't go through is said in the Week desk's words (the app's `lib/pickups.ts`).
 
 use chrono::{DateTime, Datelike, TimeZone, Utc};
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::read::{who, Read, WeekTag};
@@ -10,7 +11,8 @@ use crate::desk::view::adds;
 use crate::week::terminal::{clock, date_label, Who};
 
 /// One pickup as the backend stores it (`ScheduledPickup`).
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[schemars(rename = "StoredPickup")]
 pub struct Pickup {
     pub id: i64,
     pub nba_date: String,
@@ -35,7 +37,9 @@ pub struct Pickup {
     pub lane_id: Option<i64>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+/// A player of a stored pickup.
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[schemars(rename = "PickupPlayer")]
 pub struct Player {
     pub player_id: i64,
     pub name: String,
@@ -45,7 +49,9 @@ pub struct Player {
     pub nba_player_id: Option<i64>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+/// The pickups scheduled, what became of the last week's, and the adds left.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+#[schemars(rename = "PickupsRead")]
 #[serde(rename_all = "camelCase")]
 pub struct Pickups {
     pub week: WeekTag,
@@ -56,7 +62,9 @@ pub struct Pickups {
     pub done: Vec<Row>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+/// A pickup, as the shell prints it.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+#[schemars(rename = "PickupRow")]
 #[serde(rename_all = "camelCase")]
 pub struct Row {
     pub id: i64,

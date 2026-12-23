@@ -10,6 +10,7 @@ use std::collections::{HashMap, HashSet};
 
 use chrono::{NaiveDate, NaiveDateTime};
 use indexmap::IndexMap;
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::coefficients::Coefficients;
@@ -147,7 +148,7 @@ fn build_noted(inputs: &Inputs, coeffs: &Coefficients, noted: Noted, analyst_not
 }
 
 /// A line by stat name, as stored and as served.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct StatLine {
     pub pts: f64,
     pub reb: f64,
@@ -183,7 +184,7 @@ impl StatLine {
 }
 
 /// The stored line: per game when he plays, minutes included.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct StoredLine {
     #[serde(flatten)]
     pub stats: StatLine,
@@ -191,19 +192,21 @@ pub struct StoredLine {
 }
 
 /// One run of alike games: first day, last day, games, chance, minutes, usage.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[schemars(inline)]
 pub struct Run(pub NaiveDate, pub NaiveDate, pub usize, pub f64, pub f64, pub f64);
 
 /// What he does per minute on the row's own day, counting half as much every `half_life_days` after
-/// it, where the season's rates take over (`Row::rates_on`).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// it, where the season's rates take over.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct StoredNear {
     pub rates: StatLine,
     pub half_life_days: f64,
 }
 
 /// What the row keeps in `raw`.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+#[schemars(rename = "ProjectionRaw")]
 pub struct Raw {
     pub version: String,
     pub games: f64,
@@ -213,13 +216,15 @@ pub struct Raw {
     /// Per minute now, when the coefficients have it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub near: Option<StoredNear>,
+    /// The games ahead, in runs of alike ones: first day, last day, games, chance, minutes, usage.
     pub timeline: Vec<Run>,
     pub parts: Parts,
     pub prior: Option<String>,
 }
 
 /// One player's projection as his `nba.player_projections` row (less `pipeline_run_id`).
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+#[schemars(rename = "ProjectionRow")]
 pub struct Row {
     pub player: i64,
     pub season: String,

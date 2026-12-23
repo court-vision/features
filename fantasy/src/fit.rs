@@ -24,6 +24,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use engine::pyfloat;
+use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::round;
@@ -45,7 +46,8 @@ const VALUE_DECIMALS: usize = 3;
 pub type Scores = BTreeMap<String, f64>;
 
 /// One category's standing on this roster, and what fit does about it.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+#[schemars(rename = "CategoryNeed")]
 pub struct Need {
     pub key: String,
     pub label: String,

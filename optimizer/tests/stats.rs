@@ -9,6 +9,8 @@ use tower::ServiceExt;
 
 use optimizer::server::{router, Config};
 
+mod held;
+
 const PATH: &str = "/v1/stats/categories";
 
 fn app() -> axum::Router {
@@ -23,7 +25,11 @@ async fn post(token: Option<&str>, body: Value) -> (StatusCode, Value) {
     let res = app().oneshot(req.body(Body::from(body.to_string())).unwrap()).await.unwrap();
     let status = res.status();
     let bytes = res.into_body().collect().await.unwrap().to_bytes();
-    (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+    let answer = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    if status == StatusCode::OK {
+        held::to_the_contract(PATH, &body, &answer);
+    }
+    (status, answer)
 }
 
 /// Wemby (1), a scoring guard (2) and a deep-bench big who never gets to the line (3).

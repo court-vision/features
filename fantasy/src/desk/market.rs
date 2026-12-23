@@ -13,6 +13,7 @@
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::week::board::{LineupState, IR_SLOT_ID};
@@ -26,7 +27,8 @@ use crate::week::source::{
 pub const RANKED: usize = 150;
 
 /// A free agent as the backend's search gives him (`StreamerPlayerResp`).
-#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, JsonSchema)]
+#[schemars(rename = "MarketFreeAgent")]
 #[serde(default)]
 pub struct FreeAgent {
     pub player_id: i64,
@@ -113,7 +115,7 @@ impl FreeAgent {
 }
 
 /// One game of a free agent's team (`ScheduleGame`).
-#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, JsonSchema)]
 #[serde(default)]
 pub struct TeamGame {
     /// YYYY-MM-DD, a time after it ignored.
@@ -123,7 +125,9 @@ pub struct TeamGame {
     pub status: String,
 }
 
-#[derive(Clone, Copy, Debug, Serialize, PartialEq)]
+/// What a free agent is worth a game, and by whose figure.
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, JsonSchema)]
+#[schemars(rename = "FreeAgentWorth")]
 pub struct Worth {
     /// Points a game.
     pub value: f64,
@@ -132,7 +136,7 @@ pub struct Worth {
 }
 
 /// What a move does to your projected week: with one player given up, or none into an open spot.
-#[derive(Clone, Debug, Serialize, PartialEq)]
+#[derive(Clone, Debug, Serialize, PartialEq, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Gain {
     pub drop: Option<i64>,
@@ -234,7 +238,8 @@ pub fn open_spots(grid: &WeekGrid) -> Vec<usize> {
 
 /// A free agent's day at a glance: a game that lands in an open spot, one that benches somebody, one too
 /// soon to count, or none.
-#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq, JsonSchema)]
+#[schemars(rename = "FreeAgentDay")]
 #[serde(rename_all = "lowercase")]
 pub enum Strip {
     None,

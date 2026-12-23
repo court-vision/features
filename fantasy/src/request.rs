@@ -11,6 +11,7 @@
 use std::collections::BTreeMap;
 
 use chrono::NaiveDate;
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::Refused;
@@ -37,7 +38,7 @@ fn default_runs() -> usize {
 
 /// One week of the season calendar: its number, first day and length in days (the All-Star week is
 /// longer). Which NBA teams play each day comes from the engine's schedule, not the calendar.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct WeekSpan {
     pub number: i64,
     pub start: NaiveDate,
@@ -45,7 +46,7 @@ pub struct WeekSpan {
 }
 
 /// A team's record before the current matchup, as ESPN reports it.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Standing {
     pub league_team_id: i64,
     pub team_name: String,
@@ -60,7 +61,7 @@ pub struct Standing {
 /// One matchup of the league's schedule: its teams and, once scored, their scores. The current
 /// matchup carries the live score (ESPN's settled score plus tonight's so far) when the backend
 /// could read it, else the settled score.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Pairing {
     pub matchup: i64,
     pub home: i64,
@@ -79,7 +80,7 @@ pub struct Pairing {
 /// What the backend values a player at when the engine has no projection of him: his stored-stats
 /// points per game under the league's scoring, and his chance per game (0 when ESPN lists him OUT
 /// or he hasn't played this season, else 1).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Fallback {
     pub value: f64,
     pub chance: f64,
@@ -89,7 +90,7 @@ pub struct Fallback {
 }
 
 /// One player on a roster or among the free agents.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct PlayerIn {
     pub name: String,
     #[serde(default)]
@@ -110,7 +111,8 @@ pub struct PlayerIn {
     pub fallback: Option<Fallback>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// One team's roster.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct RosterIn {
     pub league_team_id: i64,
     pub team_name: String,
@@ -118,7 +120,7 @@ pub struct RosterIn {
 }
 
 /// One league, as the backend read it.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct LeagueRequest {
     /// The fantasy day (ESPN's, from 3 AM Eastern): the first day projected.
     pub today: NaiveDate,

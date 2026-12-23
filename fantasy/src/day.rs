@@ -38,6 +38,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use chrono::NaiveDate;
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::price::{Source, Weights};
@@ -63,7 +64,8 @@ const TIER_C: u8 = 3;
 /// The board's vocabulary, as cv-core spells it (`cv_core.espn_vocab`): the slot ids that score, the
 /// bench's and IR's, the slots nothing edits, and which status words are out, may go to IR, and are
 /// doubtful.
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[schemars(rename = "BoardRules")]
 pub struct Rules {
     pub active: Vec<i64>,
     pub bench: i64,
@@ -77,7 +79,7 @@ pub struct Rules {
 
 /// Our verdict as the planner's status word, and the one before it (out before doubtful is an
 /// upgrade).
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
 pub struct StatusIn {
     #[serde(default)]
     pub status: Option<String>,
@@ -86,7 +88,7 @@ pub struct StatusIn {
 }
 
 /// One player on the board, as ESPN has him.
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 pub struct DayPlayer {
     /// ESPN id: how the board and its moves name him.
     pub player_id: i64,
@@ -119,14 +121,15 @@ pub struct DayPlayer {
 }
 
 /// Which status a board reads: ESPN's alone, or our verdicts where we have one.
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum Statuses {
     Espn,
     Verdicts,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+/// Ask for the day's best lineup.
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 pub struct FillAsk {
     pub statuses: Statuses,
     /// Plan on `ir_first`'s board (needs the `ir` ask).
@@ -134,21 +137,23 @@ pub struct FillAsk {
     pub ir_first: bool,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+/// Ask for the moves to and from IR.
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 pub struct IrAsk {
     /// Whose statuses say who plays today (one expected to play stays off IR). IR's own moves read
     /// ESPN's statuses, since ESPN enforces them.
     pub playing: Statuses,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+/// Ask how to cover one player who turned out not to play.
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 pub struct ReactionAsk {
     pub trigger_player_id: i64,
     pub statuses: Statuses,
 }
 
 /// One board and the plans asked of it.
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 pub struct DayRequest {
     /// The board's fantasy day.
     pub day: NaiveDate,
@@ -156,8 +161,7 @@ pub struct DayRequest {
     /// category league.
     #[serde(default)]
     pub weights: Option<BTreeMap<String, f64>>,
-    /// A category league's categories (`scoring::category_weights`). With neither, every player
-    /// keeps the backend's value.
+    /// A category league's categories. With neither, every player keeps the backend's value.
     #[serde(default)]
     pub categories: Option<Vec<Category>>,
     pub rules: Rules,
@@ -180,7 +184,9 @@ pub struct DayRequest {
 
 // ------------------------------------------------------------------ answer
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// One player moved between two slots.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[schemars(rename = "DayMove")]
 pub struct Move {
     pub player_id: i64,
     pub from_slot_id: i64,
@@ -190,7 +196,8 @@ pub struct Move {
     pub note: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// A player with a game the plan could not start.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Unfilled {
     pub player_id: i64,
     pub name: String,
@@ -199,14 +206,17 @@ pub struct Unfilled {
     pub reason: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// Lineup moves for the day, and the players it found no spot for.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[schemars(rename = "DayPlan")]
 pub struct Plan {
     pub moves: Vec<Move>,
     pub unfilled: Vec<Unfilled>,
     pub summary: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// A player who should go to IR, or come back from it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct IrAction {
     /// ir_in (an active or bench slot -> IR) | ir_out (IR -> an open active slot or the bench)
     pub kind: String,
@@ -219,7 +229,8 @@ pub struct IrAction {
 }
 
 /// What a player is worth to the plans: on the board's day, and per game of his team ahead.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[schemars(rename = "DayValue")]
 pub struct Value {
     pub player_id: i64,
     pub day: f64,
@@ -228,7 +239,9 @@ pub struct Value {
     pub projected: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// What was asked of the board, and each player's worth to it. A plan that wasn't asked for is
+/// null.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct DayAnswer {
     pub values: Vec<Value>,
     pub fill: Option<Plan>,

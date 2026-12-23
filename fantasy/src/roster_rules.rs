@@ -9,13 +9,15 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::NaiveDate;
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::lineup_rules::unstage_leaving;
 use crate::week::board::{LineupState, Staged, IR_SLOT_ID};
 
 /// A player a move names.
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq, JsonSchema)]
+#[schemars(rename = "NamedPlayer")]
 pub struct Named {
     pub id: i64,
     pub name: String,
@@ -84,7 +86,8 @@ impl Holds {
 }
 
 /// A pickup still to be made.
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, JsonSchema)]
+#[schemars(rename = "PendingPickup")]
 pub struct Pending {
     pub add: Named,
     #[serde(default)]

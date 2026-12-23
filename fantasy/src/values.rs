@@ -19,22 +19,22 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use chrono::NaiveDate;
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
 
 use crate::odds::playoff_rounds;
 use crate::price::{Player, Priced};
 use crate::projection::{incomplete_weeks, matchup_weeks, median};
 use crate::request::LeagueRequest;
 use crate::seat::{active_slots, is_starting, seat_day};
-use crate::tracks;
+use crate::tracks::{self, Edge, Track};
 use crate::{r1, round, Refused};
 
 pub const DEFAULT_WINDOW: &str = "this_week";
 
 /// A window: a preset (`this_week`, `next_4`, `to_playoffs`, `playoffs`, `rest_of_season`), or its
 /// first and last matchup, which win over the preset.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct WindowIn {
     #[serde(default)]
     pub key: Option<String>,
@@ -163,7 +163,8 @@ pub fn rank_all(values: &[f64]) -> Vec<usize> {
 }
 
 /// One player priced over the window and the rest of the season.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+#[schemars(rename = "PlayerPrice")]
 pub struct Price {
     pub per_game: f64,
     pub team_games: usize,
@@ -181,10 +182,71 @@ pub struct Price {
     pub team: Option<String>,
 }
 
+/// Every player in the league priced over a window and the rest of the season.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+pub struct LeagueValues {
+    pub window: PricedWindow,
+    /// The league's last matchup, playoffs included.
+    pub final_matchup: i64,
+    /// The last day of the fantasy season.
+    pub season_end: Option<NaiveDate>,
+    /// A list per roster, in the request's order, a price per player.
+    pub rostered: Vec<Vec<Price>>,
+    /// In the request's order.
+    pub free_agents: Vec<Price>,
+    /// How many starters the league seats.
+    pub starters: usize,
+    /// Where your team's points come from, against every roster's. Empty when none of the rosters is
+    /// yours, or yours has nobody on it.
+    pub tracks: Vec<Track>,
+    /// Null when none of your starters' tiers holds a player of yours.
+    pub edge: Option<Edge>,
+    /// Best players first.
+    pub tiers: Vec<Tier>,
+}
+
+/// The window that was priced, as the league's calendar has it.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+pub struct PricedWindow {
+    /// The preset that was asked for, if one was.
+    pub key: Option<String>,
+    pub first_matchup: i64,
+    pub last_matchup: i64,
+    /// Its calendar weeks.
+    pub weeks: Vec<i64>,
+    /// Its first day from today on.
+    pub start: Option<NaiveDate>,
+    pub end: Option<NaiveDate>,
+    pub days: usize,
+    /// Whether it reaches into the playoffs.
+    pub playoffs: bool,
+    pub schedule_incomplete: bool,
+    /// Its weeks with games the NBA hasn't set yet.
+    pub incomplete_weeks: Vec<i64>,
+}
+
+/// The league's Nth-best players: every roster's Nth-best window value, and yours among them.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+pub struct Tier {
+    /// N, from 1.
+    pub tier: usize,
+    /// Null when your roster has no Nth player.
+    pub you: Option<f64>,
+    pub rank: Option<usize>,
+    pub average: f64,
+    /// Yours less the league's average, as both are shown.
+    pub vs_average: Option<f64>,
+    pub median: f64,
+    pub best: f64,
+    pub worst: f64,
+    /// The rosters with an Nth player.
+    pub teams: usize,
+}
+
 /// Every rostered player and each free agent priced over matchups `first` to `last` and the rest of
 /// the season, with the ranks and tiers. Rostered prices come back per roster in roster order, free
 /// agents in the order given.
-pub fn price_league(req: &LeagueRequest, priced: &Priced, window: &WindowIn) -> Result<Value, Refused> {
+pub fn price_league(req: &LeagueRequest, priced: &Priced, window: &WindowIn) -> Result<LeagueValues, Refused> {
     let today = req.today;
     let teams = priced.rosters.len();
     let regular = req.regular_season_matchups;
@@ -263,43 +325,28 @@ pub fn price_league(req: &LeagueRequest, priced: &Priced, window: &WindowIn) -> 
     let mine = measured.iter().position(|(r, _)| Some(r.league_team_id) == req.mine);
     let playoff_teams = req.playoff_teams.max(0) as usize;
     let incomplete_in: Vec<i64> = window_weeks.iter().copied().filter(|w| incomplete.contains(w)).collect();
-    Ok(json!({
-        "window": {
-            "key": window.key,
-            "first_matchup": first,
-            "last_matchup": last,
-            "weeks": window_weeks,
-            "start": days.iter().map(|d| d.0).min().map(|d| d.to_string()),
-            "end": days.iter().map(|d| d.0).max().map(|d| d.to_string()),
-            "days": days.len(),
-            "playoffs": last > regular,
-            "schedule_incomplete": !incomplete_in.is_empty(),
-            "incomplete_weeks": incomplete_in,
+    Ok(LeagueValues {
+        window: PricedWindow {
+            key: window.key.clone(),
+            first_matchup: first,
+            last_matchup: last,
+            weeks: window_weeks,
+            start: days.iter().map(|d| d.0).min(),
+            end: days.iter().map(|d| d.0).max(),
+            days: days.len(),
+            playoffs: last > regular,
+            schedule_incomplete: !incomplete_in.is_empty(),
+            incomplete_weeks: incomplete_in,
         },
-        "final_matchup": final_m,
-        "season_end": season.last().map(|d| d.0.to_string()),
-        "rostered": rostered,
-        "free_agents": prices[at..].to_vec(),
-        "starters": starters,
-        "tracks": mine.map(|m| tracks::tracks(&sums, m, playoff_teams)).unwrap_or_default(),
-        "edge": tracks::edge(&tiers, starters),
-        "tiers": tiers,
-    }))
-}
-
-/// The league's Nth-best players: every roster's Nth-best window value, and yours among them.
-#[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct Tier {
-    pub tier: usize,
-    pub you: Option<f64>,
-    pub rank: Option<usize>,
-    pub average: f64,
-    /// Yours less the league's average, as both are shown.
-    pub vs_average: Option<f64>,
-    pub median: f64,
-    pub best: f64,
-    pub worst: f64,
-    pub teams: usize,
+        final_matchup: final_m,
+        season_end: season.last().map(|d| d.0),
+        rostered,
+        free_agents: prices[at..].to_vec(),
+        starters,
+        tracks: mine.map(|m| tracks::tracks(&sums, m, playoff_teams)).unwrap_or_default(),
+        edge: tracks::edge(&tiers, starters),
+        tiers,
+    })
 }
 
 /// Each roster's Nth-best window value against the league's Nth best, N = 1 down to the deepest

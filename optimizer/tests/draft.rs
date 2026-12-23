@@ -20,6 +20,8 @@ use engine::service::Engine;
 use engine::snapshot::{build, Inputs};
 use optimizer::server::{router, Config};
 
+mod held;
+
 fn d(s: &str) -> NaiveDate {
     s.parse().unwrap()
 }
@@ -106,7 +108,11 @@ async fn post(app: axum::Router, path: &str, token: Option<&str>, body: Value) -
     let res = app.oneshot(req.body(Body::from(body.to_string())).unwrap()).await.unwrap();
     let status = res.status();
     let bytes = res.into_body().collect().await.unwrap().to_bytes();
-    (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+    let answer = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    if status == StatusCode::OK {
+        held::to_the_contract(path, &body, &answer);
+    }
+    (status, answer)
 }
 
 fn line(pts: f64, minutes: f64) -> Value {

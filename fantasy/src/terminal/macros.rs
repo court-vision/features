@@ -11,6 +11,7 @@ use std::cmp::Ordering;
 use std::collections::HashMap;
 
 use chrono_tz::Tz;
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::desk::check_days;
@@ -37,8 +38,9 @@ pub(super) const BASE_POSITIONS: [&str; 5] = ["PG", "SG", "SF", "PF", "C"];
 pub const MAX_TEAM_NAME: usize = 100;
 
 /// One macro asked of a team's week, with the facts the desk reads for it.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
 pub struct MacroRequest {
+    /// The team's week, as `/v1/week` takes it.
     pub week: Facts,
     /// The stream lanes, pickups still to be made and protections a drop is checked against, and the
     /// pool's teams' games.
@@ -47,10 +49,12 @@ pub struct MacroRequest {
     /// The free agents `@fa` weighs, as the backend's search ranks them for the week.
     #[serde(default)]
     pub pool: Vec<FreeAgent>,
+    /// The macro, and what it was asked with.
     pub ask: MacroAsk,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+/// A macro, without its `@`.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum MacroName {
     /// The top free agents, by what each adds to the week.
@@ -81,8 +85,10 @@ impl MacroName {
     }
 }
 
-#[derive(Clone, Debug, Deserialize)]
+/// The macro that was typed, and where.
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
 pub struct MacroAsk {
+    /// Which macro.
     pub name: MacroName,
     /// `@fa:N`'s N; `FA_DEFAULT` when none.
     #[serde(default)]
@@ -95,17 +101,32 @@ pub struct MacroAsk {
     pub tz: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
-#[serde(untagged)]
-pub enum MacroAnswer {
-    Picks { picks: Vec<MacroPick>, about: String },
-    Error { error: String },
+/// Who a macro names, or why it names nobody: `picks` with `about`, or `error` alone.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, JsonSchema)]
+pub struct MacroAnswer {
+    /// The players it names, the best answer first. There may be none of them: nobody is out tonight.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub picks: Option<Vec<MacroPick>>,
+    /// What the list is ("your players ruled out for Tue 12/22").
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub about: Option<String>,
+    /// Why it can't name anyone here, for the person who typed it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+impl MacroAnswer {
+    fn picks(picks: Vec<MacroPick>, about: impl Into<String>) -> Self {
+        MacroAnswer { picks: Some(picks), about: Some(about.into()), error: None }
+    }
 }
 
 /// A player a macro names, with why.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
 pub struct MacroPick {
+    /// The player, as the terminal names him.
     pub player: ShellPlayer,
+    /// Why he is named ("BE · LAL 6:30P").
     pub note: String,
 }
 
@@ -137,7 +158,7 @@ struct Macros<'d, 'a> {
 }
 
 fn error(message: impl Into<String>) -> MacroAnswer {
-    MacroAnswer::Error { error: message.into() }
+    MacroAnswer { error: Some(message.into()), ..MacroAnswer::default() }
 }
 
 impl<'d, 'a> Macros<'d, 'a> {
@@ -180,7 +201,7 @@ impl<'d, 'a> Macros<'d, 'a> {
                 Some(MacroPick { player, note: joined(&[Some(o.team.as_str()), Some(source.opp.name.as_str())]) })
             })
             .collect();
-        MacroAnswer::Picks { picks, about: format!("{}'s roster", source.opp.name) }
+        MacroAnswer::picks(picks, format!("{}'s roster", source.opp.name))
     }
 
     fn out(&self) -> MacroAnswer {
@@ -197,7 +218,7 @@ impl<'d, 'a> Macros<'d, 'a> {
                 Some(MacroPick { player, note: joined(&[Some("out"), why, game.opp.as_deref()]) })
             })
             .collect();
-        MacroAnswer::Picks { picks, about: format!("your players ruled out for {}", self.label) }
+        MacroAnswer::picks(picks, format!("your players ruled out for {}", self.label))
     }
 
     /// `@idle` (starters with no game) or `@bench` (bench players with one), on the day's lineup as ESPN
@@ -235,7 +256,7 @@ impl<'d, 'a> Macros<'d, 'a> {
         } else {
             format!("your bench players with a game {}", self.label)
         };
-        MacroAnswer::Picks { picks, about }
+        MacroAnswer::picks(picks, about)
     }
 
     /// The cheapest player to give up, over the rest of the season, among those a drop made now isn't
@@ -255,7 +276,7 @@ impl<'d, 'a> Macros<'d, 'a> {
             None => format!("{} a game", num(worst.avg)),
         };
         let note = format!("{priced}, lowest of the {} you can drop · not protected", droppable.len());
-        MacroAnswer::Picks { picks: vec![MacroPick { player, note }], about: "the engine's drop".into() }
+        MacroAnswer::picks(vec![MacroPick { player, note }], "the engine's drop")
     }
 
     /// The search's first `FA_POOL` free agents by what each adds to the week, into an open spot: made
@@ -286,7 +307,7 @@ impl<'d, 'a> Macros<'d, 'a> {
             .collect();
         let since = if from.is_some() { format!(" from {}", self.label) } else { String::new() };
         let about = format!("the top {} free agents by what each adds to your week{since}", picks.len());
-        MacroAnswer::Picks { picks, about }
+        MacroAnswer::picks(picks, about)
     }
 }
 

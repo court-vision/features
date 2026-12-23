@@ -3,6 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use schemars::JsonSchema;
 use serde::Serialize;
 
 use super::macros::day_label;
@@ -13,7 +14,9 @@ use crate::week::grid::{round1, CellState, GridCell, GridRow, SeatGroup};
 use crate::week::source::{avg_on, DayGame, DayKind, GameStatus, SourceOpponent, SourcePlayer};
 use crate::week::terminal::{opp_short, positions_of, ShellPlayer};
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+/// A side's players, in lineup order.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+#[schemars(rename = "RosterRead")]
 #[serde(rename_all = "camelCase")]
 pub struct Roster {
     pub week: WeekTag,
@@ -26,7 +29,9 @@ pub struct Roster {
     pub rows: Vec<Row>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+/// A roster spot, and who is in it.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+#[schemars(rename = "RosterRow")]
 #[serde(rename_all = "camelCase")]
 pub struct Row {
     pub slot: String,
@@ -46,7 +51,9 @@ pub struct Row {
     pub notes: Vec<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+/// A player's game on a day.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+#[schemars(rename = "RosterCell")]
 #[serde(rename_all = "camelCase")]
 pub struct Cell {
     pub state: CellState,

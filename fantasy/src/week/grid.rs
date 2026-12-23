@@ -8,6 +8,7 @@
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::board::{
@@ -20,7 +21,8 @@ use super::source::{
 };
 
 /// How days ahead are lined up: as set on ESPN (carried forward) or the best fit for each day's games.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(rename = "LineupMode")]
 #[serde(rename_all = "lowercase")]
 pub enum Mode {
     #[default]
@@ -29,7 +31,8 @@ pub enum Mode {
 }
 
 /// A free agent previewed in place of a rostered player (one stretch of a stream lane's chain).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[schemars(rename = "PreviewedAdd")]
 pub struct Incoming {
     pub player: SourcePlayer,
     /// The rostered player he would replace.
@@ -43,7 +46,8 @@ pub struct Incoming {
 }
 
 /// A player staged to drop, gone from `from` (a day index) on.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(rename = "StagedDrop")]
 pub struct Leave {
     pub id: i64,
     pub from: usize,
@@ -74,7 +78,8 @@ pub struct GridInput<'a> {
     pub held: &'a HashSet<usize>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// How a player's day stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum CellState {
     None,
@@ -86,7 +91,7 @@ pub enum CellState {
 }
 
 /// Why a game doesn't count.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "UPPERCASE")]
 pub enum CellTag {
     Bench,
@@ -95,7 +100,8 @@ pub enum CellTag {
     Drop,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// One player's day.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct GridCell {
     pub state: CellState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -130,7 +136,8 @@ impl GridCell {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// What a row holds: a player, an open spot, or a previewed add.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum RowKind {
     Player,
@@ -138,7 +145,8 @@ pub enum RowKind {
     Incoming,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// One row of the grid.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct GridRow {
     pub key: String,
@@ -157,14 +165,16 @@ pub struct GridRow {
     pub later: Option<bool>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// One side's day, in points and starts.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct DayTotal {
     pub actual: Option<f64>,
     pub projected: Option<f64>,
     pub starts: u32,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// Which part of the lineup a spot is in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum SeatGroup {
     Active,
@@ -174,7 +184,7 @@ pub enum SeatGroup {
 }
 
 /// One lineup spot: a slot instance (UT has three), a bench spot or an IR spot.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SlotRowDef {
     pub key: String,
@@ -183,7 +193,9 @@ pub struct SlotRowDef {
     pub group: SeatGroup,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// Who sits in a spot on one day.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[schemars(rename = "GridSeat")]
 #[serde(rename_all = "camelCase")]
 pub struct Seat {
     pub player_id: i64,
@@ -199,7 +211,7 @@ pub struct Seat {
 }
 
 /// Every day's lineup, spot by spot: `seats[day][row]` is who sits in `slots[row]` that day.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct DailyLineups {
     pub slots: Vec<SlotRowDef>,
@@ -209,7 +221,8 @@ pub struct DailyLineups {
     pub as_it_stood: Vec<bool>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+/// The week laid out: a row per player, a cell per day, and each day's totals.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct WeekGrid {
     pub days: Vec<WeekDay>,

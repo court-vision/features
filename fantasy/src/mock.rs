@@ -24,6 +24,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use engine::pyfloat;
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::draft::{bad, build_pool, check, Caps, DraftRequest, Live, PersonIn, MAX_PICKS, MAX_TEAMS};
@@ -205,7 +206,8 @@ pub fn reach_index(draw: f64, count: usize) -> usize {
 // ---- the run -----------------------------------------------------------------------------------
 
 /// One pick to make: its number and the seat on the clock.
-#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize, JsonSchema)]
+#[schemars(rename = "MockTurn")]
 pub struct Turn {
     pub overall_pick: i64,
     #[serde(default)]
@@ -213,14 +215,15 @@ pub struct Turn {
 }
 
 /// One draftable player as the seats see him: where the market expects him to go, lower sooner.
-#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize, JsonSchema)]
+#[schemars(rename = "MockCandidateIn")]
 pub struct CandidateIn {
     pub player_id: i64,
     pub order_key: f64,
 }
 
 /// `POST /v1/draft/mock`.
-#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize, JsonSchema)]
 pub struct MockRequest {
     pub session_id: i64,
     /// The picks to make, in order: from the front to where the run should stop, the spent ones
@@ -247,14 +250,16 @@ pub struct MockRequest {
     pub board: Option<DraftRequest>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+/// One pick made.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
 pub struct MockPick {
     pub overall_pick: i64,
     pub player_id: i64,
 }
 
 /// A run that stopped before its last turn.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+#[schemars(rename = "MockStopped")]
 pub struct Stopped {
     /// The first pick not made.
     pub at: i64,
@@ -264,7 +269,8 @@ pub struct Stopped {
     pub seat: Option<i64>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+/// The picks the room's empty seats made.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
 pub struct MockAnswer {
     pub picks: Vec<MockPick>,
     /// None when every turn was played.

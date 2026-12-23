@@ -13,24 +13,24 @@
 use axum::extract::rejection::JsonRejection;
 use axum::extract::State;
 use axum::http::StatusCode;
-use axum::response::Response;
 use axum::Json;
-use fantasy::week::{answer, check, WeekRequest, BAD};
+use fantasy::week::{answer, check, WeekAnswer, WeekRequest, BAD};
 
-use crate::board_routes::{error, respond, to_json};
+use crate::answer::{Answer, Refusal, WithMs};
+use crate::board_routes::respond;
 use crate::server::Config;
 
-pub async fn week(State(config): State<Config>, req: Result<Json<WeekRequest>, JsonRejection>) -> Response {
-    let req = match req {
-        Ok(Json(req)) => req,
-        Err(e) => return error(StatusCode::BAD_REQUEST, &e.body_text(), Some(BAD)),
-    };
+pub async fn week(
+    State(config): State<Config>,
+    req: Result<Json<WeekRequest>, JsonRejection>,
+) -> Answer<WithMs<WeekAnswer>> {
+    let Json(req) = req.map_err(Refusal::unreadable(BAD))?;
     if let Err(refused) = check(&req) {
         tracing::warn!(event = "week_refused", code = %refused.code, reason = %refused.message);
         // The ask is the desk's (a day the week lacks); facts no league has are the backend's to fix.
         let status = if refused.code == BAD { StatusCode::BAD_REQUEST } else { StatusCode::UNPROCESSABLE_ENTITY };
-        return error(status, &refused.message, Some(&refused.code));
+        return Err(Refusal::coded(status, &refused.message, Some(&refused.code)));
     }
     let players = req.facts.boards.as_ref().and_then(|b| b.iter().flatten().next()).map_or(0, |b| b.players.len());
-    respond(config, "week", players, move || answer(&req).and_then(to_json)).await
+    respond(config, "week", players, move || answer(&req)).await
 }

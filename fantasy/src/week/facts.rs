@@ -3,11 +3,13 @@
 //! `schemas/lineup_editor.py` and `schemas/availability.py`), in their own snake_case fields.
 //! Only the fields the week reads are named; the rest are ignored.
 
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 /// Everything the week reads: the matchup's days, tonight's live overlay (or the plain matchup
 /// when live could not answer), ESPN's board for today and for each later day, and our verdicts.
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
+#[schemars(rename = "WeekFacts")]
 #[serde(default)]
 pub struct Facts {
     /// `GET /matchups/week/{team}`: every day of the period for both sides.
@@ -27,7 +29,8 @@ pub struct Facts {
     pub verdicts: Vec<Verdict>,
 }
 
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+/// Every day of the matchup period, for both sides.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(default)]
 pub struct WeeklyMatchup {
     pub matchup_period: i64,
@@ -37,8 +40,8 @@ pub struct WeeklyMatchup {
     pub ended: Option<WeekFinal>,
 }
 
-/// A finished week's result (`WeekFinal`).
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+/// A finished week's result.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(default)]
 pub struct WeekFinal {
     pub your_team_name: String,
@@ -50,7 +53,8 @@ pub struct WeekFinal {
     pub category_comparison: Option<CategoryComparison>,
 }
 
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+/// One day of the matchup, for both sides.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(default)]
 pub struct DailyMatchup {
     /// YYYY-MM-DD
@@ -64,7 +68,8 @@ pub struct DailyMatchup {
     pub opponent_team: DailyTeam,
 }
 
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+/// One side's day.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(default)]
 pub struct DailyTeam {
     pub team_name: String,
@@ -76,7 +81,7 @@ pub struct DailyTeam {
 
 /// One player on one side's day: a finished day's box score (`had_game`) or a later day's
 /// schedule (`has_game`). Both kinds share this one shape; `had_game` tells them apart.
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(default)]
 pub struct DayEntry {
     pub player_id: i64,
@@ -115,7 +120,7 @@ impl DayEntry {
 }
 
 /// `/matchups/live` or `/matchups/current`: both rosters, live's rows carrying tonight's box score.
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(default)]
 pub struct Matchup {
     pub your_team: MatchupTeam,
@@ -126,7 +131,8 @@ pub struct Matchup {
     pub category_comparison: Option<CategoryComparison>,
 }
 
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+/// One side of the matchup.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(default)]
 pub struct MatchupTeam {
     pub team_name: String,
@@ -134,7 +140,8 @@ pub struct MatchupTeam {
     pub roster: Vec<MatchupPlayer>,
 }
 
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+/// A player on a side's roster.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(default)]
 pub struct MatchupPlayer {
     pub player_id: i64,
@@ -148,7 +155,8 @@ pub struct MatchupPlayer {
     pub live: Option<LiveStats>,
 }
 
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+/// A player's box score tonight.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(default)]
 pub struct LiveStats {
     pub live_fpts: f64,
@@ -170,13 +178,15 @@ pub struct LiveStats {
     pub game_clock: Option<String>,
 }
 
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+/// The matchup's categories, side against side.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(default)]
 pub struct CategoryComparison {
     pub items: Vec<CategoryItem>,
 }
 
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+/// One category, side against side.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(default)]
 pub struct CategoryItem {
     pub key: String,
@@ -187,8 +197,8 @@ pub struct CategoryItem {
     pub is_rate: bool,
 }
 
-/// ESPN's lineup for one day (`LineupState`).
-#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+/// ESPN's lineup for one day.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, JsonSchema)]
 #[serde(default)]
 pub struct LineupState {
     /// The ESPN day this board is for.
@@ -210,7 +220,8 @@ pub struct LineupState {
     pub roster_version: Option<String>,
 }
 
-#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+/// One kind of lineup slot, and how many there are.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, JsonSchema)]
 #[serde(default)]
 pub struct LineupSlotDef {
     pub slot_id: i64,
@@ -218,7 +229,8 @@ pub struct LineupSlotDef {
     pub count: i64,
 }
 
-#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+/// A player on the board, and the slot he is in.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, JsonSchema)]
 #[serde(default)]
 pub struct LineupPlayer {
     pub player_id: i64,
@@ -241,7 +253,7 @@ pub struct LineupPlayer {
 }
 
 /// Our verdict on one player's game (`schemas/availability.py`).
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(default)]
 pub struct Verdict {
     pub nba_player_id: i64,

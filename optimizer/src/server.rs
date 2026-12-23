@@ -22,7 +22,9 @@ use tokio::task::JoinSet;
 
 use engine::service::Engine;
 
+use crate::answer::{Answer, Refusal, WithMs};
 use crate::board_routes;
+use crate::contract::Routes;
 use crate::day_routes;
 use crate::desk_routes;
 use crate::draft_routes;
@@ -75,46 +77,53 @@ pub fn version() -> String {
     std::env::var("RAILWAY_GIT_COMMIT_SHA").ok().map(|s| s.chars().take(7).collect()).unwrap_or_else(|| "dev".into())
 }
 
+/// Every route behind the token. `post` lists one in the contract, which the backend's and the data
+/// platform's types are generated from: a route that either of them calls goes there.
+pub fn routes() -> Routes {
+    Routes::default()
+        .post("/v1/stream/plan", "stream_plan", stream_plan)
+        .post("/v1/league/projection", "league_projection", league_routes::projection)
+        .post("/v1/league/values", "league_values", league_routes::values)
+        .post("/v1/league/move", "league_move", league_routes::move_tested)
+        .post("/v1/league/line", "league_line", league_routes::line)
+        .post("/v1/league/trades", "league_trades", league_routes::trades)
+        .post("/v1/boards/daily", "boards_daily", board_routes::daily_boards)
+        .post("/v1/boards/standard", "boards_standard", board_routes::standard_ranks)
+        .post("/v1/ledger/score", "ledger_score", ledger_routes::ledger_score)
+        .post("/v1/day/plan", "day_plan", day_routes::day_plan)
+        .post("/v1/draft/board", "draft_board", draft_routes::draft_board)
+        .post("/v1/draft/recap", "draft_recap", draft_routes::draft_recap)
+        .post("/v1/draft/mock", "draft_mock", draft_routes::draft_mock)
+        .post("/v1/stats/categories", "stats_categories", stats_routes::stats_categories)
+        .post("/v1/streamers/rank", "streamers_rank", stream_routes::streamers_rank)
+        .post("/v1/players/season", "players_season", stream_routes::players_season)
+        .post("/v1/matchup/whatif", "matchup_whatif", matchup_routes::matchup_whatif)
+        .post("/v1/games/chance", "games_chance", game_routes::game_chance)
+        .post("/v1/lines", "lines", engine_routes::lines)
+        .post("/v1/morning", "morning", engine_routes::morning)
+        .post("/v1/morning/try", "morning_try", engine_routes::morning_try)
+        .post("/v1/morning/score", "morning_score", engine_routes::morning_score)
+        .post("/v1/preseason", "preseason", preseason_routes::preseason)
+        .post("/v1/week", "team_week", week_routes::week)
+        .post("/v1/desk", "week_desk", desk_routes::desk)
+        .post("/v1/desk/pool", "week_desk_market", desk_routes::market)
+        .post("/v1/terminal/macro", "terminal_macro", terminal_routes::macro_picks)
+        .post("/v1/terminal/read", "terminal_read", terminal_routes::read)
+        .post("/v1/terminal/plan", "terminal_plan", terminal_routes::write_plan)
+        // no code calls these: a person looking into the engine or an optimizer does
+        .unlisted("/v1/stream/line", post(line))
+        .unlisted("/v1/trades/find", post(trades))
+        .unlisted("/v1/players/{id}/explain", get(engine_routes::explain))
+        .unlisted("/v1/state", get(engine_routes::state))
+        .unlisted("/v1/changes", get(engine_routes::changes))
+        .unlisted("/v1/rows", get(engine_routes::rows))
+        // gofer sends every service the same batch of events
+        .unlisted("/v1/rerun", post(engine_routes::rerun))
+}
+
 pub fn router(config: Config) -> Router {
     // the token is checked before a body is read
-    let v1 = Router::new()
-        .route("/v1/stream/plan", post(stream_plan))
-        .route("/v1/stream/line", post(line))
-        .route("/v1/trades/find", post(trades))
-        .route("/v1/league/projection", post(league_routes::projection))
-        .route("/v1/league/values", post(league_routes::values))
-        .route("/v1/league/move", post(league_routes::move_tested))
-        .route("/v1/league/line", post(league_routes::line))
-        .route("/v1/league/trades", post(league_routes::trades))
-        .route("/v1/boards/daily", post(board_routes::daily_boards))
-        .route("/v1/boards/standard", post(board_routes::standard_ranks))
-        .route("/v1/ledger/score", post(ledger_routes::ledger_score))
-        .route("/v1/day/plan", post(day_routes::day_plan))
-        .route("/v1/draft/board", post(draft_routes::draft_board))
-        .route("/v1/draft/recap", post(draft_routes::draft_recap))
-        .route("/v1/draft/mock", post(draft_routes::draft_mock))
-        .route("/v1/stats/categories", post(stats_routes::stats_categories))
-        .route("/v1/streamers/rank", post(stream_routes::streamers_rank))
-        .route("/v1/players/season", post(stream_routes::players_season))
-        .route("/v1/matchup/whatif", post(matchup_routes::matchup_whatif))
-        .route("/v1/games/chance", post(game_routes::game_chance))
-        .route("/v1/lines", post(engine_routes::lines))
-        .route("/v1/players/{id}/explain", get(engine_routes::explain))
-        .route("/v1/state", get(engine_routes::state))
-        .route("/v1/changes", get(engine_routes::changes))
-        .route("/v1/rows", get(engine_routes::rows))
-        .route("/v1/rerun", post(engine_routes::rerun))
-        .route("/v1/morning", post(engine_routes::morning))
-        .route("/v1/morning/try", post(engine_routes::morning_try))
-        .route("/v1/morning/score", post(engine_routes::morning_score))
-        .route("/v1/preseason", post(preseason_routes::preseason))
-        .route("/v1/week", post(week_routes::week))
-        .route("/v1/desk", post(desk_routes::desk))
-        .route("/v1/desk/pool", post(desk_routes::market))
-        .route("/v1/terminal/macro", post(terminal_routes::macro_picks))
-        .route("/v1/terminal/read", post(terminal_routes::read))
-        .route("/v1/terminal/plan", post(terminal_routes::write_plan))
-        .route_layer(middleware::from_fn_with_state(config.clone(), require_token));
+    let v1 = routes().router().route_layer(middleware::from_fn_with_state(config.clone(), require_token));
     Router::new()
         .route("/health", get(health))
         .route("/generate-lineup", post(retired))
@@ -125,7 +134,7 @@ pub fn router(config: Config) -> Router {
 
 async fn require_token(State(config): State<Config>, req: Request, next: Next) -> Response {
     match refusal(&config, req.headers()) {
-        Some(r) => r,
+        Some(refused) => refused.into_response(),
         None => next.run(req).await,
     }
 }
@@ -136,18 +145,14 @@ async fn health() -> Json<serde_json::Value> {
 
 /// The Go lineup generator's route. Its code stays in the repo, unbuilt; its callers are to be
 /// deleted, and until then they get a clear answer instead of a timeout.
-async fn retired() -> Response {
-    error(StatusCode::GONE, "The lineup generator is retired: the stream planner replaces it")
-}
-
-fn error(status: StatusCode, message: &str) -> Response {
-    (status, Json(json!({"error": message}))).into_response()
+async fn retired() -> Refusal {
+    Refusal::new(StatusCode::GONE, "The lineup generator is retired: the stream planner replaces it")
 }
 
 /// Why a /v1 request is refused, if it is: no token on the service, or not the one it sent.
-fn refusal(config: &Config, headers: &HeaderMap) -> Option<Response> {
+fn refusal(config: &Config, headers: &HeaderMap) -> Option<Refusal> {
     let Some(token) = &config.token else {
-        return Some(error(StatusCode::SERVICE_UNAVAILABLE, "FEATURES_TOKEN is not set on this service"));
+        return Some(Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "FEATURES_TOKEN is not set on this service"));
     };
     let sent = headers
         .get("authorization")
@@ -158,14 +163,14 @@ fn refusal(config: &Config, headers: &HeaderMap) -> Option<Response> {
     if sent.len() == token.len() && sent.bytes().zip(token.bytes()).fold(0u8, |acc, (a, b)| acc | (a ^ b)) == 0 {
         None
     } else {
-        Some(error(StatusCode::UNAUTHORIZED, "missing or wrong token"))
+        Some(Refusal::new(StatusCode::UNAUTHORIZED, "missing or wrong token"))
     }
 }
 
-async fn stream_plan(State(config): State<Config>, Json(req): Json<PlanRequest>) -> Response {
+async fn stream_plan(State(config): State<Config>, Json(req): Json<PlanRequest>) -> Answer<Plan> {
     let queued = Instant::now();
     let Ok(permit) = config.plans.clone().acquire_owned().await else {
-        return error(StatusCode::SERVICE_UNAVAILABLE, "shutting down");
+        return Err(Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "shutting down"));
     };
     let waited_ms = queued.elapsed().as_secs_f64() * 1000.0;
     let req = Arc::new(req);
@@ -191,15 +196,15 @@ async fn stream_plan(State(config): State<Config>, Json(req): Json<PlanRequest>)
                 optimal = plan.optimal,
                 adds = plan.adds
             );
-            Json(plan).into_response()
+            Ok(Json(plan))
         }
         Ok(Err(e)) => {
             tracing::warn!(event = "stream_plan_refused", reason = %e.0);
-            error(StatusCode::BAD_REQUEST, &e.0)
+            Err(Refusal::new(StatusCode::BAD_REQUEST, &e.0))
         }
         Err(e) => {
             tracing::error!(event = "stream_plan_failed", error = %e);
-            error(StatusCode::INTERNAL_SERVER_ERROR, "the planner failed")
+            Err(Refusal::new(StatusCode::INTERNAL_SERVER_ERROR, "the planner failed"))
         }
     }
 }
@@ -212,16 +217,16 @@ pub(crate) enum Failure {
 }
 
 impl Failure {
-    pub(crate) fn respond(self, event: &str) -> Response {
+    pub(crate) fn refusal(self, event: &str) -> Refusal {
         match self {
             Failure::Refused(reason) => {
                 tracing::warn!(event = format!("{event}_refused"), reason = %reason);
-                error(StatusCode::BAD_REQUEST, &reason)
+                Refusal::new(StatusCode::BAD_REQUEST, &reason)
             }
-            Failure::Shutdown => error(StatusCode::SERVICE_UNAVAILABLE, "shutting down"),
+            Failure::Shutdown => Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "shutting down"),
             Failure::Failed(e) => {
                 tracing::error!(event = format!("{event}_failed"), error = %e);
-                error(StatusCode::INTERNAL_SERVER_ERROR, "the planner failed")
+                Refusal::new(StatusCode::INTERNAL_SERVER_ERROR, "the planner failed")
             }
         }
     }
@@ -307,16 +312,12 @@ pub(crate) async fn solve_line(config: &Config, req: Arc<LineRequest>) -> Result
 }
 
 /// The streaming line for a window: every matchup, and every lane count in it, solved at once.
-async fn line(State(config): State<Config>, Json(req): Json<LineRequest>) -> Response {
-    if let Err(e) = stream_line::check(&req) {
-        return Failure::Refused(e.0).respond("stream_line");
-    }
+async fn line(State(config): State<Config>, Json(req): Json<LineRequest>) -> Result<Response, Refusal> {
+    let refused = |failure: Failure| failure.refusal("stream_line");
+    stream_line::check(&req).map_err(|e| refused(Failure::Refused(e.0)))?;
     let started = Instant::now();
     let req = Arc::new(req);
-    let (lines, solves) = match solve_line(&config, req.clone()).await {
-        Ok(done) => done,
-        Err(failure) => return failure.respond("stream_line"),
-    };
+    let (lines, solves) = solve_line(&config, req.clone()).await.map_err(refused)?;
     let ms = started.elapsed().as_secs_f64() * 1000.0;
     tracing::info!(
         event = "stream_line",
@@ -327,17 +328,16 @@ async fn line(State(config): State<Config>, Json(req): Json<LineRequest>) -> Res
         free_agents = req.free_agents.len(),
         days = req.days.len()
     );
-    Json(json!({"matchups": lines, "solves": solves, "ms": ms})).into_response()
+    Ok(Json(json!({"matchups": lines, "solves": solves, "ms": ms})).into_response())
 }
 
 /// The trades both sides gain from: one search, on a CPU of its own as a solve is.
-async fn trades(State(config): State<Config>, Json(req): Json<TradeRequest>) -> Response {
-    if let Err(e) = trade_find::check(&req) {
-        return Failure::Refused(e.0).respond("trades_find");
-    }
+async fn trades(State(config): State<Config>, Json(req): Json<TradeRequest>) -> Result<Response, Refusal> {
+    let refused = |failure: Failure| failure.refusal("trades_find");
+    trade_find::check(&req).map_err(|e| refused(Failure::Refused(e.0)))?;
     let queued = Instant::now();
     let Ok(permit) = config.plans.clone().acquire_owned().await else {
-        return error(StatusCode::SERVICE_UNAVAILABLE, "shutting down");
+        return Err(Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "shutting down"));
     };
     let waited_ms = queued.elapsed().as_secs_f64() * 1000.0;
     let req = Arc::new(req);
@@ -365,11 +365,9 @@ async fn trades(State(config): State<Config>, Json(req): Json<TradeRequest>) -> 
                 kept = found.trades.len(),
                 complete = found.complete
             );
-            let mut body = serde_json::to_value(&found).expect("an answer serializes");
-            body["ms"] = json!(ms);
-            Json(body).into_response()
+            Ok(Json(WithMs { answer: found, ms }).into_response())
         }
-        Ok(Err(e)) => Failure::Refused(e.0).respond("trades_find"),
-        Err(e) => Failure::Failed(e.to_string()).respond("trades_find"),
+        Ok(Err(e)) => Err(refused(Failure::Refused(e.0))),
+        Err(e) => Err(refused(Failure::Failed(e.to_string()))),
     }
 }

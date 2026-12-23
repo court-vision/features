@@ -43,8 +43,8 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use indexmap::IndexMap;
-use serde::ser::SerializeMap;
-use serde::{Deserialize, Serialize, Serializer};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
 
 use crate::morning::Refused;
 use crate::pyfloat;
@@ -100,7 +100,7 @@ fn season_games(start: i32) -> f64 {
 // ---- the request --------------------------------------------------------------------------
 
 /// One regular season's totals for a player (`nba.player_history`), as sent.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct HistoryRow {
     pub player_id: i64,
@@ -108,7 +108,7 @@ pub struct HistoryRow {
     pub season: i32,
     pub gp: u32,
     pub minutes: f64,
-    /// `RATE_KEYS` plus `dd2` and `td3`; one left out is 0.
+    /// The line's stats plus `dd2` and `td3`; one left out is 0.
     pub totals: HashMap<String, f64>,
     #[serde(default)]
     pub age: Option<f64>,
@@ -118,7 +118,7 @@ pub struct HistoryRow {
 }
 
 /// ESPN's projection for the target season, per game.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct EspnLine {
     pub player_id: i64,
@@ -131,7 +131,7 @@ pub struct EspnLine {
 }
 
 /// A curated change, already resolved to numbers by the caller.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Adjustment {
     pub player_id: i64,
@@ -153,7 +153,7 @@ pub struct Adjustment {
 }
 
 /// Everything fitted or chosen, as the data platform's coefficients file names it.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CoefficientsDoc {
     pub version: String,
@@ -172,7 +172,7 @@ pub struct CoefficientsDoc {
 
 /// The whole question: the season ahead by the year it starts in, and every fact the model reads.
 /// The order of `history` is kept: players as they first appear, each one's seasons as sent.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PreseasonRequest {
     pub target: i32,
@@ -823,29 +823,34 @@ pub fn project(inputs: &Inputs) -> (Vec<Breakdown>, Vec<i64>) {
 // ---- the answer ---------------------------------------------------------------------------
 
 /// A stage as it is answered: the figures unrounded, the line's stats under their names.
-#[derive(Clone, Debug)]
-pub struct Line(Projection);
+#[derive(Clone, Debug, Serialize, JsonSchema)]
+#[schemars(rename = "PreseasonLine")]
+pub struct Line {
+    pub minutes: f64,
+    pub games: f64,
+    /// Each stat a game, by its name.
+    pub per_game: IndexMap<&'static str, f64>,
+    /// Double-doubles a game.
+    pub dd_rate: f64,
+    /// Triple-doubles a game.
+    pub td_rate: f64,
+}
 
-impl Serialize for Line {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        struct PerGame<'a>(&'a Projection);
-        impl Serialize for PerGame<'_> {
-            fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-                serializer.collect_map(RATE_KEYS.iter().zip(&self.0.per_game).take(self.0.keys))
-            }
+impl From<Projection> for Line {
+    fn from(p: Projection) -> Self {
+        Line {
+            minutes: p.minutes,
+            games: p.games,
+            per_game: RATE_KEYS.into_iter().zip(p.per_game).take(p.keys).collect(),
+            dd_rate: p.dd_rate,
+            td_rate: p.td_rate,
         }
-        let mut map = serializer.serialize_map(Some(5))?;
-        map.serialize_entry("minutes", &self.0.minutes)?;
-        map.serialize_entry("games", &self.0.games)?;
-        map.serialize_entry("per_game", &PerGame(&self.0))?;
-        map.serialize_entry("dd_rate", &self.0.dd_rate)?;
-        map.serialize_entry("td_rate", &self.0.td_rate)?;
-        map.end()
     }
 }
 
 /// One player of the answer: his three stages, and what the published one was built from.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, JsonSchema)]
+#[schemars(rename = "PreseasonPlayer")]
 pub struct Player {
     pub player_id: i64,
     pub statistical: Option<Line>,
@@ -860,7 +865,7 @@ pub struct Player {
 
 /// The whole answer. `players` and `skipped` are, between them, the roster asked about, each player
 /// once: a caller can tell a whole answer from a part of one without the model.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct PreseasonAnswer {
     pub target: i32,
     /// The coefficients' version: every stored row carries it.
@@ -889,13 +894,13 @@ pub fn answer(req: &PreseasonRequest) -> Result<PreseasonAnswer, Refused> {
             .into_iter()
             .map(|b| Player {
                 player_id: b.player_id,
-                statistical: b.statistical.map(Line),
+                statistical: b.statistical.map(Line::from),
                 age: b.published.age,
                 seasons: b.published.seasons.clone(),
                 espn_weight: b.published.espn_weight,
                 adjustment_id: b.published.adjustment_id,
-                blended: Line(b.blended),
-                published: Line(b.published),
+                blended: b.blended.into(),
+                published: b.published.into(),
             })
             .collect(),
         skipped,

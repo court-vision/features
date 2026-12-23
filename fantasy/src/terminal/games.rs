@@ -1,5 +1,6 @@
 //! `games`: a night's games, and in a team, who of the matchup plays in each.
 
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::read::{health, who, DayTag, Read};
@@ -8,7 +9,7 @@ use crate::week::source::live_clock;
 use crate::week::terminal::{date_label, tip, Who};
 
 /// One NBA game as the backend reads it (`GameInfo`).
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct NbaGame {
     pub game_id: Option<String>,
@@ -25,7 +26,9 @@ pub struct NbaGame {
     pub start_time_et: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+/// A night's games.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+#[schemars(rename = "GamesRead")]
 #[serde(rename_all = "camelCase")]
 pub struct Night {
     /// YYYY-MM-DD, and "Tue 12/22".
@@ -36,7 +39,9 @@ pub struct Night {
     pub games: Vec<Game>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+/// One of them, and who of the matchup plays in it.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+#[schemars(rename = "NightGame")]
 #[serde(rename_all = "camelCase")]
 pub struct Game {
     pub id: Option<String>,
@@ -52,7 +57,9 @@ pub struct Game {
     pub opp: Vec<Man>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+/// Where a game stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[schemars(rename = "NightGameState")]
 #[serde(rename_all = "lowercase")]
 pub enum State {
     Pre,
@@ -60,7 +67,9 @@ pub enum State {
     Final,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+/// A player of the matchup who plays in it.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+#[schemars(rename = "NightGamePlayer")]
 #[serde(rename_all = "camelCase")]
 pub struct Man {
     pub player: Who,

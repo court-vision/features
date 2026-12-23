@@ -145,7 +145,7 @@ fn league(name: &str) {
     let source: FixtureSource = serde_json::from_value(fx["source"].clone()).unwrap();
     let started = std::time::Instant::now();
     let priced = price(&req, &source).unwrap();
-    let projected = project(&req, &priced, None);
+    let projected = serde_json::to_value(project(&req, &priced, None)).unwrap();
     eprintln!("{name}: priced and projected in {:.1} ms", started.elapsed().as_secs_f64() * 1000.0);
 
     let mut d = Diff::default();
@@ -169,7 +169,7 @@ fn league(name: &str) {
         let (lo, hi) = range.unwrap();
         assert_eq!((Some(lo), Some(hi)), (w["first"].as_i64(), w["last"].as_i64()), "{name} {key} range");
         let mut d = Diff::default();
-        let got = price_league(&req, &priced, &asked).unwrap();
+        let got = serde_json::to_value(price_league(&req, &priced, &asked).unwrap()).unwrap();
         compare(&case["result"], &got, &format!("values.{key}"), "", &mut d);
         check(&format!("{name} values {key}"), d);
     }
@@ -182,7 +182,8 @@ fn league(name: &str) {
             continue;
         }
         let mut d = Diff::default();
-        compare(&case["result"], &got.unwrap(), &format!("moves[{i}]"), "", &mut d);
+        let got = serde_json::to_value(got.unwrap()).unwrap();
+        compare(&case["result"], &got, &format!("moves[{i}]"), "", &mut d);
         check(&format!("{name} move {i}"), d);
     }
 }

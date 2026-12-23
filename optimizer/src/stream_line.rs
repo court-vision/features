@@ -16,6 +16,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::lineup::{best_lineup_value, seat_list, slot_mask, DayPlayer, EPS};
@@ -92,30 +93,43 @@ pub struct LineRequest {
     pub time_limit: Option<f64>,
 }
 
-/// The backend's `Lane`: the kth lane, its holder, the total with k lanes and the kth lane's gain.
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+/// The kth lane: who holds it now, what the plan with k lanes totals and what the kth adds to it.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, JsonSchema)]
+#[schemars(rename = "LineLane")]
 pub struct Lane {
     pub lane: usize,
     pub holder: i64,
     pub total: f64,
     pub gain: f64,
+    /// The adds the plan with k lanes makes.
     pub adds: usize,
     pub optimal: bool,
 }
 
-/// The backend's `MatchupLine`, field for field (`worth` as pairs, in the players' order).
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+/// One matchup's streaming line: the points a game a pickup is worth to your lineup.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, JsonSchema)]
 pub struct MatchupLine {
+    /// The days planned.
     pub days: usize,
+    /// The adds the lanes could use; None: no limit.
     pub adds: Option<i64>,
+    /// The team's total with no lanes.
     pub base: f64,
+    /// One per lane count tried, from 1.
     pub lanes: Vec<Lane>,
+    /// The lanes worth running.
     pub worth_running: usize,
+    /// The pickups' points per game; None with no adds, or nobody picked up.
     pub line: Option<f64>,
+    /// The bottom of the band; None: no pickup left there.
     pub line_low: Option<f64>,
+    /// The pickups' expected games behind `line`.
     pub games: f64,
+    /// The same for `line_low`.
     pub low_games: f64,
+    /// Your players whose spots the plan streams.
     pub streamed: Vec<i64>,
+    /// Each player of yours and what he adds to your lineup over the rest of the roster.
     pub worth: Vec<(i64, f64)>,
 }
 

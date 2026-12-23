@@ -12,13 +12,132 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use chrono::NaiveDate;
-use serde_json::{json, Map, Value};
+use schemars::JsonSchema;
+use serde::Serialize;
 
 use crate::odds::{self, playoff_rounds, simulate, Record, Season};
 use crate::price::{Player, Priced, Roster, Week};
 use crate::request::{LeagueRequest, Pairing, Standing};
 use crate::seat::{active_slots, day_value};
 use crate::{r1, round};
+
+/// A league projected: every roster's weeks ahead, the benchmarks, the matchups and the odds.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+pub struct LeagueProjection {
+    pub current_matchup: i64,
+    pub regular_season_matchups: i64,
+    pub playoff_matchups: Vec<i64>,
+    /// The calendar weeks the playoffs are played over.
+    pub playoff_weeks: Vec<i64>,
+    /// Weeks with games the NBA hasn't set yet.
+    pub incomplete_weeks: Vec<i64>,
+    /// The median roster's points in a whole week.
+    pub typical_week: f64,
+    /// The seasons played out for the odds; 0 once the playoffs are on.
+    pub simulations: usize,
+    pub in_playoffs: bool,
+    pub benchmarks: Benchmarks,
+    /// Best place in the standings first.
+    pub teams: Vec<TeamProjection>,
+    pub matchups: Vec<MatchupProjection>,
+}
+
+/// An average week still to come, across the league.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+pub struct Benchmarks {
+    pub regular_season: Benchmark,
+    pub playoffs: Benchmark,
+}
+
+/// One measure across the league, and where your team stands in it. Null where there is nothing to
+/// measure.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, JsonSchema)]
+pub struct Benchmark {
+    pub you: Option<f64>,
+    /// 1 is best.
+    pub rank: Option<usize>,
+    pub median: Option<f64>,
+    /// The 25th percentile.
+    pub low: Option<f64>,
+    /// The 75th percentile.
+    pub high: Option<f64>,
+    /// The playoff line: the last playoff place's value.
+    pub line: Option<f64>,
+    pub best: Option<f64>,
+    pub worst: Option<f64>,
+    /// The teams measured.
+    pub teams: usize,
+}
+
+/// A roster's weeks ahead and its odds. The odds are null once the playoffs are on.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+pub struct TeamProjection {
+    pub league_team_id: i64,
+    pub team_name: String,
+    pub mine: bool,
+    /// Its place in the league's standings.
+    pub standing: Option<i64>,
+    pub wins: i64,
+    pub losses: i64,
+    pub ties: i64,
+    pub points_for: Option<f64>,
+    pub points_against: Option<f64>,
+    /// Its average whole week still to come in the regular season.
+    pub regular_season_week: Option<f64>,
+    pub regular_season_rank: Option<usize>,
+    /// Its average week in the playoffs.
+    pub playoff_week: Option<f64>,
+    pub playoff_rank: Option<usize>,
+    pub projected_wins: Option<f64>,
+    pub playoff_odds: Option<f64>,
+    pub title_odds: Option<f64>,
+    /// Its chance of each playoff seed, the first seed first.
+    pub seed_odds: Vec<f64>,
+    pub players_projected: usize,
+    /// The names of the players the engine carries no projection for.
+    pub players_unprojected: Vec<String>,
+}
+
+/// Where a matchup stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum MatchupStatus {
+    Final,
+    Current,
+    Upcoming,
+}
+
+/// How a finished matchup went for your team.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+pub enum MatchupResult {
+    W,
+    L,
+    T,
+}
+
+/// One matchup of the season: the league's scores once it is final, its projections until then.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+pub struct MatchupProjection {
+    pub matchup: i64,
+    /// The calendar weeks it is played over.
+    pub weeks: Vec<i64>,
+    pub start: Option<NaiveDate>,
+    pub end: Option<NaiveDate>,
+    pub status: MatchupStatus,
+    pub playoffs: bool,
+    /// Whether one of its weeks has games the NBA hasn't set yet.
+    pub schedule_incomplete: bool,
+    #[serde(flatten)]
+    pub benchmark: Benchmark,
+    /// Your opponent's name; null when it isn't known yet.
+    pub opponent: Option<String>,
+    pub opponent_league_team_id: Option<i64>,
+    pub opponent_score: Option<f64>,
+    /// Null until it is final.
+    pub result: Option<MatchupResult>,
+    /// Your chance to win; null once it is final.
+    pub win_chance: Option<f64>,
+}
 
 /// The calendar weeks a matchup is played over (its own number when ESPN maps none).
 pub fn matchup_weeks(periods: &BTreeMap<i64, Vec<i64>>, matchup: i64) -> Vec<i64> {
@@ -90,36 +209,27 @@ fn percentile(values: &[f64], q: f64) -> f64 {
     v[lo] + (v[hi] - v[lo]) * (pos - lo as f64)
 }
 
-fn opt(x: Option<f64>) -> Value {
-    x.map_or(Value::Null, |v| json!(r1(v)))
-}
-
 /// One measure across the league: the median, the playoff line (the `line_rank`-th best), the best
 /// and worst, the middle half, and where `mine` stands (rank 1 = best).
-pub fn benchmark(values: &[(i64, f64)], mine: Option<i64>, line_rank: usize) -> Map<String, Value> {
-    let mut m = Map::new();
+pub fn benchmark(values: &[(i64, f64)], mine: Option<i64>, line_rank: usize) -> Benchmark {
     if values.is_empty() {
-        for k in ["you", "rank", "median", "low", "high", "line", "best", "worst"] {
-            m.insert(k.into(), Value::Null);
-        }
-        m.insert("teams".into(), json!(0));
-        return m;
+        return Benchmark::default();
     }
     let mut ordered: Vec<f64> = values.iter().map(|(_, v)| *v).collect();
     ordered.sort_by(|a, b| b.partial_cmp(a).unwrap_or(std::cmp::Ordering::Equal));
     let you = mine.and_then(|t| values.iter().find(|(id, _)| *id == t).map(|(_, v)| *v));
-    let rank = you.map(|y| 1 + ordered.iter().filter(|&&v| v > y).count());
     let line = (line_rank > 0 && line_rank <= ordered.len()).then(|| ordered[line_rank - 1]);
-    m.insert("you".into(), opt(you));
-    m.insert("rank".into(), rank.map_or(Value::Null, |r| json!(r)));
-    m.insert("median".into(), json!(r1(median(&ordered))));
-    m.insert("low".into(), json!(r1(percentile(&ordered, 25.0))));
-    m.insert("high".into(), json!(r1(percentile(&ordered, 75.0))));
-    m.insert("line".into(), opt(line));
-    m.insert("best".into(), json!(r1(ordered[0])));
-    m.insert("worst".into(), json!(r1(ordered[ordered.len() - 1])));
-    m.insert("teams".into(), json!(ordered.len()));
-    m
+    Benchmark {
+        you: you.map(r1),
+        rank: you.map(|y| 1 + ordered.iter().filter(|&&v| v > y).count()),
+        median: Some(r1(median(&ordered))),
+        low: Some(r1(percentile(&ordered, 25.0))),
+        high: Some(r1(percentile(&ordered, 75.0))),
+        line: line.map(r1),
+        best: Some(r1(ordered[0])),
+        worst: Some(r1(ordered[ordered.len() - 1])),
+        teams: ordered.len(),
+    }
 }
 
 /// 1 = most; ties share the better rank.
@@ -144,7 +254,7 @@ pub struct Moved<'a> {
 
 /// Every roster projected, the benchmarks, the matchups, and the odds. With `moved`, those teams play
 /// their league roster before the move's day and the moved one from it on.
-pub fn project(req: &LeagueRequest, priced: &Priced, moved: Option<&Moved>) -> Value {
+pub fn project(req: &LeagueRequest, priced: &Priced, moved: Option<&Moved>) -> LeagueProjection {
     let today = req.today;
     let slots = active_slots(&req.roster_slots);
     let weeks = &priced.weeks;
@@ -288,15 +398,15 @@ pub fn project(req: &LeagueRequest, priced: &Priced, moved: Option<&Moved>) -> V
         let cal = matchup_weeks(&req.periods, m);
         let dated: Vec<&Week> = cal.iter().filter_map(|w| by_number.get(w).copied()).collect();
         let status = if m < current {
-            "final"
+            MatchupStatus::Final
         } else if m == current {
-            "current"
+            MatchupStatus::Current
         } else {
-            "upcoming"
+            MatchupStatus::Upcoming
         };
         let mut values: Vec<(i64, f64)> = Vec::new();
         for &tid in &team_ids {
-            if status == "final" {
+            if status == MatchupStatus::Final {
                 if let Some(score) = pairings.get(&(m, tid)).and_then(|p| score_of(p, tid)) {
                     values.push((tid, score));
                 }
@@ -305,35 +415,40 @@ pub fn project(req: &LeagueRequest, priced: &Priced, moved: Option<&Moved>) -> V
                 values.push((tid, v));
             }
         }
-        let mut row = Map::new();
-        row.insert("matchup".into(), json!(m));
-        row.insert("weeks".into(), json!(cal));
-        row.insert("start".into(), dated.first().map_or(Value::Null, |w| json!(w.start.to_string())));
-        row.insert("end".into(), dated.last().map_or(Value::Null, |w| json!(w.end().to_string())));
-        row.insert("status".into(), json!(status));
-        row.insert("playoffs".into(), json!(m > regular));
-        row.insert("schedule_incomplete".into(), json!(cal.iter().any(|w| incomplete.contains(w))));
-        row.extend(benchmark(&values, mine, line_rank));
+        let mut row = MatchupProjection {
+            matchup: m,
+            start: dated.first().map(|w| w.start),
+            end: dated.last().map(|w| w.end()),
+            status,
+            playoffs: m > regular,
+            schedule_incomplete: cal.iter().any(|w| incomplete.contains(w)),
+            weeks: cal,
+            benchmark: benchmark(&values, mine, line_rank),
+            opponent: None,
+            opponent_league_team_id: None,
+            opponent_score: None,
+            result: None,
+            win_chance: None,
+        };
         if let Some(p) = mine.and_then(|me| pairings.get(&(m, me)).map(|p| (me, *p))).filter(|(_, p)| p.away.is_some())
         {
             let (me, p) = p;
             let opp = if p.home == me { p.away.expect("checked") } else { p.home };
-            row.insert("opponent".into(), names.get(&opp).map_or(Value::Null, |n| json!(n)));
-            row.insert("opponent_league_team_id".into(), json!(opp));
-            if status == "final" {
-                row.insert("opponent_score".into(), opt(score_of(p, opp)));
-                if let Some(w) = &p.winner {
-                    let result = if w == "tie" {
-                        "T"
+            row.opponent = names.get(&opp).map(|n| n.to_string());
+            row.opponent_league_team_id = Some(opp);
+            if status == MatchupStatus::Final {
+                row.opponent_score = score_of(p, opp).map(r1);
+                row.result = p.winner.as_ref().map(|w| {
+                    if w == "tie" {
+                        MatchupResult::T
                     } else if (w == "home") == (p.home == me) {
-                        "W"
+                        MatchupResult::W
                     } else {
-                        "L"
-                    };
-                    row.insert("result".into(), json!(result));
-                }
+                        MatchupResult::L
+                    }
+                });
             } else {
-                row.insert("opponent_score".into(), opt(values.iter().find(|(t, _)| *t == opp).map(|x| x.1)));
+                row.opponent_score = values.iter().find(|(t, _)| *t == opp).map(|x| r1(x.1));
                 let chance = odds::win_chance(
                     base.get(&(me, m)).copied().unwrap_or(0.0),
                     mean.get(&(me, m)).copied().unwrap_or(0.0),
@@ -341,65 +456,65 @@ pub fn project(req: &LeagueRequest, priced: &Priced, moved: Option<&Moved>) -> V
                     mean.get(&(opp, m)).copied().unwrap_or(0.0),
                     typical,
                 );
-                row.insert("win_chance".into(), json!(round(chance, 3)));
+                row.win_chance = Some(round(chance, 3));
             }
         }
-        matchups.push(Value::Object(row));
+        matchups.push(row);
     }
 
     let reg_rank = regular_avg.as_ref().map(|v| ranks(v)).unwrap_or_default();
     let po_rank = playoff_avg.as_ref().map(|v| ranks(v)).unwrap_or_default();
-    let avg_of = |avg: &Option<Vec<(i64, f64)>>, t: i64| -> Value {
-        avg.as_ref().and_then(|v| v.iter().find(|x| x.0 == t)).map_or(Value::Null, |x| json!(r1(x.1)))
+    let avg_of = |avg: &Option<Vec<(i64, f64)>>, t: i64| -> Option<f64> {
+        avg.as_ref().and_then(|v| v.iter().find(|x| x.0 == t)).map(|x| r1(x.1))
     };
-    let mut teams: Vec<(i64, i64, Value)> = Vec::new();
+    let mut teams: Vec<(i64, TeamProjection)> = Vec::new();
     for &tid in &team_ids {
         let st = standings.get(&tid);
         let roster = moved
             .and_then(|m| m.rosters.get(&tid))
             .or_else(|| priced.rosters.iter().find(|r| r.league_team_id == tid))
             .expect("every team has a roster");
-        let row = json!({
-            "league_team_id": tid,
-            "team_name": names[&tid],
-            "mine": Some(tid) == mine,
-            "standing": st.map(|s| s.rank),
-            "wins": st.map_or(0, |s| s.wins),
-            "losses": st.map_or(0, |s| s.losses),
-            "ties": st.map_or(0, |s| s.ties),
-            "points_for": st.map(|s| r1(s.points_for)),
-            "points_against": st.map(|s| r1(s.points_against)),
-            "regular_season_week": avg_of(&regular_avg, tid),
-            "regular_season_rank": reg_rank.get(&tid),
-            "playoff_week": avg_of(&playoff_avg, tid),
-            "playoff_rank": po_rank.get(&tid),
-            "projected_wins": odds.as_ref().map(|o| r1(o.wins[&tid])),
-            "playoff_odds": odds.as_ref().map(|o| round(o.playoffs[&tid], 3)),
-            "title_odds": odds.as_ref().map(|o| round(o.title[&tid], 3)),
-            "seed_odds": odds.as_ref().map_or_else(Vec::new, |o| o.seeds[&tid].iter().map(|x| round(*x, 3)).collect()),
-            "players_projected": roster.players.iter().filter(|p| p.projected).count(),
-            "players_unprojected": roster.players.iter().filter(|p| !p.projected).map(|p| p.name.clone()).collect::<Vec<_>>(),
-        });
-        teams.push((st.map_or(99, |s| s.rank), tid, row));
+        let row = TeamProjection {
+            league_team_id: tid,
+            team_name: names[&tid].to_string(),
+            mine: Some(tid) == mine,
+            standing: st.map(|s| s.rank),
+            wins: st.map_or(0, |s| s.wins),
+            losses: st.map_or(0, |s| s.losses),
+            ties: st.map_or(0, |s| s.ties),
+            points_for: st.map(|s| r1(s.points_for)),
+            points_against: st.map(|s| r1(s.points_against)),
+            regular_season_week: avg_of(&regular_avg, tid),
+            regular_season_rank: reg_rank.get(&tid).copied(),
+            playoff_week: avg_of(&playoff_avg, tid),
+            playoff_rank: po_rank.get(&tid).copied(),
+            projected_wins: odds.as_ref().map(|o| r1(o.wins[&tid])),
+            playoff_odds: odds.as_ref().map(|o| round(o.playoffs[&tid], 3)),
+            title_odds: odds.as_ref().map(|o| round(o.title[&tid], 3)),
+            seed_odds: odds.as_ref().map_or_else(Vec::new, |o| o.seeds[&tid].iter().map(|x| round(*x, 3)).collect()),
+            players_projected: roster.players.iter().filter(|p| p.projected).count(),
+            players_unprojected: roster.players.iter().filter(|p| !p.projected).map(|p| p.name.clone()).collect(),
+        };
+        teams.push((st.map_or(99, |s| s.rank), row));
     }
-    teams.sort_by_key(|(standing, tid, _)| (*standing, *tid));
+    teams.sort_by_key(|(standing, row)| (*standing, row.league_team_id));
 
     let all_weeks: BTreeSet<i64> = all_matchups.iter().flat_map(|&m| matchup_weeks(&req.periods, m)).collect();
     let empty: Vec<(i64, f64)> = Vec::new();
-    json!({
-        "current_matchup": current,
-        "regular_season_matchups": regular,
-        "playoff_matchups": playoff_matchups,
-        "playoff_weeks": playoff_matchups.iter().flat_map(|&m| matchup_weeks(&req.periods, m)).collect::<Vec<_>>(),
-        "incomplete_weeks": incomplete.iter().filter(|w| all_weeks.contains(w)).collect::<Vec<_>>(),
-        "typical_week": r1(typical),
-        "simulations": odds.as_ref().map_or(0, |o| o.runs),
-        "in_playoffs": in_playoffs,
-        "benchmarks": {
-            "regular_season": benchmark(regular_avg.as_ref().unwrap_or(&empty), mine, line_rank),
-            "playoffs": benchmark(playoff_avg.as_ref().unwrap_or(&empty), mine, line_rank),
+    LeagueProjection {
+        current_matchup: current,
+        regular_season_matchups: regular,
+        playoff_weeks: playoff_matchups.iter().flat_map(|&m| matchup_weeks(&req.periods, m)).collect(),
+        playoff_matchups,
+        incomplete_weeks: incomplete.into_iter().filter(|w| all_weeks.contains(w)).collect(),
+        typical_week: r1(typical),
+        simulations: odds.as_ref().map_or(0, |o| o.runs),
+        in_playoffs,
+        benchmarks: Benchmarks {
+            regular_season: benchmark(regular_avg.as_ref().unwrap_or(&empty), mine, line_rank),
+            playoffs: benchmark(playoff_avg.as_ref().unwrap_or(&empty), mine, line_rank),
         },
-        "teams": teams.into_iter().map(|t| t.2).collect::<Vec<_>>(),
-        "matchups": matchups,
-    })
+        teams: teams.into_iter().map(|t| t.1).collect(),
+        matchups,
+    }
 }

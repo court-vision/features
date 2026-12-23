@@ -9,6 +9,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use chrono::{NaiveDate, NaiveDateTime};
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::check_days;
@@ -29,7 +30,8 @@ use crate::week::grid::{round1, week_roster, Incoming, Leave, Mode, WeekGrid};
 use crate::week::source::{DayKind, PerSide, SourcePlayer, WeekSource};
 use crate::Refused;
 
-#[derive(Clone, Debug, Default, Deserialize)]
+/// One press on the Week desk: what the backend read, what is staged so far, and what to change.
+#[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct DeskRequest {
     pub week: Facts,
@@ -40,7 +42,8 @@ pub struct DeskRequest {
 }
 
 /// What the user is looking at: it changes what is previewed, never what is staged.
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
+#[schemars(rename = "DeskLook")]
 #[serde(default)]
 pub struct Look {
     /// The free agent under the pointer, previewed over the one kept in the tray.
@@ -53,7 +56,8 @@ pub struct Look {
     pub stats: Option<i64>,
 }
 
-#[derive(Clone, Debug, Serialize)]
+/// The Week desk after the press.
+#[derive(Clone, Debug, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct DeskView {
     /// The choices after the act, for the browser to keep and send with the next ask.
@@ -85,7 +89,7 @@ pub struct DeskView {
 }
 
 /// What the desk's changes do to the projected week.
-#[derive(Clone, Copy, Debug, Serialize, PartialEq)]
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, JsonSchema)]
 pub struct Gains {
     /// Everything staged.
     pub staged: f64,
@@ -96,7 +100,8 @@ pub struct Gains {
 }
 
 /// One place a player can go.
-#[derive(Clone, Debug, Serialize, PartialEq)]
+#[derive(Clone, Debug, Serialize, PartialEq, JsonSchema)]
+#[schemars(rename = "MoveTarget")]
 pub struct Target {
     pub slot: i64,
     /// Who he trades places with; none into a spare spot.
@@ -106,7 +111,7 @@ pub struct Target {
 }
 
 /// What can be done with a roster player as a whole.
-#[derive(Clone, Debug, Serialize, PartialEq)]
+#[derive(Clone, Debug, Serialize, PartialEq, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct RosterMove {
     pub id: i64,
@@ -119,7 +124,7 @@ pub struct RosterMove {
 }
 
 /// One column of the tray: what is staged for a day, sent together.
-#[derive(Clone, Debug, Default, Serialize, PartialEq)]
+#[derive(Clone, Debug, Default, Serialize, PartialEq, JsonSchema)]
 pub struct TrayDay {
     /// None: made now, with today not on the board.
     pub day: Option<usize>,
@@ -131,7 +136,8 @@ pub struct TrayDay {
     pub problems: Vec<String>,
 }
 
-#[derive(Clone, Debug, Serialize, PartialEq)]
+/// A lineup move in the tray.
+#[derive(Clone, Debug, Serialize, PartialEq, JsonSchema)]
 pub struct TrayMove {
     pub player: Named,
     pub from: i64,
@@ -139,7 +145,8 @@ pub struct TrayMove {
     pub role: Role,
 }
 
-#[derive(Clone, Debug, Serialize, PartialEq)]
+/// An add in the tray, and what it does to the week.
+#[derive(Clone, Debug, Serialize, PartialEq, JsonSchema)]
 pub struct TrayAdd {
     pub player: Named,
     /// Who leaves for him, and whether that is a staged drop he rides on.
@@ -158,26 +165,32 @@ pub struct TrayAdd {
     pub refusal: Option<String>,
 }
 
-#[derive(Clone, Copy, Debug, Serialize, PartialEq)]
+/// What an add gains made on one day.
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, JsonSchema)]
+#[schemars(rename = "AddTiming")]
 pub struct Timing {
     pub day: Option<usize>,
     pub gain: f64,
 }
 
 /// Today's moves: the rows staged, and those one press would stage together.
-#[derive(Clone, Debug, Default, Serialize, PartialEq)]
+#[derive(Clone, Debug, Default, Serialize, PartialEq, JsonSchema)]
+#[schemars(rename = "StagedRows")]
 pub struct Rows {
     pub staged: Vec<String>,
     pub together: Vec<String>,
 }
 
-#[derive(Clone, Debug, Serialize, PartialEq)]
+/// One lane's week, a cell per day.
+#[derive(Clone, Debug, Serialize, PartialEq, JsonSchema)]
 pub struct LaneDays {
     pub id: i64,
     pub cells: Vec<Option<LaneCell>>,
 }
 
-#[derive(Clone, Debug, Serialize, PartialEq)]
+/// The matchup, day by day and stat by stat.
+#[derive(Clone, Debug, Serialize, PartialEq, JsonSchema)]
+#[schemars(rename = "DeskMatchup")]
 pub struct MatchupView {
     pub days: Vec<DuelDay>,
     /// The week so far, as ESPN holds it, with the score it stands at and the one it is heading for.
