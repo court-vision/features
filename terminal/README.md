@@ -13,10 +13,16 @@ print as escape codes. One crate, two homes:
 - **`cv`, a command line.** Built natively, the same shell runs in your own terminal, signed in to
   your account with a token of its own.
 
+How to use it, command by command with examples, is on the Developer desk:
+[courtvision.dev/developer?view=cli](https://www.courtvision.dev/developer?view=cli). This file is for
+who works on it.
+
 ## cv, in your own terminal
 
 ```bash
-cargo install --locked --path terminal --features cli   # from the root of this repository
+cargo install --locked --git https://github.com/court-vision/features cv-terminal --features cli
+# or from a checkout, at the root of this repository:
+cargo install --locked --path terminal --features cli
 cv login                 # shows a code; approve it on Court Vision, where you are signed in
 cv                       # the shell, starting where you left it; ⌃D or exit leaves
 cv ls                    # one line of it, then back to your own shell
@@ -75,6 +81,18 @@ command of the shell's own, and the writes among them print their plan and ask, 
 
 What everyone calls a player names him too: `wemby`, `joker`, `sga` (`CALLED` in `src/shell/paths.rs`).
 
+## The docs on the Developer desk
+
+The app's CLI docs take the command list from here: `shell::reference()` (`src/shell/reference.rs`) is
+the table `help` prints, with each command's words and flags, the macros, the places and the nicknames,
+and `build-web.sh` writes it beside the module (`reference.json`). The words around it, the examples and
+their recorded output are in the frontend (`src/components/dev/cli/`), whose tests fail when a command
+here has no page there. So a new or changed command is: this crate, `build-web.sh`, then its page.
+
+`Shell::put` types a line on the prompt without running it, for the docs' "try it": a write is still
+read, entered and answered by a person, and nothing is typed while a question is in front. For a line
+that needs a team it takes a prompt outside one into one first (the page's, else your first).
+
 ## `view`: the whole screen
 
 `view` is the one way into anything that takes the whole screen (the alternate screen, as a TUI
@@ -131,6 +149,7 @@ terminal's, decides how it looks.
 | `src/shell/matchup_view.rs` | the matchup view, the same |
 | `src/shell/full.rs` | what the two live views share |
 | `src/shell/find.rs` | their `/`: what is typed, and the plays that have it |
+| `src/shell/reference.rs`, `examples/reference.rs` | the commands as data, for the CLI docs |
 | `src/shell/data.rs` | the host's answers, as the shell reads them |
 | `src/shell/tests.rs` | the shell end to end: keys in, a terminal model's screen out (vt100) |
 | `src/view.rs` | what a full-screen view is, and the stats view |
