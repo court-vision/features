@@ -219,8 +219,8 @@ The third is the second night of a back-to-back, when a share of the regulars re
 lower the more he plays and the older he is, lower again while he is out, a little above another night's
 at the end of the bench, and moved by his own season: how many second nights he played of those he had,
 set against how often he plays at all, ten of them counting as much as the rest. Nothing is taken off a
-first night, which regulars play like any other, nor off a game a report has spoken for: by then his team
-has said whether he rests. Each second night is a run of its own in the stored timeline, so a regular's
+first night, which regulars play like any other, nor off a next game whose chance a status or the reports
+already give (above), which holds on a second night too. Each second night is a run of its own in the stored timeline, so a regular's
 season is some twenty runs. The numbers are `games.second_nights`; a file without them reads every night
 alike.
 
