@@ -331,7 +331,7 @@ fn game_label(p: &LineupPlayer, date: &str, tz: Tz) -> String {
 }
 
 /// The parts there are, " · " between them.
-pub(super) fn joined(parts: &[Option<&str>]) -> String {
+fn joined(parts: &[Option<&str>]) -> String {
     parts.iter().flatten().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(" · ")
 }
 
