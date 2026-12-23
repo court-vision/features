@@ -573,9 +573,9 @@ pub fn source_from_facts(
                       injury: Option<&str>|
      -> Option<DayGame> {
         let b = if board_on_today { board_by_id.get(&id).copied() } else { None };
-        let ahead = entry.filter(|e| !e.is_past());
-        let opp = b.and_then(|b| b.opponent.clone()).or_else(|| ahead.and_then(|a| a.opponent.clone()));
-        let time = b.and_then(|b| b.game_time_et.clone()).or_else(|| ahead.and_then(|a| a.game_time_et.clone()));
+        // Your board says whom he plays; for the opponent's players only the week's own entry does.
+        let opp = b.and_then(|b| b.opponent.clone()).or_else(|| entry.and_then(|e| e.opponent.clone()));
+        let time = b.and_then(|b| b.game_time_et.clone()).or_else(|| entry.and_then(|e| e.game_time_et.clone()));
         let out = is_out_status(injury);
         if live_on_today {
             if let Some(g) = live_game(live_row, opp.clone(), time.clone(), out) {
