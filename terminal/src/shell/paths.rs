@@ -718,8 +718,9 @@ pub struct Completion {
 pub type Choice = (&'static str, &'static str);
 
 /// What each command takes, for Tab: a path, one player (any the desk shows), your players (one or
-/// two, with macros and flags), an add (a free agent, then `drop` and one of yours), a command, or
-/// words of its own (with the week's days, in a team, and its flags once `-` is typed).
+/// two, with macros and flags), an add (a free agent, then `drop` and one of yours), a command,
+/// whose plays (a player, an NBA team), or words of its own (with the week's days, in a team, and
+/// its flags once `-` is typed).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ArgKind {
     Words {
@@ -732,6 +733,7 @@ pub enum ArgKind {
     Roster,
     Add,
     Command,
+    Plays,
     None,
 }
 
@@ -1030,6 +1032,7 @@ pub fn complete(c: &CompleteIn) -> Option<Completion> {
     match kind {
         ArgKind::None => None,
         ArgKind::Words { .. } => word_completion(c, *kind, arg_start, word_start),
+        ArgKind::Plays => super::plays::complete(c, arg_start, word_start),
         ArgKind::Command => {
             if arg.contains(char::is_whitespace) {
                 return None;
