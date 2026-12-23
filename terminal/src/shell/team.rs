@@ -31,7 +31,7 @@ pub(crate) const FA_FLAGS: [Choice; 4] = [
 ];
 
 /// The room a table's last column of remarks can be cut to before a narrower layout reads better.
-const REMARK: usize = 16;
+pub(super) const REMARK: usize = 16;
 /// A score read longer ago than this (seconds) says so.
 const OLD: f64 = 90.0;
 
@@ -161,16 +161,16 @@ fn step_to(cx: &Cx, day: Option<&DayTag>, today: Option<&str>) -> Option<String>
 }
 
 /// The widest of a table's layouts that fits the screen (they come widest first), else the last.
+/// What a pipe works on is the widest (`grep C` reads the positions a narrow one leaves out), and
+/// what it leaves is fitted then.
 pub(super) fn fitting(cx: &Cx, layouts: Vec<Table>) -> Block {
-    let cols = cx.st(|s| s.cols);
-    let last = layouts.len().saturating_sub(1);
-    let mut layouts: Vec<Table> = layouts.into_iter().map(|t| t.tail(REMARK)).collect();
-    // What a pipe works on is the widest: `grep C` reads the positions a narrow one leaves out.
-    let i = match cx.piped() {
-        true => Some(0),
-        false => layouts.iter().position(|t| t.fits(cols)),
-    };
-    Block::Table(layouts.swap_remove(i.unwrap_or(last)))
+    let mut layouts = layouts.into_iter().map(|t| t.tail(REMARK));
+    let mut t = layouts.next().unwrap_or_default();
+    t.narrower = layouts.collect();
+    Block::Table(match cx.piped() {
+        true => t,
+        false => t.fitted(cx.st(|s| s.cols)),
+    })
 }
 
 /// Prose two cells in.

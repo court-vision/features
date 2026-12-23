@@ -11,8 +11,10 @@ use serde_json::json;
 use super::cmds::{self, name_player, num, read_stats, read_team};
 use super::data::{Leader, LogRead, MatchupRead, PickupsRead, TeamWeek, WeekDay, WhereRead, Who};
 use super::paths::{fold, is_mode, match_players, ArgKind, MODES};
-use super::print::{bold, dim, down, err, live, mid, note, plain, up, warn, Block, Seg, Table};
-use super::team::{day_of, my_team, para, read};
+use super::print::{
+    bold, dim, down, err, live, mid, note, plain, up, warn, Block, Doc, Seg, Table,
+};
+use super::team::{day_of, my_team, para, read, remarks, REMARK};
 use super::{watch, writes, Cx, Fut};
 
 /// Each name, what Tab completes after it, what follows it, and its line in `help`.
@@ -437,10 +439,32 @@ async fn git_log(cx: &Cx, args: &[String]) {
         return;
     };
     let mut doc = vec![];
+    // One row a move, or on a narrow screen as git's own log: the move's head, then who went where.
     let mut t = Table::plain();
+    let mut narrow: Doc = vec![];
     for e in &log.entries {
+        let id = dim(e.id.clone());
+        let at = mid(e.at.clone().unwrap_or_default());
+        let by = plain(e.by.clone());
+        let mut said: Vec<Vec<Seg>> = vec![];
+        if let Some(day) = &e.day {
+            said.push(vec![dim(format!("for {day}"))]);
+        }
+        match (e.ok, e.why.as_deref()) {
+            (false, why) => said.push(vec![down(format!(
+                "not made: {}",
+                why.unwrap_or("it failed")
+            ))]),
+            (true, Some(why)) => said.push(vec![dim(why)]),
+            _ => {}
+        }
+        let mut head = vec![id.clone(), plain("  "), at.clone(), plain("  "), by.clone()];
+        for part in &said {
+            head.push(dim(" · "));
+            head.extend(part.iter().cloned());
+        }
+        narrow.push(para(head));
         for (i, m) in e.moves.iter().enumerate() {
-            let first = |s: &str| if i == 0 { s.to_string() } else { String::new() };
             let mark = match m.action.as_str() {
                 "start" => up("↑"),
                 "add" => up("+"),
@@ -452,43 +476,42 @@ async fn git_log(cx: &Cx, args: &[String]) {
                 (Some(a), Some(b)) => format!("{a} → {b}"),
                 _ => String::new(),
             };
-            let mut said: Vec<Seg> = vec![];
-            if i == 0 {
-                let why = e.why.as_deref();
-                match (e.ok, why) {
-                    (false, why) => {
-                        said.push(down(format!("not made: {}", why.unwrap_or("it failed"))))
-                    }
-                    (true, Some(why)) => said.push(dim(why)),
-                    _ => {}
-                }
-                if let Some(day) = &e.day {
-                    said.insert(0, dim(format!("for {day}  ")));
-                }
-            }
-            if let Some(why) = &m.why {
-                let gap = if said.is_empty() { "" } else { "  " };
-                said.push(dim(format!("{gap}{why}")));
-            }
             let who = Who {
                 name: m.name.clone(),
                 nba_id: m.nba_id,
                 espn_id: None,
             };
-            t = t.row(vec![
-                vec![dim(first(&e.id))],
-                vec![mid(first(e.at.as_deref().unwrap_or("")))],
-                vec![plain(first(&e.by))],
-                vec![mark, plain(" "), cx.name(&who, Style::default())],
-                vec![dim(spots)],
-                said,
-            ]);
+            let who = vec![mark, plain(" "), cx.name(&who, Style::default())];
+            let why = m.why.iter().map(|w| vec![dim(w.clone())]);
+            let (first, about) = match i {
+                0 => (
+                    [vec![id.clone()], vec![at.clone()], vec![by.clone()]],
+                    remarks(said.iter().cloned().chain(why.clone()).collect()),
+                ),
+                _ => ([vec![], vec![], vec![]], remarks(why.clone().collect())),
+            };
+            let row = first.into_iter();
+            t = t.row(
+                row.chain([who.clone(), vec![dim(spots.clone())], about])
+                    .collect(),
+            );
+            let mut segs = who;
+            for part in [vec![dim(spots)], remarks(why.collect())] {
+                if part.iter().any(|s| !s.text.is_empty()) {
+                    segs.push(plain("  "));
+                    segs.extend(part);
+                }
+            }
+            narrow.push(Block::Para { segs, indent: 4 });
         }
     }
+    let t = t.tail(REMARK);
     if t.rows.is_empty() {
         doc.push(note(format!("no moves made since {}", log.since)));
-    } else {
+    } else if cx.piped() || t.fits(cx.st(|s| s.cols)) {
         doc.push(Block::Table(t));
+    } else {
+        doc.extend(narrow);
     }
     if log.more {
         doc.push(note(format!(

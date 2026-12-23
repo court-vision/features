@@ -387,7 +387,7 @@ impl Cx {
     /// A player's name as a link: his Scout sheet (which the pane opens in its stats pane where the
     /// page on screen has him), or, with no NBA id, only the pane's own way to open him.
     pub(crate) fn name(&self, who: &Who, style: Style) -> Seg {
-        Seg::new(who.name.clone(), style).linked(self.player_link(who))
+        Seg::name(&who.name, style).linked(self.player_link(who))
     }
 
     fn player_link(&self, who: &Who) -> Option<String> {
