@@ -16,7 +16,7 @@ use std::hash::Hash;
 use chrono::{NaiveDate, NaiveDateTime};
 use serde::{Deserialize, Serialize};
 
-use crate::model::{Availability, BoxLine, Line, Prior, Status};
+use crate::model::{Availability, BoxLine, Line, Prior, Status, Word};
 use crate::notes::Note;
 use crate::snapshot::Inputs;
 
@@ -27,6 +27,9 @@ pub const FORMAT: u32 = 1;
 type LineRow = (i64, String, String, NaiveDate, f64, Line);
 /// player, minutes, games of a full season, and the line's twelve stats a game
 type PriorRow = (i64, f64, Option<f64>, Line);
+/// player, and whether the injury reports had him out of the last game, his team has filed for the next, and
+/// they name him available for it
+type WordRow = (i64, bool, bool, bool);
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct SavedAvailability {
@@ -72,6 +75,7 @@ pub struct Saved {
     last_played: Vec<(i64, NaiveDateTime)>,
     statuses: Vec<(i64, Status)>,
     status_table: Option<i64>,
+    words: Vec<WordRow>,
 }
 
 fn sorted<K: Ord + Clone + Hash, V, S>(of: &HashMap<K, V>, save: impl Fn(&V) -> S) -> Vec<(K, S)> {
@@ -150,6 +154,10 @@ impl From<&Inputs> for Saved {
             last_played: sorted(&i.last_played, |at| *at),
             statuses: sorted(&i.statuses, Status::clone),
             status_table: i.status_table,
+            words: sorted(&i.words, |w| *w)
+                .into_iter()
+                .map(|(pid, w)| (pid, w.was_out, w.filed, w.available))
+                .collect(),
         }
     }
 }
@@ -204,6 +212,11 @@ impl Saved {
             last_played: self.last_played.into_iter().collect(),
             statuses: self.statuses.into_iter().collect(),
             status_table: self.status_table,
+            words: self
+                .words
+                .into_iter()
+                .map(|(pid, was_out, filed, available)| (pid, Word { was_out, filed, available }))
+                .collect(),
         })
     }
 }

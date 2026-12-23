@@ -5,10 +5,10 @@
 //! what that is:
 //!
 //! - *box scores*: the games before the morning;
-//! - *who was out or doubtful*: the NBA's injury report of 5:30 PM ET, the evening before for a
-//!   morning (`At::Morning`), the day's own for the hour the lineups lock (`At::Evening`). A game
-//!   that is over is settled by its box score, as the live verdicts are: listed and without a line,
-//!   he was out;
+//! - *who was out or doubtful, and which teams had filed*: the NBA's injury report of 5:30 PM ET,
+//!   the evening before for a morning (`At::Morning`), the day's own for the hour the lineups lock
+//!   (`At::Evening`), read as the live feed is (`load::read_feed`). A game that is over is settled
+//!   by its box score, as the live verdicts are: listed and without a line, he was out;
 //! - *whose player he is*: the team he was last seen with, in a box score or on a report. The
 //!   season's first two weeks also know the teams of the players who came in during them
 //!   (`OPENING_DAYS`), which the opening rosters said and no box score yet could;
@@ -24,14 +24,12 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use chrono::{Duration, NaiveDate};
 
-use crate::load::{standing_statuses, StatusTable};
+use crate::load::{read_feed, FeedVerdict, StatusTable, LAST_GAME_WITHIN_DAYS};
 use crate::model::{Availability, BoxLine, Prior};
 use crate::snapshot::Inputs;
 
 /// The days from opening night in which a player who has not played yet is on the team he first plays for.
 pub const OPENING_DAYS: i64 = 14;
-/// A verdict older than this says nothing about today (`load`'s own rule).
-const VERDICT_FRESH_DAYS: i64 = 2;
 const OUT: &str = "out";
 const AVAILABLE: &str = "available";
 
@@ -144,55 +142,48 @@ impl Season {
         known.or(opening).map(|s| s.team.as_str())
     }
 
-    /// What was known by the morning of each player's games from two days before it on: the day,
-    /// and the verdict. By player, then day.
-    fn verdicts(&self, as_of: NaiveDate, at: At) -> Vec<(i64, NaiveDate, String)> {
-        let fresh = as_of - Duration::days(VERDICT_FRESH_DAYS);
-        let known = at.newest_report(as_of);
+    /// What the reports out by then said of each player's games, from the earliest last game a team
+    /// can have had: the newest word on each, by player and day.
+    fn verdicts(&self, as_of: NaiveDate, at: At) -> Vec<FeedVerdict> {
+        let from = as_of - Duration::days(LAST_GAME_WITHIN_DAYS);
         let played: HashSet<(i64, NaiveDate)> = self
             .lines_before(as_of)
             .iter()
             .rev()
-            .take_while(|l| l.game_date >= fresh)
+            .take_while(|l| l.game_date >= from)
             .map(|l| (l.player_id, l.game_date))
             .collect();
         let mut newest: BTreeMap<(i64, NaiveDate), &str> = BTreeMap::new();
-        let from = self.listed.partition_point(|l| l.report_day < fresh - Duration::days(1));
-        for l in self.listed[from..].iter().take_while(|l| l.report_day <= known) {
-            if l.game_date >= fresh {
-                newest.insert((l.player_id, l.game_date), &l.status);
-            }
+        // a game is first on the report of the day before it
+        for l in self.reported(from - Duration::days(1), as_of, at).filter(|l| l.game_date >= from) {
+            newest.insert((l.player_id, l.game_date), &l.status);
         }
-        // a game that is over: he played it, or whoever was listed for it did not
-        for ((player, day), verdict) in &mut newest {
-            if *day < as_of && *verdict != AVAILABLE {
-                *verdict = if played.contains(&(*player, *day)) { AVAILABLE } else { OUT };
-            }
-        }
-        for (player, day) in played {
-            newest.insert((player, day), AVAILABLE);
-        }
-        newest.into_iter().map(|((player, day), verdict)| (player, day, verdict.to_string())).collect()
+        newest
+            .into_iter()
+            .map(|((player_id, day), said)| {
+                // a game that is over: he played it, or whoever was listed for it did not
+                let settled = day < as_of;
+                let verdict = match said {
+                    said if !settled || said == AVAILABLE => said,
+                    _ if played.contains(&(player_id, day)) => AVAILABLE,
+                    _ => OUT,
+                };
+                FeedVerdict { player_id, day, verdict: verdict.to_string(), settled, ..Default::default() }
+            })
+            .collect()
+    }
+
+    /// The lines of the reports from the day `from` on that were out when the morning was priced, oldest first.
+    fn reported(&self, from: NaiveDate, as_of: NaiveDate, at: At) -> impl Iterator<Item = &Listed> {
+        let known = at.newest_report(as_of);
+        let first = self.listed.partition_point(|l| l.report_day < from);
+        self.listed[first..].iter().take_while(move |l| l.report_day <= known)
     }
 
     /// Everything the morning's build reads, as it stood then. `chances`: the chance behind each
     /// status.
     pub fn morning(&self, as_of: NaiveDate, at: At, chances: &StatusTable) -> Inputs {
         let lines = self.lines_before(as_of).to_vec();
-        let verdicts = self.verdicts(as_of, at);
-        let mut newest: HashMap<i64, &str> = HashMap::new();
-        for (player, day, verdict) in &verdicts {
-            if *day <= as_of {
-                newest.insert(*player, verdict);
-            }
-        }
-        let known = newest
-            .into_iter()
-            .filter(|(_, verdict)| *verdict == OUT)
-            .map(|(player, _)| (player, Availability { out_next: true, ..Default::default() }))
-            .collect();
-        let standing: Vec<_> = verdicts.iter().filter(|(_, day, _)| *day >= as_of).cloned().collect();
-        let statuses = standing_statuses(as_of, &standing, &lines, &HashSet::new(), chances);
         let mut ahead: HashMap<String, Vec<NaiveDate>> = HashMap::new();
         for (day, home, away) in &self.games[self.games.partition_point(|g| g.0 < as_of)..] {
             for team in [home, away] {
@@ -204,6 +195,16 @@ impl Season {
             .keys()
             .filter_map(|player| Some((*player, self.team_on(*player, as_of, at)?.to_string())))
             .collect();
+        let filed: Vec<(NaiveDate, i64)> = self
+            .reported(as_of - Duration::days(1), as_of, at)
+            .filter(|l| l.game_date >= as_of)
+            .map(|l| (l.game_date, l.player_id))
+            .collect();
+        let feed = read_feed(as_of, &self.verdicts(as_of, at), &filed, &lines, &teams, &ahead, chances);
+        let known = feed
+            .out
+            .iter()
+            .map(|(player, back)| (*player, Availability { out_next: true, return_date: *back, ..Default::default() }));
         Inputs {
             season: self.label.clone(),
             as_of,
@@ -215,13 +216,14 @@ impl Season {
             teams,
             ages: self.ages.clone(),
             positions: self.positions.clone(),
-            known,
+            known: known.collect(),
             notes: HashMap::new(),
             analyst_notes: None,
             // read only to tell whether a note is still in force, and there are none
             last_played: HashMap::new(),
-            statuses,
+            statuses: feed.statuses,
             status_table: chances.id,
+            words: feed.words,
         }
     }
 }
@@ -229,6 +231,7 @@ impl Season {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::Word;
 
     fn day(n: u32) -> NaiveDate {
         NaiveDate::from_ymd_opt(2025, 10, 20).unwrap() + Duration::days(i64::from(n))
@@ -257,7 +260,7 @@ mod tests {
     }
 
     fn verdict(s: &Season, player: i64, game: u32, as_of: u32, at: At) -> Option<String> {
-        s.verdicts(day(as_of), at).into_iter().find(|v| v.0 == player && v.1 == day(game)).map(|v| v.2)
+        s.verdicts(day(as_of), at).into_iter().find(|v| v.player_id == player && v.day == day(game)).map(|v| v.verdict)
     }
 
     #[test]
@@ -295,11 +298,26 @@ mod tests {
             assert_eq!(verdict(&s, 1, 3, 4, at).as_deref(), Some(AVAILABLE), "he played");
             assert_eq!(verdict(&s, 2, 3, 4, at).as_deref(), Some(OUT), "listed, and he did not");
             assert_eq!(verdict(&s, 3, 3, 4, at).as_deref(), Some(AVAILABLE), "free to play, and the coach did not");
-            assert!(s.morning(day(4), at, &StatusTable::default()).known[&2].out_next);
-            // a verdict three days old says nothing
-            assert_eq!(verdict(&s, 2, 3, 6, at), None);
-            assert!(s.morning(day(6), at, &StatusTable::default()).known.is_empty());
+            // he was out of that game, which says he was listed for it and nothing more of the next
+            let morning = s.morning(day(4), at, &StatusTable::default());
+            assert!(morning.known.is_empty() && morning.statuses.is_empty());
+            let was_out = |player: i64| morning.words[&player].was_out;
+            assert_eq!([was_out(1), was_out(2), was_out(3)], [false, true, false]);
+            assert!(!morning.words[&2].filed);
         }
+    }
+
+    #[test]
+    fn a_team_has_filed_once_a_report_that_is_out_names_one_of_its_players_for_its_next_game() {
+        let lines = vec![played(1, "SAS", 1), played(2, "SAS", 1), played(9, "OKC", 1)];
+        let s = season(lines, vec![listed(1, "SAS", 1, 1, "probable"), listed(1, "SAS", 3, 3, "available")]);
+        let words = |at| s.morning(day(3), at, &StatusTable::default()).words;
+        // the evening before, nobody had been named for the third day's game
+        assert_eq!(words(At::Morning)[&2], Word::default());
+        let (his, mates) = (words(At::Evening)[&1], words(At::Evening)[&2]);
+        assert!(his.filed && his.available && mates.filed && !mates.available);
+        // the other team never was: no word for its players
+        assert!(!words(At::Evening).contains_key(&9));
     }
 
     #[test]

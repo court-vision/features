@@ -26,7 +26,7 @@ const PRIOR_SOURCES: [&str; 2] = ["cv", "espn"];
 /// A verdict older than this says nothing about today.
 const VERDICT_FRESH_DAYS: i64 = 2;
 /// How far back a team's last game is looked for in the feed: past the All-Star break.
-const LAST_GAME_WITHIN_DAYS: i64 = 10;
+pub(crate) const LAST_GAME_WITHIN_DAYS: i64 = 10;
 /// The verdicts on a game that explain why he missed it, or nearly did.
 const LISTED: [&str; 3] = ["out", "doubtful", "questionable"];
 /// The box score's reason for a player his coach left off the active list: no injury report says so.
