@@ -674,6 +674,8 @@ pub(super) struct GameView {
     opening: Option<(i64, String)>,
     /// What the last key couldn't do, until the next.
     said: Option<String>,
+    /// The player the view was opened on, until his game's lines are read: he may not have played.
+    named: Option<(i64, String)>,
     wants: Vec<Want>,
 }
 
@@ -729,6 +731,7 @@ impl GameView {
             over: None,
             opening: None,
             said: None,
+            named: None,
             wants: vec![],
         };
         view.turn_to(at);
@@ -737,10 +740,11 @@ impl GameView {
     }
 
     /// Puts the cursor on a player, on his side of the game.
-    pub fn point(&mut self, team: &str, id: i64) {
+    pub fn point(&mut self, team: &str, id: i64, name: &str) {
         let side = usize::from(self.held().game.home_team == team);
         self.focus = [Pane::Away, Pane::Home][side];
         self.on[side] = Some(id);
+        self.named = Some((id, name.to_string()));
     }
 
     pub fn wants(&mut self) -> Vec<Want> {
@@ -912,8 +916,14 @@ impl GameView {
                         let pushing = self.wire == Wire::Up;
                         let h = &mut self.night[i];
                         h.read(d, pushing);
+                        let (over, on) = (h.over(), i == self.at);
                         if h.detail_read.back() {
                             self.read_detail(i);
+                        }
+                        if let Some((id, name)) = self.named.take_if(|_| on) {
+                            if over && !self.night[i].lines.contains_key(&id) {
+                                self.said = Some(format!("{name} didn't play"));
+                            }
                         }
                     }
                     (why, d) => {
@@ -3169,6 +3179,21 @@ mod tests {
         // Its last read is held now: coming back asks nothing.
         keys(&mut v, "][");
         assert!(!v.wants().contains(&Want::Detail(0)));
+    }
+
+    #[test]
+    fn a_player_named_who_sat_out_is_said() {
+        let over = || night(vec![game(GAME, "SAS", "DAL", "final")], false);
+        let mut v = over();
+        v.point("SAS", 7, "Luke Kornet");
+        say(&mut v, "_detail", detail("final", "settled"));
+        let s = screen(&v, 180, 46);
+        assert!(s.contains("Luke Kornet didn't play"), "{s}");
+        let mut v = over();
+        v.point("SAS", CASTLE, "Stephon Castle");
+        say(&mut v, "_detail", detail("final", "settled"));
+        assert!(!screen(&v, 180, 46).contains("didn't play"));
+        assert_eq!(v.man().map(|m| m.0), Some(CASTLE));
     }
 
     #[test]

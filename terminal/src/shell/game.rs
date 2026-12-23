@@ -346,8 +346,8 @@ async fn game(cx: &Cx, name: &str, day: Option<&str>) {
     });
     let ids: Vec<String> = all.games.iter().filter_map(|g| g.game_id.clone()).collect();
     let mut view = GameView::new(all, at, going, people, look);
-    if let Some((team, id, _)) = &him {
-        view.point(team, *id);
+    if let Some((team, id, name)) = &him {
+        view.point(team, *id, name);
     }
     show(cx, view, going.then_some(ids)).await;
 }
