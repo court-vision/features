@@ -1923,10 +1923,22 @@ impl GameView {
             ),
             Span::styled(format!(" {nick}"), Style::new().fg(MUTED)),
         ];
-        let block = self.frame(pane, title, vec![], area.width);
+        let lines = self.side(side);
+        // Its border, its head: what is left shows some of them.
+        let more = lines
+            .len()
+            .saturating_sub(area.height.saturating_sub(3).into());
+        let right = if more > 0 {
+            vec![Span::styled(
+                format!("↕ {more} more"),
+                Style::new().fg(MUTED),
+            )]
+        } else {
+            vec![]
+        };
+        let block = self.frame(pane, title, right, area.width);
         let inner = block.inner(area);
         f.render_widget(block, area);
-        let lines = self.side(side);
         if lines.is_empty() || inner.height < 2 {
             let read = &h.detail_read;
             let why = match &read.failed {
@@ -2820,6 +2832,25 @@ mod tests {
         assert_eq!(seen, [&COLS[..]].concat());
         keys(&mut v, "←");
         assert_eq!(v.sort, Col::Ft);
+    }
+
+    #[test]
+    fn a_short_box_says_how_many_more_there_are() {
+        let mut v = live();
+        assert!(!screen(&v, 180, 46).contains("more"));
+        let bench: Vec<Value> = (100..110)
+            .map(|id| line((id, "Bench Player"), Some("SAS"), [1, 0, 0, 0, 0, id - 100]))
+            .collect();
+        say(&mut v, "lines", sheet(2, "PT07M00.00S", 78, 71, bench));
+        // Nine rows between its borders and under its head, for thirteen players.
+        v.focus = Pane::Away;
+        let s = screen(&v, 80, 15);
+        assert!(s.contains("↕ 4 more"), "{s}");
+        // The last of them is a key away.
+        keys(&mut v, "G");
+        assert!(screen(&v, 80, 15)
+            .lines()
+            .any(|l| l.contains("▸Bench Player")));
     }
 
     #[test]

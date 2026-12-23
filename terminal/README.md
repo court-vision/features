@@ -122,7 +122,7 @@ cargo install wasm-bindgen-cli --version 0.2.130   # the version Cargo.toml pins
 ./build-web.sh --check ../../frontend   # is the app's copy exactly this commit's build?
 ```
 
-The frontend carries the built module (about 915 KB, 330 KB gzipped, loaded only when the pane
+The frontend carries the built module (about 1.3 MB, 450 KB gzipped, loaded only when the pane
 first opens), so Vercel needs no Rust. Its `wasm.ts` names the commit the module was built from, and
 the build leaves this machine's paths out, so the same toolchain at that commit builds the same
 bytes: `--check` there shows the app ships the reviewed shell, whose tests hold the y/N rule for
