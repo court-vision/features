@@ -89,16 +89,18 @@ a word before it settles a name that could be either (`view player washington`):
   column, the plays, and the margin through the game with the chance to win at each moment. It is
   live: scores and lines come from the live wire's sheet and the plays from its game, on one stream,
   and it reads on a timer only while that stream is away. `[` and `]` turn to the night's other games.
-  The plays keep the kinds and the players you pick, by the same rules as `plays` and Scout. ⏎ on a
-  player opens his season over the game. As much of it is on screen as fits: three panels across, two
-  over two, or one at a time.
+  The plays keep the kinds and the players you pick, by the same rules as `plays` and Scout, and `/`
+  searches them as you type, as in `less` and by Scout's rule (`/warriors q4`, `/step-back three`).
+  ⏎ on a player opens his season over the game. As much of it is on screen as fits: three panels
+  across, two over two, or one at a time.
 - **Your matchup** (`view matchup`, `view .`, `view paint-beasts`; a day of it: `view matchup thu`;
   `src/shell/matchup_view.rs`): both lineups spot against spot with each player's line and points, the
   plays of every game the matchup's players are in as one story by the time each happened, and the
   week day by day (the categories, in a category league). `[` and `]` turn the day, `p` keeps one
-  player's plays, `o` opens his game and ⏎ his season over the matchup. Lines and plays change with
-  each push; the points are the server's, by the league's own scoring, read again when a push has a
-  line of one of its players. A finished day's plays are read once, when the day is opened.
+  player's plays, `/` searches them all, `o` opens his game and ⏎ his season over the matchup. Lines
+  and plays change with each push; the points are the server's, by the league's own scoring, read
+  again when a push has a line of one of its players. A finished day's plays are read once, when the
+  day is opened.
 
 What the two live views share (the plays they hold and how they catch up after a gap, their frames
 and keys, the picker of kinds and players) is `src/shell/full.rs`, and `game.rs` runs both on one
@@ -128,6 +130,7 @@ terminal's, decides how it looks.
 | `src/shell/game_view.rs` | the game view: what it holds, its keys, its drawing |
 | `src/shell/matchup_view.rs` | the matchup view, the same |
 | `src/shell/full.rs` | what the two live views share |
+| `src/shell/find.rs` | their `/`: what is typed, and the plays that have it |
 | `src/shell/data.rs` | the host's answers, as the shell reads them |
 | `src/shell/tests.rs` | the shell end to end: keys in, a terminal model's screen out (vt100) |
 | `src/view.rs` | what a full-screen view is, and the stats view |
