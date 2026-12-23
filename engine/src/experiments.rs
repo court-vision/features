@@ -85,6 +85,13 @@ pub struct Idea {
 }
 
 impl Idea {
+    /// How many sets of values it is tried with, counted without writing them out.
+    fn models(&self) -> usize {
+        let each = self.grid.values().map(Vec::len);
+        let combined = if self.grid.is_empty() { 0 } else { each.fold(1, usize::saturating_mul) };
+        self.sets.len().saturating_add(combined)
+    }
+
     /// Every set of values it is tried with.
     pub fn variants(&self) -> Vec<Values> {
         let mut found = self.sets.clone();
@@ -316,7 +323,7 @@ pub fn ideas(text: &str) -> Result<Vec<Idea>, String> {
     let ideas: Vec<Idea> = serde_json::from_str(text).map_err(|e| format!("ideas: {e}"))?;
     let mut seen = HashSet::new();
     for idea in &ideas {
-        let variants = idea.variants().len();
+        let variants = idea.models();
         if !seen.insert(&idea.id) {
             return Err(format!("ideas: {} is there twice", idea.id));
         }
@@ -383,9 +390,14 @@ mod tests {
         let found = bundled();
         assert!(found.earlier.len() > 50 && found.ideas.iter().any(|idea| idea.kind == Kind::Live));
         let doc: Value = serde_json::from_str(coefficients::BUNDLED).unwrap();
-        for idea in bundled_ideas().unwrap() {
-            for values in idea.variants() {
-                with(&doc, &values).unwrap_or_else(|why| panic!("{}: {why}", idea.id));
+        for (idea, listed) in bundled_ideas().unwrap().iter().zip(&found.ideas) {
+            let variants = idea.variants();
+            for values in &variants {
+                with(&doc, values).unwrap_or_else(|why| panic!("{}: {why}", idea.id));
+            }
+            // an idea that becomes another one gets another id, or its old runs would speak for the new one
+            for run in &listed.runs {
+                assert!(variants.contains(&run.values), "{}: a run on values it is not tried with", idea.id);
             }
         }
         assert!(found.earlier.iter().all(|e| e.low <= e.gain && e.gain <= e.high));
@@ -415,6 +427,10 @@ mod tests {
         assert!(refused(json!([idea(json!({"needs": "a table"}))])).contains("needs first"));
         let many: Vec<usize> = (0..=MOST_VARIANTS).collect();
         assert!(refused(json!([idea(json!({"grid": {"z": many}}))])).contains("the most"));
+        // ten values in each of twelve places are counted, not built
+        let vast: std::collections::HashMap<String, Vec<usize>> =
+            (0..12).map(|i| (format!("z{i}"), (0..10).collect())).collect();
+        assert!(refused(json!([idea(json!({"grid": vast}))])).contains("1000000000000 models"));
         assert!(refused(json!([idea(json!({"values": [1]}))])).contains("unknown field"));
     }
 

@@ -127,9 +127,14 @@ impl Season {
         self.games.last().map(|g| g.0)
     }
 
-    /// Whether every game of it has been played.
+    /// Whether every game of it has been played: each one of its last day has a line. Its earlier days are
+    /// not asked, since a season keeps the games it called off.
     pub fn over(&self) -> bool {
-        self.lines.last().is_some_and(|line| Some(line.game_date) >= self.last_day())
+        self.last_day().is_some_and(|last| {
+            let there: HashSet<&str> = self.lines_from(last).iter().map(|l| l.team.as_str()).collect();
+            let games = self.games.iter().rev().take_while(|g| g.0 == last);
+            games.into_iter().all(|(_, home, away)| there.contains(home.as_str()) || there.contains(away.as_str()))
+        })
     }
 
     /// The lines before `day`.
@@ -271,6 +276,17 @@ mod tests {
 
     fn verdict(s: &Season, player: i64, game: u32, as_of: u32, at: At) -> Option<String> {
         s.verdicts(day(as_of), at).into_iter().find(|v| v.player_id == player && v.day == day(game)).map(|v| v.verdict)
+    }
+
+    #[test]
+    fn a_season_is_over_once_each_game_of_its_last_day_is_in() {
+        let mut s = season(vec![played(1, "SAS", 1), played(9, "OKC", 39)], vec![]);
+        assert!(s.over());
+        s.games.push((day(39), "LAL".into(), "DEN".into()));
+        assert!(!s.over(), "the night's other game is still to come");
+        s.lines.push(played(3, "DEN", 39));
+        assert!(s.over());
+        assert!(!season(vec![played(1, "SAS", 37)], vec![]).over());
     }
 
     #[test]

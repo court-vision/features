@@ -220,7 +220,8 @@ impl Shown {
 
     /// How much better `idea` is than `base`, as a share of the base as shown: below 0 is worse.
     pub fn gain(self, base: f64, idea: f64) -> f64 {
-        let change = self.read(idea) / self.read(base) - 1.0;
+        // points a pickup go under 0 on weights that take some away: up is still better
+        let change = (self.read(idea) / self.read(base) - 1.0) * self.read(base).signum();
         if self == Shown::High {
             change
         } else {
@@ -311,7 +312,8 @@ pub fn hold(base: &Tally, idea: &Tally, shown: Shown) -> Option<Compared> {
         })
         .sum();
     let stretches = base.0.len() as f64;
-    let noise = if stretches > 1.0 { (strays * stretches / (stretches - 1.0)).sqrt() / was } else { f64::INFINITY };
+    let noise =
+        if stretches > 1.0 { (strays * stretches / (stretches - 1.0)).sqrt() / was.abs() } else { f64::INFINITY };
     let seasons = base.seasons();
     let gains: Vec<f64> = seasons
         .iter()
@@ -446,6 +448,9 @@ mod tests {
         assert!((high.base, high.idea, high.better) == (20.0, 22.0, 2) && (high.gain - 0.1).abs() < 1e-12);
         let low = hold(&base, &idea, Shown::Low).unwrap();
         assert!((low.gain + 0.1).abs() < 1e-12 && low.better == 0);
+        // from 30 lost a pickup to 20 lost is a third better, with some noise and none of it negative
+        let lost = hold(&tally(-280.0, -320.0), &tally(-205.0, -195.0), Shown::High).unwrap();
+        assert!((lost.gain - 1.0 / 3.0).abs() < 1e-12 && lost.better == 2 && lost.noise > 0.0, "{lost:?}");
         // other stretches are another run
         let mut other = tally(200.0, 200.0);
         other.add("b", 3, 1, 20.0);

@@ -300,6 +300,9 @@ fn try_ideas(
         eprintln!("{} models in {:.1} s", variants.len(), started.elapsed().as_secs_f64());
         if let Some(path) = log {
             let line = serde_json::to_string(&found).map_err(|e| e.to_string())?;
+            // a line the list can't read would take every other one with it
+            serde_json::from_str::<Tried>(&line)
+                .map_err(|e| format!("{}: the log can't take this run: {e}", idea.id))?;
             let mut file =
                 fs::File::options().create(true).append(true).open(path).map_err(|e| format!("{path}: {e}"))?;
             writeln!(file, "{line}").map_err(|e| format!("{path}: {e}"))?;

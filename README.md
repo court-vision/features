@@ -301,6 +301,8 @@ what was measured before the scoreboard, on the next game alone.
 
 - A new idea that is code goes into the engine switched off: a coefficient the live file leaves out
   (`experiments::OPTIONAL`), so trying it is a number like any other and the morning's build does not change.
+- A run belongs to an idea by its id. More values may be added to one, but an idea that becomes another one gets
+  an id of its own.
 - What wins here is a candidate, not yet a change. The coefficients were fitted on some of these same seasons,
   and past mornings knew a little less than a live one does. Adopting it is its own change to the coefficients.
 

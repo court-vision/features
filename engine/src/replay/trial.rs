@@ -78,6 +78,10 @@ pub fn tried(base: &Base, idea: &Idea, variants: &[Values], runs: &[Replayed], o
     }
     let mut board = base.board.marks(&held_out);
     let mut groups = base.board.groups(&held_out);
+    // on a single stretch (the rest of the season, when only one season is over) nothing says how far
+    // luck moves it, and nothing can be made of it
+    board.retain(|mark| mark.held.noise.is_finite());
+    groups.retain(|mark| mark.held.noise.is_finite());
     board.iter_mut().for_each(|mark| mark.held = shortened(mark.held));
     groups.iter_mut().for_each(|mark| mark.held = shortened(mark.held));
     Ok(Tried {
@@ -201,6 +205,21 @@ mod tests {
         assert!(found.board.iter().all(|m| m.figure != Figure::CloseCalls && m.when != When::Week));
         assert_eq!((found.verdict, found.agreed), (Verdict::Better, 4));
         assert_eq!(found.values["z"], 1.0, "a tie goes to the first listed");
+    }
+
+    #[test]
+    fn a_figure_of_a_single_stretch_is_left_off_the_board() {
+        let one_over = |points: f64| {
+            let mut run = run(|_| points, 60.0);
+            run.morning.rest.retain(|rest| rest.season == "2025-26");
+            run
+        };
+        let (idea, on) = (idea(), NaiveDate::from_ymd_opt(2026, 12, 23).unwrap());
+        let runs = [one_over(81.0), one_over(90.0)];
+        let found = tried(&Base::of("live", &one_over(100.0)), &idea, &idea.variants(), &runs, on).unwrap();
+        assert!(found.board.iter().all(|m| m.when != When::RestOfSeason) && !found.board.is_empty());
+        // a line of the log has to be one the list can read
+        assert_eq!(serde_json::from_str::<Tried>(&serde_json::to_string(&found).unwrap()).unwrap(), found);
     }
 
     #[test]
