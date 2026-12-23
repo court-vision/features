@@ -2382,6 +2382,12 @@ fn a_line_on_its_own_prints_and_ends() {
     let ran = |line: &str| {
         let mut t = cv(once());
         t.host.answer("search", |_| Ok(json!([])));
+        t.host.answer("games", |_| {
+            Ok(json!({ "date": "2026-12-22", "games": [super::plays::tests::game(super::plays::tests::GAME, "SAS", "DAL", "final")] }))
+        });
+        t.host.answer("game_plays", |_| {
+            Ok(json!({ "rev": 4, "final": true, "plays": [super::plays::tests::board(3)] }))
+        });
         t.host.answer("plan", |_| {
             Ok(json!({ "plan": { "id": 3, "kind": "drop", "team": "Paint Beasts", "drop": { "who": { "name": "Tyrese Maxey" } } } }))
         });
@@ -2408,6 +2414,11 @@ fn a_line_on_its_own_prints_and_ends() {
 
     let code = |t: &Term| t.host.calls_of("exit")[0]["code"].clone();
     assert_eq!(code(&ran("stats nobody")), json!(1));
+    // Nothing found is nothing printed, as `grep` has it: the next program counts what it is given.
+    for line in ["plays spurs | grep dunk", "plays spurs blocks | grep dunk"] {
+        let mut t = ran(line);
+        assert_eq!((t.all().trim(), code(&t)), ("", json!(1)), "{line}");
+    }
     assert_eq!(code(&ran("ls sat")), json!(1));
     assert_eq!(code(&ran("frobnicate")), json!(127));
     assert_eq!(code(&ran("")), json!(0));

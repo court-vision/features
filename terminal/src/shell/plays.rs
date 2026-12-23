@@ -363,7 +363,7 @@ impl Game {
         self.home_team == team || self.away_team == team
     }
 
-    fn name(&self) -> String {
+    pub(super) fn name(&self) -> String {
         format!("{} at {}", self.away_team, self.home_team)
     }
 }
@@ -394,6 +394,8 @@ pub(super) struct Play {
     pub(super) period: i64,
     /// "PT07M23.00S"
     pub(super) clock: String,
+    /// When it happened, by the league's clock ("2026-12-23T01:42:10Z").
+    pub(super) happened_at: Option<String>,
     pub(super) kind: String,
     pub(super) team: Option<String>,
     pub(super) player_id: Option<i64>,
@@ -558,7 +560,8 @@ impl Keep {
         p.kind != "game"
             && (self.team.is_none() || p.team == self.team)
             && if self.kinds.is_empty() {
-                !self.theirs_only || self.people.keys().any(|id| p.has(*id))
+                let his = |id: &i64| self.people.contains_key(id);
+                !self.theirs_only || p.player_id.iter().chain(&p.players).any(his)
             } else {
                 self.kinds
                     .iter()
@@ -1149,6 +1152,7 @@ pub(super) fn day_text(date: &str) -> String {
 }
 
 /// How the lines are laid out: the screen, the app's address for links, the viewer's clock.
+#[derive(Clone)]
 pub(super) struct Look {
     pub(super) cols: u16,
     pub(super) origin: String,
@@ -1156,6 +1160,18 @@ pub(super) struct Look {
 }
 
 impl Look {
+    /// As the screen and the viewer's clock are now.
+    pub(super) fn now(cx: &Cx) -> Look {
+        cx.st(|s| Look {
+            cols: s.cols,
+            origin: s.origin.clone(),
+            clock: Clock {
+                offset_min: s.tz_offset,
+                name: s.tz_name.clone(),
+            },
+        })
+    }
+
     /// "7:30 PM ET"
     pub(super) fn tip(&self, g: &Game) -> Option<String> {
         let at = eastern(&g.game_date, g.start_time_et.as_deref()?)?;
@@ -1419,6 +1435,20 @@ impl Look {
         }
     }
 
+    /// A line as a pipe works on it: one row, however long, whose words wrap once it is printed.
+    fn row(&self, line: &Line, feed: &Feed) -> Doc {
+        let whole = Look {
+            cols: u16::MAX,
+            origin: self.origin.clone(),
+            clock: self.clock.clone(),
+        };
+        let row = |b: Block| match b {
+            Block::Line(segs) => Block::Para { segs, indent: 2 },
+            b => b,
+        };
+        whole.line(line, feed).into_iter().map(row).collect()
+    }
+
     /// The line under the plays while they are followed: where it stands, and how to stop.
     fn status(&self, feed: &Feed) -> Doc {
         let on = feed
@@ -1584,6 +1614,7 @@ pub(crate) fn help_doc() -> Doc {
         "anywhere else it is every game tonight, the scoring plays · ⌃C stops",
         &kinds,
         "plays spurs rebounds is the Spurs' own; in a team's folder, plays steals blocks is your matchup's",
+        "plays spurs | grep dunk searches the whole game, and goes on with it",
     ] {
         doc.push(Block::Para {
             segs: vec![dim(line)],
@@ -1962,8 +1993,11 @@ pub(crate) async fn run(cx: &Cx, args: &[String]) {
         Ok(a) => a,
         Err(e) => return cx.print(vec![err("plays", e)]),
     };
-    // A pipe gets what has happened so far, and its end.
+    // A pipe that waits for the end gets what has happened so far, and one of either kind all of it.
     ask.once |= cx.batch();
+    if cx.piped() || cx.st(|s| s.batch) {
+        ask.past.get_or_insert(usize::MAX);
+    }
     let Some(feed) = pick(cx, &ask).await else {
         return;
     };
@@ -1974,14 +2008,7 @@ pub(crate) async fn run(cx: &Cx, args: &[String]) {
     let stream = cx.stream();
     let took = |news: News| {
         // Read at each print: the screen may have been resized since the last.
-        let look = cx.st(|s| Look {
-            cols: s.cols,
-            origin: s.origin.clone(),
-            clock: Clock {
-                offset_min: s.tz_offset,
-                name: s.tz_name.clone(),
-            },
-        });
+        let look = Look::now(cx);
         for i in news.read {
             let feed = feed.borrow();
             let g = &feed.games[i].game;
@@ -2006,11 +2033,26 @@ pub(crate) async fn run(cx: &Cx, args: &[String]) {
             );
         }
         let feed = feed.borrow();
-        let doc: Doc = news
-            .lines
-            .iter()
-            .flat_map(|l| look.line(l, &feed))
-            .collect();
+        let piped = cx.piped();
+        let mut doc: Doc = vec![];
+        for line in &news.lines {
+            match line {
+                Line::Play { .. } | Line::Subs { .. } | Line::Gone { .. } if piped => {
+                    doc.extend(look.row(line, &feed));
+                }
+                // A pipe works on plays: their headings go, and what is said about them, or that a
+                // game it followed has ended, goes past it.
+                Line::Head(_) | Line::Finals | Line::ToTip if piped => {}
+                Line::Final(_) if piped && !follow => {}
+                // Into another program goes nothing that isn't a play.
+                Line::Said(_) | Line::Final(_) if piped && cx.st(|s| s.batch) => {}
+                _ if piped => {
+                    cx.print(std::mem::take(&mut doc));
+                    cx.past_pipe().print(look.line(line, &feed));
+                }
+                _ => doc.extend(look.line(line, &feed)),
+            }
+        }
         done.set(feed.done());
         cx.live(if feed.done() {
             vec![]
@@ -2141,18 +2183,22 @@ pub(super) mod tests {
 
     /// A shell in a team's folder, with tonight's games; its first plays are `plays` at rev 40.
     pub(in crate::shell) fn term(games: Value, plays: Vec<Value>) -> Term {
-        let mut t = Term::new();
-        t.host.answer("week", |_| {
-            Ok(json!({
-                "teamId": 7, "label": "Paint Beasts · week 10", "days": [],
-                "you": { "name": "Paint Beasts" }, "opp": { "name": "Lvl. 9 Ogres" },
-                "players": [
-                    player("Victor Wembanyama", WEMBY, "SAS", "roster"),
-                    player("Cooper Flagg", FLAGG, "DAL", "opp"),
-                    player("Coby White", 1629632, "CHI", "fa"),
-                ],
-            }))
+        let week = json!({
+            "teamId": 7, "label": "Paint Beasts · week 10", "days": [],
+            "you": { "name": "Paint Beasts" }, "opp": { "name": "Lvl. 9 Ogres" },
+            "players": [
+                player("Victor Wembanyama", WEMBY, "SAS", "roster"),
+                player("Cooper Flagg", FLAGG, "DAL", "opp"),
+                player("Coby White", 1629632, "CHI", "fa"),
+            ],
         });
+        term_in(week, games, plays)
+    }
+
+    /// The same in a team whose week is this one.
+    pub(in crate::shell) fn term_in(week: Value, games: Value, plays: Vec<Value>) -> Term {
+        let mut t = Term::new();
+        t.host.answer("week", move |_| Ok(week.clone()));
         t.host.answer("games", move |_| {
             Ok(json!({ "date": "2026-12-22", "games": games }))
         });
@@ -2543,6 +2589,87 @@ pub(super) mod tests {
             "{all}"
         );
         assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯");
+    }
+
+    #[test]
+    fn grep_reads_the_whole_game_and_goes_on_with_it() {
+        let mut plays: Vec<Value> = (1..=60).map(board).collect();
+        plays[1] = dunk(2);
+        let mut t = term(one_game(), plays);
+        t.run("plays spurs | grep dunk");
+        up(&mut t);
+        let dunks = |t: &mut Term| t.all().matches("makes alley-oop dunk").count();
+        // Far behind the last few that plays alone starts with.
+        assert_eq!(dunks(&mut t), 1, "{}", t.all());
+        assert!(!t.all().contains("rebound"), "{}", t.all());
+        assert!(t.screen().last().unwrap().contains("⌃C stops"));
+        push(&mut t, change(41, &[board(61)], &[], false));
+        assert!(!t.all().contains("rebound"), "{}", t.all());
+        push(&mut t, change(42, &[dunk(62)], &[], false));
+        assert_eq!(dunks(&mut t), 2, "{}", t.all());
+        push(&mut t, change(43, &[board(63)], &[], true));
+        let all = t.all();
+        assert!(all.contains("Final  SAS 133 DAL 71"), "{all}");
+        assert!(!all.contains("rebound") && !all.contains("no row"), "{all}");
+        assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯");
+        // `tail -f` starts from the last ten, as it does alone.
+        let mut plays: Vec<Value> = (1..=60).map(board).collect();
+        plays[1] = dunk(2);
+        let mut t = term(one_game(), plays);
+        t.run("tail -f spurs | grep dunk");
+        up(&mut t);
+        assert_eq!(dunks(&mut t), 0, "{}", t.all());
+        push(&mut t, change(41, &[dunk(61)], &[], false));
+        assert_eq!(dunks(&mut t), 1, "{}", t.all());
+    }
+
+    #[test]
+    fn a_pipe_that_waits_for_the_end_works_on_what_has_happened() {
+        let mut plays: Vec<Value> = (1..=60).map(board).collect();
+        plays[1] = dunk(2);
+        let mut t = term(one_game(), plays);
+        // Its plays and nothing else of it: no heading is counted.
+        t.run("clear").run("plays spurs | wc");
+        assert_eq!(t.screen()[1], "60", "{}", t.all());
+        t.run("clear").run("plays spurs | grep dunk | wc");
+        assert_eq!(t.screen()[1], "1", "{}", t.all());
+        // None to count is said, not counted.
+        t.run("clear").run("plays spurs blocks | wc");
+        assert_eq!(t.screen()[1], "  no blocks by the Spurs yet", "{}", t.all());
+        t.run("clear").run("plays spurs -n 5 --once | grep dunk");
+        assert!(t.screen()[1].contains("no row has that"), "{}", t.all());
+        assert!(t.host.calls_of("plays").is_empty(), "nothing to follow");
+    }
+
+    #[test]
+    fn a_play_is_searched_whole_however_narrow_the_screen() {
+        let mut t = term(one_game(), vec![dunk(2), board(3)]);
+        t.shell.resize(48, 24);
+        t.run("clear")
+            .run("plays spurs --once | grep dunk · 24 pts");
+        let all = t.all();
+        // Wrapped once it is found, no word of it lost.
+        for part in ["Wembanyama", "alley-oop", "S. Castle assist"] {
+            assert!(all.contains(part), "{all}");
+        }
+        assert!(t.screen().iter().all(|r| r.chars().count() <= 48), "{all}");
+    }
+
+    #[test]
+    fn what_goes_wrong_is_said_past_the_pipe() {
+        let mut t = term(one_game(), vec![]);
+        t.host
+            .answer("game_plays", |_| Err(Failure::new("the API is down")));
+        t.run("plays spurs --once | grep dunk");
+        let all = t.all();
+        assert!(all.contains("can't be read: the API is down"), "{all}");
+        assert!(!all.contains("no row"), "{all}");
+        let mut t = term(one_game(), vec![board(2)]);
+        t.run("plays spurs | grep dunk");
+        t.host
+            .release("plays", Err(Failure::new("plays aren't pushed here")));
+        t.flush();
+        assert!(t.all().contains("run it again for what comes next"));
     }
 
     #[test]

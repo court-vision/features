@@ -22,7 +22,7 @@ pub(crate) const SOFT: Color = Color::Gray;
 pub(crate) const MUTED: Color = Color::DarkGray;
 pub(crate) const ACCENT: Color = Color::Cyan;
 pub(crate) const UP: Color = Color::Green;
-const DOWN: Color = Color::Red;
+pub(crate) const DOWN: Color = Color::Red;
 pub(crate) const FORM: Color = Color::Yellow;
 
 /// A key, by what it means rather than where it came from (a DOM event or crossterm).
