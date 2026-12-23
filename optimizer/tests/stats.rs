@@ -1,13 +1,10 @@
 //! The stats rankings' route end to end: a small pool scored from its request alone, with the
 //! engine off.
 
-use std::sync::Arc;
-
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use http_body_util::BodyExt;
 use serde_json::{json, Value};
-use tokio::sync::Semaphore;
 use tower::ServiceExt;
 
 use optimizer::server::{router, Config};
@@ -15,7 +12,7 @@ use optimizer::server::{router, Config};
 const PATH: &str = "/v1/stats/categories";
 
 fn app() -> axum::Router {
-    router(Config { token: Some("t".into()), permits: Arc::new(Semaphore::new(2)), engine: None })
+    router(Config::new(Some("t".into()), 2, None))
 }
 
 async fn post(token: Option<&str>, body: Value) -> (StatusCode, Value) {

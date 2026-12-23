@@ -13,6 +13,7 @@
 //! the replacement level.
 
 use fantasy::draft::{board, Card, Component, DraftAnswer, DraftRequest, PlayerOut};
+use fantasy::draft_lineup::Who;
 use serde_json::{json, Value};
 
 /// A centre, projected: 30 points over 78 games, ESPN's first pick.
@@ -157,6 +158,19 @@ fn drafted_players_leave_the_room_and_keep_their_place_on_the_big_board() {
         [GUARD, ROOKIE, CENTRE, STRANGER].iter().map(|id| row(&answer, *id).room_rank).collect();
     assert_eq!(left, [Some(1), Some(2), Some(3), Some(4)]);
     assert_eq!(ids(&answer.recommendations), [GUARD, ROOKIE, CENTRE, STRANGER]);
+}
+
+#[test]
+fn my_players_fill_the_leagues_slots_best_first() {
+    let mut request = room();
+    // the seventh pick took a player the database doesn't know yet
+    request["room"] = json!({"mine": [STRANGER, WEMBY], "unlisted": [7]});
+    let lineup = run(&request).lineup;
+    let player = |id: i64| Some(Who { player_id: Some(id), pick: None });
+    let pick = Some(Who { player_id: None, pick: Some(7) });
+    let seats: Vec<_> = lineup.seats.iter().map(|s| (s.slot.as_str(), s.holder)).collect();
+    assert_eq!(seats, [("UT", player(WEMBY)), ("BE", player(STRANGER)), ("BE", pick)]);
+    assert!(lineup.open.is_empty() && lineup.overflow.is_empty());
 }
 
 #[test]

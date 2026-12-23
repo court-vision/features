@@ -41,6 +41,7 @@ pub mod congestion;
 pub mod day;
 pub mod desk;
 pub mod draft;
+pub mod draft_lineup;
 pub mod fit;
 pub mod ledger;
 pub mod lineup_rules;
@@ -59,6 +60,7 @@ pub mod scoring;
 pub mod seat;
 pub mod stats;
 pub mod stream;
+pub mod tracks;
 pub mod valuation;
 pub mod values;
 pub mod week;
@@ -75,6 +77,12 @@ impl Refused {
     pub fn new(code: &str, message: impl Into<String>) -> Self {
         Refused { code: code.to_string(), message: message.into() }
     }
+}
+
+/// The numbers added up from 0.0, as Python and JavaScript add them. Rust's own `sum` starts from
+/// `-0.0`, so a sum of no numbers would read "-0.0" on a desk.
+pub fn sum(values: impl IntoIterator<Item = f64>) -> f64 {
+    values.into_iter().fold(0.0, |total, v| total + v)
 }
 
 /// Python's `round(x, digits)` (`engine::pyfloat::round`).

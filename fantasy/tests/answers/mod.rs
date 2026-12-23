@@ -24,7 +24,7 @@ pub fn cases<T: DeserializeOwned>(env: &str, fixture: &str) -> Vec<T> {
 }
 
 /// Differences between what the desk answered and what the crate did: a missing key is null, and
-/// numbers agree within 1e-9.
+/// numbers agree within 1e-9. A `-0.0` equals no number: the desk would show "-0.0".
 pub fn diff(path: &str, want: &Value, got: &Value, out: &mut Vec<String>) {
     match (want, got) {
         (Value::Object(w), Value::Object(g)) => {
@@ -44,8 +44,8 @@ pub fn diff(path: &str, want: &Value, got: &Value, out: &mut Vec<String>) {
         }
         (Value::Number(a), Value::Number(b)) => {
             let (a, b) = (a.as_f64().unwrap_or(f64::NAN), b.as_f64().unwrap_or(f64::NAN));
-            if (a - b).abs() > 1e-9 {
-                out.push(format!("{path}: {a}, got {b}"));
+            if (a - b).abs() > 1e-9 || (b == 0.0 && b.is_sign_negative()) {
+                out.push(format!("{path}: {a:?}, got {b:?}"));
             }
         }
         _ if want == got => {}
