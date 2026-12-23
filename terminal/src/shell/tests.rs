@@ -3438,10 +3438,11 @@ fn a_line_that_needs_a_team_takes_the_prompt_into_one() {
     let both = json!([{ "id": 7, "name": "Paint Beasts" }, { "id": 9, "name": "Minomjep" }]);
     let mut t = Term::new();
     t.host.answer("week", |_| Ok(week()));
-    // Put there before your teams are read, it waits for them.
+    // Put there before your teams are read, it waits for them, entered or not.
     t.shell.set_world(on_dev(Value::Null));
     assert!(t.shell.put("fa C 5", true));
-    t.flush();
+    t.keys("\r");
+    assert!(t.all().contains("your teams are still being read"));
     assert!(t.cursor_row().1.ends_with("/ ❯ fa C 5"));
     t.shell.set_world(on_dev(both.clone()));
     t.flush();
@@ -3450,6 +3451,14 @@ fn a_line_that_needs_a_team_takes_the_prompt_into_one() {
         "{:?}",
         t.cursor_row()
     );
+    // Dropped before they are read, it takes the prompt nowhere.
+    let mut gone = Term::new();
+    gone.shell.set_world(on_dev(Value::Null));
+    assert!(gone.shell.put("fa C 5", true));
+    gone.keys("\x03").keys("plays");
+    gone.shell.set_world(on_dev(both.clone()));
+    gone.flush();
+    assert!(gone.cursor_row().1.ends_with("/ ❯ plays"));
     // In a team already, the prompt stays there; a line that needs none leaves it where it is.
     t.keys("\x03");
     t.run("cd /minomjep");
@@ -3519,7 +3528,6 @@ fn the_docs_get_every_command() {
     assert_eq!(named("fa")["flags"][0][0], "--pos");
     assert_eq!(named("tail")["flags"][0][0], "--scoring");
     assert_eq!(named("add")["flags"][0][0], "--dry");
-    assert_eq!(named("roster")["words"][0][0], "them");
     assert_eq!(docs["filters"].as_array().unwrap().len(), 5);
     assert_eq!(docs["plays"][1]["words"][0], "threes");
 }

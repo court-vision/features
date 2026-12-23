@@ -482,7 +482,13 @@ impl Shell {
         for k in keys {
             self.key(k);
         }
-        self.core.update(|st| st.frame());
+        self.core.update(|st| {
+            // The line that waited for a team is gone, and so is what it waited for.
+            if st.line.is_empty() {
+                st.team_wanted = false;
+            }
+            st.frame()
+        });
     }
 
     /// Runs a line as if it were typed and entered (a click on the pane's path).
@@ -756,6 +762,19 @@ impl Shell {
     /// Enter on the prompt: the line is printed as typed, remembered, and run. A line run on its
     /// own is in your own shell's history, and printed there.
     fn enter(&self) {
+        // A line put here for a team waits for one: run now, it would say it needs one.
+        let early = self.core.update(|st| {
+            let early = st.team_wanted && st.teams.is_none() && !st.line.is_empty();
+            if early {
+                st.print(&[print::note(
+                    "your teams are still being read: ⏎ again in a moment",
+                )]);
+            }
+            early
+        });
+        if early {
+            return;
+        }
         let (line, home, once) = self.core.update(|st| {
             let line = st.line.text();
             if !st.once {

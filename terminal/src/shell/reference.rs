@@ -1,6 +1,5 @@
 //! The shell's commands as data, for the CLI docs on the Developer desk: what `help` prints, with
-//! what Tab knows of each (its words and flags), the files of each folder, the macros, the places and
-//! the nicknames.
+//! each one's flags, the files of each folder, the macros, the places and the nicknames.
 //! `examples/reference.rs` prints it and `build-web.sh` puts it in the web app beside the Wasm
 //! module, so the docs name the commands that build has: the app's tests fail when one has no page.
 
@@ -71,10 +70,10 @@ fn command(home: &str, name: &str, kind: ArgKind, usage: &str, about: &str) -> V
         }
     }
     let writes = tried.iter().any(|words| unix::sends(words).is_some());
-    let (days, words, flags): (bool, &[_], &[_]) = match kind {
-        ArgKind::Words { days, words, flags } => (days, words, flags),
-        ArgKind::Plays => (false, &[], &plays::FLAGS),
-        _ => (false, &[], &[]),
+    let flags: &[_] = match kind {
+        ArgKind::Words { flags, .. } => flags,
+        ArgKind::Plays => &plays::FLAGS,
+        _ => &[],
     };
     let flags = match writes {
         true => &WRITE_FLAGS[..],
@@ -87,8 +86,6 @@ fn command(home: &str, name: &str, kind: ArgKind, usage: &str, about: &str) -> V
         "about": about,
         "stands": stands,
         "writes": writes,
-        "days": days,
-        "words": words,
         "flags": flags,
     })
 }
