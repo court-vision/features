@@ -824,6 +824,7 @@ impl Shell {
             core: self.core.clone(),
             token,
             caught: None,
+            sieve: None,
             folder: None,
         };
         let core = self.core.clone();
@@ -2005,6 +2006,8 @@ pub(crate) struct Cx {
     token: u32,
     /// Where it prints, when that isn't the screen: a pipe, or what `watch` redraws.
     caught: Option<Rc<Caught>>,
+    /// The pipe its lines go through on their way to the screen, each as it comes.
+    sieve: Option<Rc<Sieve>>,
     /// The folder it works in, when that isn't the prompt's (`at thu`).
     folder: Option<Rc<[String]>>,
 }
@@ -2018,6 +2021,13 @@ struct Caught {
     errors: bool,
     /// A pipe works on it before anyone reads it.
     piped: bool,
+}
+
+/// A pipe that takes a line at a time.
+struct Sieve {
+    filters: Vec<pipe::Filter>,
+    /// Something reached the screen: what it let through, or what isn't a row to work on.
+    told: Cell<bool>,
 }
 
 impl Cx {
@@ -2036,6 +2046,35 @@ impl Cx {
                 errors,
                 piped,
             })),
+            ..self.clone()
+        }
+    }
+
+    /// The same command with each line it prints put through `filters` as it comes, and only what
+    /// they leave printed: a pipe on a command that goes on (`plays spurs | grep dunk`).
+    pub fn sifting(&self, filters: Vec<pipe::Filter>) -> Cx {
+        Cx {
+            sieve: Some(Rc::new(Sieve {
+                filters,
+                told: Cell::new(false),
+            })),
+            ..self.clone()
+        }
+    }
+
+    /// Whether anything of a [`Cx::sifting`] command reached the screen.
+    pub fn told(&self) -> bool {
+        self.sieve.as_ref().is_some_and(|s| s.told.get())
+    }
+
+    /// The screen, past the pipe its lines go through, as errors go: for what is said about them.
+    pub fn past_pipe(&self) -> Cx {
+        if let Some(s) = &self.sieve {
+            s.told.set(true);
+        }
+        Cx {
+            sieve: None,
+            caught: self.caught.clone().filter(|c| c.errors),
             ..self.clone()
         }
     }
@@ -2060,7 +2099,7 @@ impl Cx {
 
     /// Its output is worked on, not read as it is printed.
     pub fn piped(&self) -> bool {
-        self.caught.as_ref().is_some_and(|c| c.piped)
+        self.sieve.is_some() || self.caught.as_ref().is_some_and(|c| c.piped)
     }
 
     /// Prints above the live region (into the scrollback).
@@ -2075,6 +2114,19 @@ impl Cx {
                     return;
                 }
                 errors
+            }
+        };
+        let doc = match &self.sieve {
+            None => doc,
+            Some(s) => {
+                let failed = |b: &Block| matches!(b, Block::Err(_));
+                let (mut out, rows): (Doc, Doc) = doc.into_iter().partition(failed);
+                out.extend(pipe::through(&s.filters, rows));
+                if out.is_empty() {
+                    return;
+                }
+                s.told.set(true);
+                out
             }
         };
         self.core.update(|st| {
@@ -2113,6 +2165,9 @@ impl Cx {
         if let Some(c) = &self.caught {
             c.live.take();
             return self.print(doc);
+        }
+        if let Some(s) = self.sieve.as_ref().filter(|_| !doc.is_empty()) {
+            s.told.set(true);
         }
         self.core.update(|st| {
             let Some(j) = st.job.as_mut().filter(|j| j.token == self.token) else {

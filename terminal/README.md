@@ -68,7 +68,9 @@ command of the shell's own, and the writes among them print their plan and ask, 
 - **To look things up:** `diff wemby jokic` and `diff tue wed`, `git log` (the moves made) and `git status`
   (those worth making), `df` (the adds and spots left), `whereis <player>`, `less`, `man`.
 - **Pipes** (`src/shell/pipe.rs`): `fa | grep C | sort -r fpts | head -5`. `grep`, `sort`, `head`, `tail` and
-  `wc` work on a table's rows, so its heading stays and a name stays a link. In your own terminal
+  `wc` work on a table's rows, so its heading stays and a name stays a link. A pipe on `plays` searches the
+  whole game, and `plays spurs | grep dunk` goes on with it: each new play goes through the `grep` as it
+  comes (the other filters need an end, so they get what has happened so far). In your own terminal
   `cv fa | grep C` is your shell's pipe, and gets plain text.
 
 What everyone calls a player names him too: `wemby`, `joker`, `sga` (`CALLED` in `src/shell/paths.rs`).

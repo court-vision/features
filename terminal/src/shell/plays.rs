@@ -1435,6 +1435,20 @@ impl Look {
         }
     }
 
+    /// A line as a pipe works on it: one row, however long, whose words wrap once it is printed.
+    fn row(&self, line: &Line, feed: &Feed) -> Doc {
+        let whole = Look {
+            cols: u16::MAX,
+            origin: self.origin.clone(),
+            clock: self.clock.clone(),
+        };
+        let row = |b: Block| match b {
+            Block::Line(segs) => Block::Para { segs, indent: 2 },
+            b => b,
+        };
+        whole.line(line, feed).into_iter().map(row).collect()
+    }
+
     /// The line under the plays while they are followed: where it stands, and how to stop.
     fn status(&self, feed: &Feed) -> Doc {
         let on = feed
@@ -1600,6 +1614,7 @@ pub(crate) fn help_doc() -> Doc {
         "anywhere else it is every game tonight, the scoring plays · ⌃C stops",
         &kinds,
         "plays spurs rebounds is the Spurs' own; in a team's folder, plays steals blocks is your matchup's",
+        "plays spurs | grep dunk searches the whole game, and goes on with it",
     ] {
         doc.push(Block::Para {
             segs: vec![dim(line)],
@@ -1978,8 +1993,11 @@ pub(crate) async fn run(cx: &Cx, args: &[String]) {
         Ok(a) => a,
         Err(e) => return cx.print(vec![err("plays", e)]),
     };
-    // A pipe gets what has happened so far, and its end.
+    // A pipe that waits for the end gets what has happened so far, and one of either kind all of it.
     ask.once |= cx.batch();
+    if cx.piped() || cx.st(|s| s.batch) {
+        ask.past.get_or_insert(usize::MAX);
+    }
     let Some(feed) = pick(cx, &ask).await else {
         return;
     };
@@ -2015,11 +2033,26 @@ pub(crate) async fn run(cx: &Cx, args: &[String]) {
             );
         }
         let feed = feed.borrow();
-        let doc: Doc = news
-            .lines
-            .iter()
-            .flat_map(|l| look.line(l, &feed))
-            .collect();
+        let piped = cx.piped();
+        let mut doc: Doc = vec![];
+        for line in &news.lines {
+            match line {
+                Line::Play { .. } | Line::Subs { .. } | Line::Gone { .. } if piped => {
+                    doc.extend(look.row(line, &feed));
+                }
+                // A pipe works on plays: their headings go, and what is said about them, or that a
+                // game it followed has ended, goes past it.
+                Line::Head(_) | Line::Finals | Line::ToTip if piped => {}
+                Line::Final(_) if piped && !follow => {}
+                // Into another program goes nothing that isn't a play.
+                Line::Said(_) | Line::Final(_) if piped && cx.st(|s| s.batch) => {}
+                _ if piped => {
+                    cx.print(std::mem::take(&mut doc));
+                    cx.past_pipe().print(look.line(line, &feed));
+                }
+                _ => doc.extend(look.line(line, &feed)),
+            }
+        }
         done.set(feed.done());
         cx.live(if feed.done() {
             vec![]
@@ -2556,6 +2589,87 @@ pub(super) mod tests {
             "{all}"
         );
         assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯");
+    }
+
+    #[test]
+    fn grep_reads_the_whole_game_and_goes_on_with_it() {
+        let mut plays: Vec<Value> = (1..=60).map(board).collect();
+        plays[1] = dunk(2);
+        let mut t = term(one_game(), plays);
+        t.run("plays spurs | grep dunk");
+        up(&mut t);
+        let dunks = |t: &mut Term| t.all().matches("makes alley-oop dunk").count();
+        // Far behind the last few that plays alone starts with.
+        assert_eq!(dunks(&mut t), 1, "{}", t.all());
+        assert!(!t.all().contains("rebound"), "{}", t.all());
+        assert!(t.screen().last().unwrap().contains("⌃C stops"));
+        push(&mut t, change(41, &[board(61)], &[], false));
+        assert!(!t.all().contains("rebound"), "{}", t.all());
+        push(&mut t, change(42, &[dunk(62)], &[], false));
+        assert_eq!(dunks(&mut t), 2, "{}", t.all());
+        push(&mut t, change(43, &[board(63)], &[], true));
+        let all = t.all();
+        assert!(all.contains("Final  SAS 133 DAL 71"), "{all}");
+        assert!(!all.contains("rebound") && !all.contains("no row"), "{all}");
+        assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯");
+        // `tail -f` starts from the last ten, as it does alone.
+        let mut plays: Vec<Value> = (1..=60).map(board).collect();
+        plays[1] = dunk(2);
+        let mut t = term(one_game(), plays);
+        t.run("tail -f spurs | grep dunk");
+        up(&mut t);
+        assert_eq!(dunks(&mut t), 0, "{}", t.all());
+        push(&mut t, change(41, &[dunk(61)], &[], false));
+        assert_eq!(dunks(&mut t), 1, "{}", t.all());
+    }
+
+    #[test]
+    fn a_pipe_that_waits_for_the_end_works_on_what_has_happened() {
+        let mut plays: Vec<Value> = (1..=60).map(board).collect();
+        plays[1] = dunk(2);
+        let mut t = term(one_game(), plays);
+        // Its plays and nothing else of it: no heading is counted.
+        t.run("clear").run("plays spurs | wc");
+        assert_eq!(t.screen()[1], "60", "{}", t.all());
+        t.run("clear").run("plays spurs | grep dunk | wc");
+        assert_eq!(t.screen()[1], "1", "{}", t.all());
+        // None to count is said, not counted.
+        t.run("clear").run("plays spurs blocks | wc");
+        assert_eq!(t.screen()[1], "  no blocks by the Spurs yet", "{}", t.all());
+        t.run("clear").run("plays spurs -n 5 --once | grep dunk");
+        assert!(t.screen()[1].contains("no row has that"), "{}", t.all());
+        assert!(t.host.calls_of("plays").is_empty(), "nothing to follow");
+    }
+
+    #[test]
+    fn a_play_is_searched_whole_however_narrow_the_screen() {
+        let mut t = term(one_game(), vec![dunk(2), board(3)]);
+        t.shell.resize(48, 24);
+        t.run("clear")
+            .run("plays spurs --once | grep dunk · 24 pts");
+        let all = t.all();
+        // Wrapped once it is found, no word of it lost.
+        for part in ["Wembanyama", "alley-oop", "S. Castle assist"] {
+            assert!(all.contains(part), "{all}");
+        }
+        assert!(t.screen().iter().all(|r| r.chars().count() <= 48), "{all}");
+    }
+
+    #[test]
+    fn what_goes_wrong_is_said_past_the_pipe() {
+        let mut t = term(one_game(), vec![]);
+        t.host
+            .answer("game_plays", |_| Err(Failure::new("the API is down")));
+        t.run("plays spurs --once | grep dunk");
+        let all = t.all();
+        assert!(all.contains("can't be read: the API is down"), "{all}");
+        assert!(!all.contains("no row"), "{all}");
+        let mut t = term(one_game(), vec![board(2)]);
+        t.run("plays spurs | grep dunk");
+        t.host
+            .release("plays", Err(Failure::new("plays aren't pushed here")));
+        t.flush();
+        assert!(t.all().contains("run it again for what comes next"));
     }
 
     #[test]

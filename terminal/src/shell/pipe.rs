@@ -370,11 +370,31 @@ fn column(t: &Table, name: &str) -> Option<usize> {
 /// What a pipe that left nothing says.
 const NO_ROW: &str = "no row has that";
 
+/// What `grep`s leave of some lines, taken as they come: nothing they do waits for the end.
+pub(crate) fn through(greps: &[Filter], doc: Doc) -> Doc {
+    let grep = |doc: Doc, f: &Filter| f.apply(doc).unwrap_or_default();
+    greps.iter().fold(doc, grep)
+}
+
 /// Runs a line that pipes.
 pub(crate) async fn run(cx: Cx, first: String, filters: Vec<Filter>) {
-    if let Some(name) = unix::sends(&tokenize(&first)) {
+    let words = tokenize(&first);
+    if let Some(name) = unix::sends(&words) {
         let why = format!("{name} asks before it sends: run it without the |");
         return cx.print(vec![err(&name, why)]);
+    }
+    // Plays go on as long as the game does, and a grep needs no end: it takes each as it happens.
+    let greps = filters.iter().all(|f| matches!(f, Filter::Grep { .. }));
+    let own = unix::meant(&words).unwrap_or(words);
+    if greps && own.first().is_some_and(|w| fold(w) == "plays") {
+        let sifting = cx.sifting(filters);
+        cmds::run_line(sifting.clone(), first).await;
+        if !sifting.told() {
+            cx.fail();
+            // Into another program, nothing is nothing.
+            cx.print((!cx.batch()).then(|| note(NO_ROW)).into_iter().collect());
+        }
+        return;
     }
     let caught = cx.catching(false, true);
     cx.live(vec![note("reading…")]);
