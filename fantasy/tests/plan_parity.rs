@@ -5,7 +5,9 @@
 //! The plans are the pane's, and so are their refusals but one kind: an add is refused by the Week desk's
 //! own rule (`roster_rules::add_refusal`), which looks at tomorrow's roster once today's first tip has
 //! passed where the pane's older copy looked at today's, and knows a drop from IR frees no spot. Where the
-//! two refuse an add differently or only one of them refuses it, the refusal is one of those.
+//! two refuse an add differently or only one of them refuses it, the refusal is one of those. And the
+//! pane didn't know a player whom a move made after today's tip drops (on today's board, off tomorrow's):
+//! any write that moves or drops him is refused for it here.
 
 mod answers;
 
@@ -45,7 +47,7 @@ fn desks_own(error: &str, after_tip: bool) -> bool {
 
 #[test]
 fn the_plans_match_the_panes() {
-    let (mut planned, mut own) = (0, 0);
+    let (mut planned, mut own, mut dropped) = (0, 0, 0);
     answers::check(
         "weeks",
         cases().into_iter().map(|c| {
@@ -68,14 +70,18 @@ fn the_plans_match_the_panes() {
                     own += 1;
                     continue;
                 }
+                if !refused_alike && got_error.is_some_and(|e| after_tip && e.contains(" is dropped already: ")) {
+                    dropped += 1;
+                    continue;
+                }
                 planned += usize::from(got_error.is_none());
                 answers::diff(&at, &a.answer, &got, &mut out);
             }
             out
         }),
     );
-    eprintln!("{planned} planned, {own} refused by the desk's own add rule");
-    assert!(planned > 0);
+    eprintln!("{planned} planned, {own} refused by the desk's own add rule, {dropped} for a player dropped already");
+    assert!(planned > 0 && dropped > 0);
 }
 
 fn week_where(fits: impl Fn(&PlanRequest) -> bool) -> PlanRequest {

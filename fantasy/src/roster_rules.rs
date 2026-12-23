@@ -130,6 +130,9 @@ pub fn drop_refusal(d: &Drop, holds: &Holds) -> Option<String> {
         Some(tomorrow) => (tomorrow, "tomorrow's"),
         None => (board, "today's"),
     };
+    if gone_after(d.player.id, board, d.tomorrow.filter(|_| d.after_tip)) {
+        return Some(dropped_already(name));
+    }
     let Some(on_board) = roster.players.iter().find(|p| p.player_id == d.player.id) else {
         return Some(format!("{name} isn't on {whose} ESPN roster."));
     };
@@ -154,6 +157,18 @@ pub fn drop_refusal(d: &Drop, holds: &Holds) -> Option<String> {
         ));
     }
     d.in_staged_add.then(|| "The add staged in the tray already drops him.".to_string())
+}
+
+/// He is on one day's board and the next day's leaves him out: a move already made drops him from
+/// the next day (an add and drop after the day's first tip: ESPN keeps him on the day's roster,
+/// "flagged as dropped", and refuses any other move of him). An unread next day says nothing.
+pub fn gone_after(id: i64, day: &LineupState, next: Option<&LineupState>) -> bool {
+    let on = |b: &LineupState| b.players.iter().any(|p| p.player_id == id);
+    next.is_some_and(|next| on(day) && !on(next))
+}
+
+fn dropped_already(name: &str) -> String {
+    format!("{name} is dropped already: a move made earlier takes him off tomorrow's roster.")
 }
 
 fn protected(name: &str) -> String {
@@ -195,6 +210,9 @@ pub fn add_refusal(a: &Add, holds: &Holds) -> Option<String> {
         return Some(format!("{name} is already scheduled for {}.", holds.day(p)));
     }
     if let Some(out) = a.drop {
+        if gone_after(out.id, board, tomorrow) {
+            return Some(dropped_already(&out.name));
+        }
         if let Some(p) = holds.dropping(out.id) {
             return Some(format!("{} is already being dropped for {} on {}.", out.name, p.add.name, holds.day(p)));
         }
