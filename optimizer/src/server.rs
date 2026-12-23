@@ -30,6 +30,7 @@ use crate::desk_routes;
 use crate::draft_routes;
 use crate::engine_routes;
 use crate::game_routes;
+use crate::heap::Plans;
 use crate::league_routes;
 use crate::ledger_routes;
 use crate::matchup_routes;
@@ -54,7 +55,7 @@ pub struct Config {
     pub permits: Arc<Semaphore>,
     /// Plans and searches worked out at once, up to seconds each: one per CPU but the last, so a burst
     /// queues instead of slowing every solve down, and a quick question never waits behind one.
-    pub plans: Arc<Semaphore>,
+    pub plans: Plans,
     /// The pricing engine, when the service has a database to read (`DATABASE_URL`).
     pub engine: Option<Arc<Engine>>,
 }
@@ -68,7 +69,7 @@ impl Config {
 
     pub fn new(token: Option<String>, cpus: usize, engine: Option<Arc<Engine>>) -> Self {
         let plans = cpus.saturating_sub(1).max(1);
-        Config { token, permits: Arc::new(Semaphore::new(cpus)), plans: Arc::new(Semaphore::new(plans)), engine }
+        Config { token, permits: Arc::new(Semaphore::new(cpus)), plans: Plans::new(plans), engine }
     }
 }
 
@@ -170,7 +171,7 @@ fn refusal(config: &Config, headers: &HeaderMap) -> Option<Refusal> {
 
 async fn stream_plan(State(config): State<Config>, Json(req): Json<PlanRequest>) -> Answer<Plan> {
     let queued = Instant::now();
-    let Ok(permit) = config.plans.clone().acquire_owned().await else {
+    let Ok(permit) = config.plans.turn().await else {
         return Err(Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "shutting down"));
     };
     let waited_ms = queued.elapsed().as_secs_f64() * 1000.0;
@@ -235,7 +236,7 @@ impl Failure {
 
 /// One plan, solved once a CPU is free. The permit goes with the solve, as in `stream_plan`.
 async fn solve(config: Config, job: PlanRequest) -> Result<Plan, Failure> {
-    let permit = config.plans.clone().acquire_owned().await.map_err(|_| Failure::Shutdown)?;
+    let permit = config.plans.turn().await.map_err(|_| Failure::Shutdown)?;
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
         plan_streams(&job)
@@ -269,7 +270,7 @@ async fn line_matchup(config: Config, req: Arc<LineRequest>, m: usize) -> Result
     // permit is let go before the solves, which take their own
     let start = {
         let req = req.clone();
-        let permit = config.plans.clone().acquire_owned().await.map_err(|_| Failure::Shutdown)?;
+        let permit = config.plans.turn().await.map_err(|_| Failure::Shutdown)?;
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
             stream_line::start(&req, m)
@@ -337,7 +338,7 @@ async fn trades(State(config): State<Config>, Json(req): Json<TradeRequest>) -> 
     let refused = |failure: Failure| failure.refusal("trades_find");
     trade_find::check(&req).map_err(|e| refused(Failure::Refused(e.0)))?;
     let queued = Instant::now();
-    let Ok(permit) = config.plans.clone().acquire_owned().await else {
+    let Ok(permit) = config.plans.turn().await else {
         return Err(Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "shutting down"));
     };
     let waited_ms = queued.elapsed().as_secs_f64() * 1000.0;

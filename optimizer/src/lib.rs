@@ -43,6 +43,7 @@ pub mod desk_routes;
 pub mod draft_routes;
 pub mod engine_routes;
 pub mod game_routes;
+pub mod heap;
 pub mod league_line;
 pub mod league_routes;
 pub mod league_trades;

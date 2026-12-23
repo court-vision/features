@@ -119,10 +119,10 @@ async fn a_bad_request_is_refused_with_the_planners_reason() {
 #[tokio::test]
 async fn a_quick_question_never_waits_behind_the_plans() {
     let config = Config::new(Some("t".into()), 4, None);
-    assert_eq!((config.permits.available_permits(), config.plans.available_permits()), (4, 3));
-    assert_eq!(Config::new(None, 1, None).plans.available_permits(), 1);
+    assert_eq!((config.permits.available_permits(), config.plans.free.available_permits()), (4, 3));
+    assert_eq!(Config::new(None, 1, None).plans.free.available_permits(), 1);
 
-    let solving = config.plans.clone().acquire_many_owned(3).await.unwrap();
+    let solving = config.plans.free.clone().acquire_many_owned(3).await.unwrap();
     let plan = tokio::spawn(call(router(config.clone()), "POST", "/v1/stream/plan", Some("t"), plan_request()));
     let pool = json!({
         "categories": [{"key": "pts", "higher_is_better": true, "numerator": null, "denominator": null}],
