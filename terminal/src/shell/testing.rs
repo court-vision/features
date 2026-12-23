@@ -106,15 +106,14 @@ impl Host for FakeHost {
     }
 }
 
-/// A shell on a fake host, 80×24, in the pane.
-pub fn shell() -> (Shell, Rc<FakeHost>) {
+/// A shell on a fake host, 80×24, in the pane or as `init` says.
+fn shell(init: Init) -> (Shell, Rc<FakeHost>) {
     let host = Rc::new(FakeHost::default());
     let init = Init {
         cols: 80,
         rows: 24,
         origin: "https://cv.test".into(),
-        home: "pane".into(),
-        ..Default::default()
+        ..init
     };
     let shell = Shell::new(host.clone(), init);
     (shell, host)
@@ -130,7 +129,19 @@ pub struct Term {
 
 impl Term {
     pub fn new() -> Term {
-        let (shell, host) = shell();
+        Term::with(Init::default())
+    }
+
+    /// One in your own terminal, as `cv` starts it.
+    pub fn cli(init: Init) -> Term {
+        Term::with(Init {
+            home: "cli".into(),
+            ..init
+        })
+    }
+
+    fn with(init: Init) -> Term {
+        let (shell, host) = shell(init);
         let mut t = Term {
             shell,
             host,

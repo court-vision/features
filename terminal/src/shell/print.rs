@@ -111,6 +111,8 @@ pub type Draw = Box<dyn Fn(Rect, &mut Buffer)>;
 pub enum Block {
     /// One line. Longer than the screen, it runs on to the next row, as a terminal wraps a line.
     Line(Vec<Seg>),
+    /// The same, saying what went wrong ([`err`]).
+    Err(Vec<Seg>),
     /// Prose: words wrap at the screen's edge, every row `indent` cells in.
     Para { segs: Vec<Seg>, indent: u16 },
     /// Rows of cells in columns, `indent` cells in, two cells between columns. A column fits its
@@ -213,7 +215,7 @@ pub fn line(segs: Vec<Seg>) -> Block {
 
 /// What went wrong, in a shell's way: "cd: no such place: /x".
 pub fn err(cmd: &str, msg: impl Into<String>) -> Block {
-    Block::Line(vec![
+    Block::Err(vec![
         down(format!("{cmd}:")),
         plain(format!(" {}", msg.into())),
     ])
@@ -316,7 +318,9 @@ pub fn paint_from(doc: &[Block], from: Mark, width: u16) -> (Canvas, Vec<Option<
 /// Where each of a block's rows starts, in its own units ([`Mark`]); as many as it has rows.
 fn block_starts(b: &Block, width: u16) -> Vec<Option<usize>> {
     match b {
-        Block::Line(segs) => line_starts(segs, width).into_iter().map(Some).collect(),
+        Block::Line(segs) | Block::Err(segs) => {
+            line_starts(segs, width).into_iter().map(Some).collect()
+        }
         Block::Para { segs, indent } => para_layout(segs, width, *indent)
             .into_iter()
             .map(|(start, _)| Some(start))
@@ -329,7 +333,7 @@ fn block_starts(b: &Block, width: u16) -> Vec<Option<usize>> {
 /// The block from `unit` on (None for a drawing).
 fn cut(b: &Block, unit: usize) -> Option<Block> {
     match b {
-        Block::Line(segs) => Some(Block::Line(cut_segs(segs, unit))),
+        Block::Line(segs) | Block::Err(segs) => Some(Block::Line(cut_segs(segs, unit))),
         Block::Para { segs, indent } => Some(Block::Para {
             segs: cut_segs(segs, unit),
             indent: *indent,
@@ -448,7 +452,7 @@ fn put(
 
 fn draw(b: &Block, canvas: &mut Canvas, top: u16, width: u16) {
     match b {
-        Block::Line(segs) => {
+        Block::Line(segs) | Block::Err(segs) => {
             walk_line(segs, width, |x, y, s, seg| {
                 put(canvas, x, top + y, s, seg.style, seg.link.as_ref());
             });
@@ -697,6 +701,10 @@ fn draw_row(
 // Writing a canvas as escape codes
 // ---------------------------------------------------------------------------
 
+/// An underline in the dim tone, under a link. Emulators that don't know it (macOS Terminal) read
+/// blinking and hidden text out of it, so the command line leaves it out (`cli/run.rs`).
+pub const LINK_TONE: &str = "\x1b[58;5;8m";
+
 /// A painted row as escape codes, without the blanks after its last mark, and how wide it is.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Row {
@@ -756,7 +764,7 @@ fn row(canvas: &Canvas, y: u16) -> Row {
         if style != Some(want) {
             out.push_str(&crate::ansi::sgr(cell.fg, cell.bg, cell.modifier));
             if open.is_some() {
-                out.push_str("\x1b[58;5;8m");
+                out.push_str(LINK_TONE);
             }
             style = Some(want);
         }

@@ -12,6 +12,8 @@ use super::paths::{ShellDay, ShellPlayer, TeamIn};
 pub struct WorldIn {
     /// Your teams; None until they are read (or nobody is signed in: an empty list).
     pub teams: Option<Vec<TeamIn>>,
+    /// Why they couldn't be read. A command that needs them asks for them again (`teams`).
+    pub failed: Option<String>,
     /// Sample data: the demo's team, and nothing is sent anywhere.
     pub demo: bool,
     /// The page behind the pane; None in the command line.
@@ -316,6 +318,14 @@ pub struct Matchup {
     pub opponent_score: f64,
     pub opponent_name: String,
     pub win_chance: Option<f64>,
+}
+
+/// The account the command line is signed in to, and what this terminal is called there.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct Me {
+    pub email: String,
+    pub name: String,
 }
 
 /// A hit of the player directory.

@@ -3,13 +3,15 @@
 //! - **The web app's terminal pane**: compiled to Wasm (`--target wasm32-unknown-unknown`), a view
 //!   takes DOM keys and hands back the escape codes that redraw it, which the pane writes into a
 //!   terminal emulator (xterm.js). See `web.rs` and the README.
-//! - **The `cv` command line**: built natively (`--features cli`), the same view draws in your own
-//!   terminal through crossterm. See `src/bin/cv.rs`.
+//! - **The `cv` command line**: built natively (`--features cli`), the same shell and views run in
+//!   your own terminal. See `cli/mod.rs`.
 //!
-//! A view only draws and answers keys; it never fetches. The host reads the public API and hands it
-//! the answer, so the same view needs no network code of its own on either side.
+//! Neither the shell nor a view fetches anything. The host asks the API and hands them the answers,
+//! so they need no network code of their own on either side.
 
 pub mod ansi;
+#[cfg(all(feature = "cli", not(target_arch = "wasm32")))]
+pub mod cli;
 pub mod data;
 pub mod shell;
 pub mod view;

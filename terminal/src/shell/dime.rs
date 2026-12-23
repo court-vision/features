@@ -19,7 +19,7 @@ use super::paths::{path_text, Where};
 use super::print::{
     acc, app_link, bold, dim, down, err, live, mid, note, plain, Block, Doc, Mark, Seg, Table,
 };
-use super::{Cx, Interrupt};
+use super::{Cx, Interrupt, LetGo};
 
 /// The longest question the server takes (backend AGENT_MESSAGE_MAX).
 pub const QUESTION_MAX: usize = 2000;
@@ -811,7 +811,12 @@ pub(crate) async fn run(cx: &Cx, rest: &str) {
         let (doc, settled) = render_live(&run.borrow(), &origin, &clock);
         cx.live_until(doc, settled);
     };
-    let land = || cx.land(render(&run.borrow(), &origin, &clock));
+    let land = || {
+        if matches!(run.borrow().phase, Phase::Failed | Phase::Cut) {
+            cx.fail();
+        }
+        cx.land(render(&run.borrow(), &origin, &clock))
+    };
     let stop = |r: &mut Run| {
         r.phase = Phase::Stopped;
         r.status = None;
@@ -940,6 +945,19 @@ pub(crate) async fn run(cx: &Cx, rest: &str) {
         let mut r = run.borrow_mut();
         r.asked = true;
         r.taken = true;
+    }
+    if cx.stopped() && ended.is_ok() && !run.borrow().taken {
+        // Nobody knows yet whether the server took it. Its word may still come (the host's request
+        // is on its way), and then the chat holds the question all the same.
+        let was = cx.st(|s| s.dime_last.get(&key).copied());
+        cx.let_go(
+            stream,
+            LetGo {
+                key: key.clone(),
+                chat,
+                was,
+            },
+        );
     }
     {
         let mut r = run.borrow_mut();

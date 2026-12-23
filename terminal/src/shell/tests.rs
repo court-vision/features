@@ -4,7 +4,7 @@ use serde_json::{json, Value};
 
 use super::data::WorldIn;
 use super::testing::Term;
-use super::Failure;
+use super::{Failure, Init};
 
 fn world() -> WorldIn {
     serde_json::from_value(json!({
@@ -858,6 +858,42 @@ fn a_cut_stream_is_a_turn_taken() {
 }
 
 #[test]
+fn a_question_let_go_of_is_followed_once_taken() {
+    // ⌃C before the server's answer began, and the host lets go at once; the server took the
+    // question all the same, and says so later.
+    let mut t = term();
+    let ids = std::cell::Cell::new(43);
+    t.host.answer("dime_new", move |_| {
+        ids.set(ids.get() + 1);
+        Ok(json!({ "id": ids.get() }))
+    });
+    let let_go = |t: &mut Term| {
+        t.host.hold("dime_turn");
+        t.run("dime what now");
+        let turns = t.host.calls_of("dime_turn");
+        let stream = turns.last().unwrap()["stream"].as_u64().unwrap() as u32;
+        t.shell.event(stream, json!({ "event": "_sent" }));
+        t.keys("\x03");
+        t.host.release("dime_turn", Ok(Value::Null));
+        t.flush();
+        stream
+    };
+    let followed = |t: &Term| t.host.calls_of("persist").last().unwrap()["dimeLast"].clone();
+    let first = let_go(&mut t);
+    assert_eq!(followed(&t), json!({}));
+    t.shell.event(first, json!({ "event": "_open" }));
+    t.flush();
+    assert_eq!(followed(&t), json!({ "u1:7": 44 }));
+    // Two let go of: the one taken first is followed, and the older one's late word changes nothing.
+    let second = let_go(&mut t);
+    let third = let_go(&mut t);
+    t.shell.event(third, json!({ "event": "_open" }));
+    t.shell.event(second, json!({ "event": "_open" }));
+    t.flush();
+    assert_eq!(followed(&t), json!({ "u1:7": 46 }));
+}
+
+#[test]
 fn a_folder_stays_with_its_team() {
     let mut t = term();
     t.run("cd tue");
@@ -1635,4 +1671,243 @@ fn tab_knows_what_each_takes() {
     assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯ roster them");
     t.keys("\x15").keys("games tom").keys("\t");
     assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯ games tomorrow");
+}
+
+// ---------------------------------------------------------------------------
+// In your own terminal
+// ---------------------------------------------------------------------------
+
+/// The world as `cv` says it: your teams, signed in, no page.
+fn cv_world() -> WorldIn {
+    WorldIn {
+        page: None,
+        ..world()
+    }
+}
+
+/// `cv`, in a team's folder.
+fn cv(init: Init) -> Term {
+    let mut t = Term::cli(Init {
+        cwd: Some(vec!["week".into(), "paint-beasts".into()]),
+        ..init
+    });
+    t.host.answer("week", |_| Ok(week()));
+    t.shell.set_world(cv_world());
+    t.flush();
+    t
+}
+
+#[test]
+fn cv_starts_where_the_prompt_was_left() {
+    let mut t = cv(Init::default());
+    assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯");
+    assert!(t.all().contains("⌃D quits"));
+    // The first time, among your teams.
+    let mut t = Term::cli(Init::default());
+    t.shell.set_world(cv_world());
+    t.flush();
+    assert_eq!(t.cursor_row().1, "/week ❯");
+}
+
+#[test]
+fn cv_has_its_own_ways_in_and_out() {
+    let mut t = cv(Init::default());
+    t.host.answer("whoami", |_| {
+        Ok(json!({ "email": "james@example.com", "name": "macbook (macOS)" }))
+    });
+    t.run("cv whoami");
+    let all = t.all();
+    assert!(
+        all.contains("james@example.com · this terminal is \"macbook (macOS)\""),
+        "{all}"
+    );
+    t.run("help");
+    assert!(t.all().contains("sign this terminal out"));
+    t.keys("log\t");
+    assert!(t.cursor_row().1.ends_with("❯ login"), "{:?}", t.screen());
+    t.keys("\r").keys("\r");
+    t.run("exit");
+    t.keys("\x04");
+    assert_eq!(
+        t.host.calls_of("exit"),
+        vec![
+            json!({ "code": 0, "then": "login" }),
+            json!({ "code": 0, "then": null }),
+            json!({})
+        ]
+    );
+    // The pane is signed in as the app is.
+    let mut t = term();
+    t.run("whoami").run("login");
+    let all = t.all();
+    assert!(all.contains("command not found: whoami"), "{all}");
+    assert!(all.contains("command not found: login"), "{all}");
+}
+
+#[test]
+fn cv_prints_the_address_it_opens() {
+    let mut t = cv(Init::default());
+    t.host.answer("nav", |_| {
+        Ok(json!({ "url": "https://cv.test/week?team=7" }))
+    });
+    t.run("nav");
+    assert!(t.all().contains("  https://cv.test/week?team=7"));
+    // Your own scrollback is more than cv's: clear leaves it.
+    let from = t.host.out.borrow().len();
+    t.keys("\x0c");
+    let codes = t.host.out.borrow()[from..].to_string();
+    assert!(
+        codes.contains("\x1b[2J") && !codes.contains("\x1b[3J"),
+        "{codes:?}"
+    );
+}
+
+#[test]
+fn teams_that_cant_be_read_are_asked_for_again() {
+    let failed = || WorldIn {
+        teams: None,
+        failed: Some("can't reach Court Vision".into()),
+        ..cv_world()
+    };
+    let mut t = Term::cli(Init::default());
+    t.shell.set_world(failed());
+    t.run("cd paint-beasts");
+    assert_eq!(t.host.calls_of("teams").len(), 1);
+    assert!(t.all().contains("reading your teams…"), "{}", t.all());
+    // They still can't: the command says why, not that you have no such team.
+    t.shell.set_world(failed());
+    t.flush();
+    let all = t.all();
+    assert!(all.contains("cd: can't reach Court Vision"), "{all}");
+    assert!(!all.contains("no team"), "{all}");
+    // The next command asks again, and this time they come.
+    t.run("cd paint-beasts");
+    t.shell.set_world(cv_world());
+    t.flush();
+    assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯");
+    assert_eq!(t.host.calls_of("teams").len(), 2);
+}
+
+#[test]
+fn a_line_on_its_own_prints_and_ends() {
+    let once = || Init {
+        once: true,
+        batch: true,
+        history: vec!["ls".into()],
+        ..Init::default()
+    };
+    let ran = |line: &str| {
+        let mut t = cv(once());
+        t.host.answer("search", |_| Ok(json!([])));
+        t.host.answer("plan", |_| {
+            Ok(json!({ "plan": { "id": 3, "kind": "drop", "team": "Paint Beasts", "drop": { "who": { "name": "Tyrese Maxey" } } } }))
+        });
+        t.host
+            .answer("send", |_| Ok(json!({ "ok": true, "message": "gone" })));
+        t.shell.run(line);
+        t.flush();
+        t
+    };
+    let mut t = ran("ls tue");
+    let out = t.host.out.borrow().clone();
+    // No prompt, no welcome, nothing moved or erased: what a pipe can hold.
+    assert!(
+        !out.contains('❯') && !out.contains("help lists") && !out.contains("reading"),
+        "{out:?}"
+    );
+    assert!(
+        !out.contains("\x1b[J") && !out.contains("\x1b[?"),
+        "{out:?}"
+    );
+    assert!(t.all().contains("Victor Wembanyama"), "{}", t.all());
+    assert_eq!(t.host.calls_of("exit"), vec![json!({ "code": 0 })]);
+    assert!(t.host.calls_of("persist").is_empty(), "no line to remember");
+
+    let code = |t: &Term| t.host.calls_of("exit")[0]["code"].clone();
+    assert_eq!(code(&ran("stats nobody")), json!(1));
+    assert_eq!(code(&ran("ls sat")), json!(1));
+    assert_eq!(code(&ran("frobnicate")), json!(127));
+    assert_eq!(code(&ran("")), json!(0));
+    assert_eq!(code(&ran("clear")), json!(0));
+
+    // Nobody to ask: a write says so and sends nothing, unless it was told to.
+    let mut t = ran("drop maxey");
+    assert!(t.all().contains("not sent · nobody to ask here"));
+    assert!(t.host.calls_of("send").is_empty());
+    assert_eq!(
+        t.host.calls_of("forget"),
+        vec![json!({ "id": 3, "teamId": 7 })]
+    );
+    assert_eq!(code(&t), json!(1));
+    let t = ran("drop maxey -y");
+    assert_eq!(t.host.calls_of("send").len(), 1);
+    assert_eq!(code(&t), json!(0));
+}
+
+#[test]
+fn a_line_on_its_own_can_ask() {
+    let mut t = cv(Init {
+        once: true,
+        ..Init::default()
+    });
+    t.host.answer("plan", |_| {
+        Ok(json!({ "plan": { "id": 3, "kind": "drop", "team": "Paint Beasts" } }))
+    });
+    t.shell.run("drop maxey");
+    t.flush();
+    assert_eq!(t.cursor_row().1, "  Send to ESPN? [y/N]");
+    t.keys("n\r");
+    assert_eq!(t.host.calls_of("exit"), vec![json!({ "code": 1 })]);
+    // ⌃C on a line of its own is a command stopped.
+    let mut t = cv(Init {
+        once: true,
+        ..Init::default()
+    });
+    t.host.hold("week");
+    t.shell.run("ls");
+    t.keys("\x03");
+    assert_eq!(t.host.calls_of("exit"), vec![json!({ "code": 130 })]);
+    // So is ⌃C at the question, and in a view; q leaves one as it should.
+    for (line, keys, code) in [
+        ("drop maxey", "\x03", 130),
+        ("view wembanyama", "\x03", 130),
+        ("view wembanyama", "q", 0),
+    ] {
+        let mut t = cv(Init {
+            once: true,
+            ..Init::default()
+        });
+        t.host.answer("plan", |_| {
+            Ok(json!({ "plan": { "id": 3, "kind": "drop", "team": "Paint Beasts" } }))
+        });
+        t.host.answer("stats", |_| {
+            Ok(json!({ "id": 1641705, "name": "Victor Wembanyama", "team": "SAS", "games_played": 0 }))
+        });
+        t.shell.run(line);
+        t.flush();
+        assert!(t.host.calls_of("exit").is_empty(), "{line} waits for a key");
+        t.keys(keys);
+        assert_eq!(
+            t.host.calls_of("exit"),
+            vec![json!({ "code": code })],
+            "{line}"
+        );
+    }
+}
+
+#[test]
+fn a_terminal_that_wrapped_the_prompt_already_is_drawn_once() {
+    let mut t = cv(Init::default());
+    t.keys(&format!("stats {}", "wembanyama ".repeat(4).trim_end()));
+    // 21 cells of prompt and 49 typed: one row of 70, which 40 columns wrap into two, and the
+    // caret onto the second.
+    let from = t.host.out.borrow().len();
+    t.shell.resize(40, 24);
+    let codes = t.host.out.borrow()[from..].to_string();
+    assert!(codes.starts_with("\x1b[1A\r\x1b[J"), "{codes:?}");
+    // Wider again: the two rows it drew itself stay two until it draws them as one.
+    let from = t.host.out.borrow().len();
+    t.shell.resize(80, 24);
+    let codes = t.host.out.borrow()[from..].to_string();
+    assert!(codes.starts_with("\x1b[1A\r\x1b[J"), "{codes:?}");
 }
