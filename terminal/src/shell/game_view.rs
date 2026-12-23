@@ -2311,8 +2311,8 @@ impl GameView {
         out
     }
 
-    /// The margin through the game against the clock on the wall, away above the line: halftime is
-    /// a flat stretch. Under it where it stood at the moment picked, or stands.
+    /// The margin through the game by the game's own clock, away above the line: every quarter is as
+    /// wide as the next. Under it where it stood at the moment picked, or stands.
     fn draw_margin(&self, f: &mut Frame, area: Rect) {
         let h = self.held();
         let title = vec![Span::styled(
