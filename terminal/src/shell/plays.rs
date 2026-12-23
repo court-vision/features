@@ -23,7 +23,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use super::cmds::{name_player, read_team};
-use super::dime::Clock;
+use super::dime::{epoch_seconds, Clock};
 use super::paths::{
     all_players, fold, player_note, tab_players, Candidate, CompleteIn, Completion, ShellPlayer,
     Where, PICK_MAX,
@@ -38,6 +38,11 @@ const PAST_ONE: usize = 12;
 const PAST_EACH: usize = 3;
 /// How long the first read waits for the stream to come up, so one read covers what came before it.
 const UP_WAIT_MS: u32 = 1500;
+/// A read that failed is asked again this much later, then twice that, and so on, this many times.
+const RETRY_MS: u32 = 4000;
+const RETRIES: u32 = 4;
+/// A game that hasn't begun this long after its time was put off.
+const PUT_OFF_S: i64 = 3 * 3600;
 
 /// The flags, for Tab once `-` is typed and for `help plays`.
 const FLAGS: [(&str, &str); 4] = [
@@ -282,24 +287,25 @@ impl Play {
     }
 
     /// Whether the league says something else of this play now than `before`. It writes a play down
-    /// in a hurry and fills it in seconds later ("misses three", then "misses 26-ft step-back
-    /// three"), which is no correction, and neither is what other plays decide: the score after
-    /// it, his totals so far, and where in the game it is told.
+    /// in a hurry and fills it in seconds later ("misses shot", then "misses 13-ft fadeaway
+    /// jumper"; a three, then who passed; a team's turnover, then whose), which is no correction,
+    /// and neither is what other plays decide: the score after it, his totals so far, and where in
+    /// the game it is told.
     fn corrects(&self, before: &Play) -> bool {
-        let facts = |p: &Play| {
-            let mut people = p.players.clone();
-            people.sort_unstable();
-            (
-                p.kind.clone(),
-                p.team.clone(),
-                p.player_id,
-                p.made,
-                p.points,
-                people,
-            )
+        let shot = matches!(self.kind.as_str(), "2pt" | "3pt");
+        // Nobody's yet: "team turnover".
+        let was = match before.player_id {
+            None => before.words.trim_start_matches("team "),
+            Some(_) => &before.words,
         };
-        facts(self) != facts(before)
-            || !(fills_in(&before.words, &self.words) || fills_in(&self.words, &before.words))
+        self.kind != before.kind
+            || self.made != before.made
+            || self.points != before.points
+            || (before.team.is_some() && self.team != before.team)
+            || (before.player_id.is_some() && self.player_id != before.player_id)
+            || before.players.iter().any(|id| !self.players.contains(id))
+            // How a shot was taken is only ever told better.
+            || !(shot || fills_in(was, &self.words) || fills_in(&self.words, was))
     }
 }
 
@@ -408,6 +414,13 @@ impl Keep {
             && (!self.scoring || p.points > 0)
             && (!self.theirs_only || self.people.keys().any(|id| p.has(*id)))
     }
+
+    /// Whether the league has since put one of `people` in the play: his assist, credited late.
+    fn credits(&self, before: &Play, now: &Play) -> bool {
+        self.people
+            .keys()
+            .any(|id| now.has(*id) && !before.has(*id))
+    }
 }
 
 /// A line to print.
@@ -454,13 +467,18 @@ struct Followed {
     waiting: Vec<Change>,
     /// Its first read came back (or none was needed: it hasn't tipped).
     answered: bool,
-    /// Why its last read failed.
+    /// Why its last read failed, and how many have in a row.
     failed: Option<String>,
+    fails: u32,
+    /// Its past plays are printed (or there were none): what comes is news.
+    shown: bool,
     /// The plays on screen, as printed.
     printed: HashMap<i64, Play>,
     /// The first place in the game that was printed: what changes before it was never shown.
     from: i64,
     over: bool,
+    /// Hours past its tip and not begun: put off, so nothing waits for it.
+    off: bool,
 }
 
 impl Followed {
@@ -478,6 +496,8 @@ impl Followed {
 struct News {
     lines: Vec<Line>,
     read: Vec<usize>,
+    /// Games to read once more in this many ms: their last read failed.
+    again: Vec<(usize, u32)>,
 }
 
 struct Feed {
@@ -502,7 +522,7 @@ struct Feed {
 impl Feed {
     /// Whether there is nothing more to wait for.
     fn done(&self) -> bool {
-        self.opened && (!self.follow || self.games.iter().all(|g| g.over))
+        self.opened && (!self.follow || self.games.iter().all(|g| g.over || g.off))
     }
 
     /// Asks for a game's plays, or for them once more after the read that is out.
@@ -535,6 +555,7 @@ impl Feed {
         let mut news = News::default();
         self.ask_all(false, &mut news);
         self.open(&mut news);
+        self.put_off(&mut news);
         news
     }
 
@@ -574,12 +595,13 @@ impl Feed {
             }
             "_unread" => {
                 if let Some(i) = game("game") {
-                    let g = &mut self.games[i];
-                    g.reading = false;
-                    g.again = false;
-                    g.waiting.clear();
-                    g.answered = true;
-                    g.failed = Some(e["message"].as_str().unwrap_or("no answer").to_string());
+                    let why = e["message"].as_str().unwrap_or("no answer").to_string();
+                    self.unread(i, why, &mut news);
+                }
+            }
+            "_again" => {
+                if let Some(i) = game("game") {
+                    self.ask(i, &mut news);
                 }
             }
             "plays" => {
@@ -596,6 +618,7 @@ impl Feed {
             _ => {}
         }
         self.open(&mut news);
+        self.put_off(&mut news);
         if let Some(why) = self.ended.take_if(|_| self.opened) {
             news.lines.push(Line::Said(format!(
                 "{why}: run it again for what comes next"
@@ -627,6 +650,7 @@ impl Feed {
         g.reading = false;
         g.answered = true;
         g.failed = None;
+        g.fails = 0;
         let waited = std::mem::take(&mut g.waiting);
         let again = std::mem::take(&mut g.again);
         // The first is taken even at rev 0: a game nobody has read plays of yet.
@@ -646,12 +670,58 @@ impl Feed {
         }
     }
 
+    /// A read failed. The changes that waited for it may still follow on what is held; whether they
+    /// do or not something may be missing, so it is read again, a few times and ever later. After
+    /// those the stream's next return asks.
+    fn unread(&mut self, i: usize, why: String, news: &mut News) {
+        let g = &mut self.games[i];
+        g.reading = false;
+        g.again = false;
+        g.answered = true;
+        g.failed = Some(why);
+        g.fails += 1;
+        let fails = g.fails;
+        for change in std::mem::take(&mut g.waiting) {
+            if let Laid::Next(plays) = lay(&self.games[i].held, &change) {
+                self.take(i, plays, news);
+            }
+        }
+        if self.follow && !self.games[i].over && fails <= RETRIES {
+            news.again.push((i, RETRY_MS << (fails - 1)));
+        }
+    }
+
+    /// Stops waiting for the games that should have begun hours ago: put off, or called off.
+    fn put_off(&mut self, news: &mut News) {
+        if !self.opened || !self.follow {
+            return;
+        }
+        for g in self.games.iter_mut().filter(|g| to_tip(g) && !g.over) {
+            let tip = g.game.start_time_et.as_deref();
+            let tip = tip.and_then(|t| epoch_seconds(&eastern(&g.game.game_date, t)?));
+            if tip.is_some_and(|t| now() > t + PUT_OFF_S) {
+                g.off = true;
+                news.lines.push(Line::Said(format!(
+                    "{} hasn't begun, hours after its time: not waiting for it",
+                    g.game.name()
+                )));
+            }
+        }
+    }
+
     /// The plays held now. Once the past is printed, what they change is news.
     fn take(&mut self, i: usize, next: Plays, news: &mut News) {
         let g = &mut self.games[i];
         let was = std::mem::replace(&mut g.held, next);
+        if g.held.rev > 0 {
+            g.off = false;
+        }
         if !self.opened {
             return;
+        }
+        if !g.shown && g.held.rev > 0 {
+            // Its first read failed: this is its past, not news.
+            return self.show(i, news);
         }
         let known: HashMap<i64, &Play> = was.plays.iter().map(|p| (p.play_id, p)).collect();
         let now: HashSet<i64> = g.held.plays.iter().map(|p| p.play_id).collect();
@@ -669,18 +739,16 @@ impl Feed {
         let mut fresh: Vec<(Play, bool)> = vec![];
         for p in &g.held.plays {
             let takes = self.keep.takes(p);
-            let corrected = match (g.printed.get(&p.play_id), known.get(&p.play_id)) {
-                (Some(before), _) => p.corrects(before),
-                // Known and not on screen: older than what was printed, or not a play to print
-                // until the league changed it.
-                (None, Some(before)) => {
-                    takes
-                        && p.position >= g.from
-                        && (!self.keep.takes(before) || p.corrects(before))
-                }
-                (None, None) => false,
-            };
-            let new = takes && !known.contains_key(&p.play_id);
+            let on_screen = g.printed.get(&p.play_id);
+            let corrected =
+                on_screen.is_some_and(|before| p.corrects(before) || self.keep.credits(before, p));
+            // Known and not on screen: older than what was printed, or not a play to print until
+            // the league changed it, which makes it a new one here.
+            let new = takes
+                && on_screen.is_none()
+                && known
+                    .get(&p.play_id)
+                    .is_none_or(|before| p.position >= g.from && !self.keep.takes(before));
             if corrected || new {
                 fresh.push((p.clone(), corrected));
             }
@@ -705,58 +773,83 @@ impl Feed {
         if !self.finals.is_empty() {
             news.lines.push(Line::Finals);
         }
-        for (i, g) in self.games.iter_mut().enumerate() {
-            let kept = g.held.plays.iter().filter(|p| self.keep.takes(p));
-            let mut lines = lines_of(i, true, kept.map(|p| (p.clone(), false)).collect());
-            lines.drain(..lines.len().saturating_sub(self.past));
-            let shown: Vec<&Play> = lines
-                .iter()
-                .flat_map(|l| match l {
-                    Line::Play { play, .. } => vec![play],
-                    Line::Subs { plays, .. } => plays.iter().collect(),
-                    _ => vec![],
-                })
-                .collect();
-            let last = g.held.plays.last().map_or(0, |p| p.position + 1);
-            g.from = shown.iter().map(|p| p.position).min().unwrap_or(last);
-            g.printed = shown.into_iter().map(|p| (p.play_id, p.clone())).collect();
-            let failed = g.failed.clone().filter(|_| g.held.rev == 0);
-            if self.one || !lines.is_empty() {
-                news.lines.push(Line::Head(i));
-            }
-            news.lines.extend(lines);
-            if let Some(why) = failed {
-                news.lines.push(Line::Failed(format!(
-                    "{}'s plays can't be read: {why}",
-                    g.game.name()
-                )));
-            } else if g.game.status != "scheduled" && g.held.rev == 0 && self.one {
-                news.lines.push(Line::Said(
-                    if self.follow {
-                        "no plays yet"
-                    } else {
-                        "no plays are kept of this game"
-                    }
-                    .into(),
-                ));
-            }
-            if g.held.r#final {
-                g.over = true;
-                news.lines.push(Line::Final(i));
-            }
+        for i in 0..self.games.len() {
+            self.show(i, news);
         }
         if !self.one && self.games.iter().any(to_tip) {
             news.lines.push(Line::ToTip);
         }
     }
+
+    /// Prints a game's past plays: the last few, under its head.
+    fn show(&mut self, i: usize, news: &mut News) {
+        let g = &mut self.games[i];
+        let kept = g.held.plays.iter().filter(|p| self.keep.takes(p));
+        let mut lines = lines_of(i, true, kept.map(|p| (p.clone(), false)).collect());
+        lines.drain(..lines.len().saturating_sub(self.past));
+        let shown: Vec<&Play> = lines
+            .iter()
+            .flat_map(|l| match l {
+                Line::Play { play, .. } => vec![play],
+                Line::Subs { plays, .. } => plays.iter().collect(),
+                _ => vec![],
+            })
+            .collect();
+        let last = g.held.plays.last().map_or(0, |p| p.position + 1);
+        g.from = shown.iter().map(|p| p.position).min().unwrap_or(last);
+        g.printed = shown.into_iter().map(|p| (p.play_id, p.clone())).collect();
+        let failed = g.failed.clone().filter(|_| g.held.rev == 0);
+        g.shown = failed.is_none();
+        if self.one || !lines.is_empty() {
+            news.lines.push(Line::Head(i));
+        }
+        news.lines.extend(lines);
+        // A game the night's list has as over is, whatever its plays say, or none can be read.
+        let over = g.held.r#final || g.game.status == "final";
+        if let Some(why) = failed {
+            news.lines.push(Line::Failed(format!(
+                "{}'s plays can't be read: {why}",
+                g.game.name()
+            )));
+        } else if g.game.status != "scheduled" && g.held.rev == 0 && self.one {
+            news.lines.push(Line::Said(
+                if self.follow {
+                    "no plays yet"
+                } else {
+                    "no plays are kept of this game"
+                }
+                .into(),
+            ));
+        }
+        if over && !g.over {
+            g.over = true;
+            news.lines.push(Line::Final(i));
+        }
+    }
 }
 
+/// The time, in seconds since 1970.
+#[cfg(not(test))]
+fn now() -> i64 {
+    #[cfg(target_arch = "wasm32")]
+    let ms = js_sys::Date::now();
+    #[cfg(not(target_arch = "wasm32"))]
+    let ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0.0, |d| d.as_secs_f64() * 1000.0);
+    (ms / 1000.0) as i64
+}
+
+#[cfg(test)]
+use tests::now;
+
 fn to_tip(g: &Followed) -> bool {
-    g.game.status == "scheduled" && g.held.rev == 0
+    g.game.status == "scheduled" && g.held.rev == 0 && !g.off
 }
 
 /// Plays (and whether each is a correction) one to a line, with a side's substitutions in a row on
-/// one line, however the league orders the two sides'.
+/// one line, however the league orders the two sides'. Two times out are two lines: between them are
+/// the plays that aren't printed.
 fn lines_of(game: usize, headed: bool, plays: Vec<(Play, bool)>) -> Vec<Line> {
     let mut out: Vec<Line> = vec![];
     // Where the lines of the substitutions in a row begin.
@@ -775,7 +868,8 @@ fn lines_of(game: usize, headed: bool, plays: Vec<(Play, bool)>) -> Vec<Line> {
         let from = *run.get_or_insert(out.len());
         let same = out[from..].iter_mut().find_map(|l| match l {
             Line::Subs { plays: held, .. }
-                if held[0].team == play.team && held[0].period == play.period =>
+                if (&held[0].team, held[0].period, &held[0].clock)
+                    == (&play.team, play.period, &play.clock) =>
             {
                 Some(held)
             }
@@ -1573,6 +1667,15 @@ pub(crate) async fn run(cx: &Cx, args: &[String]) {
                 },
             );
         }
+        for (i, ms) in news.again {
+            let id = feed.borrow().games[i].game.game_id.clone();
+            cx.call_into(
+                stream,
+                "sleep",
+                json!({ "ms": ms }),
+                move |_| json!({ "event": "_again", "game": id }),
+            );
+        }
         let feed = feed.borrow();
         let doc: Doc = news
             .lines
@@ -1648,6 +1751,15 @@ mod tests {
     const CASTLE: i64 = 1642264;
     const FLAGG: i64 = 1642843;
     const GAME: &str = "0022600400";
+
+    thread_local! {
+        static NOW: Cell<&'static str> = const { Cell::new("2026-12-22T20:00:00-05:00") };
+    }
+
+    /// The tests' clock: half an hour after the games' time, until one moves it.
+    pub(super) fn now() -> i64 {
+        epoch_seconds(NOW.get()).unwrap()
+    }
 
     fn play(id: i64, team: &str, who: (i64, &str), words: &str, points: i64) -> Value {
         json!({
@@ -1779,6 +1891,66 @@ mod tests {
         assert!(fills_in("misses 25-ft three", "misses 26-ft three"));
         assert!(fills_in("foul", "shooting foul"));
         assert!(fills_in("turnover", "turnover, bad pass out of bounds"));
+        // As the league sent them on 2026-12-22: before, after, and whether it is a correction.
+        let of = |kind: &str, who: Option<i64>, words: &str, points: i64, players: &[i64]| Play {
+            kind: kind.into(),
+            team: Some("GSW".into()),
+            player_id: who,
+            words: words.into(),
+            points,
+            players: players.to_vec(),
+            ..Default::default()
+        };
+        for (before, after, corrects) in [
+            (
+                of("2pt", Some(1), "makes 11-ft shot", 2, &[1]),
+                of("2pt", Some(1), "makes 11-ft floating jumper", 2, &[1]),
+                false,
+            ),
+            (
+                of("2pt", Some(1), "makes shot", 2, &[1]),
+                of("2pt", Some(1), "makes running dunk", 2, &[1]),
+                false,
+            ),
+            (
+                of("3pt", Some(1), "makes three", 3, &[1]),
+                of("3pt", Some(1), "makes step-back three", 3, &[1, 2]),
+                false,
+            ),
+            (
+                of("turnover", None, "team turnover", 0, &[]),
+                of("turnover", Some(1), "turnover, bad pass", 0, &[1]),
+                false,
+            ),
+            (
+                of("foul", None, "foul", 0, &[]),
+                of("foul", Some(1), "shooting foul", 0, &[1, 2]),
+                false,
+            ),
+            (
+                of("3pt", Some(1), "misses 24-ft three", 0, &[1]),
+                of("2pt", Some(1), "misses 20-ft jumper", 0, &[1]),
+                true,
+            ),
+            (
+                of("violation", Some(1), "violation", 0, &[1]),
+                of("violation", Some(2), "kicked ball violation", 0, &[2]),
+                true,
+            ),
+            // An assist taken away.
+            (
+                of("2pt", Some(1), "makes layup", 2, &[1, 2]),
+                of("2pt", Some(1), "makes layup", 2, &[1]),
+                true,
+            ),
+            (
+                of("rebound", Some(1), "offensive rebound", 0, &[1]),
+                of("rebound", Some(1), "defensive rebound", 0, &[1]),
+                true,
+            ),
+        ] {
+            assert_eq!(after.corrects(&before), corrects, "{before:?} {after:?}");
+        }
         assert!(!fills_in("offensive rebound", "defensive rebound"));
         assert!(!fills_in("makes layup", "misses layup"));
         assert!(!fills_in(
@@ -1898,10 +2070,12 @@ mod tests {
         push(&mut t, change(42, &[filled], &[], false));
         assert!(!t.all().contains("corrected"), "{}", t.all());
         let mut other = dunk(2);
+        other["player_id"] = json!(CASTLE);
+        other["player"] = json!("S. Castle");
         other["words"] = json!("makes tip layup");
         push(&mut t, change(43, &[other], &[], false));
         assert!(
-            t.all().contains("corrected: V. Wembanyama makes tip layup"),
+            t.all().contains("corrected: S. Castle makes tip layup"),
             "{}",
             t.all()
         );
@@ -1915,7 +2089,7 @@ mod tests {
         push(&mut t, change(46, &[], &[2], false));
         assert!(
             t.all()
-                .contains("  Q3   7:23  SAS           taken back: V. Wembanyama makes tip layup"),
+                .contains("  Q3   7:23  SAS           taken back: S. Castle makes tip layup"),
             "{}",
             t.all()
         );
@@ -2044,15 +2218,95 @@ mod tests {
             ),
             "{all}"
         );
+        // Castle is nobody's; once the league gives Wembanyama the assist, it is a play to print.
         let mut his = play(5, "SAS", (CASTLE, "S. Castle"), "makes cutting layup", 2);
+        push(&mut t, change(42, &[his.clone()], &[], false));
+        assert!(!t.all().contains("S. Castle makes"), "{}", t.all());
         his["players"] = json!([CASTLE, WEMBY]);
-        push(&mut t, change(42, &[his], &[], false));
+        push(&mut t, change(43, &[his], &[], false));
         assert!(
             t.all()
                 .contains("  Q3   7:23  yours   S. Castle makes cutting layup · SAS 75 DAL 71"),
             "{}",
             t.all()
         );
+        // One on screen already is said again when one of theirs is credited in it.
+        let mut hers = dunk(6);
+        hers["players"] = json!([WEMBY]);
+        push(&mut t, change(44, &[hers.clone()], &[], false));
+        hers["players"] = json!([WEMBY, FLAGG]);
+        push(&mut t, change(45, &[hers], &[], false));
+        assert_eq!(t.all().matches("corrected: ").count(), 1, "{}", t.all());
+    }
+
+    #[test]
+    fn a_game_put_off_is_not_waited_for() {
+        let games = json!([
+            game(GAME, "SAS", "DAL", "in_progress"),
+            game("0022600401", "LAL", "GSW", "scheduled"),
+        ]);
+        let mut t = term(games, vec![dunk(2)]);
+        t.run("cd /scout").run("plays");
+        up(&mut t);
+        push(&mut t, change(41, &[dunk(3)], &[], true));
+        assert!(
+            t.all().contains("the plays come as they happen"),
+            "the other may begin yet: {}",
+            t.all()
+        );
+        NOW.set("2026-12-22T22:31:00-05:00");
+        up(&mut t);
+        assert!(
+            t.all().contains("LAL at GSW hasn't begun, hours after its"),
+            "{}",
+            t.all()
+        );
+        assert_eq!(t.cursor_row().1, "/scout ❯");
+    }
+
+    #[test]
+    fn a_game_listed_as_over_is_over() {
+        let games = json!([
+            game("0022600399", "CHI", "MIA", "final"),
+            game(GAME, "SAS", "DAL", "in_progress"),
+        ]);
+        // Its plays were never kept: `term` answers rev 0 and not final.
+        let mut t = term(games, vec![dunk(2)]);
+        t.run("cd /scout").run("plays -n 5");
+        up(&mut t);
+        assert!(t.all().contains("  Final  CHI 78 MIA 71"), "{}", t.all());
+        push(&mut t, change(41, &[dunk(3)], &[], true));
+        assert_eq!(t.cursor_row().1, "/scout ❯");
+    }
+
+    #[test]
+    fn a_read_that_fails_is_asked_again() {
+        let mut t = term(one_game(), vec![]);
+        t.host
+            .answer("game_plays", |_| Err(Failure::new("the API is down")));
+        t.run("plays spurs");
+        up(&mut t);
+        assert!(t.all().contains("can't be read: the API is down"));
+        // Its past comes late, and is still only the last few.
+        t.host.answer("game_plays", |_| {
+            let plays: Vec<Value> = (1..=200).map(board).collect();
+            Ok(json!({ "rev": 200, "final": false, "plays": plays }))
+        });
+        push(&mut t, json!({ "event": "_again", "game": GAME }));
+        let boards = |t: &mut Term| t.all().matches("C. Flagg defensive rebound").count();
+        assert_eq!(boards(&mut t), PAST_ONE, "{}", t.all());
+        push(&mut t, change(201, &[board(201)], &[], false));
+        assert_eq!(boards(&mut t), PAST_ONE + 1);
+        // The last change of the game waits for a read that fails: it is still the last.
+        t.host.hold("game_plays");
+        up(&mut t);
+        push(&mut t, change(202, &[dunk(202)], &[], true));
+        assert!(!t.all().contains("Final"));
+        t.host
+            .release("game_plays", Err(Failure::new("the API is down")));
+        t.flush();
+        assert!(t.all().contains("Final  SAS 272 DAL 71"), "{}", t.all());
+        assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯");
     }
 
     #[test]
@@ -2169,6 +2423,18 @@ mod tests {
             t.all().contains("in L. Kornet · out V. Wembanyama"),
             "{}",
             t.all()
+        );
+        // Out and in again minutes later, with nothing printed between.
+        let mut back = sub(2, "SAS", (WEMBY, "V. Wembanyama"), "checks in");
+        back["clock"] = json!("PT02M10.00S");
+        let out = sub(1, "SAS", (WEMBY, "V. Wembanyama"), "checks out");
+        let mut t = term(one_game(), vec![out, back]);
+        t.run("plays --once");
+        let all = t.all();
+        assert!(
+            all.contains("7:23  yours   out V. Wembanyama")
+                && all.contains("2:10  yours   in V. Wembanyama"),
+            "{all}"
         );
     }
 
