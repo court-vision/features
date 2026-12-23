@@ -74,11 +74,12 @@ to do.
 ## The cat
 
 A command that waits says what for (`cx.wait("reading the games…")`). When the answer takes longer than
-a second, a cat dribbles down a court under that line, dunks, celebrates and turns around to do it at the
-other basket, until the answer is in (`src/shell/cat.rs`). `dime` has it until the first word of its
-answer. A quicker command never shows it, and none is held back for it. It stays in where there is no
-room for the court (48 columns, and 8 rows more than what is shown), into a pipe, and where the reader
-has asked for less motion. `cat cat` plays it until ⌃C.
+a second, a cat dribbles down a court under that line after a mouse, dunks and celebrates while the mouse
+slips back past it, and turns around to do it at the other basket, until the answer is in
+(`src/shell/cat.rs`). `dime` has it until the first word of its answer. A quicker command never shows it,
+and none is held back for it. It stays in where there is no room for the court (48 columns, and 8 rows
+more than what is shown), into a pipe, and where the reader has asked for less motion. `cat cat` plays it
+until ⌃C.
 
 ## The one boundary
 

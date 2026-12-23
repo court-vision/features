@@ -1,6 +1,7 @@
-//! The cat: what plays under a command that is taking its time. A cat dribbles down the court, dunks,
-//! celebrates, turns around and does it again at the other basket, for as long as the wait lasts
-//! (James, 2026-12-23: the rabbit's carrot in its GitHub comments, but a cat).
+//! The cat: what plays under a command that is taking its time. A cat dribbles down the court after a
+//! mouse, dunks and celebrates; the mouse slips back past it, and it turns around and does it all again
+//! at the other basket, for as long as the wait lasts (James, 2026-12-23: the rabbit's carrot in its
+//! GitHub comments, but a cat).
 //!
 //! [`frame`] is the picture at one beat, and [`play`] counts the beats while a command waits
 //! ([`Cx::wait`]). It comes out only once the wait is a long one, and goes the moment the answer is
@@ -21,17 +22,23 @@ pub const ROWS: usize = 8;
 const FLOOR: i32 = ROWS as i32 - 1;
 /// The narrowest and the widest court, in cells.
 const NARROW: u16 = 44;
-const WIDE: u16 = 60;
+const WIDE: u16 = 72;
 /// What a screen has beside it, both sides together.
 const SIDES: u16 = 4;
 
-/// The cat's own cells: nine across, four down.
-const CAT: i32 = 9;
+/// The cat's own cells, its tail among them: eleven across, four down.
+const CAT: i32 = 11;
 /// Its top row with its feet on the floor.
 const STANDS: i32 = FLOOR - 4;
 /// The basket's row, and how far from the cat's place the rim starts when it hangs there.
 const RIM: i32 = 2;
-const REACH: i32 = 9;
+const REACH: i32 = 12;
+/// The mouse's own cells, and how far ahead of the cat it starts and ends the run.
+const MOUSE: i32 = 7;
+const AHEAD: i32 = 5;
+const CLOSE: i32 = 2;
+/// How many cells it runs at each beat with nobody to keep ahead of.
+const SCURRY: i32 = 2;
 
 /// How many cells the cat runs at each beat, how far out it takes off, and how far back from the
 /// rim it lands, with room to celebrate.
@@ -44,27 +51,57 @@ const HANG: i32 = 7;
 const LAND: i32 = 2;
 const PARTY: i32 = 17;
 const FETCH: i32 = 4;
-const TURN: i32 = 3;
+const TURN: i32 = 4;
+/// The beat of the party the mouse comes back at.
+const SNEAKS: i32 = 3;
 
-type Pose = [&'static str; 4];
+type Pose<'a> = [&'a str; 4];
 
-/// The run, facing right: the legs of each step.
-const LEGS: [&str; 4] = ["  / \\    ", "  |\\     ", "  >|     ", "  /|     "];
-const EARS: &str = "  /\\_/\\  ";
-const LEAPS: Pose = ["  /\\_/\\ ●", " ( •o•)/ ", "~(   \\   ", " _/  /_  "];
-const SLAM: Pose = ["  /\\_/\\  ", " ( >o<)--", " /(  )   ", "~ / /    "];
+/// The run, facing right: the legs of each step, and the tail behind it as it wags.
+const LEGS: [&str; 4] = ["    / \\    ", "    |\\     ", "    >|     ", "    /|     "];
+const TAILS: [&str; 4] = ["_.-", "-~-", "'-.", "-~-"];
+const EARS: &str = "    /\\_/\\  ";
+const FACE: &str = "   (=•.•=) ";
+const LEAPS: Pose = [
+    "    /\\_/\\ ●",
+    "   (=•o•=)/",
+    "_.-(   \\   ",
+    "   _/  /_  ",
+];
+const SLAM: Pose = [
+    "    /\\_/\\   ",
+    "   (=>o<=)--",
+    "   /(  )    ",
+    "_.-' / /    ",
+];
 const HANGS: [Pose; 2] = [
-    ["  /\\_/\\  ", " ( ^.^)--", "~(  )    ", "  \\ \\    "],
-    ["  /\\_/\\  ", " ( ^.^)--", "~(  )    ", "  / /    "],
+    [
+        "    /\\_/\\   ",
+        "   (=^.^=)--",
+        "'-.(  )     ",
+        "    \\ \\     ",
+    ],
+    [
+        "    /\\_/\\   ",
+        "   (=^.^=)--",
+        "_.-(  )     ",
+        "    / /     ",
+    ],
 ];
-const LANDS: Pose = ["         ", "  /\\_/\\  ", " ( -.-)  ", "~/_>_>_  "];
+const LANDS: Pose = ["", EARS, "   (=-.-=) ", "~~~/_>_>_  "];
 const CHEERS: [Pose; 2] = [
-    ["\\ /\\_/\\ /", " \\(^o^)/ ", "  (   )  ", "   \\ \\ ~ "],
-    ["  /\\_/\\  ", "  (^o^)  ", " /(   )\\ ", " ~ | |   "],
+    [
+        " \\  /\\_/\\  /",
+        "  \\(=^o^=)/ ",
+        "    (   )   ",
+        "     \\ \\_.-'",
+    ],
+    [EARS, "   (=^o^=) ", "   /(   )\\ ", "'-._ | |   "],
 ];
-const WAITS: Pose = ["  /\\_/\\  ", " ( •.•)  ", "~(  \\_   ", "  | |    "];
-const HOLDS: Pose = ["  /\\_/\\  ", " ( •.•)  ", "~(  _/●  ", "  | |    "];
-const FRONT: Pose = ["  /\\_/\\  ", "  (•.•)  ", "  (_●_)  ", "   | |   "];
+const WAITS: Pose = [EARS, FACE, "'-.(  \\_   ", "    | |    "];
+const HOLDS: Pose = [EARS, FACE, "_.-(  _/●  ", "    | |    "];
+/// It sees the mouse.
+const STARES: Pose = [EARS, "   (=O.O=) ", "    (_●_)-.", "     | |   "];
 
 /// A basketball is orange in every theme, and so is its rim.
 fn orange() -> Style {
@@ -113,8 +150,23 @@ impl Court {
             // Nothing behind the cat shows through it.
             let from = row.len() - row.trim_start().len();
             for (i, c) in row.trim().chars().enumerate() {
-                let style = if c == '●' { orange() } else { tone::bold() };
+                let style = match c {
+                    '●' => orange(),
+                    // Whiskers.
+                    '=' => tone::mid(),
+                    _ => tone::bold(),
+                };
                 self.put(x + (from + i) as i32, y + r as i32, c, style);
+            }
+        }
+    }
+
+    /// The mouse on the floor, its tail's end at `x`.
+    fn mouse(&mut self, x: i32, t: i32) {
+        let body = ["~~(__•>", "-~(__•>"][(t % 2) as usize];
+        for (y, row) in [(FLOOR - 2, "   _()"), (FLOOR - 1, body)] {
+            for (i, c) in row.chars().enumerate().filter(|(_, c)| *c != ' ') {
+                self.put(x + i as i32, y, c, tone::mid());
             }
         }
     }
@@ -252,6 +304,28 @@ pub(super) fn doc(t: usize, w: u16) -> Doc {
         .collect()
 }
 
+/// How far the cat has run at beat `t` of its run.
+fn ran(t: i32) -> i32 {
+    (t as f32 * STRIDE) as i32
+}
+
+/// Where the mouse is at beat `t` of one way, and whether it is on its way back already (it is then
+/// placed as the next way sees it). It keeps just ahead of the cat, is off the court while the cat
+/// is at the basket, and slips back past the party to where the next chase starts.
+fn mouse(w: i32, t: i32) -> Option<(i32, bool)> {
+    let (_, starts, runs) = run(w);
+    let ahead = |t| starts + ran(t) + CAT + (AHEAD - t / 4).max(CLOSE);
+    let back = t - (runs + FLY + HANG + LAND + SNEAKS);
+    if back >= 0 {
+        return Some(((back * SCURRY - MOUSE).min(ahead(0)), true));
+    }
+    let x = match t < runs {
+        true => ahead(t),
+        false => ahead(runs - 1) + (t - runs + 1) * SCURRY,
+    };
+    (x < w).then_some((x, false))
+}
+
 fn draw(c: &mut Court, t: i32) {
     let (hangs, starts, runs) = run(c.w);
     let takes_off = hangs - LEAP;
@@ -268,20 +342,22 @@ fn draw(c: &mut Court, t: i32) {
     if (0..PARTY).contains(&party) {
         confetti(c, party, lands + CAT / 2);
     }
+    if let Some((x, back)) = mouse(c.w, t) {
+        c.back ^= back;
+        c.mouse(x, t);
+        c.back ^= back;
+    }
     let swings = [0, 1, 2, 3, 0, 3, 0];
     c.stage(usize::try_from(hang).map_or(0, |i| swings.get(i).copied().unwrap_or(0)));
 
     if fly < 0 {
         // The run: the ball leaves the paw, meets the floor and comes back.
-        let x = (starts + (t as f32 * STRIDE) as i32).min(takes_off);
+        let x = (starts + ran(t)).min(takes_off);
         let bounce = [1, 2, 3, 3, 2, 1][(t % 6) as usize];
-        let paw = match bounce {
-            1 => "~(  _/   ",
-            _ => "-(  \\_   ",
-        };
-        let legs = LEGS[(t % 4) as usize];
-        c.pose(x, STANDS, &[EARS, " ( •.•)  ", paw, legs]);
-        c.ball(x + 8, STANDS + bounce);
+        let paw = if bounce == 1 { "_/ " } else { "\\_ " };
+        let body = format!("{}(  {paw}  ", TAILS[(t / 2 % 4) as usize]);
+        c.pose(x, STANDS, &[EARS, FACE, &body, LEGS[(t % 4) as usize]]);
+        c.ball(x + CAT, STANDS + bounce);
     } else if hang < 0 {
         // Up, with the ball over its head.
         let x = takes_off + (fly + 1) * LEAP / (FLY + 1);
@@ -310,7 +386,11 @@ fn draw(c: &mut Court, t: i32) {
         let near = lands + CAT;
         c.ball(basket - (basket - near) * fetch / (FETCH - 1), FLOOR - 1);
     } else {
-        c.pose(lands, STANDS, if turn == 0 { &HOLDS } else { &FRONT });
+        c.pose(lands, STANDS, if turn == 0 { &HOLDS } else { &STARES });
+        if turn > 0 {
+            let look = tone::warn().add_modifier(Modifier::BOLD);
+            c.put(lands + CAT / 2 + 1, STANDS - 1, '!', look);
+        }
     }
 }
 
@@ -376,6 +456,30 @@ mod tests {
                 }
             }
             assert!(text(dunk(w), w)[RIM as usize + 1].contains('●'));
+        }
+    }
+
+    #[test]
+    fn the_mouse_is_chased_and_slips_back_past_the_cat() {
+        for w in NARROW..=WIDE {
+            let (_, starts, runs) = run(i32::from(w));
+            let way = one_way(w) as i32;
+            let ran_from = |t| mouse(i32::from(w), t).expect("a mouse").0;
+            // Ahead of the cat and of its ball all the way down the court, and never far.
+            for t in 0..runs {
+                let gap = ran_from(t) - (starts + ran(t) + CAT);
+                assert!((CLOSE..=AHEAD).contains(&gap), "{t} on {w}: {gap}");
+                assert_eq!(text(t as usize, w).concat().matches("(__•>").count(), 1);
+            }
+            // Gone while the cat hangs from the rim and lands.
+            for t in runs + FLY + 3..runs + FLY + HANG + LAND {
+                assert_eq!(mouse(i32::from(w), t), None, "{t} on {w}");
+            }
+            // Back where the next chase starts, waiting to be seen.
+            for t in way - TURN..way {
+                assert_eq!(mouse(i32::from(w), t), Some((ran_from(0), true)));
+                assert_eq!(text(t as usize, w).concat().matches("<•__)").count(), 1);
+            }
         }
     }
 
@@ -487,7 +591,7 @@ mod tests {
         t.run("cat cat");
         // A screen that keeps still gets the picture.
         let all = t.all();
-        assert!(all.contains("( >o<)--====="), "{all}");
+        assert!(all.contains("(=>o<=)--====="), "{all}");
         assert!(all.trim_end().ends_with('❯'), "{all}");
 
         let mut t = no_teams();
