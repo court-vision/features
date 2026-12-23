@@ -1378,6 +1378,41 @@ fn free_agents_who_play_a_day() {
 }
 
 #[test]
+fn the_free_agents_say_where_an_add_is_typed() {
+    let mut t = term();
+    t.host.answer("week", |_| {
+        let mut w = week();
+        let wed = json!({ "key": "wed", "label": "Wed 12/23", "index": 2, "today": false, "date": "2026-12-23",
+                          "kind": "future", "starts": 7, "lineup": [] });
+        w["days"].as_array_mut().unwrap().push(wed);
+        Ok(w)
+    });
+    let scheduled = |_: &Value| {
+        let mut f = free_agents_answer();
+        f["day"] = json!({ "index": 2, "key": "wed", "label": "Wed 12/23", "kind": "future" });
+        f["scheduled"] = json!(true);
+        Ok(f)
+    };
+    t.host.answer("terminal", scheduled);
+    // The line wraps where the screen ends.
+    let says = |t: &mut Term, tail: &str| {
+        let all = t.all();
+        let one_line = all.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(one_line.contains(tail), "{tail}\n{all}");
+    };
+    t.run("fa wed");
+    says(&mut t, "· cd wed, then add white schedules it");
+    t.run("cd tue").run("fa wed");
+    says(&mut t, "· cd ../wed, then add white schedules it");
+    t.run("cd ../wed").run("fa");
+    says(&mut t, "· add white schedules it");
+    // From a later day's folder an add would wait for that day: tonight's is made outside it.
+    t.host.answer("terminal", |_| Ok(free_agents_answer()));
+    t.run("fa tue");
+    says(&mut t, "· cd .., then add white picks him up");
+}
+
+#[test]
 fn games_ask_for_a_day_of_the_week_by_its_date() {
     let mut t = term();
     t.host.answer("terminal", |_| {
@@ -1536,6 +1571,13 @@ fn today_names_the_command_that_makes_each_move() {
         t.host.calls_of("terminal"),
         vec![json!({ "teamId": 7, "what": "today", "query": {} })]
     );
+    // Typed in another day's folder they would change that day: it says how to get out of it first.
+    let first = "a command works on the day you're in, so for today cd .. first";
+    assert!(!all.contains(first), "{all}");
+    t.run("cd tue").run("today");
+    assert!(!t.all().contains(first), "{}", t.all());
+    t.run("cd ../mon").run("today");
+    assert!(t.all().contains(first), "{}", t.all());
 
     t.host.answer("terminal", |_| {
         Ok(json!({ "day": "Tue 12/22", "adds_blocked": "Every add is used (7 of 7)" }))

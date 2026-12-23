@@ -13,7 +13,7 @@ use super::data::{
     MatchupRead, NewsItem, NewsPlayer, NewsRead, NightGame, NightRead, PickupRow, PickupsRead,
     RosterCell, RosterRead, RosterRow, SideScore, TeamWeek, TodayMove, TodayRead, WeekTag, Who,
 };
-use super::paths::{fold, Choice, ShellTeam};
+use super::paths::{fold, Choice, Place, ShellTeam};
 use super::print::{
     acc, bold, dim, down, err, live, mid, note, plain, tone, up, warn, Block, Doc, Seg, Table,
 };
@@ -136,6 +136,24 @@ fn tag(week: &TeamWeek, index: usize) -> Option<DayTag> {
     })
 }
 
+/// The line that takes the prompt where a write is for `day` (None: today), when it isn't there:
+/// "cd ..", "cd thu", "cd ../thu". A write works on the day folder it is typed in, today outside one.
+fn step_to(cx: &Cx, day: Option<&DayTag>) -> Option<String> {
+    let at = match cx.place(&cx.cwd()) {
+        Ok(Place::Day { day: at, key, .. }) => Some((at, key)),
+        _ => None,
+    };
+    match (day, at) {
+        (None, None) => None,
+        (None, Some((Some(d), _))) if d.today => None,
+        (None, Some((None, key))) if fold(&key) == "today" => None,
+        (None, Some(_)) => Some("cd ..".into()),
+        (Some(to), None) => Some(format!("cd {}", to.key)),
+        (Some(to), Some((Some(d), _))) if d.index == to.index => None,
+        (Some(to), Some(_)) => Some(format!("cd ../{}", to.key)),
+    }
+}
+
 /// The widest of a table's layouts that fits the screen (they come widest first), else the last.
 fn fitting(cx: &Cx, mut layouts: Vec<Table>) -> Block {
     let cols = cx.st(|s| s.cols);
@@ -174,11 +192,11 @@ pub(crate) async fn today(cx: &Cx, args: &[String]) {
     }
     let reading = format!("{}'s moves for today", team.name);
     if let Some(t) = read::<TodayRead>(cx, "today", Some(&team), json!({}), &reading).await {
-        cx.print(today_doc(&team.name, &t));
+        cx.print(today_doc(cx, &team.name, &t));
     }
 }
 
-fn today_doc(team: &str, t: &TodayRead) -> Doc {
+fn today_doc(cx: &Cx, team: &str, t: &TodayRead) -> Doc {
     let day = t.day.as_ref().map(|d| format!(" · {d}"));
     let mut doc = vec![para(vec![
         bold(team),
@@ -186,6 +204,13 @@ fn today_doc(team: &str, t: &TodayRead) -> Doc {
     ])];
     if t.moves.is_empty() {
         doc.push(note("nothing to do: your best lineup is in"));
+    }
+    if let Some(step) = step_to(cx, None).filter(|_| t.moves.iter().any(|m| m.write.is_some())) {
+        doc.push(para(vec![
+            dim("a command works on the day you're in, so for today "),
+            acc(step),
+            dim(" first"),
+        ]));
     }
     for m in &t.moves {
         let mut line = vec![plain(m.title.clone())];
@@ -829,7 +854,7 @@ fn fa_doc(cx: &Cx, f: &FreeAgentsRead, days: &[DayTag], ask: &FaAsk) -> Doc {
         tail.push(format!("{} of {}", f.rows.len(), f.found));
     }
     tail.extend(f.adds.as_ref().and_then(adds_words));
-    tail.push(how_to_add(f));
+    tail.push(how_to_add(cx, f));
     doc.push(para(vec![dim(tail.join(" · "))]));
     doc
 }
@@ -923,12 +948,14 @@ fn adds_words(a: &Adds) -> Option<String> {
     Some(said)
 }
 
-fn how_to_add(f: &FreeAgentsRead) -> String {
+fn how_to_add(cx: &Cx, f: &FreeAgentsRead) -> String {
     let name = f.rows.first().map(|r| r.player.name.as_str());
     let last = name.and_then(|n| n.split(' ').nth(1)).unwrap_or("name");
-    let add = format!("add {}", last.to_lowercase());
-    match (&f.day, &f.adds_from) {
-        (Some(d), _) if f.scheduled => format!("cd {}, then {add} schedules it", d.key),
+    let day = f.day.as_ref().filter(|_| f.scheduled);
+    let step = step_to(cx, day).map(|s| format!("{s}, then "));
+    let add = format!("{}add {}", step.unwrap_or_default(), last.to_lowercase());
+    match (day, &f.adds_from) {
+        (Some(_), _) => format!("{add} schedules it"),
         (_, Some(from)) => format!("{add} now counts from {}", weekday(from)),
         _ => format!("{add} picks him up"),
     }
