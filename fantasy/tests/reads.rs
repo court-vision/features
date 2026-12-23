@@ -82,6 +82,21 @@ fn a_matchup_shows_the_day_asked_for_in_the_readers_zone() {
 }
 
 #[test]
+fn a_past_game_he_sat_out_has_no_points() {
+    let mut req = sample();
+    let monday = &mut req.week.week.days[0];
+    let mine = &mut monday.your_team.roster;
+    let him = mine.iter_mut().find(|p| p.had_game == Some(true) && p.fpts.is_some()).expect("one who played");
+    let name = him.name.clone();
+    him.fpts = None;
+    let m = read(&req, json!({"what": "matchup", "day": 0}));
+    let you = rows(&m, "/day/rows").iter().map(|r| &r["you"]).find(|y| y["player"]["name"] == name.as_str());
+    let you = you.expect("his row");
+    assert_eq!(you["game"]["state"], "dnp");
+    assert_eq!((&you["points"], &you["projected"]), (&Value::Null, &json!(false)));
+}
+
+#[test]
 fn a_category_matchup_is_scored_in_categories() {
     let mut req = sample();
     let live = req.week.live.as_mut().expect("live");

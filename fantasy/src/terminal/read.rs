@@ -192,7 +192,7 @@ pub(super) fn who(name: &str, nba_id: Option<i64>, id: i64) -> Who {
 /// ESPN's word on a player's health in the shell's few letters; none when he is fine.
 pub(super) fn health(status: Option<&str>) -> Option<&'static str> {
     match status?.to_uppercase().as_str() {
-        "OUT" | "INJURY_RESERVE" => Some("out"),
+        "OUT" | "O" | "IL" | "IL+" | "INJURY_RESERVE" => Some("out"),
         "SUSPENSION" => Some("suspended"),
         "DOUBTFUL" => Some("doubtful"),
         "QUESTIONABLE" => Some("questionable"),
@@ -221,6 +221,7 @@ mod tests {
     fn health_is_said_in_a_word() {
         assert_eq!(health(Some("INJURY_RESERVE")), Some("out"));
         assert_eq!(health(Some("day_to_day")), Some("day to day"));
+        assert_eq!(health(Some("IL+")), Some("out"), "another provider's word");
         assert_eq!(health(Some("ACTIVE")), None);
         assert_eq!(health(None), None);
     }
