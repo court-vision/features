@@ -24,6 +24,7 @@ mod cmds;
 mod dime;
 mod plays;
 mod team;
+mod watch;
 mod writes;
 
 use std::cell::{Cell, RefCell};
@@ -156,7 +157,8 @@ impl Failure {
 /// | `team_games` | `{team}` (`SAS`) | the API's schedule of that team, the whole season, or null |
 /// | `game_plays` | `{date, gameId}` | the API's plays of that game (`{rev, final, plays}`), or null |
 /// | `plays` | `{games, stream}` (game ids) | nothing, once stopped: holds the live wire's stream of those games' plays, and reconnects it when it drops; through [`Shell::event`] come `{"event": "_up"}` each time it is up (the shell then reads the games), `{"event": "_lost"}` when it drops, and `{"event": "plays", "data": …}` with each change as the wire sent it |
-/// | `plays_stop` | `{stream}` | nothing: stop that stream |
+/// | `live` | `{stream}` | the same for the night's box scores: `{"event": "lines", "data": …}` with the players' lines that changed, and `{"event": "final", "data": …}` when a game ends |
+/// | `plays_stop` | `{stream}` | nothing: stop that stream (of `plays` or `live`) |
 /// | `nav` | `{path, href, teamId, day}` | nothing, or a failure: move the page (the command line opens it in a browser) |
 /// | `open` | `{name, nbaId, espnId}` | `{where}`: open a player (the stats pane, Scout, a browser) |
 /// | `mode` | `{view}` | nothing: a full-screen view opened (its title) or closed (null) |

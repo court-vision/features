@@ -200,11 +200,11 @@ impl Native {
         answer
     }
 
-    /// Some games' plays off the live wire, until the shell stops them. The wire ends a stream
-    /// every ten minutes or so, and a network drops one: it is asked for again, and the shell
-    /// reads its games anew each time it is up.
-    fn plays(&self, args: &Value) -> Fut<Answered> {
-        let (Some(ask), Some(stream)) = (calls::plays(args), args["stream"].as_u64()) else {
+    /// Some games' plays, or the night's box scores, off the live wire until the shell stops them.
+    /// The wire ends a stream every ten minutes or so, and a network drops one: it is asked for
+    /// again, and the shell reads what it shows anew each time it is up.
+    fn wired(&self, args: &Value, ask: Option<Ask>) -> Fut<Answered> {
+        let (Some(ask), Some(stream)) = (ask, args["stream"].as_u64()) else {
             return now(Err(Failure::new("the games to follow didn't read")));
         };
         let wire = match self.api.wire() {
@@ -333,7 +333,8 @@ impl Host for Native {
             "nav" => now(self.show(calls::page(&self.api.app(), &args))),
             "open" => now(self.show(calls::sheet(&self.api.app(), &args))),
             "dime_turn" => self.turn(&args),
-            "plays" => self.plays(&args),
+            "plays" => self.wired(&args, calls::plays(&args)),
+            "live" => self.wired(&args, Some(calls::live())),
             "dime_stop" | "plays_stop" => {
                 self.stop_stream(&args);
                 now(Ok(Value::Null))

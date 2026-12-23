@@ -1911,7 +1911,7 @@ impl Cx {
     }
 
     /// Runs a call beside the command, its answer an event of the stream.
-    fn call_into(
+    pub(super) fn call_into(
         &self,
         stream: u32,
         kind: &'static str,

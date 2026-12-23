@@ -24,7 +24,7 @@ use super::{dime, plays, team, writes, Cx, Failure};
 use crate::data::{GameLog, PlayerStats, ViewInput};
 
 /// Each command: its name, what Tab completes after it, and its line in `help`.
-pub(crate) const TABLE: [(&str, ArgKind, &str); 26] = [
+pub(crate) const TABLE: [(&str, ArgKind, &str); 27] = [
     (
         "cd",
         ArgKind::Path,
@@ -34,6 +34,11 @@ pub(crate) const TABLE: [(&str, ArgKind, &str); 26] = [
         "ls",
         ArgKind::Path,
         "what is here: your teams, a week, a day",
+    ),
+    (
+        "cat",
+        ArgKind::Path,
+        "a lineup, spot by spot: any team's today, or a day's (cat . is where the prompt is)",
     ),
     ("pwd", ArgKind::None, "where the prompt is"),
     (
@@ -51,7 +56,7 @@ pub(crate) const TABLE: [(&str, ArgKind, &str); 26] = [
         ArgKind::Words {
             days: true,
             words: &[],
-            flags: &[],
+            flags: &team::MATCHUP_FLAGS,
         },
         "the score, and a day of it spot against spot (today, unless you name one)",
     ),
@@ -166,13 +171,14 @@ pub(crate) fn commands(home: &str) -> Vec<(&'static str, ArgKind, &'static str)>
 }
 
 /// What follows each command's name in `help`, in the order of [`TABLE`].
-const USAGE: [&str; 26] = [
+const USAGE: [&str; 27] = [
     " [place | .. | - | ~]",
     " [place | @macro]",
+    " [team | day | .]",
     "",
     " [place]",
     "",
-    " [day]",
+    " [day] [--watch]",
     " [them]",
     " [day] [--pos C] [--n 15] [--waivers | --free]",
     "",
@@ -205,6 +211,7 @@ pub(crate) async fn run(cx: Cx, cmd: usize, args: Vec<String>, rest: String) {
     match TABLE[cmd].0 {
         "cd" => cd(&cx, &args).await,
         "ls" => ls(&cx, &args).await,
+        "cat" => cat(&cx, &args).await,
         "pwd" => {
             let cwd = cx.st(|s| s.cwd.clone().unwrap_or_default());
             cx.print(vec![Block::Line(vec![plain(path_text(&cwd))])]);
@@ -494,6 +501,73 @@ pub(crate) async fn read_team(cx: &Cx, team: &ShellTeam, cmd: &str) -> Option<Rc
             None
         }
     }
+}
+
+/// `cat`: a lineup, spot by spot, as ESPN holds it: a team's on today, a day folder's on that day. A
+/// team's name alone will do from anywhere, and it needn't be the team the prompt is in.
+async fn cat(cx: &Cx, args: &[String]) {
+    if let Some(w) = args.get(1) {
+        return cx.print(vec![err(
+            "cat",
+            format!("one place at a time: what is \"{w}\"?"),
+        )]);
+    }
+    cx.teams().await;
+    cx.live(vec![]);
+    let arg = args.first().map_or(".", String::as_str);
+    let teams = [WEEK_DIR.to_string()];
+    let in_week = cx.cwd().first() == teams.first();
+    let lineup = |p: &Result<Place, String>| matches!(p, Ok(Place::Team(_) | Place::Day { .. }));
+    let here = cx.place(&resolve_path(&cx.cwd(), arg));
+    let place = if lineup(&here) {
+        here
+    } else {
+        // A team's name, whatever else it names from here (a team can be called Scout).
+        let named = cx.place(&resolve_path(&teams, arg));
+        if lineup(&named) || (here.is_err() && !in_week) {
+            named
+        } else {
+            here
+        }
+    };
+    // `today` is the day the week says it is once it is read, not the one it was.
+    let says_today = fold(arg.trim_end_matches('/').rsplit('/').next().unwrap_or("")) == "today";
+    let (team, day) = match place {
+        Ok(Place::Team(team)) => (team, None),
+        Ok(Place::Day { team, key, .. }) => (team, (!says_today).then_some(key)),
+        Ok(_) => {
+            let why = "that is no lineup: name a team, as ls ~ lists them, or a day of one";
+            return cx.print(vec![err("cat", why)]);
+        }
+        Err(e) => return cx.print(vec![err("cat", e)]),
+    };
+    let Some(week) = read_team(cx, &team, "cat").await else {
+        return;
+    };
+    let found = week.days.iter().find(|d| match &day {
+        Some(key) => d.key == *key,
+        None => d.today,
+    });
+    cx.print(match (found, day) {
+        (Some(d), _) => {
+            let mut doc = day_list(cx, &week, d.index);
+            if let Some(Block::Line(head)) = doc.first_mut() {
+                head.insert(1, dim(format!("{} · ", team.name)));
+            }
+            doc
+        }
+        (None, Some(key)) => vec![err(
+            "cat",
+            format!("{} has no day {key} this week", team.slug),
+        )],
+        (None, None) => vec![err(
+            "cat",
+            format!(
+                "today isn't in {}'s week: name a day, as cat {}/mon",
+                team.name, team.slug
+            ),
+        )],
+    });
 }
 
 /// `ls /week`: each team as a folder, with where it stands once the overview is read.

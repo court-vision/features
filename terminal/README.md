@@ -2,7 +2,7 @@
 
 The whole terminal: the shell that runs in the web app's terminal pane, drawn with
 [ratatui](https://ratatui.rs). It reads typed bytes the way a program reads stdin, keeps the line,
-the history and Tab, runs every command (`cd`, `ls`, `today`, `matchup`, `roster`, `fa`, `games`,
+the history and Tab, runs every command (`cd`, `ls`, `cat`, `today`, `matchup`, `roster`, `fa`, `games`,
 `news`, `plays`, `stats`, `view`, `swap`, `add`, `drop`, `dime`, the macros), and paints what they
 print as escape codes. One crate, two homes:
 
@@ -39,6 +39,7 @@ cv logout
 - **`plays`** needs no sign-in outside a team's folder. It follows the live wire until the games end
   or ⌃C; into a pipe it prints what has happened so far. Words after the name keep only some kinds of
   play: `plays spurs rebounds`, `plays wembanyama threes blocks`, `plays steals`.
+- **`matchup --watch`** follows it the same way.
 - `CV_API` points it at another API (https, or one on this computer), `CV_WIRE` at another live wire
   and `CV_APP` at another app; each API has a sign-in of its own. `NO_COLOR` turns the colors off.
 
@@ -71,6 +72,7 @@ looks.
 | `src/shell/team.rs` | a team day to day: `today`, `matchup`, `roster`, `fa`, `games`, `news`, `pickups` |
 | `src/shell/writes.rs` | `swap`, `start`, `bench`, `add`, `drop`: the plan, `Send to ESPN? [y/N]`, the send |
 | `src/shell/dime.rs` | `dime`: Dime's answer as it streams |
+| `src/shell/watch.rs` | `matchup --watch`: the matchup redrawn as the live wire pushes box scores |
 | `src/shell/plays.rs` | `plays`: a game's plays (your matchup's, every game's) as the live wire pushes them |
 | `src/shell/data.rs` | the host's answers, as the shell reads them |
 | `src/shell/tests.rs` | the shell end to end: keys in, a terminal model's screen out (vt100) |
