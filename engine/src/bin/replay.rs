@@ -4,7 +4,7 @@
 //!     replay seasons 2019-20..2025-26 --preseason C.json --weights W.json
 //!     replay seasons 2023-24..2025-26 ... --set minutes.half_life=2.5,4 --set minutes.near_slope=0.12
 //!     replay seasons 2023-24..2025-26 ... --out idea.jsonl --against main.jsonl
-//!     replay try 2019-20..2026-27 --idea recent-minutes ...    # an idea from experiments/ideas.json, on the scoreboard
+//!     replay try 2019-20..2026-27 --idea shorter-memory ...    # an idea from experiments/ideas.json, on the scoreboard
 //!     replay saved 2026-27                                     # every saved morning built again, and compared
 //!     replay saved 2026-27 --weights W.json --set ...          # and scored, on what was really known
 //!

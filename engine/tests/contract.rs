@@ -273,6 +273,7 @@ fn explain_reads_the_parts() {
     assert_eq!(e.skill.games_played, 4);
     assert_eq!(e.skill.season_minutes, Some(34.0));
     assert_eq!(e.role.minutes, p.minutes);
+    assert_eq!((e.role.recent_minutes, e.role.recent_next), (Some(34.0), Some(34.0)));
     assert_eq!(e.games.expected, p.games);
     assert_eq!(e.games.team_games_left, 4);
     assert!(explain(&s, 99).is_none());
@@ -281,6 +282,7 @@ fn explain_reads_the_parts() {
     let waiting = explain(&s, 5).unwrap();
     assert!(waiting.games.not_yet_played);
     assert_eq!(waiting.skill.prior_minutes, Some(18.0));
+    assert_eq!((waiting.role.recent_minutes, waiting.role.recent_next), (None, None));
     // his first game will be short of the projection's minutes, and a player who never sat out is short of none
     assert!(waiting.role.short_next > 0.2 && e.role.short_next == 0.0);
     // unless a note says the minutes: they stand as they are

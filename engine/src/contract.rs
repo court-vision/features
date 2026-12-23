@@ -612,7 +612,10 @@ pub struct Skill {
 pub struct RoleExplain {
     /// A game, when he plays, over the games he is expected to play.
     pub minutes: f64,
+    /// His minutes so far, the newer games counting for more, as the season to come reads them.
     pub recent_minutes: Option<f64>,
+    /// And as his next game does, leaning on the last few.
+    pub recent_next: Option<f64>,
     /// Minutes gained per vacated minute.
     pub slope: Option<f64>,
     /// Regulars' minutes missing from his games so far, and expected ahead, a game.
@@ -653,6 +656,7 @@ pub fn explain(state: &State, player_id: i64) -> Option<Explain> {
         role: RoleExplain {
             minutes: p.minutes,
             recent_minutes: parts.recent_minutes,
+            recent_next: p.recent_next,
             slope: parts.slope,
             missing_so_far: parts.missing_so_far,
             missing_ahead: parts.missing_ahead,

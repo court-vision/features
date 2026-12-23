@@ -1,31 +1,8 @@
 [
   {
-    "id": "recent-minutes",
-    "name": "Lean minutes on his last few games, less so further out",
-    "why": "The model looks back over about six games of minutes for every game ahead. His last two or three say more about tonight, and less about next month.",
-    "kind": "new",
-    "aim": "points",
-    "grid": {
-      "minutes.near_memory": [1.5, 2.5, 4.0],
-      "minutes.near_memory_half_life": [2.0, 5.0, 10.0]
-    }
-  },
-  {
-    "id": "recent-minutes-bench",
-    "name": "Lean minutes on his last few games, less so for regulars",
-    "why": "The first form of this helped players off the bench and hurt the ones who play 30 minutes. A regular's minutes come back to his usual ones after an odd night, so the more he usually plays the less his last games count.",
-    "kind": "new",
-    "aim": "points",
-    "grid": {
-      "minutes.near_memory": [1.0, 1.5],
-      "minutes.near_memory_half_life": [10.0, 20.0],
-      "minutes.near_memory_regular": [40.0, 50.0, 70.0]
-    }
-  },
-  {
     "id": "shorter-memory",
-    "name": "Lean minutes on his last few games, for every game ahead",
-    "why": "The simpler form of the same idea: one memory, shorter or longer, however far ahead the game is.",
+    "name": "Look back over fewer games of minutes, or more",
+    "why": "The model reads about six games of minutes for the season to come. A shorter memory, or a longer one, however far ahead the game is.",
     "kind": "new",
     "aim": "points",
     "grid": { "minutes.half_life": [2.5, 4.0, 9.0, 12.0] }
@@ -52,9 +29,18 @@
     "needs": "The engine counts every game of the season the same, per minute."
   },
   {
+    "id": "part-recent-minutes",
+    "name": "Tonight's minutes lean on his last few games, a regular's by less",
+    "why": "His last two or three games say more about tonight, and less about next month. Leaning on them alike for everyone helped players off the bench and hurt the ones who play 30 minutes, whose minutes come back to their usual ones after an odd night. Without it, about six games of minutes for every game ahead.",
+    "kind": "live",
+    "since": "2026-12-24",
+    "aim": "points",
+    "grid": { "minutes.near_memory_half_life": [0.0] }
+  },
+  {
     "id": "part-projection-weight",
     "name": "The preseason projection counts for less in the next games",
-    "why": "Its minutes are worth a quarter of a game he has played tonight, and three games far ahead. Without it, three for every game.",
+    "why": "Its minutes are worth half a game he has played tonight, and three games far ahead. Without it, three for every game.",
     "kind": "live",
     "since": "2026-12-20",
     "grid": { "minutes.near_prior_half_life": [0.0] }

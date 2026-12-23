@@ -521,8 +521,15 @@ mod tests {
     }
 
     #[test]
-    fn the_near_memory_is_read_and_the_live_file_has_none() {
+    fn the_near_memory_is_read_and_a_file_without_one_has_none() {
         let mut d = doc();
+        // the live file leans the next games on the newest ones, and a regular's by less
+        let live = Coefficients::from_json(&d).unwrap();
+        assert!(live.near_memory.unwrap() < live.minutes_half_life && live.near_memory_half_life > 0.0);
+        assert!(live.near_memory_regular.unwrap() > 36.0);
+        for part in ["near_memory", "near_memory_half_life", "near_memory_regular"] {
+            d["minutes"].as_object_mut().unwrap().remove(part);
+        }
         assert_eq!(Coefficients::from_json(&d).unwrap().near_memory, None);
         d["minutes"]["near_memory"] = 2.5.into();
         d["minutes"]["near_memory_half_life"] = 5.0.into();
