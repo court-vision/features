@@ -1,6 +1,7 @@
 //! The terminal's macros (`POST /v1/terminal/macro`): who `@fa:5`, `@worst`, `@out`, `@idle`, `@bench` and
 //! `@opp` name on a team's week, worked out here so the shell (the web pane, the `cv` command line) only
-//! prints them.
+//! prints them. And its writes' plans (`POST /v1/terminal/plan`): what `swap`, `start`, `bench`, `drop` and
+//! `add` would do on the week, and the write that makes it, which the backend keeps for the send.
 //!
 //! The backend sends the facts it read for the week (`week`, as `/v1/week` takes them), the desk's own
 //! (`desk`: stream lanes, pickups, protections, the pool's games), the free agents the search ranked
@@ -14,6 +15,7 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use axum::Json;
 use fantasy::terminal::macros::{self, MacroAnswer, MacroRequest};
+use fantasy::terminal::plans::{self, PlanAnswer, PlanRequest};
 use fantasy::week::{check_facts, BAD};
 
 use crate::answer::{Answer, Refusal, WithMs};
@@ -32,4 +34,18 @@ pub async fn macro_picks(
     }
     let players = req.pool.len();
     respond(config, "terminal_macro", players, move || macros::answer(&req)).await
+}
+
+/// What a write would do on a team's week as ESPN holds it, and the write that makes it; or why it
+/// can't be made.
+pub async fn write_plan(
+    State(config): State<Config>,
+    req: Result<Json<PlanRequest>, JsonRejection>,
+) -> Answer<WithMs<PlanAnswer>> {
+    let Json(req) = req.map_err(Refusal::unreadable(BAD))?;
+    if let Err(refused) = check_facts(&req.week) {
+        return Err(Refusal::coded(StatusCode::BAD_REQUEST, &refused.message, Some(&refused.code)));
+    }
+    let players = req.pool.len();
+    respond(config, "terminal_plan", players, move || plans::answer(&req)).await
 }

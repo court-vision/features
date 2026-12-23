@@ -32,7 +32,8 @@ use crate::week::board::{
 const IR_STATUSES: [&str; 5] = ["OUT", "O", "IL", "IL+", "INJURY_RESERVE"];
 
 /// One slot change: from the slot ESPN's board shows to the one asked for.
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, JsonSchema)]
+#[schemars(rename = "LineupMove")]
 pub struct Move {
     pub player_id: i64,
     pub from_slot_id: i64,

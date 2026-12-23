@@ -275,6 +275,9 @@ pub(crate) async fn run(cx: &Cx, cmd: &str, words: &[String]) {
     }
     cx.teams().await;
     cx.live(vec![]);
+    if let Some(why) = cx.teams_failed() {
+        return cx.print(vec![err(cmd, why)]);
+    }
     let Some(team) = cx.cwd_team() else {
         return cx.print(vec![err(
             cmd,
@@ -344,7 +347,7 @@ pub(crate) async fn run(cx: &Cx, cmd: &str, words: &[String]) {
     cx.land(plan_doc(cx, &plan));
     let flags = &line.flags;
     if flags.dry {
-        cx.tell("forget", json!({ "id": plan.id }));
+        cx.tell("forget", json!({ "id": plan.id, "teamId": team.id }));
         return cx.print(vec![note("--dry · nothing sent")]);
     }
     if flags.yes {
@@ -353,10 +356,17 @@ pub(crate) async fn run(cx: &Cx, cmd: &str, words: &[String]) {
             dim("[y/N] "),
             plain("-y"),
         ])]);
+    } else if cx.batch() {
+        cx.tell("forget", json!({ "id": plan.id, "teamId": team.id }));
+        cx.fail();
+        return cx.print(vec![note(
+            "not sent · nobody to ask here: -y sends without asking",
+        )]);
     } else {
         let answer = cx.ask(vec![plain("  Send to ESPN? "), dim("[y/N] ")]).await;
         if !matches!(answer.trim().to_lowercase().as_str(), "y" | "yes") {
-            cx.tell("forget", json!({ "id": plan.id }));
+            cx.tell("forget", json!({ "id": plan.id, "teamId": team.id }));
+            cx.fail();
             return cx.print(vec![note("not sent")]);
         }
     }
@@ -385,6 +395,7 @@ async fn send(cx: &Cx, team: &ShellTeam, id: i64) {
     {
         Ok(s) => s,
         Err(f) => {
+            cx.fail();
             return cx.land(vec![Block::Line(vec![
                 plain("  "),
                 warn("? not known"),
@@ -410,6 +421,7 @@ async fn send(cx: &Cx, team: &ShellTeam, id: i64) {
     let mark = if sent.ok {
         up("✓ sent")
     } else {
+        cx.fail();
         down("✗ not made")
     };
     cx.land(vec![Block::Line(vec![plain("  "), mark, dim(tail)])]);

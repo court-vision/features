@@ -214,6 +214,10 @@ pub struct LineupState {
     /// Ordered rows for rendering.
     pub slots: Vec<LineupSlotDef>,
     pub players: Vec<LineupPlayer>,
+    /// ESPN's version of the board's seating: a write made on it names it, and ESPN refuses one made
+    /// on a board that moved since. Absent from the desk's sample and from boards made in tests.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub roster_version: Option<String>,
 }
 
 /// One kind of lineup slot, and how many there are.
