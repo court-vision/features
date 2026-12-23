@@ -20,6 +20,7 @@ pub mod line;
 pub mod paths;
 pub mod print;
 
+mod cat;
 mod cmds;
 mod dime;
 mod files;
@@ -78,6 +79,37 @@ fn caret_codes(from: u16, caret: Option<(u16, u16)>) -> String {
         s.push_str(&format!("\x1b[{c}C"));
     }
     s.push_str("\x1b[?25h");
+    s
+}
+
+/// The rows of a live region that changed, each written over itself, from the cursor on row `from`
+/// to where [`State::frame`] leaves a hidden one: after the last row's last cell.
+fn changed_codes(old: &[Row], new: &[Row], from: u16) -> String {
+    let mut s = String::new();
+    let mut at = i32::from(from);
+    let mut to = |s: &mut String, row: usize| {
+        match row as i32 - at {
+            0 => {}
+            up if up < 0 => s.push_str(&format!("\x1b[{}A", -up)),
+            down => s.push_str(&format!("\x1b[{down}B")),
+        }
+        s.push('\r');
+        at = row as i32;
+    };
+    for (i, (was, row)) in old.iter().zip(new).enumerate() {
+        if was != row {
+            to(&mut s, i);
+            s.push_str(&row.codes);
+            if row.width < was.width {
+                s.push_str("\x1b[K");
+            }
+        }
+    }
+    let last = new.len() - 1;
+    to(&mut s, last);
+    if new[last].width > 0 {
+        s.push_str(&format!("\x1b[{}C", new[last].width));
+    }
     s
 }
 
@@ -176,6 +208,8 @@ impl Failure {
 /// | `open` | `{name, nbaId, espnId}` | `{where}`: open a player (the stats pane, Scout, a browser) |
 /// | `mode` | `{view}` | nothing: a full-screen view opened (its title) or closed (null) |
 /// | `sleep` | `{ms}` | nothing, after that long |
+/// | `beat` | `{ms}` | nothing, after that long, to the cat that plays while a command waits; a failure where nothing should move (a reader who asked for less motion), and it stays in |
+/// | `moving` | `{on}` | nothing: the cat came out, or went. A screen that is read aloud as it is written isn't, meanwhile |
 /// | `blur` | `{}` | nothing: give the keyboard back to the page |
 /// | `exit` | `{code, then}` | nothing: close the shell. `code` is how a line run on its own went (0, 1, or 130 for ⌃C), `then` what the command line does next (`login`, `logout`) |
 /// | `teams` | `{}` | nothing: read your teams again, they couldn't be read ([`WorldIn::failed`]); the world says how it went |
@@ -270,6 +304,12 @@ struct Job {
     /// How far into `live` can't change any more ([`Cx::live_until`]): only that much is printed
     /// before the command ends.
     settled: Mark,
+    /// What `live` says is that it waits for an answer ([`Cx::wait`]): the cat may play under it.
+    waits: bool,
+    /// The picture the cat is at, once it is out.
+    cat: Option<usize>,
+    /// Someone counts the cat's beats ([`cat::play`]).
+    beating: bool,
     interrupt: Interrupt,
     ask: Option<Ask>,
     view: Option<ViewRun>,
@@ -378,6 +418,8 @@ pub(crate) struct State {
     waiters: Vec<Waker>,
     /// The live region on screen: how many rows, and the row the cursor sits on.
     shown: (u16, u16),
+    /// The cat is among them, as the host was told (`moving`).
+    moving: bool,
     /// Its rows as written, and where the caret was (None: hidden), so the next frame can write
     /// only what changed.
     drawn: Vec<Row>,
@@ -444,6 +486,7 @@ impl Shell {
             let_go: HashMap::new(),
             waiters: vec![],
             shown: (0, 0),
+            moving: false,
             drawn: vec![],
             drawn_caret: None,
             seq: 0,
@@ -872,6 +915,9 @@ impl Shell {
                 live: vec![],
                 printed: Mark::default(),
                 settled: Mark::END,
+                waits: false,
+                cat: None,
+                beating: false,
                 interrupt: Interrupt::Cancel,
                 ask: None,
                 view: None,
@@ -1868,6 +1914,7 @@ impl State {
             .is_some_and(|j| j.view.as_ref().is_some_and(|v| !v.done))
             || self.batch
         {
+            self.moves(false);
             return;
         }
         let cols = self.cols;
@@ -1933,6 +1980,9 @@ impl State {
                 live = all;
             }
         }
+        let cat = self.cat_rows(live.len() + prompt_rows.len() + menu_rows.len());
+        self.moves(!cat.is_empty());
+        live.extend(cat);
         let top = live.len() as u16;
         live.extend(prompt_rows);
         live.extend(menu_rows);
@@ -1959,6 +2009,27 @@ impl State {
         self.drawn_caret = caret;
     }
 
+    /// The cat, under a command that waits for an answer, where the screen has room for it beside
+    /// the `taken` rows it shows.
+    fn cat_rows(&self, taken: usize) -> Vec<Row> {
+        let job = self.job.as_ref().filter(|j| j.waits && j.ask.is_none());
+        let Some(beat) = job.and_then(|j| j.cat) else {
+            return vec![];
+        };
+        match cat::court(self.cols, self.rows, taken) {
+            Some(w) => rows(&paint(&cat::doc(beat, w), self.cols)),
+            None => vec![],
+        }
+    }
+
+    /// Tells the host when the cat comes out and when it goes.
+    fn moves(&mut self, on: bool) {
+        if self.moving != on {
+            self.moving = on;
+            self.calls.push(("moving", json!({ "on": on })));
+        }
+    }
+
     /// Writes only what changed in a live region already on screen, if it can: nothing when
     /// nothing did, the letters typed (or taken back) at the end of the line, or the rows from
     /// the first that changed. A screen reader reads what is written, so typing reads as the
@@ -1979,6 +2050,10 @@ impl State {
                 } else {
                     caret_codes(cur, caret)
                 }
+            }
+            // As many rows as there were and no caret (the cat at play): each that changed, in place.
+            Some(_) if n == old.len() && caret.is_none() && self.drawn_caret.is_none() => {
+                changed_codes(old, live, cur)
             }
             first => {
                 let f = first.unwrap_or(n - 1).min(old.len() - 1);
@@ -2258,17 +2333,53 @@ impl Cx {
     /// until it lands, as the words there may yet change (or move to another row). The doc only
     /// grows past what it settled: the blocks before keep their place and their words.
     pub fn live_until(&self, doc: Doc, settled: Mark) {
+        self.live_for(doc, settled, None);
+    }
+
+    /// What it is waiting for ("reading your teams…"). An answer that takes its time brings the cat
+    /// out under it; one that comes sooner never does, and the cat never holds one back.
+    pub fn wait(&self, what: impl Into<String>) {
+        let doc = vec![print::note(what)];
+        self.live_for(doc, Mark::END, Some(cat::PATIENCE_MS));
+    }
+
+    /// [`Cx::live_until`], and how long it is until the cat comes out, if it waits for an answer:
+    /// until the next thing shown that doesn't.
+    pub fn live_for(&self, doc: Doc, settled: Mark, patience: Option<u32>) {
         if let Some(c) = &self.caught {
             c.live.replace(doc);
             return;
         }
+        let plays = self.core.update(|st| {
+            let batch = st.batch;
+            let j = st.job.as_mut().filter(|j| j.token == self.token)?;
+            j.live = doc;
+            j.settled = settled;
+            j.waits = patience.is_some();
+            let plays = patience.filter(|_| !j.beating && !batch);
+            j.beating |= plays.is_some();
+            st.frame();
+            plays
+        });
+        if let Some(ms) = plays {
+            self.beside(cat::play(self.clone(), ms));
+        }
+    }
+
+    /// The cat's next picture, if the command still waits; else it is gone.
+    fn cat_moves(&self) -> bool {
         self.core.update(|st| {
-            if let Some(j) = st.job.as_mut().filter(|j| j.token == self.token) {
-                j.live = doc;
-                j.settled = settled;
+            let Some(j) = st.job.as_mut().filter(|j| j.token == self.token) else {
+                return false;
+            };
+            j.beating = j.waits;
+            j.cat = j.waits.then(|| j.cat.map_or(0, |t| t + 1));
+            let waits = j.waits;
+            if waits {
                 st.frame();
             }
-        });
+            waits
+        })
     }
 
     /// Prints what the command ends with, in place of what it showed while it ran. A live doc
@@ -2289,6 +2400,7 @@ impl Cx {
             let printed = std::mem::take(&mut j.printed);
             j.live.clear();
             j.settled = Mark::END;
+            j.waits = false;
             st.says(&doc);
             let (painted, _) = print::paint_from(&doc, printed, st.cols);
             st.print_rows(&rows(&painted));
@@ -2415,8 +2527,10 @@ impl Cx {
             if let Some(j) = st.job.as_mut() {
                 j.live.clear();
                 j.printed = Mark::default();
+                j.waits = false;
                 j.view = Some(run);
             }
+            st.moves(false);
             st.calls.push(("mode", json!({ "view": title })));
         });
     }

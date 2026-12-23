@@ -385,7 +385,7 @@ impl Cx {
                 self.st_mut(|s| s.teams_failed = None);
                 self.tell("teams", json!({}));
             }
-            self.live(vec![note("reading your teams…")]);
+            self.wait("reading your teams…");
             self.changed().await;
         }
     }
@@ -662,7 +662,7 @@ fn names_row(what: &str, names: &[&str], cols: u16) -> Doc {
 
 /// A team's week, read now with a line while it reads, or why it can't be.
 async fn week_of(cx: &Cx, team: &ShellTeam) -> Result<Rc<TeamWeek>, String> {
-    cx.live(vec![note(format!("reading {}'s week…", team.name))]);
+    cx.wait(format!("reading {}'s week…", team.name));
     let read = cx.week(team.id).await;
     cx.live(vec![]);
     read
@@ -755,6 +755,8 @@ async fn cat(cx: &Cx, args: &[String]) {
     }
     let (team, day) = match lineup_at(cx, arg).await {
         Ok(found) => found,
+        // `cat cat`: the one that plays while a slow command works, for as long as you like.
+        Err(_) if fold(arg) == "cat" => return super::cat::show(cx).await,
         Err(why) => {
             let why = match cx.place(&segs) {
                 Ok(Place::Root | Place::Bin) => "that is a folder: ls lists what is in it".into(),
@@ -808,7 +810,7 @@ async fn teams_list(cx: &Cx) -> Doc {
     let overview: Option<Vec<TeamStanding>> = if demo {
         None
     } else {
-        cx.live(vec![note("reading your teams…")]);
+        cx.wait("reading your teams…");
         cx.get("overview", json!({})).await.ok()
     };
     let Some(overview) = overview else {
@@ -1051,7 +1053,7 @@ pub(crate) async fn name_player(cx: &Cx, cmd: &str, q: &str) -> Option<ShellPlay
     // In a team, its week names your players, theirs and the free agents read: read it first.
     if let Some(team) = cx.cwd_team() {
         if cx.read_week().is_none() {
-            cx.live(vec![note(format!("reading {}'s week…", team.name))]);
+            cx.wait(format!("reading {}'s week…", team.name));
             let _ = cx.week(team.id).await;
             cx.live(vec![]);
         }
@@ -1070,7 +1072,7 @@ pub(crate) async fn name_player(cx: &Cx, cmd: &str, q: &str) -> Option<ShellPlay
         cx.print(vec![err(cmd, "a name needs two letters")]);
         return None;
     }
-    cx.live(vec![note(format!("looking for {q}…"))]);
+    cx.wait(format!("looking for {q}…"));
     let q = paths::called(q).unwrap_or(q);
     let found: Vec<Found> = match cx.get("search", json!({ "q": q })).await {
         Ok(f) => f,
@@ -1130,7 +1132,7 @@ pub(crate) async fn read_stats(cx: &Cx, p: &ShellPlayer) -> Option<PlayerStats> 
             return None;
         }
     };
-    cx.live(vec![note(format!("reading {}…", p.name))]);
+    cx.wait(format!("reading {}…", p.name));
     let read: Result<Option<PlayerStats>, Failure> = cx.get("stats", args).await;
     cx.live(vec![]);
     // A read that failed says so; only an answer of nothing means he has no stats.
@@ -1376,11 +1378,11 @@ pub(crate) async fn macro_picks_in(
     team: &ShellTeam,
     day: Option<usize>,
 ) -> Result<Picks, String> {
-    cx.live(vec![note(if m.name == "fa" {
+    cx.wait(if m.name == "fa" {
         "reading free agents…".to_string()
     } else {
         format!("working out {}…", m.word)
-    })]);
+    });
     let answer = cx
         .get::<Picks>(
             "macro",
@@ -1439,7 +1441,7 @@ fn macros(cx: &Cx) {
 
 /// `whoami`: the account the command line is signed in to, and what this terminal is called there.
 pub(crate) async fn whoami(cx: Cx) {
-    cx.live(vec![note("asking Court Vision…")]);
+    cx.wait("asking Court Vision…");
     cx.land(match cx.get::<Me>("whoami", json!({})).await {
         Ok(me) => vec![Block::Line(vec![
             plain(format!("  {}", me.email)),
