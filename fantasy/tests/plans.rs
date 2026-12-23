@@ -222,3 +222,96 @@ fn cancel_calls_off_a_pickup_that_waits() {
     assert_eq!(cancel(8).unwrap_err(), "a stream lane made the pickup of Luke Kornet: stop the lane on the Week desk");
     assert_eq!(cancel(9).unwrap_err(), "that pickup isn't waiting any more: pickups lists the ones that are");
 }
+
+/// The week once a move made after `day`'s first tip drops `p`: ESPN keeps him on that day's board,
+/// flagged as dropped, and leaves him off every board after it.
+fn dropping(req: &PlanRequest, day: usize, p: i64) -> PlanRequest {
+    let mut req = req.clone();
+    for board in req.week.boards.iter_mut().flatten().skip(day + 1).flatten() {
+        board.players.retain(|x| x.player_id != p);
+    }
+    req
+}
+
+/// Today, when tomorrow's board was read: the one day a move made can leave a player on the roster.
+fn with_next(req: &PlanRequest) -> impl Iterator<Item = (usize, &LineupState)> {
+    let read = |d: usize| req.week.boards.as_deref().and_then(|b| b.get(d + 1)).is_some_and(Option::is_some);
+    boards(req).filter(move |(d, b)| Some(*d) == req.week.today_day && b.can_write && read(*d))
+}
+
+fn moved_on(write: &Write, day: usize) -> Vec<i64> {
+    match write {
+        Write::Lineup { day: on, moves, .. } if *on == day => moves.iter().map(|m| m.player_id).collect(),
+        Write::Lineups { days } => {
+            days.iter().filter(|d| d.day == day).flat_map(|d| d.moves.iter().map(|m| m.player_id)).collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
+#[test]
+fn a_player_a_move_made_drops_is_refused_by_name() {
+    let mut refused = 0;
+    for req in weeks() {
+        for (day, board) in with_next(&req) {
+            let Some((p, _)) = benched(board) else { continue };
+            let name = &board.players.iter().find(|x| x.player_id == p).expect("on the board").name;
+            let ops = [
+                PlanOp::Bench { p },
+                PlanOp::Ir { p },
+                PlanOp::Set { moves: vec![[p, BENCH_SLOT_ID]] },
+                PlanOp::Swap { a: p, b: board.players.iter().find(|x| x.player_id != p).expect("two").player_id },
+            ];
+            // Until then the bench takes him.
+            assert!(made(&asked(&req, Some(day), PlanOp::Bench { p })).is_ok());
+            let gone = dropping(&req, day, p);
+            for op in ops {
+                let why = made(&asked(&gone, Some(day), op.clone())).unwrap_err();
+                let head = format!("{name} is dropped already: a move made earlier takes him off your roster from ");
+                assert!(why.starts_with(&head) && why.contains(", so ESPN won't move him on "), "{op:?}: {why}");
+            }
+            // The day after, he isn't on the roster at all.
+            let after = made(&asked(&gone, Some(day + 1), PlanOp::Bench { p }));
+            assert!(after.unwrap_err().ends_with("isn't on that day's roster"));
+            refused += 1;
+        }
+    }
+    assert!(refused > 10, "{refused} refused");
+}
+
+#[test]
+fn nothing_planned_moves_a_player_a_move_made_drops() {
+    let (mut bumped, mut filled) = (0, 0);
+    for req in weeks() {
+        for (day, board) in with_next(&req) {
+            // A start that bumps a starter with no game to the bench leaves him where he is instead.
+            for q in board.players.iter().filter(|q| q.lineup_slot_id == BENCH_SLOT_ID) {
+                let Ok((_, write)) = made(&asked(&req, Some(day), PlanOp::Start { p: q.player_id })) else { continue };
+                let Some(&p) = moved_on(&write, day).iter().find(|&&m| m != q.player_id) else { continue };
+                let held = made(&asked(&dropping(&req, day, p), Some(day), PlanOp::Start { p: q.player_id }));
+                if let Ok((_, write)) = &held {
+                    assert!(!moved_on(write, day).contains(&p), "bumped on his last day: {write:?}");
+                }
+                bumped += 1;
+            }
+            // Today's best lineup is the backend's; a seat it gives him isn't taken.
+            let seats = board.players.iter().flat_map(|q| {
+                let to = q.eligible_slot_ids.iter().filter(move |&&s| s != q.lineup_slot_id);
+                to.map(move |&s| (q.player_id, s))
+            });
+            for (p, slot) in seats {
+                let mut ask = asked(&req, None, PlanOp::Auto { week: false });
+                ask.ask.today = Some(vec![(p, slot)]);
+                let Ok((_, write)) = made(&ask) else { continue };
+                if !moved_on(&write, day).contains(&p) {
+                    continue;
+                }
+                if let Ok((_, write)) = made(&dropping(&ask, day, p)) {
+                    assert!(!moved_on(&write, day).contains(&p), "filled on his last day: {write:?}");
+                }
+                filled += 1;
+            }
+        }
+    }
+    assert!(bumped > 0 && filled > 5, "{bumped} bumped, {filled} filled");
+}

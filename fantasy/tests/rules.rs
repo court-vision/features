@@ -417,6 +417,35 @@ mod drops {
         let unread = Drop { after_tip: true, ..drop(&nobody, &today) };
         assert_eq!(why(&unread).unwrap(), "Nobody isn't on today's ESPN roster.");
     }
+
+    #[test]
+    fn a_player_a_move_made_after_the_tip_drops_is_dropped_already() {
+        // An add and drop made after today's tip: ESPN keeps him on today's roster, flagged as dropped,
+        // and tomorrow's leaves him out.
+        let today = board(roster());
+        let tomorrow = board(roster().into_iter().filter(|p| p.player_id != 5).collect());
+        let gone = named(5, "Jalen Gone");
+        let late = Drop { after_tip: true, tomorrow: Some(&tomorrow), ..drop(&gone, &today) };
+        let dropped = "Jalen Gone is dropped already: a move made earlier takes him off tomorrow's roster.";
+        assert_eq!(drop_refusal(&late, &Holds::default()).unwrap(), dropped);
+        // Nor can an add drop him, made now or waiting for a later day.
+        let fa = named(40, "Free Agent");
+        let add = |scheduled| Add {
+            player: &fa,
+            on_waivers: false,
+            drop: Some(&gone),
+            board: Some(&today),
+            scheduled,
+            after_tip: true,
+            tomorrow: Some(&tomorrow),
+            sample: false,
+        };
+        assert_eq!(add_refusal(&add(false), &Holds::default()).unwrap(), dropped);
+        assert_eq!(add_refusal(&add(true), &Holds::default()).unwrap(), dropped);
+        // Someone tomorrow's roster keeps can go.
+        let stays = named(4, "Keeps His Spot");
+        assert_eq!(drop_refusal(&Drop { player: &stays, ..late }, &Holds::default()), None);
+    }
 }
 
 mod adding {
@@ -468,8 +497,12 @@ mod adding {
         let (today, tomorrow) = (full(), board(roster()));
         let late = Add { after_tip: true, tomorrow: Some(&tomorrow), ..add(&wemby, Some(&gone), &today) };
         let why = |a: &Add| add_refusal(a, &Holds::default());
-        assert_eq!(why(&late).unwrap(), "Moussa Diabate isn't on tomorrow's roster.");
+        let dropped = "Moussa Diabate is dropped already: a move made earlier takes him off tomorrow's roster.";
+        assert_eq!(why(&late).unwrap(), dropped);
         assert_eq!(why(&Add { after_tip: false, ..late }), None);
+        // One today's roster doesn't have either.
+        let nobody = named(77, "Nobody");
+        assert_eq!(why(&Add { drop: Some(&nobody), ..late }).unwrap(), "Nobody isn't on tomorrow's roster.");
     }
 
     #[test]

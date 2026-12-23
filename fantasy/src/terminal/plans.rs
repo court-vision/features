@@ -33,7 +33,7 @@ use crate::lineup_rules::{
     can_occupy, is_injured, moves, occupants, slot_capacity, stage, targets, validate, Move, Role,
 };
 use crate::pickup_timing::{pickup_timing, Leaving};
-use crate::roster_rules::{add_refusal, write_blocked, Add, Named};
+use crate::roster_rules::{add_refusal, gone_after, write_blocked, Add, Named};
 use crate::week::board::{
     is_active_slot, normalize, slot_name, LineupPlayer, LineupState, Staged, BENCH_SLOT_ID, IR_SLOT_ID,
 };
@@ -240,8 +240,9 @@ pub fn answer(req: &PlanRequest) -> Result<PlanAnswer, Refused> {
     if req.ask.team.chars().count() > MAX_TEAM_NAME {
         return Err(Refused::new(BAD, format!("a team name over {MAX_TEAM_NAME} letters")));
     }
-    let desk = Desk::new(&req.week, &req.desk, Choices::default());
-    let planner = Planner::new(&desk, req);
+    let held = held_leaving(&req.week);
+    let desk = Desk::new(&held, &req.desk, Choices::default());
+    let planner = Planner::new(&desk, &held, req);
     Ok(match planner.plan() {
         Ok((plan, write)) => PlanAnswer { plan: Some(Box::new(plan)), write: Some(write), error: None },
         Err(error) => PlanAnswer { error: Some(error), ..PlanAnswer::default() },
@@ -261,8 +262,8 @@ struct Planner<'d, 'a> {
 }
 
 impl<'d, 'a> Planner<'d, 'a> {
-    fn new(desk: &'d Desk<'a>, req: &'a PlanRequest) -> Self {
-        let PlanRequest { week, pool, ask, .. } = req;
+    fn new(desk: &'d Desk<'a>, week: &'a Facts, req: &'a PlanRequest) -> Self {
+        let PlanRequest { pool, ask, .. } = req;
         let tz = ask.tz.as_deref().and_then(|t| t.parse().ok()).unwrap_or(chrono_tz::America::New_York);
         Planner { desk, week, pool, ask, tz, now: desk.finish_with(&[]).week }
     }
@@ -299,7 +300,14 @@ impl<'d, 'a> Planner<'d, 'a> {
         let desk = self.desk;
         let d = self.lineup_day()?;
         let (label, date, board) = self.open_board(d)?;
+        if let Some(why) = self.named_in_op().into_iter().find_map(|id| dropped_already(desk, d, id)) {
+            return Err(why);
+        }
         let (staged, moved) = op(board)?;
+        // Held where ESPN has him, so no plan moves him; this only guards that.
+        if let Some(why) = moved.iter().find_map(|m| dropped_already(desk, d, m.player_id)) {
+            return Err(why);
+        }
         let (Some(scoring_period_id), Some(roster_version)) = (board.scoring_period_id, board.roster_version.clone())
         else {
             return Err(write_blocked(Some("no_scoring_period")).into());
@@ -314,6 +322,16 @@ impl<'d, 'a> Planner<'d, 'a> {
         let gain = desk.week_with_day(d, &staged, &HashSet::new()) - self.now;
         let plan = Plan { day: Some(label), moves: plan_moves, carries, gain: Some(gain), ..self.base("lineup") };
         Ok((plan, Write::Lineup { day: d, scoring_period_id, roster_version, moves: moved }))
+    }
+
+    /// The players a lineup op names.
+    fn named_in_op(&self) -> Vec<i64> {
+        match &self.ask.op {
+            &PlanOp::Swap { a, b } => vec![a, b],
+            &PlanOp::Start { p } | &PlanOp::Bench { p } | &PlanOp::Ir { p } => vec![p],
+            PlanOp::Set { moves } => moves.iter().map(|&[player, _]| player).collect(),
+            _ => Vec::new(),
+        }
     }
 
     /// The day a lineup write is for: the prompt's, else today.
@@ -588,6 +606,35 @@ fn plan_player(p: &SourcePlayer) -> PlanPlayer {
         ros: p.season,
         avg: Some(p.avg),
     }
+}
+
+/// The week with each player a move already made drops held where ESPN has him today, his last day
+/// (`gone_after`): locked, so no plan, the best lineup included, moves him. Only today's board can
+/// hold such a player: ESPN makes every other move at once.
+fn held_leaving(week: &Facts) -> Facts {
+    let mut held = week.clone();
+    let Some(today) = week.today_day else { return held };
+    let Some(boards) = held.boards.as_mut() else { return held };
+    let next = boards.get(today + 1).cloned().flatten();
+    if let Some(Some(board)) = boards.get_mut(today) {
+        let gone: Vec<i64> =
+            board.players.iter().map(|p| p.player_id).filter(|&id| gone_after(id, board, next.as_ref())).collect();
+        board.players.iter_mut().filter(|p| gone.contains(&p.player_id)).for_each(|p| p.locked = true);
+    }
+    held
+}
+
+/// Why a player can't be moved on day `d`: a move already made drops him from the next day.
+fn dropped_already(desk: &Desk, d: usize, id: i64) -> Option<String> {
+    (desk.today == Some(d)).then_some(())?;
+    let board = desk.raw.get(d)?.as_ref()?;
+    gone_after(id, board, desk.raw.get(d + 1)?.as_ref()).then_some(())?;
+    let name = board.players.iter().find(|p| p.player_id == id).map_or_else(|| format!("#{id}"), |p| p.name.clone());
+    let next = &desk.source.days.get(d + 1)?.dow;
+    Some(format!(
+        "{name} is dropped already: a move made earlier takes him off your roster from {next}, so ESPN won't move him on {}",
+        day_label(desk, d)
+    ))
 }
 
 /// ESPN's number for a day of the week: today's board's, counted on by the days between them.

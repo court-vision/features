@@ -61,6 +61,15 @@ fn the_desk_matches_the_browsers() {
                     cell.retain(|k, _| k != "failed" && k != "detail");
                 }
             }
+            // The browser didn't say that a move made already drops him.
+            for p in own["roster"].as_array_mut().into_iter().flatten() {
+                if let Some(Value::String(why)) = p.get_mut("dropRefusal") {
+                    let ours = " is dropped already: a move made earlier takes him off tomorrow's roster.";
+                    if let Some(name) = why.strip_suffix(ours) {
+                        *why = format!("{name} isn't on tomorrow's ESPN roster.");
+                    }
+                }
+            }
             let mut out = Vec::new();
             answers::diff("", &c.view, &got, &mut out);
             out
