@@ -38,6 +38,7 @@ pub const MOST_VARIANTS: usize = 24;
 /// Coefficients an idea sets, by their path in the document.
 pub type Values = BTreeMap<String, f64>;
 
+/// Whether an idea adds to the live model or takes a part of it away.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 #[schemars(rename = "IdeaKind")]
