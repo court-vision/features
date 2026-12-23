@@ -64,6 +64,26 @@
     "grid": { "minutes.near_half_life": [0.0] }
   },
   {
+    "id": "part-return-ramp",
+    "name": "Fewer minutes in the first games back from an absence",
+    "why": "A regular back from a long absence plays about a quarter less in his first game, and closer to his usual in each one after. Without it, his usual minutes at once.",
+    "kind": "live",
+    "since": "2026-12-23",
+    "try": [
+      {
+        "minutes.return.one.0": 0.0,
+        "minutes.return.one.1": 0.0,
+        "minutes.return.one.2": 0.0,
+        "minutes.return.long.0": 0.0,
+        "minutes.return.long.1": 0.0,
+        "minutes.return.long.2": 0.0,
+        "minutes.return.debut.0": 0.0,
+        "minutes.return.debut.1": 0.0,
+        "minutes.return.debut.2": 0.0
+      }
+    ]
+  },
+  {
     "id": "part-positions",
     "name": "A lost teammate's minutes go to players of his position",
     "why": "A missing center helps the other centers most. Without it, everyone on the team alike.",

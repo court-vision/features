@@ -172,6 +172,10 @@ pub struct PlayerState {
     pub team_played: i64,
     pub prior: Option<Prior>,
     pub age: Option<f64>,
+    /// His team's games he missed before he last came back (0: never away).
+    pub gap: i64,
+    /// Games he has played since, that one included.
+    pub back: i64,
 }
 
 impl PlayerState {
@@ -190,6 +194,8 @@ impl PlayerState {
             team_played,
             prior: prior.cloned(),
             age,
+            gap: 0,
+            back: 0,
         }
     }
 
@@ -405,6 +411,7 @@ pub fn build_morning(
     let mut finals: HashMap<i64, (f64, f64)> = HashMap::new(); // established minutes and usage now
     let mut home: IndexMap<i64, String> = IndexMap::new(); // the team he is on this morning
     let mut since: HashMap<i64, i64> = HashMap::new(); // that team's games since he last played
+    let mut returned: HashMap<i64, (i64, i64)> = HashMap::new(); // games missed before his latest return, games played since
     for (&pid, games) in &by_player {
         let prior = priors.get(&pid);
         let pm = prior.map(|p| p.minutes);
@@ -433,8 +440,10 @@ pub fn build_morning(
             let (a, b) = (games[i - 1], games[i]);
             let (ga, gb) = (num(a), num(b));
             let (est, use_) = before[i];
+            let mut missed = 0i64;
             if a.team == b.team {
                 for game in ga + 1..gb {
+                    missed += 1;
                     abs.absent(&b.team, game, pid, est, use_, (game - ga) as i64, false);
                 }
             } else {
@@ -444,8 +453,12 @@ pub fn build_morning(
                     if *day >= b.game_date {
                         break;
                     }
+                    missed += 1;
                     abs.absent(&a.team, game, pid, est, use_, (game - ga) as i64, false);
                 }
+            }
+            if missed > 0 {
+                returned.insert(pid, (missed, (games.len() - i) as i64));
             }
         }
 
@@ -518,6 +531,7 @@ pub fn build_morning(
         let team_played = team_games.get(team.as_str()).map_or(0, |g| g.len()) as i64;
         let mut state =
             PlayerState::new(pid, team, priors.get(&pid), ages.get(&pid).copied(), since[&pid], team_played);
+        (state.gap, state.back) = returned.get(&pid).copied().unwrap_or_default();
         for l in games {
             let key = (l.team.clone(), num(l));
             state.minutes.push(l.minutes);
@@ -593,21 +607,59 @@ pub fn status_games(
     at.into_iter().filter_map(|(i, chance)| chance.map(|c| (i, c))).collect()
 }
 
+/// The value at `x` of the straight lines through `points` (rising), level past either end.
+fn between(points: impl Iterator<Item = (f64, f64)>, x: f64) -> f64 {
+    let mut last: Option<(f64, f64)> = None;
+    for (to, high) in points {
+        match last {
+            None if x <= to => return high,
+            Some((from, low)) if x < to => return low + (high - low) * (x - from) / (to - from),
+            _ => last = Some((to, high)),
+        }
+    }
+    last.map_or(0.0, |(_, level)| level)
+}
+
 /// A player's chances as a share of a regular's, by the minutes he has been playing (`Role::newest`):
 /// straight lines between the fitted points, level past either end. 1 for a player with no game yet.
 pub fn play_share(minutes: Option<f64>, coeffs: &Coefficients) -> f64 {
-    let points = &coeffs.role_shares;
-    let (Some(minutes), Some(first)) = (minutes, points.first()) else { return 1.0 };
-    if minutes <= first.0 {
-        return first.1;
+    match minutes {
+        Some(minutes) if !coeffs.role_shares.is_empty() => between(coeffs.role_shares.iter().copied(), minutes),
+        _ => 1.0,
     }
-    for pair in points.windows(2) {
-        let ((from, low), (to, high)) = (pair[0], pair[1]);
-        if minutes < to {
-            return low + (high - low) * (minutes - from) / (to - from);
-        }
+}
+
+/// The return curve a player is on. One ruled out of the next game is on that of a player who has
+/// missed one more, and one a note has out before the box scores can on that of one missed.
+fn absence_bucket(streak: i64, pre: bool, known: Option<&Availability>) -> usize {
+    if pre {
+        PRE_DEBUT
+    } else if known.is_some_and(|k| k.out_next) {
+        bucket(streak + 1)
+    } else if known.is_some_and(|k| k.out_now) {
+        bucket(streak.max(1))
+    } else {
+        bucket(streak)
     }
-    points[points.len() - 1].1
+}
+
+/// The share of his team's games a player on curve `b` plays once he is back.
+fn once_back(b: usize, lean: f64, coeffs: &Coefficients, share: f64) -> f64 {
+    pyfloat::min(coeffs.played_once_back[b] * lean, MAX_PLAY_CHANCE) * share
+}
+
+/// How many of his team's games in a row he has missed going into the next one; `None` when he is
+/// not out: he played the last one, and nothing says he is out now or ruled out of the next.
+fn games_missed(streak: i64, pre: bool, known: Option<&Availability>) -> Option<i64> {
+    if pre || streak > 0 {
+        return Some(streak);
+    }
+    let known = known?;
+    if known.out_now {
+        Some(1)
+    } else {
+        known.out_next.then_some(0)
+    }
 }
 
 /// A regular's chance to play his team's next game when no status puts it in doubt, by how many games
@@ -651,20 +703,9 @@ pub fn play_chances(
     if known.is_some_and(|k| k.out_for_season) {
         return vec![0.0; days.len()];
     }
-    let mut b = if pre { PRE_DEBUT } else { bucket(streak) };
-    let mut out_now = pre || streak > 0;
-    if known.is_some_and(|k| k.out_now) && !out_now {
-        out_now = true;
-        b = bucket(1);
-    }
-    let mut shift = 0usize;
-    if known.is_some_and(|k| k.out_next) && !days.is_empty() {
-        shift = 1;
-        out_now = true;
-        if !pre {
-            b = bucket(streak + 1);
-        }
-    }
+    let b = absence_bucket(streak, pre, known);
+    let out_now = games_missed(streak, pre, known).is_some();
+    let shift = usize::from(known.is_some_and(|k| k.out_next));
     let mut back_on = if out_now { known.and_then(|k| k.return_date) } else { None };
     if let (Some(back), Some(as_of)) = (back_on, as_of) {
         if back < as_of {
@@ -672,7 +713,6 @@ pub fn play_chances(
         }
     }
     let curve = &coeffs.plays[b];
-    let once_back = pyfloat::min(coeffs.played_once_back[b] * lean, MAX_PLAY_CHANCE) * share;
     let fitted = status_games(status, days, as_of);
     // the next game's chance where something nearer than the curve gives it, and how far the games
     // after it follow
@@ -699,7 +739,7 @@ pub fn play_chances(
             } else if let Some(chance) = fitted.get(&i) {
                 pyfloat::min(*chance, MAX_PLAY_CHANCE)
             } else if back_on.is_some() {
-                once_back
+                once_back(b, lean, coeffs, share)
             } else if let (1, Some(first)) = (k, first) {
                 first
             } else {
@@ -814,6 +854,11 @@ impl Role {
         self.near.map_or(self.base, |near| near.base)
     }
 
+    /// The minutes he usually plays: his recent ones, with the projection's worth five games more.
+    pub fn usual(&self) -> f64 {
+        (self.base * self.weight + ESTABLISHED_GAMES * self.prior) / (self.weight + ESTABLISHED_GAMES)
+    }
+
     /// His slope at a pooled slope of `pooled` (`game_slope`): the season's gives `slope`.
     pub fn slope_at(&self, pooled: f64) -> f64 {
         if pooled == 0.0 {
@@ -898,6 +943,76 @@ pub fn minutes_for(
     };
     let k = game_prior_games(coeffs, game);
     clamp(((recent.base + moved) * recent.weight + k * role.prior) / (recent.weight + k), 0.0, MAX_MINUTES)
+}
+
+/// The share of his minutes a player is short of in his first game back, by the minutes he usually
+/// plays and the team games he has missed (the data platform's `return_depth`). `pre`: he has not
+/// played this season, and how many games that is does not matter.
+fn return_depth(minutes: f64, missed: i64, pre: bool, coeffs: &Coefficients) -> f64 {
+    let ramp = &coeffs.returning;
+    if ramp.minutes.is_empty() || missed < 1 {
+        return 0.0;
+    }
+    let at = |short: &[f64]| between(ramp.minutes.iter().copied().zip(short.iter().copied()), minutes);
+    if pre {
+        return at(&ramp.debut);
+    }
+    let (one, long) = (at(&ramp.one), at(&ramp.long));
+    long + (one - long) * pyfloat::pow(0.5, (missed - 1) as f64 / ramp.half_life)
+}
+
+/// The share of his minutes he is expected to be short of in each of his team's remaining games, if
+/// he plays it, because he is coming back from an absence (the data platform's `return_ramp`).
+///
+/// `missed` is the games he has missed going into the next one (`games_missed`) and `again` the
+/// share he plays once back (`once_back`). While he is out nobody knows which game is his first back,
+/// so each game is every return the chances allow, weighed by how likely it is: he comes back in that
+/// game, or he came back in an earlier one and has played some since, each of which leaves the fade's
+/// share of it. A game he is less likely to play than a player who is back (a status says so) wears
+/// off that much less. A player who is back already (`missed` is `None`) has what is left of his latest
+/// absence. A game he has no chance of playing is nobody's first back: it is short of nothing, and he
+/// is as far from his usual minutes after it as before.
+pub fn return_ramp(
+    state: &PlayerState,
+    role: Option<&Role>,
+    chances: &[f64],
+    missed: Option<i64>,
+    again: f64,
+    coeffs: &Coefficients,
+) -> Vec<f64> {
+    let ramp = &coeffs.returning;
+    if ramp.minutes.is_empty() {
+        return vec![0.0; chances.len()];
+    }
+    let usual = role.map(Role::usual).or(state.prior.as_ref().map(|p| p.minutes)).unwrap_or(0.0);
+    let fade = if state.pre { ramp.debut_fade } else { ramp.fade };
+    // the chance he came back in an earlier game, and what he would still be short of
+    let (missed, again, mut came, mut owed) = match missed {
+        Some(missed) => (missed, again, 0.0, 0.0),
+        None => {
+            let left = return_depth(usual, state.gap, false, coeffs) * pyfloat::pow(fade, state.back as f64);
+            (0, 1.0, 1.0, left)
+        }
+    };
+    chances
+        .iter()
+        .enumerate()
+        .map(|(i, &chance)| {
+            let depth = return_depth(usual, missed + i as i64, state.pre, coeffs);
+            // the share he plays of this game once back
+            let plays_on = if again * came <= chance { again } else { chance / came };
+            let first = pyfloat::min(pyfloat::max(chance - plays_on * came, 0.0), 1.0 - came);
+            let plays = first + plays_on * came;
+            let short = first * depth + plays_on * owed;
+            owed = short * fade + (1.0 - plays_on) * owed;
+            came += first;
+            if plays > 0.0 {
+                short / plays
+            } else {
+                0.0
+            }
+        })
+        .collect()
 }
 
 /// The in-season development bucket for a player of `age`; `None` past 24.
@@ -1194,6 +1309,8 @@ pub struct Projection {
     /// Such a note's teammate, and the minutes the note adds over the role part in each of
     /// `games_ahead`: that teammate's absence alone leaves them.
     pub noted_gain: Option<(i64, Vec<f64>)>,
+    /// The share of his next game's minutes he is short of, coming back from an absence.
+    pub short_next: f64,
     pub parts: Parts,
 }
 
@@ -1240,6 +1357,8 @@ pub struct Outlook {
     pub chances: Vec<f64>,
     pub missing: Vec<f64>,
     pub missing_usage: Vec<f64>,
+    /// The share of his minutes he is short of in each, coming back from an absence (`return_ramp`).
+    pub short: Vec<f64>,
     /// The league-wide drift taken out of `missing`: with every regular of his team available,
     /// `missing` would read minus this.
     pub drift: f64,
@@ -1305,17 +1424,27 @@ pub fn outlooks(
     let mut raw: IndexMap<i64, Outlook> = IndexMap::new();
     for (&pid, state) in &morning.players {
         let days = days_of(morning, state);
+        let (role, lean) = (role_of(state, coeffs), play_lean(state, coeffs));
+        let share = play_share(role.as_ref().map(|role| role.newest()), coeffs);
         let chances = play_chances(
             state.streak,
             state.pre,
             days,
-            play_lean(state, coeffs),
+            lean,
             coeffs,
             known.get(&pid),
             Some(morning.as_of),
             statuses.get(&pid).map(Vec::as_slice),
             words.get(&pid),
-            play_share(role_of(state, coeffs).map(|role| role.newest()), coeffs),
+            share,
+        );
+        let short = return_ramp(
+            state,
+            role.as_ref(),
+            &chances,
+            games_missed(state.streak, state.pre, known.get(&pid)),
+            once_back(absence_bucket(state.streak, state.pre, known.get(&pid)), lean, coeffs, share),
+            coeffs,
         );
         let team = state.team.as_deref().unwrap_or("");
         let mut missing = team_missing.get(team).cloned().unwrap_or_else(|| vec![0.0; days.len()]);
@@ -1338,7 +1467,7 @@ pub fn outlooks(
                 }
             }
         }
-        raw.insert(pid, Outlook { chances, missing, missing_usage: usage, drift: 0.0 });
+        raw.insert(pid, Outlook { chances, missing, missing_usage: usage, short, drift: 0.0 });
     }
 
     // the league-wide drift, over players with a projection and a game for their team
@@ -1501,18 +1630,20 @@ pub fn project_player(
         as_of: level.as_of,
     });
     let n = days.len().min(outlook.chances.len()).min(outlook.missing.len()).min(outlook.missing_usage.len());
+    let minutes_with = |missing: f64, i: usize| {
+        minutes_for(role.as_ref(), state, Some(missing), coeffs, Some(i)) * (1.0 - outlook.short[i])
+    };
     let mut ahead: Vec<GameAhead> = (0..n)
         .map(|i| GameAhead {
             day: days[i],
             chance: outlook.chances[i],
-            minutes: minutes_for(role.as_ref(), state, Some(outlook.missing[i]), coeffs, Some(i)),
+            minutes: minutes_with(outlook.missing[i], i),
             usage: usage_factor(state, Some(outlook.missing_usage[i]), coeffs),
         })
         .collect();
     // with every regular of his team available, `missing` reads minus the drift (game by game, as
     // the slope fades)
-    let full: Vec<f64> =
-        (0..n).map(|i| minutes_for(role.as_ref(), state, Some(-outlook.drift), coeffs, Some(i))).collect();
+    let full: Vec<f64> = (0..n).map(|i| minutes_with(-outlook.drift, i)).collect();
     let mut available_minutes = full.clone();
     let mut noted_gain = None;
     let mut held: Vec<f64> = Vec::new();
@@ -1533,6 +1664,9 @@ pub fn project_player(
         }
         ahead = with_note;
     }
+    // the minutes of a note replace the ramp's as far as it holds
+    let by_note = note.filter(|note| note.minutes.is_some()).and(held.first()).copied().unwrap_or(0.0);
+    let short_next = outlook.short.first().copied().unwrap_or(0.0) * (1.0 - by_note);
     let games = outlook.games();
     let weights: Vec<f64> = if games > 0.0 { outlook.chances.clone() } else { vec![1.0; ahead.len()] };
     let total = pyfloat::sum(weights.iter().copied());
@@ -1547,6 +1681,7 @@ pub fn project_player(
         games_ahead: ahead,
         available_minutes,
         noted_gain,
+        short_next,
         parts: Parts {
             games_played: 0,
             season_minutes: None,
@@ -1895,5 +2030,76 @@ mod near_rates_tests {
         let (season, near) = (rates_of(&state, &c, None, None), rates_of(&state, &c, None, Some(&level(1.0))));
         assert!(season[FTM] > season[FTA]);
         assert_eq!(near[FTM], near[FTA]);
+    }
+}
+
+#[cfg(test)]
+mod return_tests {
+    use super::*;
+    use crate::coefficients::Returning;
+
+    /// Projected for thirty minutes a game, with none played.
+    fn waiting() -> PlayerState {
+        let prior = Prior { minutes: 30.0, games: Some(70.0), per_game: [0.0; 12] };
+        PlayerState::new(1, "SAS", Some(&prior), None, 0, 0)
+    }
+
+    /// A tenth of a starter's minutes off after one game missed and three tenths after many, half of
+    /// the way gone every two games more; three tenths off a season's first game.
+    fn ramped() -> Coefficients {
+        let mut c = crate::coefficients::bundled().unwrap();
+        c.returning = Returning {
+            minutes: vec![12.0, 28.0],
+            one: vec![0.2, 0.1],
+            long: vec![0.4, 0.3],
+            half_life: 2.0,
+            fade: 0.5,
+            debut: vec![0.5, 0.3],
+            debut_fade: 0.8,
+        };
+        c
+    }
+
+    fn close(got: &[f64], want: &[f64]) {
+        assert!(
+            got.len() == want.len() && got.iter().zip(want).all(|(g, w)| (g - w).abs() < 1e-12),
+            "{got:?} {want:?}"
+        );
+    }
+
+    #[test]
+    fn a_player_out_is_short_by_how_likely_each_game_is_his_first_back() {
+        let c = ramped();
+        let mut state = waiting();
+        state.streak = 1;
+        let ramp = |chances: &[f64], again| return_ramp(&state, None, chances, Some(1), again, &c);
+        // out two more games and then back for good: three missed, and half of it left each game
+        close(&ramp(&[0.0, 0.0, 1.0, 1.0, 1.0], 1.0), &[0.0, 0.0, 0.2, 0.1, 0.05]);
+        // even money tonight, three in four by the next, which is his first back in one case of three
+        let two = 0.3 - 0.2 * 0.5f64.sqrt();
+        close(&ramp(&[0.5, 0.75], 1.0), &[0.1, (0.25 * two + 0.5 * 0.05) / 0.75]);
+        // half of the games once back: one he sits out leaves what he is short of
+        close(&ramp(&[1.0, 0.5, 0.5], 0.5), &[0.1, 0.05, 0.0375]);
+        // and so does one he is ruled out of, or half of one he is even money for
+        close(&ramp(&[1.0, 0.0, 1.0], 1.0), &[0.1, 0.0, 0.05]);
+        close(&ramp(&[1.0, 0.5, 1.0], 1.0), &[0.1, 0.05, 0.0375]);
+    }
+
+    #[test]
+    fn a_player_back_already_has_what_is_left_and_a_first_game_its_own() {
+        let c = ramped();
+        let mut state = waiting();
+        (state.gap, state.back) = (3, 1);
+        close(&return_ramp(&state, None, &[1.0, 1.0, 1.0], None, 0.8, &c), &[0.1, 0.05, 0.025]);
+        close(&return_ramp(&state, None, &[0.5, 0.0, 1.0], None, 0.8, &c), &[0.1, 0.0, 0.075]);
+        (state.gap, state.back) = (0, 0);
+        close(&return_ramp(&state, None, &[0.9, 0.9], None, 0.8, &c), &[0.0, 0.0]);
+        state.pre = true;
+        close(&return_ramp(&state, None, &[1.0, 1.0], Some(4), 1.0, &c), &[0.3, 0.24]);
+        // opening night is nobody's return, and without the coefficients nothing is taken off
+        close(&return_ramp(&state, None, &[1.0, 1.0], Some(0), 1.0, &c), &[0.0, 0.0]);
+        let mut bare = c;
+        bare.returning = Returning::default();
+        close(&return_ramp(&state, None, &[1.0, 1.0], Some(4), 1.0, &bare), &[0.0, 0.0]);
     }
 }
