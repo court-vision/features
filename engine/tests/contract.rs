@@ -281,6 +281,31 @@ fn explain_reads_the_parts() {
     let waiting = explain(&s, 5).unwrap();
     assert!(waiting.games.not_yet_played);
     assert_eq!(waiting.skill.prior_minutes, Some(18.0));
+    // his first game will be short of the projection's minutes, and a player who never sat out is short of none
+    assert!(waiting.role.short_next > 0.2 && e.role.short_next == 0.0);
+    // unless a note says the minutes: they stand as they are
+    let mut inputs = inputs(HashMap::new());
+    let written = NaiveDateTime::new(d("2026-12-05"), chrono::NaiveTime::from_hms_opt(12, 0, 0).unwrap());
+    inputs.notes = HashMap::from([(
+        5,
+        Note {
+            id: 9,
+            player_id: 5,
+            kind: "role".to_string(),
+            written,
+            review_date: d("2026-12-31"),
+            minutes: Some(20.0),
+            usage: None,
+            games: None,
+            return_date: None,
+            until_date: None,
+            depends_on: None,
+        },
+    )]);
+    let coeffs = coefficients();
+    let built = build(&inputs, &coeffs);
+    let noted = explain(&State::new(2, written, &inputs, built, &coeffs, &schedule()), 5).unwrap();
+    assert_eq!(noted.role.short_next, 0.0);
 }
 
 #[test]

@@ -55,6 +55,8 @@ pub struct Coefficients {
     pub near_prior_games: Option<f64>,
     /// Games ahead after which half of the gap to the season's weight is closed (0: no near weight).
     pub near_prior_half_life: f64,
+    /// What a player is short of in his first games back (`model::return_ramp`).
+    pub returning: Returning,
     /// Share of the offense gained per vacated possession.
     pub usage_slope: f64,
     /// Extra weight of a vacated minute per unit of position overlap (`model::Positions`).
@@ -77,6 +79,52 @@ pub struct Coefficients {
     /// Prior weight of each shooting percentage, in attempts (`FG2`, `FG3`, `FT`).
     pub shooting_weights: [f64; 3],
     pub version: String,
+}
+
+/// The share of his minutes a player is short of when he comes back from an absence. Empty in a file
+/// from before it: nothing is taken off.
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct Returning {
+    /// Minutes a game he usually plays, rising: where the three below are fitted.
+    #[serde(default)]
+    pub minutes: Vec<f64>,
+    /// In his first game back from one missed.
+    #[serde(default)]
+    pub one: Vec<f64>,
+    /// In his first game back from a long absence.
+    #[serde(default)]
+    pub long: Vec<f64>,
+    /// Games missed after which half of the way from one to the other is gone.
+    #[serde(default)]
+    pub half_life: f64,
+    /// How much of it is left in each game he plays after that.
+    #[serde(default)]
+    pub fade: f64,
+    /// In his first game of the season, once his team has played without him.
+    #[serde(default)]
+    pub debut: Vec<f64>,
+    #[serde(default)]
+    pub debut_fade: f64,
+}
+
+impl Returning {
+    fn check(&self) -> Result<(), String> {
+        if !self.minutes.windows(2).all(|w| w[0] < w[1]) {
+            return Err(format!("coefficients: return minutes {:?} do not rise", self.minutes));
+        }
+        for (name, short) in [("one", &self.one), ("long", &self.long), ("debut", &self.debut)] {
+            if short.len() != self.minutes.len() || !short.iter().all(|v| (0.0..1.0).contains(v)) {
+                return Err(format!("coefficients: return {name} {short:?} is not a share at each of its minutes"));
+            }
+        }
+        if !(self.half_life.is_finite() && self.half_life > 0.0) {
+            return Err(format!("coefficients: return half_life {} is not above 0", self.half_life));
+        }
+        if ![self.fade, self.debut_fade].iter().all(|v| (0.0..1.0).contains(v)) {
+            return Err(format!("coefficients: return fades {} and {} are not shares", self.fade, self.debut_fade));
+        }
+        Ok(())
+    }
 }
 
 /// A regular's chance to play his team's next game by how many games he has just missed (`[bucket]`,
@@ -162,6 +210,8 @@ struct MinutesDoc {
     near_prior_games: Option<f64>,
     #[serde(default)]
     near_prior_half_life: f64,
+    #[serde(default, rename = "return")]
+    returning: Option<Returning>,
 }
 
 #[derive(Default, Deserialize)]
@@ -238,6 +288,9 @@ impl Coefficients {
         if let Some(words) = &g.words {
             words.check()?;
         }
+        if let Some(returning) = &doc.minutes.returning {
+            returning.check()?;
+        }
         if g.plays.len() != BUCKETS || g.played_once_back.len() != BUCKETS {
             return Err(format!("coefficients: {BUCKETS} return curves expected, got {}", g.plays.len()));
         }
@@ -285,6 +338,7 @@ impl Coefficients {
             near_half_life: doc.minutes.near_half_life,
             near_prior_games: doc.minutes.near_prior_games,
             near_prior_half_life: doc.minutes.near_prior_half_life,
+            returning: doc.minutes.returning.unwrap_or_default(),
             usage_slope: doc.usage_slope,
             position_lift: lift,
             development: doc.development.unwrap_or_default(),
@@ -425,6 +479,33 @@ mod tests {
             let mut d = doc();
             d["games"][part][key] = bad;
             assert!(Coefficients::from_json(&d).unwrap_err().contains(part), "{part} {key}");
+        }
+    }
+
+    #[test]
+    fn the_first_games_back_are_read() {
+        let c = Coefficients::from_json(&doc()).unwrap();
+        assert!(c.returning.minutes.len() > 1 && c.returning.long.len() == c.returning.minutes.len());
+        // a file from before them takes nothing off
+        let mut d = doc();
+        d["minutes"].as_object_mut().unwrap().remove("return");
+        assert!(Coefficients::from_json(&d).unwrap().returning.minutes.is_empty());
+    }
+
+    #[test]
+    fn first_games_back_that_cannot_be_are_refused() {
+        for (key, bad) in [
+            ("minutes", serde_json::json!([20.0, 12.0, 28.0])),
+            ("one", serde_json::json!([0.1, 0.1])),
+            ("long", serde_json::json!([0.2, 0.3, 1.0])),
+            ("debut", serde_json::json!([0.4, -0.1, 0.3])),
+            ("half_life", serde_json::json!(0.0)),
+            ("fade", serde_json::json!(1.0)),
+            ("debut_fade", serde_json::json!(-0.1)),
+        ] {
+            let mut d = doc();
+            d["minutes"]["return"][key] = bad;
+            assert!(Coefficients::from_json(&d).unwrap_err().contains("return"), "{key}");
         }
     }
 

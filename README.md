@@ -215,6 +215,18 @@ names him available; or he missed the last one and no report ever said why). An 
 none of it, and any other status there keeps the chance its daily table gives (`nba.status_chances`).
 The games after the next follow a missed player's word part of the way, half as far every two games.
 
+**What a player gets in his first games back (`model::return_ramp`):** the role part reads his recent
+games and nothing about the hole in them, so on its own it gives a man back from three weeks out the
+minutes he had before. The ramp takes a share of them off: larger the more of his team's games he missed,
+about a third of it left in his second game back and next to none by his fourth, by the minutes he
+usually plays (a player off the bench loses more to a short absence, because for him a missed game is as
+often his coach's choice). A player who has not played this season has sizes of his own. While he is out
+nobody knows which game is his first back, so each game ahead is short by every return the chances to
+play allow, weighed by how likely it is; a known return date is one the chances already hold. A note on
+his minutes replaces the ramped ones. The sizes are `minutes.return` in the coefficients, fitted by the
+data platform (`fits/live_projection_returns.py`); a file without them takes nothing off. `role.short_next`
+in `/v1/players/{id}/explain` is the share his next game is short of.
+
 **A morning built to order (step 6a of "Facts in Python, processing in Rust"):** two routes for the
 data platform, so that the morning it stores is the engine's own instead of one built by its Python
 model. They are here first: nothing calls them until the data platform's side of the step is live,

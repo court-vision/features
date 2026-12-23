@@ -532,6 +532,8 @@ mod tests {
             team_played: 6,
             prior: prior.map(|minutes| Prior { minutes, games: Some(70.0), per_game: [0.0; 12] }),
             age: None,
+            gap: 0,
+            back: 0,
         }
     }
 
