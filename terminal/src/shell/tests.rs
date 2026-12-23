@@ -1928,3 +1928,179 @@ fn a_terminal_that_wrapped_the_prompt_already_is_drawn_once() {
     let codes = t.host.out.borrow()[from..].to_string();
     assert!(codes.starts_with("\x1b[1A\r\x1b[J"), "{codes:?}");
 }
+
+/// What Dime's answer streams for a chip: a proposal block, as the AI desk reads it.
+fn chip(id: i64, kind: &str, state: &str, summary: &str) -> Value {
+    json!({ "event": "block", "data": {
+        "type": "proposal", "id": format!("p{id}"), "proposal_id": id, "state": state, "kind": kind,
+        "team_id": 7, "summary": summary, "reason": "He plays four times this week."
+    }})
+}
+
+fn chip_plan(id: i64) -> Value {
+    json!({ "plan": { "id": id, "kind": "lineup", "team": "Paint Beasts", "day": "Tue 12/22", "gain": 4.25,
+        "moves": [
+            { "who": { "name": "Victor Wembanyama", "nbaId": 1641705, "espnId": 5104157 }, "role": "start", "from": "BE", "to": "C", "game": "v LAL", "proj": 41.5, "hasGame": true }
+        ] } })
+}
+
+/// Dime's answer, streamed to its end, for the chips in `blocks`.
+fn answer_with(t: &mut Term, blocks: Vec<Value>) {
+    t.host.answer("dime_new", |_| Ok(json!({ "id": 44 })));
+    t.host.hold("dime_turn");
+    t.run("dime who should start");
+    let stream = t.host.calls_of("dime_turn")[0]["stream"].as_u64().unwrap() as u32;
+    t.shell.event(stream, json!({ "event": "_sent" }));
+    t.shell.event(stream, json!({ "event": "_open" }));
+    t.shell.event(
+        stream,
+        json!({ "event": "text", "data": { "delta": "Start Wemby tonight." } }),
+    );
+    for b in blocks {
+        t.shell.event(stream, b);
+    }
+    t.flush();
+    assert!(
+        t.host.calls_of("plan").is_empty(),
+        "nothing is planned while Dime writes"
+    );
+    t.shell.event(stream, json!({ "event": "done", "data": { "outcome": "ok", "cost_usd": 0.01, "duration_ms": 3000 } }));
+    t.host.release("dime_turn", Ok(Value::Null));
+    t.flush();
+}
+
+#[test]
+fn dimes_moves_are_asked_in_turn_once_its_answer_ends() {
+    let mut t = term();
+    t.host.answer("plan", |args| {
+        assert_eq!((&args["teamId"], &args["day"]), (&json!(7), &json!(null)));
+        assert_eq!(args["op"]["kind"], json!("chip"));
+        match args["op"]["proposal"].as_i64() {
+            Some(81) => Ok(chip_plan(5)),
+            _ => Err(Failure::new("This chip was dismissed.")),
+        }
+    });
+    t.host.answer("send", |_| {
+        Ok(json!({ "ok": true, "message": "ESPN has it", "ms": 900 }))
+    });
+    answer_with(
+        &mut t,
+        vec![
+            chip(
+                81,
+                "lineup",
+                "proposed",
+                "Start Victor Wembanyama at C on Tue",
+            ),
+            chip(
+                82,
+                "transaction",
+                "proposed",
+                "Add Coby White, drop Tyrese Maxey, now",
+            ),
+            chip(83, "steer", "proposed", "Keep Wemby through Sunday"),
+            chip(84, "lineup", "sent", "Bench Tyrese Maxey on Mon"),
+            chip(
+                81,
+                "lineup",
+                "proposed",
+                "Start Victor Wembanyama at C on Tue",
+            ),
+        ],
+    );
+    let all = t.all();
+    assert!(
+        all.contains("◆ Start Victor Wembanyama at C on Tue · proposed"),
+        "{all}"
+    );
+    assert!(
+        all.contains("◆ Keep Wemby through Sunday · apply it on the AI desk"),
+        "{all}"
+    );
+    assert!(all.contains("◆ Bench Tyrese Maxey on Mon · sent"), "{all}");
+    assert!(
+        all.contains("◆ 1 of 2 · Start Victor Wembanyama at C on Tue"),
+        "{all}"
+    );
+    assert!(all.contains("Paint Beasts · lineup · Tue 12/22"), "{all}");
+    assert_eq!(t.cursor_row().1, "  Send to ESPN? [y/N]");
+    assert_eq!(t.host.calls_of("plan").len(), 1, "one at a time");
+    assert!(
+        t.host.calls_of("send").is_empty(),
+        "nothing goes before the y"
+    );
+    t.run("y");
+    let all = t.all();
+    assert!(all.contains("✓ sent · ESPN has it · 0.9 s"), "{all}");
+    assert_eq!(
+        t.host.calls_of("send"),
+        vec![json!({ "id": 5, "teamId": 7 })]
+    );
+    // The next is refused by the server (dismissed since): said, and the prompt comes back.
+    assert!(
+        all.contains("◆ 2 of 2 · Add Coby White, drop Tyrese Maxey, now"),
+        "{all}"
+    );
+    assert!(all.contains("dime: This chip was dismissed."), "{all}");
+    let plans: Vec<Value> = t
+        .host
+        .calls_of("plan")
+        .iter()
+        .map(|a| a["op"]["proposal"].clone())
+        .collect();
+    assert_eq!(
+        plans,
+        vec![json!(81), json!(82)],
+        "each chip once, steering and sent ones never"
+    );
+    assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯");
+}
+
+#[test]
+fn a_no_at_one_of_dimes_moves_asks_the_next_and_ctrl_c_stops_them() {
+    let mut t = term();
+    t.host.answer("plan", |args| {
+        Ok(chip_plan(args["op"]["proposal"].as_i64().unwrap()))
+    });
+    let three = || {
+        vec![
+            chip(
+                91,
+                "lineup",
+                "proposed",
+                "Start Victor Wembanyama at C on Tue",
+            ),
+            chip(
+                92,
+                "scheduled",
+                "proposed",
+                "Add Coby White on Wed, drop Tyrese Maxey",
+            ),
+            chip(93, "lineup", "proposed", "Bench Tyrese Maxey on Thu"),
+        ]
+    };
+    answer_with(&mut t, three());
+    t.run("");
+    let all = t.all();
+    assert!(all.contains("not sent"), "{all}");
+    assert!(
+        all.contains("◆ 2 of 3 · Add Coby White on Wed, drop Tyrese Maxey"),
+        "{all}"
+    );
+    t.keys("\x03");
+    let all = t.all();
+    assert!(
+        all.contains("the rest aren't asked: they wait on the AI desk"),
+        "{all}"
+    );
+    assert!(!all.contains("◆ 3 of 3"), "{all}");
+    assert!(t.host.calls_of("send").is_empty());
+    let forgot: Vec<Value> = t
+        .host
+        .calls_of("forget")
+        .iter()
+        .map(|a| a["id"].clone())
+        .collect();
+    assert_eq!(forgot, vec![json!(91), json!(92)]);
+    assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯");
+}

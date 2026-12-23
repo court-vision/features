@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 use super::cmds::{macro_picks_in, many_doc, num, read_team, signed};
 use super::data::{Plan, PlanMove, PlanPlayer, Sent, TeamWeek};
 use super::paths::{fold, match_players, parse_macro, Macro, ShellPlayer, ShellTeam, Where};
-use super::print::{bold, dim, down, err, mid, note, plain, up, warn, Block, Doc, Seg, Table};
+use super::print::{acc, bold, dim, down, err, mid, note, plain, up, warn, Block, Doc, Seg, Table};
 use super::{Cx, Interrupt};
 
 // ---------------------------------------------------------------------------
@@ -345,10 +345,17 @@ pub(crate) async fn run(cx: &Cx, cmd: &str, words: &[String]) {
         Err(f) => return cx.land(vec![err(cmd, f.message)]),
     };
     cx.land(plan_doc(cx, &plan));
-    let flags = &line.flags;
+    confirm(cx, &team, &plan, &line.flags).await;
+}
+
+/// Under a plan just printed: `Send to ESPN? [y/N]`, and the send on a `y`. `-y` sends without
+/// asking and `--dry` sends nothing; a line run on its own, with nobody to ask, sends nothing. A
+/// plan not sent is let go of. False when the answer was ⌃C.
+async fn confirm(cx: &Cx, team: &ShellTeam, plan: &Plan, flags: &Flags) -> bool {
     if flags.dry {
         cx.tell("forget", json!({ "id": plan.id, "teamId": team.id }));
-        return cx.print(vec![note("--dry · nothing sent")]);
+        cx.print(vec![note("--dry · nothing sent")]);
+        return true;
     }
     if flags.yes {
         cx.print(vec![Block::Line(vec![
@@ -359,18 +366,94 @@ pub(crate) async fn run(cx: &Cx, cmd: &str, words: &[String]) {
     } else if cx.batch() {
         cx.tell("forget", json!({ "id": plan.id, "teamId": team.id }));
         cx.fail();
-        return cx.print(vec![note(
+        cx.print(vec![note(
             "not sent · nobody to ask here: -y sends without asking",
         )]);
+        return true;
     } else {
         let answer = cx.ask(vec![plain("  Send to ESPN? "), dim("[y/N] ")]).await;
         if !matches!(answer.trim().to_lowercase().as_str(), "y" | "yes") {
             cx.tell("forget", json!({ "id": plan.id, "teamId": team.id }));
             cx.fail();
-            return cx.print(vec![note("not sent")]);
+            cx.print(vec![note("not sent")]);
+            return answer != "^C";
         }
     }
-    send(cx, &team, plan.id).await;
+    send(cx, team, plan.id).await;
+    true
+}
+
+// ---------------------------------------------------------------------------
+// The moves Dime proposed, asked when its answer ends
+// ---------------------------------------------------------------------------
+
+/// A move Dime proposed in an answer (a chip the terminal can send: an add / drop, a scheduled
+/// pickup, a day's lineup).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Proposed {
+    pub proposal: i64,
+    pub team: i64,
+    pub summary: String,
+}
+
+/// After Dime's answer, each move it proposed in turn: planned as the terminal's own write (the
+/// server checks the chip again and plans it on the team as ESPN holds it), printed, and asked
+/// `Send to ESPN? [y/N]` (James, 2026-12-23). A chip sent, dismissed or expired since, or one the
+/// team can't take now, is refused with why, and the next is asked. ⌃C at a question leaves the
+/// rest unasked, as `n` leaves that one: they wait on the AI desk. A send marks the chip sent there.
+pub(crate) async fn ask_chips(cx: &Cx, chips: &[Proposed]) {
+    let k = chips.len();
+    if k == 0 {
+        return;
+    }
+    if cx.batch() {
+        let what = if k == 1 {
+            "1 move".into()
+        } else {
+            format!("{k} moves")
+        };
+        return cx.print(vec![note(format!(
+            "Dime proposed {what}: nobody to ask here, so they wait on the AI desk"
+        ))]);
+    }
+    cx.on_interrupt(Interrupt::Cancel);
+    let teams = cx.teams().await;
+    for (i, c) in chips.iter().enumerate() {
+        let head = if k > 1 {
+            format!("  ◆ {} of {k} · ", i + 1)
+        } else {
+            "  ◆ ".into()
+        };
+        cx.print(vec![Block::Line(vec![acc(head), bold(c.summary.clone())])]);
+        let Some(team) = teams.iter().find(|t| t.id == c.team) else {
+            cx.print(vec![err(
+                "dime",
+                "that move's team isn't one of yours here: it waits on the AI desk",
+            )]);
+            continue;
+        };
+        cx.live(vec![note("planning…")]);
+        let op = json!({ "kind": "chip", "proposal": c.proposal });
+        let plan = match cx
+            .get::<Planned>("plan", json!({ "teamId": team.id, "day": null, "op": op }))
+            .await
+        {
+            Ok(p) => p.plan,
+            Err(f) => {
+                cx.land(vec![err("dime", f.message)]);
+                continue;
+            }
+        };
+        cx.land(plan_doc(cx, &plan));
+        if !confirm(cx, team, &plan, &Flags::default()).await {
+            if i + 1 < k {
+                cx.print(vec![note(
+                    "the rest aren't asked: they wait on the AI desk",
+                )]);
+            }
+            return;
+        }
+    }
 }
 
 fn failed(cx: &Cx, cmd: &str, m: Miss) {
