@@ -36,6 +36,7 @@ use crate::stats_routes;
 use crate::stream_line::{self, AfterLanes, LineRequest, MatchupLine, Stage};
 use crate::stream_plan::{plan_streams, Plan, PlanRequest};
 use crate::stream_routes;
+use crate::terminal_routes;
 use crate::trade_find::{self, TradeRequest};
 use crate::week_routes;
 
@@ -110,6 +111,7 @@ pub fn router(config: Config) -> Router {
         .route("/v1/week", post(week_routes::week))
         .route("/v1/desk", post(desk_routes::desk))
         .route("/v1/desk/pool", post(desk_routes::market))
+        .route("/v1/terminal/macro", post(terminal_routes::macro_picks))
         .route_layer(middleware::from_fn_with_state(config.clone(), require_token));
     Router::new()
         .route("/health", get(health))
