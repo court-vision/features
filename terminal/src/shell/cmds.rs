@@ -517,13 +517,24 @@ async fn cat(cx: &Cx, args: &[String]) {
     let arg = args.first().map_or(".", String::as_str);
     let teams = [WEEK_DIR.to_string()];
     let in_week = cx.cwd().first() == teams.first();
-    let place = cx.place(&resolve_path(&cx.cwd(), arg)).or_else(|here| {
-        let by_name = cx.place(&resolve_path(&teams, arg));
-        by_name.map_err(|e| if in_week { here } else { e })
-    });
+    let lineup = |p: &Result<Place, String>| matches!(p, Ok(Place::Team(_) | Place::Day { .. }));
+    let here = cx.place(&resolve_path(&cx.cwd(), arg));
+    let place = if lineup(&here) {
+        here
+    } else {
+        // A team's name, whatever else it names from here (a team can be called Scout).
+        let named = cx.place(&resolve_path(&teams, arg));
+        if lineup(&named) || (here.is_err() && !in_week) {
+            named
+        } else {
+            here
+        }
+    };
+    // `today` is the day the week says it is once it is read, not the one it was.
+    let says_today = fold(arg.trim_end_matches('/').rsplit('/').next().unwrap_or("")) == "today";
     let (team, day) = match place {
         Ok(Place::Team(team)) => (team, None),
-        Ok(Place::Day { team, key, .. }) => (team, Some(key).filter(|k| k != "today")),
+        Ok(Place::Day { team, key, .. }) => (team, Some(key).filter(|_| !says_today)),
         Ok(_) => {
             let why = "that is no lineup: name a team, as ls ~ lists them, or a day of one";
             return cx.print(vec![err("cat", why)]);

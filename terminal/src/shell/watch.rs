@@ -26,6 +26,10 @@ use super::{Cx, Interrupt};
 /// The players named on the line of what just changed, the biggest change first.
 const NEWS: usize = 5;
 
+/// How long after a read that failed it is tried again, each time, until one reads: the game's end
+/// may have been the night's last push.
+const AGAIN_MS: [u32; 4] = [2_000, 5_000, 15_000, 45_000];
+
 struct Watch {
     now: MatchupRead,
     /// What the last read that changed anyone's points changed: the player, yours or theirs, by how much.
@@ -37,8 +41,11 @@ struct Watch {
     lost: bool,
     /// Why the last read failed.
     unread: Option<String>,
-    /// Why the host stopped following.
+    /// How many reads have failed since one read.
+    misses: usize,
+    /// Why the host stopped following, and whether that was a failure.
     ended: Option<String>,
+    failed: bool,
 }
 
 impl Watch {
@@ -50,7 +57,9 @@ impl Watch {
             behind: false,
             lost: false,
             unread: None,
+            misses: 0,
             ended: None,
+            failed: false,
         }
     }
 
@@ -68,22 +77,26 @@ impl Watch {
             "_ended" => {
                 let why = e["message"].as_str().unwrap_or("the stream ended");
                 self.ended = Some(why.to_string());
+                self.failed = e["failed"].as_bool().unwrap_or(false);
                 false
             }
             "lines" => self.touched(&e["data"]) && self.stale(),
             "final" => self.stale(),
             "_read" => {
                 self.reading = false;
-                if let Ok(next) = serde_json::from_value(e["data"].clone()) {
-                    self.take(next);
+                match serde_json::from_value(e["data"].clone()) {
+                    Ok(next) => self.take(next),
+                    Err(e) => self.miss(format!("the answer didn't read: {e}")),
                 }
                 std::mem::take(&mut self.behind) && self.stale()
             }
             "_unread" => {
                 self.reading = false;
-                self.unread = Some(e["message"].as_str().unwrap_or("no answer").to_string());
+                self.miss(e["message"].as_str().unwrap_or("no answer").to_string());
                 std::mem::take(&mut self.behind) && self.stale()
             }
+            // Tried again, unless a push had it read meanwhile.
+            "_again" => self.unread.is_some() && !self.reading && self.stale(),
             _ => false,
         }
     }
@@ -94,6 +107,20 @@ impl Watch {
         !std::mem::replace(&mut self.reading, true)
     }
 
+    fn miss(&mut self, why: String) {
+        self.unread = Some(why);
+        self.misses += 1;
+    }
+
+    /// How long until a read that just failed is tried again: not while one is out, nor for ever.
+    fn again(&self) -> Option<u32> {
+        let waits = self.unread.is_some() && !self.reading;
+        AGAIN_MS
+            .get(self.misses.checked_sub(1)?)
+            .copied()
+            .filter(|_| waits)
+    }
+
     fn take(&mut self, next: MatchupRead) {
         let news = changed(&self.now, &next);
         if !news.is_empty() {
@@ -101,6 +128,7 @@ impl Watch {
         }
         self.now = next;
         self.unread = None;
+        self.misses = 0;
     }
 
     /// Whether a push has a line of a player on either side.
@@ -117,7 +145,7 @@ impl Watch {
 
     /// Nothing more can change today: no starter of either side is on or still to play.
     fn over(&self) -> bool {
-        !self.behind && self.now.day.as_ref().is_none_or(|d| !going(d))
+        !self.reading && self.now.day.as_ref().is_none_or(|d| !going(d))
     }
 
     /// How it stands with the stream, and what just changed.
@@ -225,7 +253,7 @@ pub(super) async fn follow(cx: &Cx, team: &ShellTeam, first: MatchupRead) {
     show();
     cx.call_into(stream, "live", json!({ "stream": stream }), |a| match a {
         Ok(_) => json!({ "event": "_ended" }),
-        Err(f) => json!({ "event": "_ended", "message": f.message }),
+        Err(f) => json!({ "event": "_ended", "message": f.message, "failed": true }),
     });
     let done = Rc::new(Cell::new(false));
     let over = done.clone();
@@ -244,6 +272,15 @@ pub(super) async fn follow(cx: &Cx, team: &ShellTeam, first: MatchupRead) {
                 Err(f) => json!({ "event": "_unread", "message": f.message }),
             });
         }
+        let missed = matches!(e["event"].as_str(), Some("_read" | "_unread"));
+        if let Some(ms) = watch.borrow().again().filter(|_| missed) {
+            cx.call_into(
+                stream,
+                "sleep",
+                json!({ "ms": ms }),
+                |_| json!({ "event": "_again" }),
+            );
+        }
         done.set(watch.borrow().ended.is_some() || watch.borrow().over());
         show();
     });
@@ -253,7 +290,12 @@ pub(super) async fn follow(cx: &Cx, team: &ShellTeam, first: MatchupRead) {
     }
     let ended = watch.borrow().ended.clone();
     match ended {
-        Some(why) => end(format!("{why}: run it again to go on")),
+        Some(why) => {
+            if watch.borrow().failed {
+                cx.fail();
+            }
+            end(format!("{why}: run it again to go on"))
+        }
         None => {
             cx.tell("plays_stop", json!({ "stream": stream }));
             end("today's games are over".into());

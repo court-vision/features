@@ -1132,9 +1132,12 @@ pub fn complete(c: &CompleteIn) -> Option<Completion> {
             {
                 kids.insert(0, ("..".into(), "up one".into()));
             }
-            // `cat` takes a team by its name from anywhere.
+            // `cat` takes a team by its name from anywhere: Tab puts its path, whose days it can list.
             if name == "cat" && dir_part.is_empty() && dir != Place::Teams {
-                kids.extend(children_of(&c.world, &Place::Teams));
+                let teams = children_of(&c.world, &Place::Teams);
+                for (n, note) in teams.into_iter().filter(|(n, _)| n.starts_with(&name_part)) {
+                    kids.push((format!("~/{n}"), note));
+                }
             }
             // The folders that start with what is typed, else (from two letters) any with it inside.
             let q = name_part.as_str();
@@ -1142,7 +1145,9 @@ pub fn complete(c: &CompleteIn) -> Option<Completion> {
             let candidates: Vec<Candidate> = kids
                 .into_iter()
                 .filter(|(n, _)| {
-                    if starts {
+                    if n.starts_with("~/") {
+                        true
+                    } else if starts {
                         n.starts_with(q)
                     } else {
                         q.chars().count() >= 2 && n.contains(q)

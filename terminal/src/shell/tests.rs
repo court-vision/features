@@ -194,8 +194,22 @@ fn cat_prints_a_lineup_from_anywhere() {
     assert_eq!(t.cursor_row().1, "/scout ❯", "the prompt stays");
     // Tab knows the teams from there, too.
     t.keys("cat mino").keys("\t");
-    assert_eq!(t.cursor_row().1, "/scout ❯ cat minomjep/");
+    assert_eq!(t.cursor_row().1, "/scout ❯ cat ~/minomjep/");
+    // Its days come next, once its week is read.
+    t.keys("\x15").run("cd ~/paint-beasts/mon");
+    t.keys("cat paint").keys("\t").keys("t\t");
+    assert!(t.cursor_row().1.ends_with("❯ cat ~/paint-beasts/tue/"));
+    t.keys("\x15").run("cd /scout");
     t.keys("\x15");
+    // The day the week was on when it was last read may be over: `today` is the one it is on now.
+    t.host.answer("week", |_| {
+        let mut w = week();
+        w["days"][0]["today"] = json!(true);
+        w["days"][1]["today"] = json!(false);
+        Ok(w)
+    });
+    t.run("clear").run("cat ~/paint-beasts/today");
+    assert!(t.screen().join("\n").contains("Paint Beasts · Mon 12/21"));
     // What holds no lineup says so.
     t.run("cat").run("cat nobody").run("cat paint-beasts/fri");
     let all = t.all();
@@ -206,6 +220,20 @@ fn cat_prints_a_lineup_from_anywhere() {
     ] {
         assert!(all.contains(said), "{said}\n{all}");
     }
+}
+
+#[test]
+fn cat_takes_a_team_named_as_a_desk_is() {
+    let mut t = Term::new();
+    t.host.answer("week", |_| Ok(week()));
+    let mut w = world();
+    w.teams.as_mut().unwrap()[0].name = "Scout".into();
+    t.shell.set_world(w);
+    t.flush();
+    t.run("cd /").run("cat scout");
+    assert!(t.all().contains("Scout · Tue 12/22 · today"), "{}", t.all());
+    t.run("cat draft");
+    assert!(t.all().contains("cat: that is no lineup"), "{}", t.all());
 }
 
 #[test]
@@ -1469,8 +1497,16 @@ fn what_a_matchup_cannot_watch_is_said() {
         all.contains("live scores aren't pushed here: run it again to go on"),
         "{all}"
     );
-    // A read that fails keeps what is shown.
+    // A read that fails, or doesn't read, keeps what is shown and is tried again, a few times.
     let (mut t, stream) = watching();
+    let reads = |t: &Term| t.host.calls_of("terminal").len();
+    t.host.answer("terminal", |_| Ok(json!("nonsense")));
+    t.shell.event(stream, pushed(5));
+    t.flush();
+    assert!(t
+        .all()
+        .contains("not read again just now: the answer didn't read"));
+    assert_eq!(reads(&t), 2 + 5);
     t.host.answer("terminal", |_| {
         Err(Failure::new("the server is restarting"))
     });
@@ -2130,4 +2166,59 @@ fn a_terminal_that_wrapped_the_prompt_already_is_drawn_once() {
     t.shell.resize(80, 24);
     let codes = t.host.out.borrow()[from..].to_string();
     assert!(codes.starts_with("\x1b[1A\r\x1b[J"), "{codes:?}");
+}
+
+#[test]
+fn a_watched_matchup_ends_once_its_last_read_is_in() {
+    // The night's last push is a game's end, and the read it asks for fails: tried again, it ends.
+    let (mut t, stream) = watching();
+    let tries = std::rc::Rc::new(std::cell::Cell::new(0));
+    let seen = tries.clone();
+    t.host.answer("terminal", move |_| {
+        seen.set(seen.get() + 1);
+        match seen.get() {
+            1 => Err(Failure::new("the server is restarting")),
+            _ => Ok(matchup_at(52.0, 0, 0)),
+        }
+    });
+    let over = json!({ "event": "final", "data": { "games": [], "lines": [] } });
+    t.shell.event(stream, over.clone());
+    t.flush();
+    assert_eq!(tries.get(), 2);
+    assert!(t.all().contains("today's games are over"), "{}", t.all());
+
+    // A push while the last read is out is read too before it says so.
+    let (mut t, stream) = watching();
+    t.host.hold("terminal");
+    t.shell.event(stream, over);
+    t.shell.event(stream, pushed(5));
+    t.flush();
+    t.host.answer("terminal", |_| Ok(matchup_at(53.0, 0, 0)));
+    t.host.release("terminal", Ok(matchup_at(52.0, 0, 0)));
+    t.flush();
+    let all = t.all();
+    assert!(all.contains("Paint Beasts 424.0 v"), "{all}");
+    assert!(all.contains("today's games are over"), "{all}");
+}
+
+#[test]
+fn a_line_that_cannot_watch_ends_with_1() {
+    let mut t = Term::cli(Init {
+        once: true,
+        ..Init::default()
+    });
+    t.host.answer("week", |_| Ok(week()));
+    t.host.answer("terminal", |_| Ok(matchup_at(41.5, 1, 6)));
+    t.host.answer("live", |_| {
+        Err(Failure::new("live scores aren't pushed here"))
+    });
+    t.shell.set_world(world());
+    t.shell.run("matchup --watch");
+    t.flush();
+    assert_eq!(
+        t.host.calls_of("exit").last(),
+        Some(&json!({ "code": 1 })),
+        "{}",
+        t.all()
+    );
 }
