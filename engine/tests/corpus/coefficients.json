@@ -1858,7 +1858,7 @@
    ]
   },
   "return_fit": {
-   "fitted_at": "2026-12-23T09:21:36+00:00",
+   "fitted_at": "2026-12-23T10:43:32+00:00",
    "source": "csv",
    "seasons": [
     "2017-18",
@@ -1923,9 +1923,9 @@
      },
      "ramp": {
       "games": 80726,
-      "rms": 7.0875,
-      "mae": 5.491,
-      "too_high": -0.617
+      "rms": 7.0902,
+      "mae": 5.4936,
+      "too_high": -0.61
      }
     },
     "next_ten_before_the_first": {
@@ -1951,9 +1951,9 @@
      },
      "ramp": {
       "games": 107157,
-      "rms": 7.042,
-      "mae": 5.4356,
-      "too_high": -0.748
+      "rms": 7.0434,
+      "mae": 5.4358,
+      "too_high": -0.76
      }
     }
    },
@@ -2049,7 +2049,7 @@
    "rest_of_season_tolerance": 0.002,
    "fpts_mae_rest_of_season": {
     "none": 3.5896,
-    "ramp": 3.588
+    "ramp": 3.5881
    },
    "kept": true
   }
@@ -2768,32 +2768,7 @@
    "half_life": 0.0,
    "situation_slope": 0.0,
    "own_slope_ridge": 0.0,
-   "position_lift": 0.0,
-   "return": {
-    "minutes": [
-     12.0,
-     20.0,
-     28.0
-    ],
-    "one": [
-     0.108,
-     0.126,
-     0.02
-    ],
-    "long": [
-     0.212,
-     0.358,
-     0.247
-    ],
-    "half_life": 5.0,
-    "fade": 0.35,
-    "debut": [
-     0.367,
-     0.509,
-     0.33
-    ],
-    "debut_fade": 0.7
-   }
+   "position_lift": 0.0
   },
   "usage_slope": 0.0,
   "development": {},
@@ -3837,7 +3812,7 @@
    ]
   },
   "return_fit": {
-   "fitted_at": "2026-12-23T09:21:36+00:00",
+   "fitted_at": "2026-12-23T10:43:32+00:00",
    "source": "csv",
    "seasons": [
     "2017-18",
@@ -3902,9 +3877,9 @@
      },
      "ramp": {
       "games": 80726,
-      "rms": 7.0875,
-      "mae": 5.491,
-      "too_high": -0.617
+      "rms": 7.0902,
+      "mae": 5.4936,
+      "too_high": -0.61
      }
     },
     "next_ten_before_the_first": {
@@ -3930,9 +3905,9 @@
      },
      "ramp": {
       "games": 107157,
-      "rms": 7.042,
-      "mae": 5.4356,
-      "too_high": -0.748
+      "rms": 7.0434,
+      "mae": 5.4358,
+      "too_high": -0.76
      }
     }
    },
@@ -4028,7 +4003,7 @@
    "rest_of_season_tolerance": 0.002,
    "fpts_mae_rest_of_season": {
     "none": 3.5896,
-    "ramp": 3.588
+    "ramp": 3.5881
    },
    "kept": true
   }

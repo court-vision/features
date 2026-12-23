@@ -916,7 +916,8 @@ fn return_depth(minutes: f64, missed: i64, pre: bool, coeffs: &Coefficients) -> 
 /// share he plays once back (`once_back`). While he is out nobody knows which game is his first back,
 /// so each game is every return the chances allow, weighed by how likely it is: he comes back in that
 /// game, or he came back in an earlier one and has played some since, each of which leaves the fade's
-/// share of it. A player who is back already (`missed` is `None`) has what is left of his latest
+/// share of it. A game he is less likely to play than a player who is back (a status says so) wears
+/// off that much less. A player who is back already (`missed` is `None`) has what is left of his latest
 /// absence. A game he has no chance of playing is nobody's first back: it is short of nothing, and he
 /// is as far from his usual minutes after it as before.
 pub fn return_ramp(
@@ -932,34 +933,26 @@ pub fn return_ramp(
         return vec![0.0; chances.len()];
     }
     let usual = role.map(Role::usual).or(state.prior.as_ref().map(|p| p.minutes)).unwrap_or(0.0);
-    let Some(missed) = missed else {
-        let (left, mut back) = (return_depth(usual, state.gap, false, coeffs), state.back);
-        return chances
-            .iter()
-            .map(|&chance| {
-                if chance <= 0.0 {
-                    return 0.0;
-                }
-                back += 1;
-                left * pyfloat::pow(ramp.fade, (back - 1) as f64)
-            })
-            .collect();
-    };
     let fade = if state.pre { ramp.debut_fade } else { ramp.fade };
     // the chance he came back in an earlier game, and what he would still be short of
-    let (mut came, mut owed) = (0.0, 0.0);
+    let (missed, again, mut came, mut owed) = match missed {
+        Some(missed) => (missed, again, 0.0, 0.0),
+        None => {
+            let left = return_depth(usual, state.gap, false, coeffs) * pyfloat::pow(fade, state.back as f64);
+            (0, 1.0, 1.0, left)
+        }
+    };
     chances
         .iter()
         .enumerate()
         .map(|(i, &chance)| {
-            if chance <= 0.0 {
-                return 0.0;
-            }
             let depth = return_depth(usual, missed + i as i64, state.pre, coeffs);
-            let first = pyfloat::min(pyfloat::max(chance - again * came, 0.0), 1.0 - came);
-            let plays = first + again * came;
-            let short = first * depth + again * owed;
-            owed = short * fade + (1.0 - again) * owed;
+            // the share he plays of this game once back
+            let plays_on = if again * came <= chance { again } else { chance / came };
+            let first = pyfloat::min(pyfloat::max(chance - plays_on * came, 0.0), 1.0 - came);
+            let plays = first + plays_on * came;
+            let short = first * depth + plays_on * owed;
+            owed = short * fade + (1.0 - plays_on) * owed;
             came += first;
             if plays > 0.0 {
                 short / plays
@@ -1619,6 +1612,9 @@ pub fn project_player(
         }
         ahead = with_note;
     }
+    // the minutes of a note replace the ramp's as far as it holds
+    let by_note = note.filter(|note| note.minutes.is_some()).and(held.first()).copied().unwrap_or(0.0);
+    let short_next = outlook.short.first().copied().unwrap_or(0.0) * (1.0 - by_note);
     let games = outlook.games();
     let weights: Vec<f64> = if games > 0.0 { outlook.chances.clone() } else { vec![1.0; ahead.len()] };
     let total = pyfloat::sum(weights.iter().copied());
@@ -1633,7 +1629,7 @@ pub fn project_player(
         games_ahead: ahead,
         available_minutes,
         noted_gain,
-        short_next: outlook.short.first().copied().unwrap_or(0.0),
+        short_next,
         parts: Parts {
             games_played: 0,
             season_minutes: None,
@@ -1963,8 +1959,9 @@ mod return_tests {
         close(&ramp(&[0.5, 0.75], 1.0), &[0.1, (0.25 * two + 0.5 * 0.05) / 0.75]);
         // half of the games once back: one he sits out leaves what he is short of
         close(&ramp(&[1.0, 0.5, 0.5], 0.5), &[0.1, 0.05, 0.0375]);
-        // and so does one he is ruled out of
+        // and so does one he is ruled out of, or half of one he is even money for
         close(&ramp(&[1.0, 0.0, 1.0], 1.0), &[0.1, 0.0, 0.05]);
+        close(&ramp(&[1.0, 0.5, 1.0], 1.0), &[0.1, 0.05, 0.0375]);
     }
 
     #[test]
@@ -1972,8 +1969,8 @@ mod return_tests {
         let c = ramped();
         let mut state = waiting();
         (state.gap, state.back) = (3, 1);
-        close(&return_ramp(&state, None, &[0.9, 0.9, 0.9], None, 0.8, &c), &[0.1, 0.05, 0.025]);
-        close(&return_ramp(&state, None, &[0.9, 0.0, 0.9], None, 0.8, &c), &[0.1, 0.0, 0.05]);
+        close(&return_ramp(&state, None, &[1.0, 1.0, 1.0], None, 0.8, &c), &[0.1, 0.05, 0.025]);
+        close(&return_ramp(&state, None, &[0.5, 0.0, 1.0], None, 0.8, &c), &[0.1, 0.0, 0.075]);
         (state.gap, state.back) = (0, 0);
         close(&return_ramp(&state, None, &[0.9, 0.9], None, 0.8, &c), &[0.0, 0.0]);
         state.pre = true;
