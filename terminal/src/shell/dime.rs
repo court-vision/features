@@ -811,7 +811,12 @@ pub(crate) async fn run(cx: &Cx, rest: &str) {
         let (doc, settled) = render_live(&run.borrow(), &origin, &clock);
         cx.live_until(doc, settled);
     };
-    let land = || cx.land(render(&run.borrow(), &origin, &clock));
+    let land = || {
+        if matches!(run.borrow().phase, Phase::Failed | Phase::Cut) {
+            cx.fail();
+        }
+        cx.land(render(&run.borrow(), &origin, &clock))
+    };
     let stop = |r: &mut Run| {
         r.phase = Phase::Stopped;
         r.status = None;

@@ -29,7 +29,23 @@ jobs:
         run: |
           cargo clippy --release --locked --all-targets -- -D warnings
           cargo clippy --release --locked --all-targets --features cli -- -D warnings
-      - name: Tests
-        run: cargo test --release --locked
+      - name: Tests (the shell and the view, then with the command line)
+        run: |
+          cargo test --release --locked
+          cargo test --release --locked --features cli
       - name: The Wasm build
         run: cargo clippy --profile wasm --locked --target wasm32-unknown-unknown -- -D warnings && cargo build --profile wasm --locked --target wasm32-unknown-unknown
+
+  # The command line reads the keyboard and keeps its files the way each system does.
+  mac:
+    runs-on: macos-latest
+    defaults:
+      run:
+        working-directory: terminal
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: terminal
+      - name: The command line's tests
+        run: cargo test --locked --features cli

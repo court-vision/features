@@ -11,7 +11,7 @@ use ratatui::style::{Color, Style};
 use ratatui::widgets::{Sparkline, Widget};
 use serde_json::json;
 
-use super::data::{DayKind, DayPts, Found, Picks, Seat, TeamStanding, TeamWeek, Who};
+use super::data::{DayKind, DayPts, Found, Me, Picks, Seat, TeamStanding, TeamWeek, Who};
 use super::paths::{
     fold, match_players, parse_macro, path_text, place_path, resolve_path, unquote, ArgKind, Macro,
     Place, ShellPlayer, ShellTeam, Where, DESK_DIRS, MACROS, WEEK_DIR,
@@ -23,7 +23,7 @@ use super::{dime, writes, Cx, Failure};
 use crate::data::{GameLog, PlayerStats, ViewInput};
 
 /// Each command: its name, what Tab completes after it, and its line in `help`.
-pub(crate) const TABLE: [(&str, ArgKind, &str); 17] = [
+pub(crate) const TABLE: [(&str, ArgKind, &str); 18] = [
     (
         "cd",
         ArgKind::Path,
@@ -85,10 +85,27 @@ pub(crate) const TABLE: [(&str, ArgKind, &str); 17] = [
     ("help", ArgKind::Command, "the commands, or one of them"),
     ("history", ArgKind::None, "the lines you ran"),
     ("clear", ArgKind::None, "clear the screen (⌃L)"),
+    ("exit", ArgKind::None, "close the terminal"),
 ];
 
+/// The command line's own: what signs it in and out. The app's pane is signed in as the app is.
+pub(crate) const SIGN_IN: [(&str, &str); 3] = [
+    ("login", "sign this terminal in: approve it on Court Vision"),
+    ("logout", "sign this terminal out"),
+    ("whoami", "the account this terminal is signed in to"),
+];
+
+/// The commands where the shell runs: the command line has its own beside the rest.
+pub(crate) fn commands(home: &str) -> Vec<(&'static str, ArgKind, &'static str)> {
+    let mut all = TABLE.to_vec();
+    if home == "cli" {
+        all.extend(SIGN_IN.map(|(name, about)| (name, ArgKind::None, about)));
+    }
+    all
+}
+
 /// What follows each command's name in `help`, in the order of [`TABLE`].
-const USAGE: [&str; 17] = [
+const USAGE: [&str; 18] = [
     " [place | .. | - | ~]",
     " [place | @macro]",
     "",
@@ -104,6 +121,7 @@ const USAGE: [&str; 17] = [
     "",
     " [-c] \"question\"",
     " [command]",
+    "",
     "",
     "",
 ];
@@ -151,14 +169,34 @@ impl Cx {
 
     /// The place a path names, as the shell knows the world now.
     pub(crate) fn place(&self, segs: &[String]) -> Result<Place, String> {
-        self.st(|s| super::paths::place_of(&s.world(), segs))
+        let place = self.st(|s| super::paths::place_of(&s.world(), segs));
+        // A team no one could look for isn't a team you don't have.
+        match self.teams_failed() {
+            Some(why) if segs.len() >= 2 && fold(&segs[0]) == WEEK_DIR => place.map_err(|_| why),
+            _ => place,
+        }
     }
 
-    /// Your teams, once the app has said them (a path into /week waits for them).
+    /// Why your teams couldn't be read, when they couldn't.
+    pub(crate) fn teams_failed(&self) -> Option<String> {
+        self.st(|s| s.teams_failed.clone())
+    }
+
+    /// Your teams, once the app has said them (a path into /week waits for them). None of them
+    /// when they couldn't be read, asked for once more here: [`Cx::teams_failed`] says why.
     pub(crate) async fn teams(&self) -> Vec<ShellTeam> {
+        let mut again = false;
         loop {
             if let Some(t) = self.st(|s| s.teams.clone()) {
                 return t;
+            }
+            if self.teams_failed().is_some() {
+                if again {
+                    return vec![];
+                }
+                again = true;
+                self.st_mut(|s| s.teams_failed = None);
+                self.tell("teams", json!({}));
             }
             self.live(vec![note("reading your teams…")]);
             self.changed().await;
@@ -272,9 +310,31 @@ async fn nav(cx: &Cx, args: &[String]) {
         _ => None,
     };
     let args = json!({ "path": place_path(&place), "href": href, "teamId": team, "day": day });
-    if let Err(f) = cx.call("nav", args).await {
-        cx.print(vec![err("nav", f.message)]);
+    match cx.get::<Option<Opened>>("nav", args).await {
+        // The page moved, there to see; the command line says what it opened in the browser.
+        Ok(o) => {
+            if let Some(url) = o.and_then(|o| o.url) {
+                cx.print(vec![address(&url)]);
+            }
+        }
+        Err(f) => cx.print(vec![err("nav", f.message)]),
     }
+}
+
+/// How an open went: where the app opened it, or the address the command line opened in a browser.
+#[derive(serde::Deserialize, Default)]
+#[serde(default)]
+struct Opened {
+    r#where: String,
+    url: Option<String>,
+}
+
+/// An address on its own line, as a link.
+fn address(url: &str) -> Block {
+    Block::Line(vec![
+        plain("  "),
+        acc(url.to_string()).linked(Some(url.into())),
+    ])
 }
 
 async fn ls(cx: &Cx, args: &[String]) {
@@ -362,6 +422,9 @@ pub(crate) async fn read_team(cx: &Cx, team: &ShellTeam, cmd: &str) -> Option<Rc
 /// `ls /week`: each team as a folder, with where it stands once the overview is read.
 async fn teams_list(cx: &Cx) {
     let teams = cx.teams().await;
+    if let Some(why) = cx.teams_failed() {
+        return cx.land(vec![err("ls", why)]);
+    }
     if teams.is_empty() {
         return cx.land(vec![note("no teams yet: add one on the Account desk")]);
     }
@@ -894,6 +957,12 @@ fn spark(s: &PlayerStats) -> Option<Block> {
 
 async fn view(cx: &Cx, rest: &str) {
     let q = unquote(rest);
+    if cx.batch() {
+        return cx.print(vec![err(
+            "view",
+            format!("it draws on a whole screen, and there is none here: stats {q} prints him"),
+        )]);
+    }
     let Some(p) = name_player(cx, "view", &q).await else {
         return;
     };
@@ -920,11 +989,6 @@ async fn open(cx: &Cx, rest: &str) {
     let Some(p) = name_player(cx, "open", &q).await else {
         return;
     };
-    #[derive(serde::Deserialize, Default)]
-    #[serde(default)]
-    struct Opened {
-        r#where: String,
-    }
     match cx
         .get::<Opened>(
             "open",
@@ -932,6 +996,7 @@ async fn open(cx: &Cx, rest: &str) {
         )
         .await
     {
+        Ok(Opened { url: Some(url), .. }) => cx.print(vec![address(&url)]),
         Ok(o) => cx.print(vec![note(
             format!("opened {} {}", p.name, o.r#where)
                 .trim_end()
@@ -1036,20 +1101,37 @@ fn macros(cx: &Cx) {
 // The shell's own: help, history
 // ---------------------------------------------------------------------------
 
+/// `whoami`: the account the command line is signed in to, and what this terminal is called there.
+pub(crate) async fn whoami(cx: Cx) {
+    cx.live(vec![note("asking Court Vision…")]);
+    cx.land(match cx.get::<Me>("whoami", json!({})).await {
+        Ok(me) => vec![Block::Line(vec![
+            plain(format!("  {}", me.email)),
+            dim(format!(
+                " · this terminal is \"{}\" on the Account desk",
+                me.name
+            )),
+        ])],
+        Err(f) => vec![err("whoami", f.message)],
+    });
+}
+
 fn help(cx: &Cx, args: &[String]) {
+    let commands = commands(&cx.home());
     let one = match args.first() {
-        Some(a) => match find(&fold(a)) {
+        Some(a) => match commands.iter().position(|(n, _, _)| *n == fold(a)) {
             Some(i) => Some(i),
             None => return cx.print(vec![err("help", format!("no command {a}"))]),
         },
         None => None,
     };
     let mut t = Table::plain();
-    for (i, (name, _, about)) in TABLE.iter().enumerate() {
+    for (i, (name, _, about)) in commands.iter().enumerate() {
         if one.is_some_and(|o| o != i) {
             continue;
         }
-        t = t.row(vec![vec![bold(*name), plain(USAGE[i])], vec![dim(*about)]]);
+        let usage = USAGE.get(i).copied().unwrap_or("");
+        t = t.row(vec![vec![bold(*name), plain(usage)], vec![dim(*about)]]);
     }
     let mut doc = vec![Block::Table(t)];
     if one.is_none() {
@@ -1059,10 +1141,15 @@ fn help(cx: &Cx, args: &[String]) {
             "⇥ completes commands, places and names (any letters of one), ⇥ again walks the choices · → takes the gray guess from your history · ↑↓ history · ⌃L clears · esc gives the page its keys · ` closes"
         };
         let desks: Vec<String> = DESK_DIRS.iter().map(|d| format!("/{}", d.name)).collect();
+        let nav = if cx.home() == "cli" {
+            "cd moves the prompt, and cv starts there next time; nav opens a place in your browser, bare nav where the prompt is"
+        } else {
+            "cd moves the prompt and the app stays; nav opens a place in the app, bare nav where the prompt is"
+        };
         for line in [
             keys.to_string(),
             format!("places: /week is your teams (~ for short), /week/team its week, /week/team/tue one day; {} are desks", desks.join(" ")),
-            "cd moves the prompt and the app stays; nav opens a place in the app, bare nav where the prompt is".to_string(),
+            nav.to_string(),
             "writes print what they do, then Send to ESPN? [y/N]: y sends · -y sends without asking · --dry sends nothing · in a day's folder they act on that day".to_string(),
         ] {
             doc.push(Block::Para { segs: vec![dim(line)], indent: 2 });
