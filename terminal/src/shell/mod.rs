@@ -141,7 +141,7 @@ impl Failure {
 /// | `market` | `{teamId}` | [`TeamWeek`] with the free agents read |
 /// | `macro` | `{teamId, name, n, word, day}` | [`data::Picks`], or a failure saying why not |
 /// | `plan` | `{teamId, day, op}` | `{plan}` ([`data::Plan`]), or a failure saying why not |
-/// | `send` / `forget` | `{id, teamId}` / `{id}` | [`data::Sent`] / nothing |
+/// | `send` / `forget` | `{id, teamId}` | [`data::Sent`] / nothing |
 /// | `overview` | `{}` | `[`[`data::TeamStanding`]`]` |
 /// | `stats` | `{nbaId}` or `{espnId}` | the API's player stats, or null |
 /// | `search` | `{q}` | `[`[`data::Found`]`]` |
@@ -153,7 +153,10 @@ impl Failure {
 /// | `open` | `{name, nbaId, espnId}` | `{where}`: open a player (the stats pane, Scout, a browser) |
 /// | `mode` | `{view}` | nothing: a full-screen view opened (its title) or closed (null) |
 /// | `sleep` | `{ms}` | nothing, after that long |
-/// | `blur` / `exit` | `{}` | nothing: give the keyboard back to the page / close the shell |
+/// | `blur` | `{}` | nothing: give the keyboard back to the page |
+/// | `exit` | `{code, then}` | nothing: close the shell. `code` is how a line run on its own went (0, 1, or 130 for ⌃C), `then` what the command line does next (`login`, `logout`) |
+/// | `teams` | `{}` | nothing: read your teams again, they couldn't be read ([`WorldIn::failed`]); the world says how it went |
+/// | `whoami` | `{}` | [`data::Me`]: the account the command line is signed in to |
 pub trait Host {
     /// Escape codes for the screen.
     fn write(&self, codes: &str);
@@ -180,6 +183,11 @@ pub struct Init {
     /// The viewer's time zone, for the times Dime's asks carry: minutes east of UTC, and its name.
     pub tz_offset: i32,
     pub tz_name: String,
+    /// One line run on its own (`cv ls`), then the shell closes: it shows what the line prints and
+    /// nothing of its own (no welcome, no prompt), and the history stays as it was.
+    pub once: bool,
+    /// Nothing to draw on and nobody to ask (a pipe, a file): only what a command prints for good.
+    pub batch: bool,
 }
 
 const HISTORY_MAX: usize = 200;
@@ -253,6 +261,15 @@ struct StreamQ {
     waker: Option<Waker>,
 }
 
+/// A question whose reading ⌃C stopped before the server said it took it.
+pub(crate) struct LetGo {
+    /// Whose chat `-c` follows, by [`State::dime_last`]'s key.
+    pub key: String,
+    pub chat: i64,
+    /// The chat it followed then.
+    pub was: Option<i64>,
+}
+
 pub(crate) struct State {
     cols: u16,
     rows: u16,
@@ -260,6 +277,12 @@ pub(crate) struct State {
     home: String,
     tz_offset: i32,
     tz_name: String,
+    once: bool,
+    batch: bool,
+    /// The command in front (or the last one) printed an error, or said it failed.
+    failed: bool,
+    /// ⌃C was its answer, or closed its view.
+    interrupted: bool,
     reader: Reader,
     line: Line,
     history: Vec<String>,
@@ -270,6 +293,8 @@ pub(crate) struct State {
     cwd_team_id: Option<i64>,
     prev: Option<Vec<String>>,
     teams: Option<Vec<ShellTeam>>,
+    /// Why your teams couldn't be read, until they are asked for again.
+    teams_failed: Option<String>,
     demo: bool,
     signed_in: bool,
     page: Option<PageIn>,
@@ -289,6 +314,8 @@ pub(crate) struct State {
     /// Counts the times `macro_tab` was forgotten, so a late answer can tell it is stale.
     macro_gen: u64,
     streams: HashMap<u32, StreamQ>,
+    /// Questions ⌃C let go of before the server's answer began, by their streams.
+    let_go: HashMap<u32, LetGo>,
     waiters: Vec<Waker>,
     /// The live region on screen: how many rows, and the row the cursor sits on.
     shown: (u16, u16),
@@ -327,6 +354,10 @@ impl Shell {
             },
             tz_offset: init.tz_offset,
             tz_name: init.tz_name,
+            once: init.once,
+            batch: init.batch,
+            failed: false,
+            interrupted: false,
             reader: Reader::default(),
             line: Line::default(),
             history: init.history,
@@ -335,6 +366,7 @@ impl Shell {
             cwd_team_id: None,
             prev: None,
             teams: None,
+            teams_failed: None,
             demo: false,
             signed_in: false,
             page: None,
@@ -348,6 +380,7 @@ impl Shell {
             macro_tab: HashMap::new(),
             macro_gen: 0,
             streams: HashMap::new(),
+            let_go: HashMap::new(),
             waiters: vec![],
             shown: (0, 0),
             drawn: vec![],
@@ -364,6 +397,9 @@ impl Shell {
             }),
         };
         shell.core.update(|st| {
+            if st.once {
+                return;
+            }
             // Bracketed paste: a pasted line is typed, never run.
             st.out.push_str("\x1b[?2004h");
             let close = if st.home == "cli" {
@@ -426,8 +462,14 @@ impl Shell {
         st.erase()
     }
 
+    /// The screen's new size. A host that couldn't call [`Shell::before_resize`] first (your own
+    /// terminal says it was resized only once it was) has the region taken off as it now lies.
     pub fn resize(&self, cols: u16, rows: u16) {
         self.core.update(|st| {
+            if cols != st.cols {
+                let e = st.erase_rewrapped(cols);
+                st.out.push_str(&e);
+            }
             st.cols = cols.max(20);
             st.rows = rows.max(4);
             if let Some(v) = st.job.as_mut().and_then(|j| j.view.as_mut()) {
@@ -450,6 +492,7 @@ impl Shell {
             st.signed_in = world.signed_in;
             st.user = world.user;
             st.teams = world.teams.map(|t| shell_teams(&t));
+            st.teams_failed = world.failed;
             st.page = world.page;
             st.settle_cwd();
             st.notify();
@@ -463,7 +506,12 @@ impl Shell {
     /// One event of a stream a host call is reading (Dime's answer).
     pub fn event(&self, stream: u32, event: Value) {
         self.core.update(|st| {
-            let q = st.streams.entry(stream).or_default();
+            let Some(q) = st.streams.get_mut(&stream) else {
+                if event["event"] == "_open" {
+                    st.opened_after_all(stream);
+                }
+                return;
+            };
             q.events.push_back(event);
             if let Some(w) = q.waker.take() {
                 st.wake.push(w);
@@ -616,20 +664,23 @@ impl Shell {
         }
     }
 
-    /// Enter on the prompt: the line is printed as typed, remembered, and run.
+    /// Enter on the prompt: the line is printed as typed, remembered, and run. A line run on its
+    /// own is in your own shell's history, and printed there.
     fn enter(&self) {
-        let line = self.core.update(|st| {
+        let (line, home, once) = self.core.update(|st| {
             let line = st.line.text();
-            let mut segs = st.prompt_segs();
-            segs.push(plain(line.clone()));
-            st.print(&[line_block(segs)]);
+            if !st.once {
+                let mut segs = st.prompt_segs();
+                segs.push(plain(line.clone()));
+                st.print(&[line_block(segs)]);
+            }
             st.line.clear();
             st.walk = None;
             st.menu = None;
             st.tab_when_ready = None;
             st.forget_macros();
             let kept = line.trim_end().to_string();
-            if !kept.trim().is_empty() && st.history.last() != Some(&kept) {
+            if !st.once && !kept.trim().is_empty() && st.history.last() != Some(&kept) {
                 st.history.push(kept);
                 let n = st.history.len();
                 if n > HISTORY_MAX {
@@ -637,13 +688,34 @@ impl Shell {
                 }
                 st.persist();
             }
-            line
+            (line, st.home.clone(), st.once)
         });
+        let close = |code: i32, then: Option<&str>| {
+            self.core.update(|st| {
+                st.calls
+                    .push(("exit", json!({ "code": code, "then": then })))
+            })
+        };
         if line.trim().is_empty() {
+            if once {
+                close(0, None);
+            }
             return;
         }
+        // `cv ls`, typed in cv as it is typed outside it, is `ls`.
+        let line = match line.trim_start().strip_prefix("cv ") {
+            Some(l) if home == "cli" && !l.trim().is_empty() => l.trim_start().to_string(),
+            _ => line,
+        };
         let words = paths::tokenize(&line);
         let name = paths::fold(words.first().map(String::as_str).unwrap_or(""));
+        match name.as_str() {
+            "exit" | "quit" => return close(0, None),
+            // Signing in and out is the command line's own, outside the shell.
+            "login" | "logout" if home == "cli" => return close(0, Some(&name)),
+            "whoami" if home == "cli" => return self.start(cmds::whoami),
+            _ => {}
+        }
         let lead = line.trim_start();
         let rest = lead
             .find(char::is_whitespace)
@@ -651,6 +723,9 @@ impl Shell {
             .unwrap_or_default();
         if name == "clear" {
             self.core.update(|st| st.clear_screen());
+            if once {
+                close(0, None);
+            }
             return;
         }
         let Some(cmd) = cmds::find(&name) else {
@@ -662,6 +737,9 @@ impl Shell {
                     dim("· help lists them"),
                 ])])
             });
+            if once {
+                close(127, None);
+            }
             return;
         };
         self.start(move |cx| cmds::run(cx, cmd, words[1..].to_vec(), rest));
@@ -677,6 +755,8 @@ impl Shell {
         let token = self.core.update(|st| {
             st.seq += 1;
             let token = st.seq;
+            st.failed = false;
+            st.interrupted = false;
             st.job = Some(Job {
                 token,
                 live: vec![],
@@ -829,7 +909,8 @@ impl Shell {
 /// Reads the cwd's team's week (for Tab, the prompt's day folders) when the prompt is in a team
 /// whose week isn't read: after the world changes, and after each command (`cd` moves the prompt).
 fn read_cwd_week(core: &Rc<Core>) {
-    let Some(team) = core.update(|st| st.cwd_team().map(|t| t.id)) else {
+    // A line run on its own has no Tab: its command reads what it needs.
+    let Some(team) = core.update(|st| st.cwd_team().filter(|_| !st.once).map(|t| t.id)) else {
         return;
     };
     let fresh = core.update(|st| st.week.as_ref().is_some_and(|w| w.team_id == team));
@@ -926,11 +1007,20 @@ impl Core {
             if cancelled {
                 st.print(&[line_block(vec![dim("^C")])]);
             } else if !job.live.is_empty() {
+                st.says(&job.live);
                 let (painted, _) = print::paint_from(&job.live, job.printed, st.cols);
                 st.print_rows(&rows(&painted));
             }
             st.forget_macros();
             st.settle_cwd();
+            if st.once {
+                let stopped = cancelled || st.interrupted || job.cancel.stop.get();
+                let code = match (stopped, st.failed) {
+                    (true, _) => 130,
+                    (_, failed) => i32::from(failed),
+                };
+                st.calls.push(("exit", json!({ "code": code })));
+            }
             st.frame();
         });
     }
@@ -960,6 +1050,18 @@ impl State {
             "persist",
             json!({ "history": self.history, "cwd": self.cwd, "dimeLast": self.dime_last }),
         ));
+    }
+
+    /// The server took a question after ⌃C let go of it: `-c` follows that chat, unless another
+    /// question went since.
+    fn opened_after_all(&mut self, stream: u32) {
+        let Some(LetGo { key, chat, was }) = self.let_go.remove(&stream) else {
+            return;
+        };
+        if self.dime_last.get(&key).copied() == was {
+            self.dime_last.insert(key, chat);
+            self.persist();
+        }
     }
 
     /// What paths resolve against: your teams, and the days of the week read.
@@ -1253,7 +1355,11 @@ impl State {
     }
 
     fn clear_screen(&mut self) {
-        self.out.push_str("\x1b[H\x1b[2J\x1b[3J");
+        self.out.push_str("\x1b[H\x1b[2J");
+        if self.home == "pane" {
+            // The scrollback too. In your own terminal it holds more than cv's lines.
+            self.out.push_str("\x1b[3J");
+        }
         self.shown = (0, 0);
         self.drawn.clear();
         self.frame();
@@ -1265,12 +1371,13 @@ impl State {
             .cwd_week()
             .map(|w| w.players.clone())
             .unwrap_or_default();
+        let commands = cmds::commands(&self.home);
         let cwd = self.cwd.clone().unwrap_or_default();
         let world = self.world();
         let picks_of = |word: &str| self.macro_tab.get(&self.macro_key(word)).cloned();
         let c = paths::complete(&paths::CompleteIn {
             line: before,
-            commands: &cmds::TABLE,
+            commands: &commands,
             world,
             cwd: &cwd,
             players: &players,
@@ -1323,7 +1430,10 @@ impl State {
         let answer = match k {
             In::Enter => Some(self.line.text()),
             In::Esc => Some(String::new()),
-            In::Ctrl('c') => Some("^C".to_string()),
+            In::Ctrl('c') => {
+                self.interrupted = true;
+                Some("^C".to_string())
+            }
             In::Char(c) => {
                 self.line.insert(&c.to_string());
                 None
@@ -1369,7 +1479,10 @@ impl State {
             return;
         };
         let key = match k {
-            In::Ctrl('c') => Some(Key::Esc),
+            In::Ctrl('c') => {
+                self.interrupted = true;
+                Some(Key::Esc)
+            }
             In::Left => Some(Key::Left),
             In::Right => Some(Key::Right),
             In::Up => Some(Key::Up),
@@ -1416,6 +1529,26 @@ impl State {
         s
     }
 
+    /// [`State::erase`] on a screen already `cols` wide: a terminal made narrower has wrapped each
+    /// row that no longer fits, so the region is that many rows taller than it was drawn.
+    fn erase_rewrapped(&mut self, cols: u16) -> String {
+        let (n, cur) = self.shown;
+        if n == 0 || cols == 0 {
+            return self.erase();
+        }
+        let above: u16 = self.drawn[..usize::from(cur).min(self.drawn.len())]
+            .iter()
+            .map(|r| r.width.max(1).div_ceil(cols))
+            .sum();
+        let at = match self.drawn_caret {
+            Some((_, col)) => col,
+            // Hidden: it rests after the last cell written.
+            None => self.drawn.last().map_or(0, |r| r.width.saturating_sub(1)),
+        };
+        self.shown = (n, above + at / cols);
+        self.erase()
+    }
+
     /// Prints rows above the live region: they go into the scrollback, the region is drawn again under them.
     fn print_rows(&mut self, printed: &[Row]) {
         let e = self.erase();
@@ -1426,7 +1559,13 @@ impl State {
         }
     }
 
+    /// Marks the command failed when what it prints is an error.
+    fn says(&mut self, doc: &[Block]) {
+        self.failed |= doc.iter().any(|b| matches!(b, Block::Err(_)));
+    }
+
     pub(crate) fn print(&mut self, doc: &[Block]) {
+        self.says(doc);
         let painted = paint(doc, self.cols);
         let r = rows(&painted);
         self.print_rows(&r);
@@ -1439,6 +1578,7 @@ impl State {
             .job
             .as_ref()
             .is_some_and(|j| j.view.as_ref().is_some_and(|v| !v.done))
+            || self.batch
         {
             return;
         }
@@ -1452,7 +1592,7 @@ impl State {
             .filter(|a| a.answer.is_none())
             .map(|a| a.prompt.clone());
         let prompt = if self.job.is_none() {
-            Some(self.prompt_segs())
+            (!self.once).then(|| self.prompt_segs())
         } else {
             ask
         };
@@ -1734,6 +1874,7 @@ impl Cx {
             let printed = std::mem::take(&mut j.printed);
             j.live.clear();
             j.settled = Mark::END;
+            st.says(&doc);
             let (painted, _) = print::paint_from(&doc, printed, st.cols);
             st.print_rows(&rows(&painted));
             st.frame();
@@ -1876,6 +2017,17 @@ impl Cx {
         });
     }
 
+    /// Nothing to draw on, nobody to ask ([`Init::batch`]).
+    pub fn batch(&self) -> bool {
+        self.st(|s| s.batch)
+    }
+
+    /// The command failed in words of its own (an error line says so by itself): a line run on its
+    /// own ends with 1.
+    pub fn fail(&self) {
+        self.st_mut(|s| s.failed = true);
+    }
+
     /// ⌃C under [`Interrupt::Soft`] came.
     pub fn stopped(&self) -> bool {
         self.core
@@ -1965,6 +2117,13 @@ impl Cx {
             st.streams.remove(&stream);
         });
         done.unwrap_or_else(|| Err(Failure::new("the stream ended")))
+    }
+
+    /// ⌃C let go of a stream before its answer began: should it begin after all, `-c` follows its chat.
+    pub fn let_go(&self, stream: u32, question: LetGo) {
+        self.st_mut(|s| {
+            s.let_go.insert(stream, question);
+        });
     }
 
     /// The cwd's team's week, read now (it waits while the app reads it); kept for Tab.
