@@ -281,6 +281,8 @@ fn explain_reads_the_parts() {
     let waiting = explain(&s, 5).unwrap();
     assert!(waiting.games.not_yet_played);
     assert_eq!(waiting.skill.prior_minutes, Some(18.0));
+    // his first game will be short of the projection's minutes, and a player who never sat out is short of none
+    assert!(waiting.role.short_next > 0.2 && e.role.short_next == 0.0);
 }
 
 #[test]
