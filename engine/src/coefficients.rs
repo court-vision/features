@@ -55,6 +55,10 @@ pub struct Coefficients {
     pub near_prior_games: Option<f64>,
     /// Games ahead after which half of the gap to the season's weight is closed (0: no near weight).
     pub near_prior_half_life: f64,
+    /// `minutes_half_life` for his team's next game (`None`: the season's for every game).
+    pub near_memory: Option<f64>,
+    /// Games ahead after which the near memory counts half against the season's (0: none).
+    pub near_memory_half_life: f64,
     /// Share of the offense gained per vacated possession.
     pub usage_slope: f64,
     /// Extra weight of a vacated minute per unit of position overlap (`model::Positions`).
@@ -162,6 +166,10 @@ struct MinutesDoc {
     near_prior_games: Option<f64>,
     #[serde(default)]
     near_prior_half_life: f64,
+    #[serde(default)]
+    near_memory: Option<f64>,
+    #[serde(default)]
+    near_memory_half_life: f64,
 }
 
 #[derive(Default, Deserialize)]
@@ -214,6 +222,15 @@ impl Coefficients {
         let half = doc.minutes.near_prior_half_life;
         if half.is_nan() || half < 0.0 {
             return Err(format!("coefficients: near_prior_half_life {half} is below 0"));
+        }
+        if let Some(near) = doc.minutes.near_memory {
+            if !(near.is_finite() && near > 0.0) {
+                return Err(format!("coefficients: near_memory {near} is not above 0"));
+            }
+        }
+        let half = doc.minutes.near_memory_half_life;
+        if !(half.is_finite() && half >= 0.0) {
+            return Err(format!("coefficients: near_memory_half_life {half} is below 0 or not a number"));
         }
         let near_rates = doc.near_rates.unwrap_or_default();
         let near_development = near_rates.development.unwrap_or_default();
@@ -285,6 +302,8 @@ impl Coefficients {
             near_half_life: doc.minutes.near_half_life,
             near_prior_games: doc.minutes.near_prior_games,
             near_prior_half_life: doc.minutes.near_prior_half_life,
+            near_memory: doc.minutes.near_memory,
+            near_memory_half_life: doc.minutes.near_memory_half_life,
             usage_slope: doc.usage_slope,
             position_lift: lift,
             development: doc.development.unwrap_or_default(),
@@ -380,6 +399,22 @@ mod tests {
         let mut d = doc();
         d["minutes"]["near_prior_half_life"] = (-1.0).into();
         assert!(Coefficients::from_json(&d).unwrap_err().contains("near_prior_half_life"));
+    }
+
+    #[test]
+    fn the_near_memory_is_read_and_the_live_file_has_none() {
+        let mut d = doc();
+        assert_eq!(Coefficients::from_json(&d).unwrap().near_memory, None);
+        d["minutes"]["near_memory"] = 2.5.into();
+        d["minutes"]["near_memory_half_life"] = 5.0.into();
+        let c = Coefficients::from_json(&d).unwrap();
+        assert_eq!((c.near_memory, c.near_memory_half_life), (Some(2.5), 5.0));
+        // a memory of no games is none to have, and one that lengthens backwards is a mistake
+        d["minutes"]["near_memory"] = 0.0.into();
+        assert!(Coefficients::from_json(&d).unwrap_err().contains("near_memory 0"));
+        d["minutes"]["near_memory"] = 2.5.into();
+        d["minutes"]["near_memory_half_life"] = (-1.0).into();
+        assert!(Coefficients::from_json(&d).unwrap_err().contains("near_memory_half_life"));
     }
 
     #[test]

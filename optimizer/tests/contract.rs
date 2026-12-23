@@ -23,6 +23,7 @@ fn the_contract_holds_the_routes_other_services_call() {
         "/v1/draft/board",
         "/v1/draft/mock",
         "/v1/draft/recap",
+        "/v1/experiments",
         "/v1/games/chance",
         "/v1/league/line",
         "/v1/league/move",

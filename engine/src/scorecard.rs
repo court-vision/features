@@ -114,7 +114,7 @@ pub struct Miss {
 }
 
 impl Miss {
-    fn add(&mut self, said: f64, had: f64) {
+    pub(crate) fn add(&mut self, said: f64, had: f64) {
         self.n += 1;
         self.said += said;
         self.had += had;
@@ -317,9 +317,9 @@ pub fn score(req: &ScoreRequest) -> Result<ScoreAnswer, Refused> {
             let had_points = weigh(line, &weights);
             out.points.add(points, had_points);
             out.minutes.add(said.minutes, *minutes);
-            if said.minutes > 0.0 {
-                out.points_at_his_minutes.add(points / said.minutes * minutes, had_points);
-            }
+            // one said to play none still has a rate for the minutes he got
+            let a_minute = if said.minutes > 0.0 { points / said.minutes } else { weigh(&rates, &weights) };
+            out.points_at_his_minutes.add(a_minute * minutes, had_points);
             for (k, key) in LINE_KEYS.iter().enumerate() {
                 out.stats.get_mut(key).expect("every stat has a sum").add(said.line[k], line[k]);
             }
@@ -403,6 +403,16 @@ mod tests {
 
     fn group<'a>(answer: &'a ScoreAnswer, by: &str, key: &str) -> &'a Group {
         answer.score.groups.iter().find(|g| g.by == by && g.key == key).unwrap()
+    }
+
+    #[test]
+    fn one_said_to_play_no_minutes_is_still_judged_on_the_ones_he_got() {
+        let mut sat = row(WEMBY, json!({"had": box_score(10.0, 8.0, 5.0)}));
+        sat["raw"]["timeline"] = json!([["2026-12-06", "2026-12-10", 3, 0.9, 0.0, 1.0]]);
+        let s = ask("2026-12-06", vec![sat]).unwrap().score;
+        assert_eq!((s.minutes.said, s.points.said), (0.0, 0.0));
+        // 0.8 points and 0.4 boards a minute, over the ten he played
+        assert!((s.points_at_his_minutes.said - 16.0).abs() < 1e-9 && s.points_at_his_minutes.had == 18.0);
     }
 
     #[test]

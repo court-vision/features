@@ -127,9 +127,19 @@ impl Season {
         self.games.last().map(|g| g.0)
     }
 
+    /// Whether every game of it has been played.
+    pub fn over(&self) -> bool {
+        self.lines.last().is_some_and(|line| Some(line.game_date) >= self.last_day())
+    }
+
     /// The lines before `day`.
-    fn lines_before(&self, day: NaiveDate) -> &[BoxLine] {
+    pub fn lines_before(&self, day: NaiveDate) -> &[BoxLine] {
         &self.lines[..self.lines.partition_point(|l| l.game_date < day)]
+    }
+
+    /// The lines of `day` and after.
+    pub fn lines_from(&self, day: NaiveDate) -> &[BoxLine] {
+        &self.lines[self.lines.partition_point(|l| l.game_date < day)..]
     }
 
     /// The team a player was on when the morning was priced; `None` when nothing had said yet.

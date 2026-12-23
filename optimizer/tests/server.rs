@@ -473,6 +473,27 @@ async fn a_stored_morning_is_scored_from_its_request_alone() {
     }
 }
 
+#[tokio::test]
+async fn what_has_been_tried_on_the_model_is_told_with_the_engine_off() {
+    let path = "/v1/experiments";
+    let (status, _) = call(app(Some("t")), "POST", path, None, json!({})).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, answer) = call(app(Some("t")), "POST", path, Some("t"), json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let ideas = answer["ideas"].as_array().unwrap();
+    let first = &ideas[0];
+    assert_eq!((&first["id"], &first["kind"]), (&json!("recent-minutes"), &json!("new")));
+    let run = &first["runs"][0];
+    assert!(run["values"]["minutes.near_memory"].is_number() && !run["groups"].as_array().unwrap().is_empty());
+    let mark = &run["board"][0];
+    assert_eq!((&mark["when"], &mark["figure"]), (&json!("tonight"), &json!("points")));
+    assert!(mark["gain"].is_number() && mark["reads"].is_string());
+    assert!(answer["earlier"].as_array().unwrap().iter().any(|e| e["name"] == "Home or away"));
+
+    let (status, _) = call(app(Some("t")), "POST", path, Some("t"), json!({"idea": "recent-minutes"})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
 /// The standard league's scoring, as the data platform sends it from cv-core.
 fn board_scoring() -> Value {
     json!({
