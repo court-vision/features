@@ -108,6 +108,7 @@ pub struct DayEntry {
     pub fta: Option<f64>,
     /// Set on a later day's entry only.
     pub has_game: Option<bool>,
+    // These two are on every entry with a game: today's has the finished shape before the tip too.
     pub opponent: Option<String>,
     pub game_time_et: Option<String>,
 }

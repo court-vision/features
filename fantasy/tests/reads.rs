@@ -82,6 +82,29 @@ fn a_matchup_shows_the_day_asked_for_in_the_readers_zone() {
 }
 
 #[test]
+fn the_opponents_players_say_whom_they_play_tonight_too() {
+    let mut req = sample();
+    let mut theirs = Vec::new();
+    // As the backend sends today: a finished day's shape, with nothing scored before the tip.
+    for p in &mut req.week.week.days[1].opponent_team.roster {
+        p.had_game = Some(p.has_game.take() == Some(true));
+        if p.had_game == Some(true) {
+            (p.opponent, p.game_time_et) = (Some("@ LAL".into()), Some("19:30:00".into()));
+            theirs.push(p.name.clone());
+        }
+    }
+    req.week.live = None;
+    let m = read(&req, json!({"what": "matchup"}));
+    let opp: Vec<&Value> = rows(&m, "/day/rows").iter().map(|r| &r["opp"]).filter(|o| o.is_object()).collect();
+    assert!(!theirs.is_empty());
+    for name in theirs {
+        let him = opp.iter().find(|o| o["player"]["name"] == name.as_str()).unwrap_or_else(|| panic!("no {name}"));
+        let words = if him["game"]["state"] == "out" { "@LAL OUT" } else { "@LAL 7:30P" };
+        assert_eq!(him["game"]["text"], words, "{name}");
+    }
+}
+
+#[test]
 fn a_past_game_he_sat_out_has_no_points() {
     let mut req = sample();
     let monday = &mut req.week.week.days[0];
