@@ -42,7 +42,7 @@ jobs:
       - name: Write the contract
         run: cargo run --release --locked --example contract --features contract > "$RUNNER_TEMP/features.json"
       - name: Publish it
-        uses: court-vision/typestry@aab67e4bafc52e870af98fb58285f1e2787e072c
+        uses: court-vision/typestry@c935bacee15202d73c8bf309edec68dfbac260f0
         with:
           service: features
           document: ${{ runner.temp }}/features.json
