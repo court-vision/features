@@ -1597,6 +1597,18 @@ fn roster_letters_the_days_he_plays() {
         out.contains("PLAYS") && !out.contains("@LAL"),
         "letters on a narrow screen: {out:?}"
     );
+    // A pipe works on the whole table however narrow the screen, watched or not.
+    t.host.hold("live");
+    for line in ["roster | sort pos", "watch \"roster | sort pos\""] {
+        let before = t.host.out.borrow().len();
+        t.shell.run(line);
+        t.host.settle();
+        let out = t.host.out.borrow()[before..].to_string();
+        assert!(
+            !out.contains("no column") && out.contains("POS"),
+            "{line}: {out:?}"
+        );
+    }
     assert_eq!(
         t.host.calls_of("terminal")[1]["query"],
         json!({ "them": true })
@@ -2809,6 +2821,12 @@ fn watch_runs_a_command_again_when_the_scores_change() {
         t.host.calls_of("plays_stop"),
         vec![json!({ "stream": stream })]
     );
+    // A pipe that leaves nothing yet is watched for what comes, and works on the whole table.
+    t.host.hold("live");
+    t.run("clear").run("watch \"cat . | grep zubac\"");
+    let s = t.screen().join("\n");
+    assert!(s.contains("● live") && s.contains("no row has that"), "{s}");
+    t.keys("\u{3}");
     // What the scores don't change isn't watched, and a write never is.
     t.run("watch news")
         .run("watch drop wemby")
@@ -2874,6 +2892,10 @@ fn git_log_lists_the_moves_made() {
     );
     t.run("git log many");
     assert!(t.all().contains("git: how many is \"many\"?"));
+    t.host
+        .answer("terminal", |_| Err(Failure::new("no history here")));
+    t.run("git log");
+    assert!(t.all().contains("git: no history here"));
 }
 
 #[test]

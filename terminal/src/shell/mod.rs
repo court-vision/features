@@ -1886,6 +1886,8 @@ struct Caught {
     live: RefCell<Doc>,
     /// Errors too; else they go to the screen, past the pipe.
     errors: bool,
+    /// A pipe works on it before anyone reads it.
+    piped: bool,
 }
 
 impl Cx {
@@ -1894,13 +1896,15 @@ impl Cx {
     }
 
     /// The same command with what it prints kept ([`Cx::caught`]), and with nobody to ask: as it
-    /// runs into another program. Errors go to the screen, unless it is to keep them too.
-    pub fn catching(&self, errors: bool) -> Cx {
+    /// runs into another program. Errors go to the screen, unless it is to keep them too; `piped` when
+    /// a pipe works on it ([`Cx::piped`]).
+    pub fn catching(&self, errors: bool, piped: bool) -> Cx {
         Cx {
             caught: Some(Rc::new(Caught {
                 out: RefCell::default(),
                 live: RefCell::default(),
                 errors,
+                piped,
             })),
             ..self.clone()
         }
@@ -1926,7 +1930,7 @@ impl Cx {
 
     /// Its output is worked on, not read as it is printed.
     pub fn piped(&self) -> bool {
-        self.caught.as_ref().is_some_and(|c| !c.errors)
+        self.caught.as_ref().is_some_and(|c| c.piped)
     }
 
     /// Prints above the live region (into the scrollback).

@@ -54,7 +54,9 @@ pub(super) async fn read<T: DeserializeOwned>(
     match answer {
         Ok(a) => Some(a),
         Err(f) => {
-            cx.print(vec![err(what, f.message)]);
+            // The moves made are asked for as `git log`.
+            let cmd = if what == "log" { "git" } else { what };
+            cx.print(vec![err(cmd, f.message)]);
             None
         }
     }

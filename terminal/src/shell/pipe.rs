@@ -359,13 +359,16 @@ fn column(t: &Table, name: &str) -> Option<usize> {
     whole.or_else(|| heads.iter().position(|h| h.starts_with(&q)))
 }
 
+/// What a pipe that left nothing says.
+const NO_ROW: &str = "no row has that";
+
 /// Runs a line that pipes.
 pub(crate) async fn run(cx: Cx, first: String, filters: Vec<Filter>) {
     if let Some(name) = unix::sends(&tokenize(&first)) {
         let why = format!("{name} asks before it sends: run it without the |");
         return cx.print(vec![err(&name, why)]);
     }
-    let caught = cx.catching(false);
+    let caught = cx.catching(false, true);
     cx.live(vec![note("reading…")]);
     cmds::run_line(caught.clone(), first).await;
     cx.live(vec![]);
@@ -383,7 +386,7 @@ pub(crate) async fn run(cx: Cx, first: String, filters: Vec<Filter>) {
     if doc.is_empty() {
         cx.fail();
         // Into another program, nothing is nothing.
-        doc.extend((!cx.batch()).then(|| note("no row has that")));
+        doc.extend((!cx.batch()).then(|| note(NO_ROW)));
     }
     cx.print(doc);
 }
@@ -391,7 +394,7 @@ pub(crate) async fn run(cx: Cx, first: String, filters: Vec<Filter>) {
 /// What a line prints, its pipes worked and its errors in it: what `watch` shows.
 pub(crate) async fn output(cx: &Cx, line: &str) -> Doc {
     let stages = stages(line);
-    let caught = cx.catching(true);
+    let caught = cx.catching(true, stages.len() > 1);
     cmds::run_line(caught.clone(), stages[0].to_string()).await;
     let mut doc = caught.caught();
     let failed = |doc: &Doc| doc.iter().any(|b| matches!(b, Block::Err(_)));
@@ -406,6 +409,9 @@ pub(crate) async fn output(cx: &Cx, line: &str) -> Doc {
             },
             Err((name, why)) => vec![err(&name, why)],
         };
+    }
+    if doc.is_empty() && stages.len() > 1 && !cx.batch() {
+        doc.push(note(NO_ROW));
     }
     doc
 }
