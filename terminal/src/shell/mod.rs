@@ -2067,13 +2067,14 @@ impl Cx {
         self.sieve.as_ref().is_some_and(|s| s.told.get())
     }
 
-    /// The screen, past the pipe its lines go through: for what is said about them.
+    /// The screen, past the pipe its lines go through, as errors go: for what is said about them.
     pub fn past_pipe(&self) -> Cx {
         if let Some(s) = &self.sieve {
             s.told.set(true);
         }
         Cx {
             sieve: None,
+            caught: self.caught.clone().filter(|c| c.errors),
             ..self.clone()
         }
     }

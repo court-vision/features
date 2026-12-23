@@ -391,7 +391,8 @@ pub(crate) async fn run(cx: Cx, first: String, filters: Vec<Filter>) {
         cmds::run_line(sifting.clone(), first).await;
         if !sifting.told() {
             cx.fail();
-            cx.print(vec![note(NO_ROW)]);
+            // Into another program, nothing is nothing.
+            cx.print((!cx.batch()).then(|| note(NO_ROW)).into_iter().collect());
         }
         return;
     }

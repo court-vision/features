@@ -2044,6 +2044,8 @@ pub(crate) async fn run(cx: &Cx, args: &[String]) {
                 // game it followed has ended, goes past it.
                 Line::Head(_) | Line::Finals | Line::ToTip if piped => {}
                 Line::Final(_) if piped && !follow => {}
+                // Into another program goes nothing that isn't a play.
+                Line::Said(_) | Line::Final(_) if piped && cx.st(|s| s.batch) => {}
                 _ if piped => {
                     cx.print(std::mem::take(&mut doc));
                     cx.past_pipe().print(look.line(line, &feed));
@@ -2631,6 +2633,9 @@ pub(super) mod tests {
         assert_eq!(t.screen()[1], "60", "{}", t.all());
         t.run("clear").run("plays spurs | grep dunk | wc");
         assert_eq!(t.screen()[1], "1", "{}", t.all());
+        // None to count is said, not counted.
+        t.run("clear").run("plays spurs blocks | wc");
+        assert_eq!(t.screen()[1], "  no blocks by the Spurs yet", "{}", t.all());
         t.run("clear").run("plays spurs -n 5 --once | grep dunk");
         assert!(t.screen()[1].contains("no row has that"), "{}", t.all());
         assert!(t.host.calls_of("plays").is_empty(), "nothing to follow");
