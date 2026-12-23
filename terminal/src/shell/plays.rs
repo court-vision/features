@@ -1,6 +1,7 @@
-//! `plays`: a game's plays as they happen, printed downward like a log being followed. A name follows
-//! one game (a team's or a player's tonight, else its latest), a team's folder follows the players of
-//! that matchup over all of tonight's games, and anywhere else it is every game tonight.
+//! `plays`: a game's plays as they happen, printed downward like a log being followed. A team follows
+//! its game (tonight's, else its latest), players follow their own plays in theirs, a team's folder
+//! follows the players of that matchup over all of tonight's games, and anywhere else it is every
+//! game tonight. Words after that keep only some kinds of play: `plays spurs rebounds`.
 //!
 //! The host reads and listens; what the answers mean is worked out here, once, for the pane and the
 //! command line. It answers three reads as the API serves them (`games`, `team_games`,
@@ -49,11 +50,116 @@ const FLAGS: [(&str, &str); 4] = [
     ("--scoring", "only the plays that put points on the board"),
     (
         "--all",
-        "every play of every game (without a name it is the scoring plays)",
+        "every play: of a player's whole game, or of every game tonight",
     ),
     ("--once", "what has happened so far, without following"),
     ("-n", "how many past plays of each game first: -n 20"),
 ];
+
+// ---------------------------------------------------------------------------
+// The kinds of play
+// ---------------------------------------------------------------------------
+
+/// A kind of play that can be asked for, the same nine as on Scout's game sheet: the box score's
+/// columns, then fouls and substitutions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Kind {
+    Scoring,
+    Threes,
+    Rebounds,
+    Assists,
+    Steals,
+    Blocks,
+    Turnovers,
+    Fouls,
+    Subs,
+}
+
+impl Kind {
+    pub(super) const ALL: [Kind; 9] = [
+        Kind::Scoring,
+        Kind::Threes,
+        Kind::Rebounds,
+        Kind::Assists,
+        Kind::Steals,
+        Kind::Blocks,
+        Kind::Turnovers,
+        Kind::Fouls,
+        Kind::Subs,
+    ];
+
+    /// The word it is asked for by.
+    pub(super) fn word(self) -> &'static str {
+        self.words()[0]
+    }
+
+    /// Its word, then what else people write for it: one of them, and the box score's column.
+    fn words(self) -> &'static [&'static str] {
+        match self {
+            Kind::Scoring => &["scoring", "points", "pts"],
+            Kind::Threes => &["threes", "three", "3s", "3pm"],
+            Kind::Rebounds => &["rebounds", "rebound", "reb"],
+            Kind::Assists => &["assists", "assist", "ast"],
+            Kind::Steals => &["steals", "steal", "stl"],
+            Kind::Blocks => &["blocks", "block", "blk"],
+            Kind::Turnovers => &["turnovers", "turnover", "tov"],
+            Kind::Fouls => &["fouls", "foul", "pf"],
+            Kind::Subs => &["subs", "sub", "substitutions"],
+        }
+    }
+
+    fn about(self) -> &'static str {
+        match self {
+            Kind::Scoring => "the plays that put points on the board",
+            Kind::Threes => "threes made",
+            Kind::Rebounds => "rebounds, a team's included",
+            Kind::Assists => "baskets someone set up",
+            Kind::Steals => "steals",
+            Kind::Blocks => "blocked shots",
+            Kind::Turnovers => "turnovers, a team's included",
+            Kind::Fouls => "fouls, by who committed them",
+            Kind::Subs => "who came on and who went off",
+        }
+    }
+
+    fn of(word: &str) -> Option<Kind> {
+        let w = fold(word);
+        Kind::ALL
+            .into_iter()
+            .find(|k| k.words().contains(&w.as_str()))
+    }
+
+    fn is(self, p: &Play) -> bool {
+        match self {
+            Kind::Scoring => p.points > 0,
+            Kind::Threes => p.points == 3,
+            Kind::Rebounds => p.kind == "rebound",
+            Kind::Assists => p.passer().is_some(),
+            Kind::Steals => p.kind == "steal",
+            Kind::Blocks => p.kind == "block",
+            Kind::Turnovers => p.kind == "turnover",
+            Kind::Fouls => p.kind == "foul",
+            Kind::Subs => p.kind == "substitution",
+        }
+    }
+
+    /// Whose the box score counts it as: an assist is the passer's, the rest whose play it is.
+    fn whose(self, p: &Play) -> Option<i64> {
+        match self {
+            Kind::Assists => p.passer(),
+            _ => p.player_id,
+        }
+    }
+}
+
+/// "threes, steals and blocks".
+fn said(kinds: &[Kind], and: &str) -> String {
+    let words: Vec<&str> = kinds.iter().map(|k| k.word()).collect();
+    match words.as_slice() {
+        [most @ .., last] if !most.is_empty() => format!("{} {and} {last}", most.join(", ")),
+        _ => words.concat(),
+    }
+}
 
 // ---------------------------------------------------------------------------
 // What was asked
@@ -61,7 +167,9 @@ const FLAGS: [(&str, &str); 4] = [
 
 #[derive(Debug, Clone, Default, PartialEq)]
 struct Ask {
-    name: String,
+    /// A team, two of them, or players.
+    names: Vec<String>,
+    kinds: Vec<Kind>,
     scoring: bool,
     all: bool,
     once: bool,
@@ -72,6 +180,7 @@ fn parse(args: &[String]) -> Result<Ask, String> {
     let mut ask = Ask::default();
     let mut name: Vec<&str> = vec![];
     let mut words = args.iter().map(String::as_str);
+    let mut kinds = vec![];
     while let Some(w) = words.next() {
         match w {
             "--scoring" => ask.scoring = true,
@@ -90,13 +199,30 @@ fn parse(args: &[String]) -> Result<Ask, String> {
             _ if w.starts_with('-') && w.len() > 1 => {
                 return Err(format!("no flag {w}: --scoring, --all, --once or -n 20"))
             }
-            _ => name.push(w),
+            _ => match Kind::of(w) {
+                Some(k) => kinds.push(k),
+                None => name.push(w),
+            },
         }
     }
     if ask.scoring && ask.all {
         return Err("--scoring or --all, not both".into());
     }
-    ask.name = name.join(" ");
+    if let (Some(k), true) = (kinds.first(), ask.all) {
+        return Err(format!("{} or --all, not both", k.word()));
+    }
+    // Each once, in their own order.
+    ask.kinds = Kind::ALL
+        .into_iter()
+        .filter(|k| kinds.contains(k))
+        .collect();
+    ask.names = name
+        .join(" ")
+        .split(',')
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+        .map(str::to_owned)
+        .collect();
     Ok(ask)
 }
 
@@ -286,6 +412,14 @@ impl Play {
         self.player_id == Some(id) || self.players.contains(&id)
     }
 
+    /// Who set a basket up: the other player in it.
+    fn passer(&self) -> Option<i64> {
+        let others = self.players.iter().find(|id| self.player_id != Some(**id));
+        others
+            .copied()
+            .filter(|_| self.made == Some(true) && self.points > 1)
+    }
+
     /// Whether the league says something else of this play now than `before`. It writes a play down
     /// in a hurry and fills it in seconds later ("misses shot", then "misses 13-ft fadeaway
     /// jumper"; a three, then who passed; a team's turnover, then whose), which is no correction,
@@ -398,11 +532,15 @@ struct Person {
     side: Side,
 }
 
-/// Which plays are printed.
+/// Which plays are printed: any of some kinds, and everyone's, one side's or some players'. The
+/// same as Scout's filters (the frontend's `src/lib/game-plays.ts`).
 #[derive(Debug, Clone, Default)]
 struct Keep {
-    scoring: bool,
-    /// Only plays with one of `people` in them.
+    /// None is every play.
+    kinds: Vec<Kind>,
+    /// Only this team's.
+    team: Option<String>,
+    /// Only those of `people`: the plays they are in, or with kinds the ones that count for them.
     theirs_only: bool,
     people: HashMap<i64, Person>,
 }
@@ -411,15 +549,57 @@ impl Keep {
     fn takes(&self, p: &Play) -> bool {
         // The game's own end is said once, with the score.
         p.kind != "game"
-            && (!self.scoring || p.points > 0)
-            && (!self.theirs_only || self.people.keys().any(|id| p.has(*id)))
+            && (self.team.is_none() || p.team == self.team)
+            && if self.kinds.is_empty() {
+                !self.theirs_only || self.people.keys().any(|id| p.has(*id))
+            } else {
+                self.kinds
+                    .iter()
+                    .any(|k| k.is(p) && (!self.theirs_only || self.counts(*k, p).is_some()))
+            }
+    }
+
+    /// Which of `people` a play of a kind counts for.
+    fn counts(&self, kind: Kind, p: &Play) -> Option<i64> {
+        let his = kind.whose(p).filter(|_| kind.is(p));
+        his.filter(|id| self.people.contains_key(id))
     }
 
     /// Whether the league has since put one of `people` in the play: his assist, credited late.
     fn credits(&self, before: &Play, now: &Play) -> bool {
-        self.people
-            .keys()
-            .any(|id| now.has(*id) && !before.has(*id))
+        if self.kinds.is_empty() {
+            let mut all = self.people.keys();
+            return all.any(|id| now.has(*id) && !before.has(*id));
+        }
+        self.kinds.iter().any(|k| {
+            let his = self.counts(*k, now);
+            his.is_some() && his != self.counts(*k, before)
+        })
+    }
+
+    /// Two teams' players, told apart: a matchup, not players who were named.
+    fn matchup(&self) -> bool {
+        self.people.values().any(|m| m.side != Side::Asked)
+    }
+
+    /// "no steals or blocks by Victor Wembanyama": what is missing where nothing is kept.
+    fn none(&self) -> String {
+        let what = match self.kinds.as_slice() {
+            [] => "plays".into(),
+            kinds => said(kinds, "or"),
+        };
+        let mut asked = self.people.values().filter(|m| m.side == Side::Asked);
+        let by = match (&self.team, asked.next(), asked.next()) {
+            (Some(code), ..) => match team_of(code) {
+                Some(t) => format!(" by the {}", t.nick),
+                None => String::new(),
+            },
+            _ if !self.theirs_only => String::new(),
+            (None, Some(one), None) => format!(" by {}", one.name),
+            (None, Some(_), Some(_)) => " by any of them".into(),
+            (None, None, _) => " by your players or theirs".into(),
+        };
+        format!("no {what}{by}")
     }
 }
 
@@ -773,8 +953,13 @@ impl Feed {
         if !self.finals.is_empty() {
             news.lines.push(Line::Finals);
         }
+        let before = news.lines.len();
         for i in 0..self.games.len() {
             self.show(i, news);
+        }
+        if !self.one && !self.follow && news.lines.len() == before {
+            news.lines
+                .push(Line::Said(format!("{} in these games", self.keep.none())));
         }
         if !self.one && self.games.iter().any(to_tip) {
             news.lines.push(Line::ToTip);
@@ -800,7 +985,8 @@ impl Feed {
         g.printed = shown.into_iter().map(|p| (p.play_id, p.clone())).collect();
         let failed = g.failed.clone().filter(|_| g.held.rev == 0);
         g.shown = failed.is_none();
-        if self.one || !lines.is_empty() {
+        let nothing = lines.is_empty();
+        if self.one || !nothing {
             news.lines.push(Line::Head(i));
         }
         news.lines.extend(lines);
@@ -820,6 +1006,10 @@ impl Feed {
                 }
                 .into(),
             ));
+        } else if nothing && g.held.rev > 0 && self.one && self.past > 0 {
+            let when = if over { "in this game" } else { "yet" };
+            let none = self.keep.none();
+            news.lines.push(Line::Said(format!("{none} {when}")));
         }
         if over && !g.over {
             g.over = true;
@@ -991,7 +1181,7 @@ impl Look {
             clock_text(&p.clock)
         );
         let mut segs = vec![dim(when)];
-        if feed.keep.theirs_only {
+        if feed.keep.matchup() {
             let on = |side: Side| {
                 feed.keep
                     .people
@@ -1260,6 +1450,9 @@ impl Look {
                 }
             }
         }
+        if !feed.keep.kinds.is_empty() {
+            segs.push(dim(format!(" · {}", said(&feed.keep.kinds, "and"))));
+        }
         segs.push(dim(" · ⌃C stops"));
         vec![Block::Line(segs)]
     }
@@ -1369,10 +1562,17 @@ pub(crate) fn help_doc() -> Doc {
         t = t.row(vec![vec![mid(flag)], vec![dim(about)]]);
     }
     doc.push(Block::Table(t));
+    let kinds = format!(
+        "words after that keep only those kinds of play: {}",
+        said(&Kind::ALL, "and")
+    );
     for line in [
-        "plays spurs, plays wembanyama or plays sas@dal follows one game: tonight's, else the latest",
+        "plays spurs or plays sas@dal follows a game: tonight's, else the latest",
+        "plays wembanyama follows one player's plays, plays wembanyama, castle two players'",
         "in a team's folder, plays follows your matchup: the plays with your players or theirs in them, from every game tonight",
         "anywhere else it is every game tonight, the scoring plays · ⌃C stops",
+        &kinds,
+        "plays spurs rebounds is the Spurs' own; in a team's folder, plays steals blocks is your matchup's",
     ] {
         doc.push(Block::Para {
             segs: vec![dim(line)],
@@ -1386,8 +1586,9 @@ pub(crate) fn help_doc() -> Doc {
 // Tab
 // ---------------------------------------------------------------------------
 
-/// What Tab offers after `plays`: the matchup's players and the NBA's teams, and the flags once
-/// `-` is typed. `arg` is where the words after the command start, `word` the one at the caret.
+/// What Tab offers after `plays`: the matchup's players and the NBA's teams, the kinds of play once
+/// a name stands, and the flags once `-` is typed. `arg` is where the words after the command
+/// start, `word` the one at the caret.
 pub(super) fn complete(c: &CompleteIn, arg: usize, word: usize) -> Option<Completion> {
     let listed = |start: usize, candidates: Vec<Candidate>| {
         (!candidates.is_empty()).then_some(Completion { start, candidates })
@@ -1404,21 +1605,41 @@ pub(super) fn complete(c: &CompleteIn, arg: usize, word: usize) -> Option<Comple
             });
         return listed(word, flags.collect());
     }
-    // The name starts after the last flag (and the number -n takes).
+    // The name starts after the last flag (and the number -n takes), kind of play or comma.
     let mut from = arg;
     let mut at = arg;
     let mut number = false;
-    for w in c.line[arg..].split_inclusive(' ') {
+    let mut kinds: Vec<Kind> = vec![];
+    for w in c.line[arg..word].split_inclusive(' ') {
         let end = at + w.len();
         let w = w.trim();
-        if w.starts_with('-') || (number && !w.is_empty()) {
+        let kind = Kind::of(w);
+        kinds.extend(kind);
+        if w.starts_with('-') || (number && !w.is_empty()) || kind.is_some() || w.ends_with(',') {
             from = end;
         }
         number = w == "-n";
         at = end;
     }
-    if number || from > word {
+    if number {
         return None;
+    }
+    let start = fold(typed);
+    let kinds = Kind::ALL
+        .into_iter()
+        .filter(|k| !kinds.contains(k) && k.word().starts_with(&start) && k.word() != start)
+        .map(|k| Candidate {
+            value: format!("{} ", k.word()),
+            label: k.word().into(),
+            note: Some(k.about().into()),
+        });
+    // A name that stands on its own is followed by what to see of it.
+    let before = c.line[from..word].trim().trim_matches(['"', '\'']);
+    let whole = |p: &ShellPlayer| fold(&p.name) == fold(before);
+    if !before.is_empty()
+        && (team_of(before).is_some() || pair_of(before).is_some() || c.players.iter().any(whole))
+    {
+        return listed(word, kinds.collect());
     }
     let q = fold(c.line[from..].trim_start_matches(['"', '\'']));
     let pool: Vec<ShellPlayer> = c
@@ -1449,10 +1670,12 @@ pub(super) fn complete(c: &CompleteIn, arg: usize, word: usize) -> Option<Comple
         label: p.name.clone(),
         note: Some(player_note(p)),
     });
-    // With nothing typed, your matchup's players come first; a word typed is a team's before it
-    // is letters inside a name.
+    // With nothing typed, your matchup's players come first; a word typed is a team's or a kind of
+    // play's before it is letters inside a name.
     let all: Vec<Candidate> = if q.is_empty() {
         players.chain(teams).take(PICK_MAX).collect()
+    } else if before.is_empty() {
+        teams.chain(kinds).chain(players).take(PICK_MAX).collect()
     } else {
         teams.chain(players).take(PICK_MAX).collect()
     };
@@ -1470,13 +1693,13 @@ async fn night(cx: &Cx, date: Option<&str>) -> Result<Night, String> {
 }
 
 /// A team's game tonight, else the last it played; with `against`, the one between the two.
-async fn game_for(cx: &Cx, team: &Team, against: Option<&Team>) -> Result<(Game, bool), String> {
-    cx.live(vec![note(match against {
-        Some(o) => format!("finding {} v {}…", team.code, o.code),
-        None => format!("finding {}'s game…", team.code),
-    })]);
+async fn game_for(
+    cx: &Cx,
+    tonight: &Night,
+    team: &Team,
+    against: Option<&Team>,
+) -> Result<(Game, bool), String> {
     let fits = |g: &Game| g.has(team.code) && against.is_none_or(|o| g.has(o.code));
-    let tonight = night(cx, None).await?;
     if let Some(g) = tonight.games.iter().find(|g| fits(g)) {
         return Ok((g.clone(), true));
     }
@@ -1504,6 +1727,52 @@ async fn game_for(cx: &Cx, team: &Team, against: Option<&Team>) -> Result<(Game,
     Ok((game, false))
 }
 
+/// A name as asked for: whose games to find.
+enum Named {
+    /// A team's game, or the one between two.
+    Game(&'static Team, Option<&'static Team>),
+    /// Players, with the teams they are on.
+    Players(Vec<(Person, i64, &'static Team)>),
+}
+
+/// Who the names are; None once why not is printed.
+async fn who(cx: &Cx, names: &[String]) -> Option<Named> {
+    let fail = |why: String| {
+        cx.print(vec![err("plays", why)]);
+        None
+    };
+    let game = |name: &str| {
+        let one = team_of(name).map(|t| (t, None));
+        one.or_else(|| pair_of(name).map(|(a, b)| (a, Some(b))))
+    };
+    if let [name] = names {
+        if let Some((team, against)) = game(name) {
+            return Some(Named::Game(team, against));
+        }
+    }
+    let mut players = vec![];
+    for name in names {
+        if game(name).is_some() {
+            return fail(format!(
+                "{name} is a team: commas are for players, and plays sas@dal is a game's two sides"
+            ));
+        }
+        let him = name_player(cx, "plays", name).await?;
+        let Some(team) = him.team.as_deref().and_then(team_of) else {
+            return fail(format!("{} is on no NBA team", him.name));
+        };
+        let Some(id) = him.nba_id else {
+            return fail(format!("{} has no NBA id to find his plays by", him.name));
+        };
+        let person = Person {
+            name: him.name,
+            side: Side::Asked,
+        };
+        players.push((person, id, team));
+    }
+    Some(Named::Players(players))
+}
+
 /// The games asked for and which of their plays to print; None once why not is printed.
 async fn pick(cx: &Cx, ask: &Ask) -> Option<Feed> {
     let fail = |why: String| {
@@ -1522,42 +1791,70 @@ async fn pick(cx: &Cx, ask: &Ask) -> Option<Feed> {
         lost: false,
         ended: None,
     };
-    if !ask.name.is_empty() {
-        let mut keep = Keep {
-            scoring: ask.scoring,
-            ..Default::default()
-        };
-        let found = if let Some(team) = team_of(&ask.name) {
-            game_for(cx, team, None).await
-        } else if let Some((a, b)) = pair_of(&ask.name) {
-            game_for(cx, a, Some(b)).await
-        } else {
-            let him = name_player(cx, "plays", &ask.name).await?;
-            let Some(team) = him.team.as_deref().and_then(team_of) else {
-                return fail(format!("{} is on no NBA team", him.name));
-            };
-            if let Some(id) = him.nba_id {
-                let person = Person {
-                    name: him.name.clone(),
-                    side: Side::Asked,
-                };
-                keep.people.insert(id, person);
-            }
-            game_for(cx, team, None).await
-        };
-        return match found {
-            Ok((g, _)) if g.game_id.is_none() => fail(format!("{} has no plays yet", g.name())),
-            Ok((g, tonight)) => Some(feed(vec![g], keep, true, tonight)),
-            Err(why) => fail(why),
-        };
-    }
     let mut keep = Keep {
-        scoring: ask.scoring || !ask.all,
+        kinds: ask.kinds.clone(),
         ..Default::default()
     };
+    if ask.scoring && !keep.kinds.contains(&Kind::Scoring) {
+        keep.kinds.insert(0, Kind::Scoring);
+    }
+    if !ask.names.is_empty() {
+        let named = who(cx, &ask.names).await?;
+        cx.live(vec![note(match &named {
+            Named::Game(a, Some(b)) => format!("finding {} v {}…", a.code, b.code),
+            Named::Game(a, None) => format!("finding {}'s game…", a.code),
+            Named::Players(all) => match all.as_slice() {
+                [(_, _, team)] => format!("finding {}'s game…", team.code),
+                _ => "finding their games…".into(),
+            },
+        })]);
+        let tonight = match night(cx, None).await {
+            Ok(n) => n,
+            Err(why) => return fail(why),
+        };
+        let teams = match named {
+            Named::Game(team, against) => {
+                // A team's name is its game; with a kind of play it is whose.
+                if against.is_none() && !ask.kinds.is_empty() {
+                    keep.team = Some(team.code.into());
+                }
+                vec![(team, against)]
+            }
+            Named::Players(players) => {
+                keep.theirs_only = !ask.all;
+                let mut teams: Vec<(&Team, Option<&Team>)> = vec![];
+                for (person, id, team) in players {
+                    keep.people.insert(id, person);
+                    if !teams.iter().any(|(t, _)| t.code == team.code) {
+                        teams.push((team, None));
+                    }
+                }
+                teams
+            }
+        };
+        let mut found: Vec<(Game, bool)> = vec![];
+        for (team, against) in teams {
+            match game_for(cx, &tonight, team, against).await {
+                Ok((g, _)) if found.iter().any(|(f, _)| f.game_id == g.game_id) => {}
+                Ok((g, _)) if g.game_id.is_none() => {
+                    return fail(format!("{} has no plays yet", g.name()));
+                }
+                Ok(one) => found.push(one),
+                Err(why) => return fail(why),
+            }
+        }
+        // Players of several teams: tonight's games, or when none of them plays the latest of each.
+        let on = found.iter().any(|(_, tonight)| *tonight);
+        let games: Vec<Game> = found
+            .into_iter()
+            .filter(|(_, tonight)| *tonight == on)
+            .map(|(g, _)| g)
+            .collect();
+        let one = games.len() == 1;
+        return Some(feed(games, keep, one, on));
+    }
     if let Some(team) = cx.cwd_team() {
         let week = read_team(cx, &team, "plays").await?;
-        keep.scoring = ask.scoring;
         keep.theirs_only = true;
         for p in &week.players {
             let side = match p.r#where {
@@ -1573,6 +1870,8 @@ async fn pick(cx: &Cx, ask: &Ask) -> Option<Feed> {
         if keep.people.is_empty() {
             return fail(format!("{} has no players this week", team.name));
         }
+    } else if keep.kinds.is_empty() && !ask.all {
+        keep.kinds.push(Kind::Scoring);
     }
     cx.live(vec![note("reading tonight's games…")]);
     let tonight = match night(cx, None).await {
@@ -1871,18 +2170,93 @@ mod tests {
         let ask = |line: &str| parse(&super::super::paths::tokenize(line));
         let wemby = ask("wemby -n 20 --scoring").unwrap();
         assert_eq!(
-            (wemby.name.as_str(), wemby.past, wemby.scoring),
-            ("wemby", Some(20), true)
+            (wemby.names, wemby.past, wemby.scoring),
+            (vec!["wemby".to_string()], Some(20), true)
         );
         assert_eq!(ask("-n5 --once").unwrap().past, Some(5));
         assert_eq!(
-            ask("\"victor wembanyama\"").unwrap().name,
-            "victor wembanyama"
+            ask("\"victor wembanyama\"").unwrap().names,
+            ["victor wembanyama"]
         );
+        let two = ask("victor wembanyama, castle blocks reb -n 5 BLOCK").unwrap();
+        assert_eq!(two.names, ["victor wembanyama", "castle"]);
+        assert_eq!(two.kinds, [Kind::Rebounds, Kind::Blocks]);
+        let night = ask("steals").unwrap();
+        assert_eq!((night.names.len(), night.kinds), (0, vec![Kind::Steals]));
+        assert!(ask("wemby threes --all").is_err());
         assert!(ask("wemby -n").is_err());
         assert!(ask("wemby -n lots").is_err());
         assert!(ask("--every").unwrap_err().starts_with("no flag --every"));
         assert!(ask("--all --scoring").is_err());
+    }
+
+    #[test]
+    fn a_kind_counts_for_whom_the_box_score_counts_it() {
+        let of = |v: Value| serde_json::from_value::<Play>(v).unwrap();
+        let mut made = dunk(1);
+        made["made"] = json!(true);
+        let dunk = of(made);
+        let steal = {
+            let mut p = play(2, "SAS", (CASTLE, "S. Castle"), "steal", 0);
+            p["kind"] = json!("steal");
+            of(p)
+        };
+        let drawn = {
+            let mut p = play(3, "DAL", (FLAGG, "C. Flagg"), "shooting foul", 0);
+            p["kind"] = json!("foul");
+            p["players"] = json!([FLAGG, WEMBY]);
+            of(p)
+        };
+        let team = {
+            let mut p = board(4);
+            p["player_id"] = Value::Null;
+            p["players"] = json!([]);
+            of(p)
+        };
+        let keep = |kinds: &[Kind], who: &[i64]| Keep {
+            kinds: kinds.to_vec(),
+            theirs_only: !who.is_empty(),
+            people: who
+                .iter()
+                .map(|id| {
+                    let person = Person {
+                        name: "him".into(),
+                        side: Side::Asked,
+                    };
+                    (*id, person)
+                })
+                .collect(),
+            ..Default::default()
+        };
+        // The dunk is Wembanyama's basket and Castle's assist.
+        assert!(keep(&[Kind::Scoring], &[WEMBY]).takes(&dunk));
+        assert!(!keep(&[Kind::Scoring], &[CASTLE]).takes(&dunk));
+        assert!(keep(&[Kind::Assists], &[CASTLE]).takes(&dunk));
+        assert!(!keep(&[Kind::Assists], &[WEMBY]).takes(&dunk));
+        assert!(!keep(&[Kind::Threes], &[]).takes(&dunk));
+        assert!(keep(&[], &[CASTLE]).takes(&dunk), "he is in it");
+        // Kinds add up.
+        assert!(keep(&[Kind::Threes, Kind::Steals], &[]).takes(&steal));
+        // The foul is Flagg's, and Wembanyama is in it.
+        assert!(!keep(&[Kind::Fouls], &[WEMBY]).takes(&drawn));
+        assert!(keep(&[], &[WEMBY]).takes(&drawn));
+        // A team's rebound is nobody's.
+        assert!(keep(&[Kind::Rebounds], &[]).takes(&team));
+        assert!(!keep(&[Kind::Rebounds], &[FLAGG]).takes(&team));
+        let mavs = Keep {
+            kinds: vec![Kind::Rebounds, Kind::Steals],
+            team: Some("DAL".into()),
+            ..Default::default()
+        };
+        assert!(mavs.takes(&team) && !mavs.takes(&steal));
+        // An assist credited late is news to who asked for assists, not to who asked for steals.
+        let before = Play {
+            players: vec![WEMBY],
+            ..dunk.clone()
+        };
+        assert!(keep(&[Kind::Assists], &[CASTLE]).credits(&before, &dunk));
+        assert!(!keep(&[Kind::Steals], &[CASTLE]).credits(&before, &dunk));
+        assert!(keep(&[], &[CASTLE]).credits(&before, &dunk));
     }
 
     #[test]
@@ -2007,8 +2381,14 @@ mod tests {
 
     #[test]
     fn follows_a_players_game() {
+        // His name is his own plays; the whole of his game, him marked, is asked for.
         let mut t = term(one_game(), vec![board(1), dunk(2)]);
-        t.run("plays wembanyama");
+        t.run("plays wembanyama --once");
+        let all = t.all();
+        assert!(all.contains("V. Wembanyama makes"), "{all}");
+        assert!(!all.contains("C. Flagg"), "{all}");
+        let mut t = term(one_game(), vec![board(1), dunk(2)]);
+        t.run("plays wembanyama --all");
         assert_eq!(t.host.calls_of("plays")[0]["games"], json!([GAME]));
         assert!(
             t.host.calls_of("game_plays").is_empty(),
@@ -2402,6 +2782,82 @@ mod tests {
     }
 
     #[test]
+    fn kinds_of_play() {
+        let mut made = dunk(2);
+        made["made"] = json!(true);
+        let hers = play(3, "SAS", (CASTLE, "S. Castle"), "offensive rebound", 0);
+        let plays = vec![board(1), made, hers];
+        let mut t = term(one_game(), plays.clone());
+        // A team's rebounds are its own; both sides' take the game's name.
+        t.run("plays spurs rebounds --once");
+        let all = t.all();
+        assert!(all.contains("S. Castle offensive rebound"), "{all}");
+        assert!(!all.contains("C. Flagg") && !all.contains("dunk"), "{all}");
+        let mut t = term(one_game(), plays.clone());
+        t.run("plays sas@dal reb --once");
+        let all = t.all();
+        assert!(
+            all.contains("S. Castle") && all.contains("C. Flagg"),
+            "{all}"
+        );
+        // Nothing of the kind says so.
+        let mut t = term(one_game(), plays.clone());
+        t.run("plays wembanyama steals blocks --once");
+        assert!(
+            t.all()
+                .contains("no steals or blocks by Victor Wembanyama yet"),
+            "{}",
+            t.all()
+        );
+        // In a matchup, of the players on both sides.
+        let mut t = term(one_game(), plays.clone());
+        t.run("plays rebounds");
+        up(&mut t);
+        let all = t.all();
+        assert!(all.contains("theirs  C. Flagg defensive"), "{all}");
+        assert!(!all.contains("S. Castle") && !all.contains("dunk"), "{all}");
+        assert!(all.contains("● 1 game on · rebounds · ⌃C stops"), "{all}");
+        push(&mut t, change(41, &[dunk(4), board(5)], &[], false));
+        let all = t.all();
+        assert!(!all.contains("dunk"), "{all}");
+        assert_eq!(all.matches("C. Flagg defensive").count(), 2, "{all}");
+        // Anywhere else, of the night: these in place of the scoring plays.
+        let mut t = term(one_game(), plays);
+        t.run("cd /scout").run("plays rebounds --once");
+        let all = t.all();
+        assert!(
+            all.contains("S. Castle") && all.contains("C. Flagg"),
+            "{all}"
+        );
+        assert!(!all.contains("dunk"), "{all}");
+    }
+
+    #[test]
+    fn several_players() {
+        let games = json!([
+            game(GAME, "SAS", "DAL", "in_progress"),
+            game("0022600401", "LAL", "GSW", "in_progress"),
+        ]);
+        let mut t = term(games, vec![board(1), dunk(2), board(3)]);
+        t.run("plays wembanyama, flagg");
+        up(&mut t);
+        assert_eq!(
+            t.host.calls_of("plays")[0]["games"],
+            json!([GAME]),
+            "one game, as they play each other"
+        );
+        let all = t.all();
+        assert!(
+            all.contains("SAS  72–71    V. Wembanyama makes alley-oop dunk"),
+            "{all}"
+        );
+        assert!(all.contains("DAL           C. Flagg defensive"), "{all}");
+        let mut t = term(one_game(), vec![board(1), dunk(2)]);
+        t.run("plays spurs, flagg --once");
+        assert!(t.all().contains("commas are for players"), "{}", t.all());
+    }
+
+    #[test]
     fn substitutions_share_a_line_by_side() {
         let subs = vec![
             sub(1, "SAS", (WEMBY, "V. Wembanyama"), "checks out"),
@@ -2450,6 +2906,27 @@ mod tests {
         assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯ plays Spurs");
         t.keys(" --o\t");
         assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯ plays Spurs --once");
+        // After a name, what to see of it: each kind once.
+        t.keys("\x15plays spurs reb\t");
+        assert_eq!(
+            t.cursor_row().1.trim_end(),
+            "/week/paint-beasts ❯ plays spurs rebounds"
+        );
+        t.keys("\x15plays Victor Wembanyama th\t");
+        assert_eq!(
+            t.cursor_row().1.trim_end(),
+            "/week/paint-beasts ❯ plays Victor Wembanyama threes"
+        );
+        t.keys("\x15plays victor wembanyama, coo\t");
+        assert_eq!(
+            t.cursor_row().1,
+            "/week/paint-beasts ❯ plays victor wembanyama, Cooper Flagg"
+        );
+        t.keys("\x15plays blo\t");
+        assert_eq!(
+            t.cursor_row().1.trim_end(),
+            "/week/paint-beasts ❯ plays blocks"
+        );
         // The matchup's players come before the teams, and no free agent does.
         t.keys("\x15plays \t");
         let all = t.all();
@@ -2461,7 +2938,7 @@ mod tests {
         t.keys("\x1b").keys("\x15").run("help plays");
         let all = t.all();
         assert!(
-            all.contains("--scoring") && all.contains("plays wembanyama"),
+            all.contains("--scoring") && all.contains("plays spurs rebounds"),
             "{all}"
         );
     }
