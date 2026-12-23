@@ -192,6 +192,7 @@ mod tests {
         assert_eq!(of(&["add", "wemby", "-y"]), Needs::Teams);
         assert_eq!(of(&["drop", "wemby", "--dry"]), Needs::Teams);
         assert_eq!(of(&["view", "wemby"]), Needs::Keys);
+        assert_eq!(of(&["view", "game", "spurs"]), Needs::Keys);
         assert_eq!(of(&["matchup"]), Needs::Teams);
         assert_eq!(of(&["matchup", "--watch"]), Needs::Keys);
         assert_eq!(of(&["matchup", "tue", "-w"]), Needs::Keys);

@@ -1,4 +1,5 @@
-//! The stats view: one player's season, drawn with ratatui. It knows nothing about where it runs:
+//! What every full-screen view is ([`Screen`]), and the stats view: one player's season, drawn with
+//! ratatui. (The game view is the shell's own, `shell/game_view.rs`.) It knows nothing about where it runs:
 //! the web app's terminal pane feeds it DOM keys and writes its frames into xterm.js (src/web.rs),
 //! and the `cv` command line feeds it crossterm keys and draws to your terminal (src/bin/cv.rs).
 //!
@@ -16,13 +17,13 @@ use ratatui::Frame;
 
 use crate::data::{AvgStats, GameLog, PlayerStats, ViewInput};
 
-const TEXT: Color = Color::Reset;
-const SOFT: Color = Color::Gray;
-const MUTED: Color = Color::DarkGray;
-const ACCENT: Color = Color::Cyan;
-const UP: Color = Color::Green;
+pub(crate) const TEXT: Color = Color::Reset;
+pub(crate) const SOFT: Color = Color::Gray;
+pub(crate) const MUTED: Color = Color::DarkGray;
+pub(crate) const ACCENT: Color = Color::Cyan;
+pub(crate) const UP: Color = Color::Green;
 const DOWN: Color = Color::Red;
-const FORM: Color = Color::Yellow;
+pub(crate) const FORM: Color = Color::Yellow;
 
 /// A key, by what it means rather than where it came from (a DOM event or crossterm).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,6 +36,7 @@ pub enum Key {
     BackTab,
     Home,
     End,
+    Enter,
     Esc,
     Char(char),
 }
@@ -44,6 +46,27 @@ pub enum Key {
 pub enum Flow {
     Go,
     Quit,
+}
+
+/// A view that has the whole screen: it draws itself, and answers keys until one closes it.
+pub trait Screen {
+    fn key(&mut self, key: Key) -> Flow;
+    fn draw(&self, f: &mut Frame);
+    /// Whether it waits for something to be read: the command behind it is told after the key that
+    /// asked.
+    fn asks(&self) -> bool {
+        false
+    }
+}
+
+impl Screen for StatsView {
+    fn key(&mut self, key: Key) -> Flow {
+        StatsView::key(self, key)
+    }
+
+    fn draw(&self, f: &mut Frame) {
+        StatsView::draw(self, f)
+    }
 }
 
 /// One stat the view can chart: its tab, how a game and the season read it.
@@ -145,7 +168,7 @@ impl StatsView {
                 self.metric = (self.metric + METRICS.len() - 1) % METRICS.len()
             }
             Key::Char(c @ '1'..='8') => self.metric = c as usize - '1' as usize,
-            Key::Char(_) => {}
+            Key::Enter | Key::Char(_) => {}
         }
         Flow::Go
     }
@@ -160,18 +183,7 @@ impl StatsView {
 
     pub fn draw(&self, f: &mut Frame) {
         let area = f.area();
-        if area.width < MIN_COLS || area.height < MIN_ROWS {
-            let msg = format!(
-                "needs {MIN_COLS}×{MIN_ROWS} · has {}×{} · q closes",
-                area.width, area.height
-            );
-            f.render_widget(
-                Paragraph::new(msg)
-                    .fg(SOFT)
-                    .alignment(Alignment::Center)
-                    .wrap(ratatui::widgets::Wrap { trim: true }),
-                middle(area, 2),
-            );
+        if too_small(f) {
             return;
         }
         let [head, tabs, body, keys] = Layout::vertical([
@@ -686,9 +698,29 @@ impl StatsView {
     }
 }
 
+/// Says how much room a view needs where the screen has less; whether it had to.
+pub(crate) fn too_small(f: &mut Frame) -> bool {
+    let area = f.area();
+    if area.width >= MIN_COLS && area.height >= MIN_ROWS {
+        return false;
+    }
+    let msg = format!(
+        "needs {MIN_COLS}×{MIN_ROWS} · has {}×{} · q closes",
+        area.width, area.height
+    );
+    f.render_widget(
+        Paragraph::new(msg)
+            .fg(SOFT)
+            .alignment(Alignment::Center)
+            .wrap(ratatui::widgets::Wrap { trim: true }),
+        middle(area, 2),
+    );
+    true
+}
+
 /// The first pair of left and right spans that fit in `width` side by side, a column apart; the
 /// last pair when none does.
-fn fit_sides(
+pub(crate) fn fit_sides(
     width: u16,
     pairs: &[(&[Span<'static>], &[Span<'static>])],
 ) -> (Vec<Span<'static>>, Vec<Span<'static>>) {
@@ -703,7 +735,7 @@ fn fit_sides(
 }
 
 /// `rows` rows across the middle of `area`.
-fn middle(area: Rect, rows: u16) -> Rect {
+pub(crate) fn middle(area: Rect, rows: u16) -> Rect {
     let [_, mid, _] = Layout::vertical([
         Constraint::Fill(1),
         Constraint::Length(rows),
@@ -733,7 +765,7 @@ fn even_rows(n: usize, fit: u16) -> usize {
 
 /// Lays cells out left to right, `gap` columns apart, in as few rows as fit in `width`, with
 /// the rows kept about even (no lone cell on the last row when the rows above could share).
-fn wrap(cells: Vec<Vec<Span<'static>>>, width: u16, gap: u16) -> Vec<Line<'static>> {
+pub(crate) fn wrap(cells: Vec<Vec<Span<'static>>>, width: u16, gap: u16) -> Vec<Line<'static>> {
     let widths: Vec<usize> = cells
         .iter()
         .map(|c| c.iter().map(Span::width).sum())
@@ -778,7 +810,7 @@ fn mean(v: &[f64]) -> f64 {
 }
 
 /// `38`, or `38.5` when the number has a fraction.
-fn num(v: f64) -> String {
+pub(crate) fn num(v: f64) -> String {
     if (v - v.round()).abs() < 0.05 {
         format!("{v:.0}")
     } else {

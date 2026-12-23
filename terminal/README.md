@@ -38,7 +38,8 @@ cv logout
 - **`nav` and `open`** print the address and open it in your browser (over SSH they only print it).
 - **`plays`** needs no sign-in outside a team's folder. It follows the live wire until the games end
   or ⌃C; into a pipe it prints what has happened so far. Words after the name keep only some kinds of
-  play: `plays spurs rebounds`, `plays wembanyama threes blocks`, `plays steals`.
+  play: `plays spurs rebounds`, `plays wembanyama threes blocks`, `plays steals`. `view` needs no sign-in
+  there either.
 - **`matchup --watch`** follows it the same way.
 - `CV_API` points it at another API (https, or one on this computer), `CV_WIRE` at another live wire
   and `CV_APP` at another app; each API has a sign-in of its own. `NO_COLOR` turns the colors off.
@@ -53,11 +54,27 @@ answers (`terminal-host.ts` in the frontend); in `cv` the API and the live wire 
 has each call's request), with your terminal and your browser. So nothing in the shell may depend on
 the browser. A call the server doesn't answer yet says so instead of failing.
 
-`view` takes the whole screen (the alternate screen, as a TUI does) until q: one player's season,
-the stat you pick game by game with his five-game form and the season's average, every stat as a
-sparkline, the season's line and his games newest first (`src/view.rs`). Colors are named by the
-terminal's palette (cyan, green, dark gray), so the pane's theme, or your terminal's, decides how it
-looks.
+## `view`: the whole screen
+
+`view` is the one way into anything that takes the whole screen (the alternate screen, as a TUI
+does) until q; every other command prints and leaves the prompt. What follows it says which view, and
+a word before it settles a name that could be either (`view player washington`):
+
+- **A player's season** (`view wembanyama`, `src/view.rs`): the stat you pick game by game with his
+  five-game form and the season's average, every stat as a sparkline, the season's line and his games
+  newest first.
+- **A game** (`view spurs`, `view sas@dal`, `view game`, `view game wembanyama`; a night after it:
+  `view spurs 12/20`; `src/shell/game_view.rs`): the score by period, both box scores sorted by any
+  column, the plays, and the margin through the game with the chance to win at each moment. It is
+  live: scores and lines come from the live wire's sheet and the plays from its game, on one stream,
+  and it reads on a timer only while that stream is away. `[` and `]` turn to the night's other games.
+  The plays keep the kinds and the players you pick, by the same rules as `plays` and Scout. ⏎ on a
+  player opens his season over the game. As much of it is on screen as fits: three panels across, two
+  over two, or one at a time.
+
+A view (`Screen` in `src/view.rs`) only draws and answers keys; its command does the reading. Colors
+are named by the terminal's palette (cyan, green, dark gray), so the pane's theme, or your
+terminal's, decides how it looks.
 
 ## Files
 
@@ -74,9 +91,11 @@ looks.
 | `src/shell/dime.rs` | `dime`: Dime's answer as it streams |
 | `src/shell/watch.rs` | `matchup --watch`: the matchup redrawn as the live wire pushes box scores |
 | `src/shell/plays.rs` | `plays`: a game's plays (your matchup's, every game's) as the live wire pushes them |
+| `src/shell/game.rs` | `view`: which view was asked for, and what a game's view reads and is pushed |
+| `src/shell/game_view.rs` | the game view: what it holds, its keys, its drawing |
 | `src/shell/data.rs` | the host's answers, as the shell reads them |
 | `src/shell/tests.rs` | the shell end to end: keys in, a terminal model's screen out (vt100) |
-| `src/view.rs` | the stats view (`view`) |
+| `src/view.rs` | what a full-screen view is, and the stats view |
 | `src/data.rs` | the API's player stats |
 | `src/ansi.rs` | a ratatui backend that writes escape codes into a string |
 | `src/web.rs` | the Wasm face (`WebShell`), wasm32 only |
@@ -105,7 +124,7 @@ cargo install wasm-bindgen-cli --version 0.2.130   # the version Cargo.toml pins
 ./build-web.sh --check ../../frontend   # is the app's copy exactly this commit's build?
 ```
 
-The frontend carries the built module (about 915 KB, 330 KB gzipped, loaded only when the pane
+The frontend carries the built module (about 1.3 MB, 450 KB gzipped, loaded only when the pane
 first opens), so Vercel needs no Rust. Its `wasm.ts` names the commit the module was built from, and
 the build leaves this machine's paths out, so the same toolchain at that commit builds the same
 bytes: `--check` there shows the app ships the reviewed shell, whose tests hold the y/N rule for

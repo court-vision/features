@@ -127,6 +127,14 @@ pub fn call(kind: &str, a: &Value, zone: &str) -> Option<Call> {
                 Answer::OrNull,
             )
         }
+        "game_detail" => {
+            let (night, id) = (a["date"].as_str()?, a["gameId"].as_str()?);
+            (Ask::get(format!("/v1/games/{night}/{id}")), Answer::OrNull)
+        }
+        "team_live" => (
+            Ask::get(format!("/v1/teams/{}/live-game", a["team"].as_str()?)),
+            Answer::OrNull,
+        ),
         "dime_new" => {
             let body = team.map_or(json!({}), |id| json!({ "team_id": id }));
             (
@@ -167,14 +175,17 @@ fn night_of(at: jiff::Timestamp) -> String {
     night.to_string()
 }
 
-/// The live wire's stream of some games' plays.
+/// The live wire's stream of some games' plays, and with `sheet` the night's scores and lines.
 pub fn plays(a: &Value) -> Option<Ask> {
     let games = a["games"].as_array()?.iter();
     let topics: Option<Vec<String>> = games
         .map(|id| Some(format!("plays:{}", id.as_str()?)))
         .collect();
-    let topics = topics.filter(|t| !t.is_empty())?.join(",");
-    Some(Ask::get("/v1/live/stream").query("topics", topics))
+    let mut topics = topics.filter(|t| !t.is_empty())?;
+    if a["sheet"] == true {
+        topics.insert(0, "sheet".into());
+    }
+    Some(Ask::get("/v1/live/stream").query("topics", topics.join(",")))
 }
 
 /// The live wire's stream of the night's box scores.
@@ -402,6 +413,16 @@ mod tests {
             "GET /v1/games/2026-12-22/0022600400/plays?",
         );
         is(
+            "game_detail",
+            json!({ "date": "2026-12-22", "gameId": "0022600400" }),
+            "GET /v1/games/2026-12-22/0022600400?",
+        );
+        is(
+            "team_live",
+            json!({ "team": "SAS" }),
+            "GET /v1/teams/SAS/live-game?",
+        );
+        is(
             "search",
             json!({ "q": "wemb" }),
             "GET /v1/players/search?q=wemb&limit=12",
@@ -411,6 +432,21 @@ mod tests {
             json!({ "teamId": null, "what": "games", "query": { "date": "2026-12-23" } }),
             "GET /v1/terminal/games?date=2026-12-23&tz=America/Los_Angeles",
         );
+    }
+
+    #[test]
+    fn a_stream_is_of_some_games_and_the_sheet_when_asked() {
+        let topics = |a: Value| plays(&a).map(|ask| ask.query);
+        let of = |t: &str| Some(vec![("topics".to_string(), t.to_string())]);
+        assert_eq!(
+            topics(json!({ "games": ["1", "2"] })),
+            of("plays:1,plays:2")
+        );
+        assert_eq!(
+            topics(json!({ "games": ["1"], "sheet": true })),
+            of("sheet,plays:1")
+        );
+        assert_eq!(topics(json!({ "games": [] })), None);
     }
 
     #[test]
