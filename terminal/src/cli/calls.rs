@@ -188,6 +188,11 @@ pub fn plays(a: &Value) -> Option<Ask> {
     Some(Ask::get("/v1/live/stream").query("topics", topics.join(",")))
 }
 
+/// The live wire's stream of the night's box scores.
+pub fn live() -> Ask {
+    Ask::get("/v1/live/stream")
+}
+
 /// One of Dime's turns: the question, and where it was asked from.
 pub fn turn(a: &Value) -> Option<Ask> {
     let chat = a["conversationId"].as_i64()?;
