@@ -11,6 +11,7 @@ use ratatui::Frame;
 use serde_json::Value;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
+use super::find::{Find, Typed};
 use super::plays::{lay, Change, Keep, Kind, Laid, People, Play, Plays, Side};
 use super::print::{self, Seg};
 use crate::view::{middle, wrap, Screen, ACCENT, FORM, MUTED, SOFT, TEXT};
@@ -303,18 +304,11 @@ pub(super) fn draw_keys(
         Some((text, color)) => vec![Span::styled(format!("{text} "), Style::new().fg(color))],
         None => vec![],
     };
-    let one = |(k, what): (&'static str, &'static str)| {
-        vec![
-            Span::raw(" "),
-            Span::styled(k, bold(TEXT)),
-            Span::styled(format!(" {what} "), Style::new().fg(MUTED)),
-        ]
-    };
-    let close = one(("q", close));
+    let close = hint(("q", close));
     let room = (area.width as usize).saturating_sub(wide(&close) + wide(&right));
     let mut line = vec![];
     for k in keys {
-        let k = one(k);
+        let k = hint(k);
         if wide(&line) + wide(&k) > room {
             break;
         }
@@ -323,6 +317,53 @@ pub(super) fn draw_keys(
     line.extend(close);
     f.render_widget(Row::from(line), area);
     f.render_widget(Row::from(right).alignment(Alignment::Right), area);
+}
+
+/// A key and what it does.
+fn hint((key, does): (&'static str, &'static str)) -> Vec<Span<'static>> {
+    vec![
+        Span::raw(" "),
+        Span::styled(key, bold(TEXT)),
+        Span::styled(format!(" {does} "), Style::new().fg(MUTED)),
+    ]
+}
+
+/// The last line while it is typed into, as `less` has it: what plays are searched for, and how many
+/// of those listed without it have it.
+pub(super) fn draw_find(f: &mut Frame, area: Rect, typed: &Typed, found: usize, of: usize) {
+    let count = match typed.asks() {
+        true => format!("{found} of {of} plays "),
+        false => format!("{of} plays "),
+    };
+    let keys = [hint(("⏎", "done")), hint(("esc", "clear"))].concat();
+    // What is typed has the room it needs, the end of it last to go.
+    let room = (area.width as usize).saturating_sub(3);
+    let mut text = typed.text.as_str();
+    while text.width() > room {
+        let mut rest = text.chars();
+        rest.next();
+        text = rest.as_str();
+    }
+    let mut line = vec![
+        Span::styled(" /", bold(ACCENT)),
+        Span::styled(text.to_string(), bold(TEXT)),
+        Span::styled(" ", Style::new().add_modifier(Modifier::REVERSED)),
+    ];
+    if wide(&line) + count.width() < area.width as usize {
+        let right = Row::from(Span::styled(count.clone(), Style::new().fg(MUTED)));
+        f.render_widget(right.alignment(Alignment::Right), area);
+        if wide(&line) + wide(&keys) + count.width() < area.width as usize {
+            line.extend(keys);
+        }
+    }
+    let used = wide(&line) as u16;
+    f.render_widget(
+        Row::from(line),
+        Rect {
+            width: used,
+            ..area
+        },
+    );
 }
 
 /// How a player's name looks: yours, theirs, or anyone's.
@@ -363,6 +404,16 @@ pub(super) fn picker(
         r.spans.insert(0, Span::raw(" "));
     }
     rows
+}
+
+/// How many of the plays `keep` lists there are, and how many there'd be with nothing searched for.
+pub(super) fn found<'a>(
+    mut keep: Keep,
+    plays: impl Iterator<Item = &'a Play> + Clone,
+) -> (usize, usize) {
+    let found = plays.clone().filter(|p| keep.takes(p)).count();
+    keep.find = Find::default();
+    (found, plays.filter(|p| keep.takes(p)).count())
 }
 
 /// `kinds` with one more picked, or one fewer if it was: always in their own order.
@@ -445,6 +496,7 @@ pub(super) mod tests {
                 '↓' => Key::Down,
                 '\t' => Key::Tab,
                 '\r' => Key::Enter,
+                '\x7f' => Key::Backspace,
                 '\x1b' => Key::Esc,
                 c => Key::Char(c),
             };

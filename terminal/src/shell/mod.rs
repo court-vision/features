@@ -22,6 +22,7 @@ pub mod print;
 
 mod cmds;
 mod dime;
+mod find;
 mod full;
 mod game;
 mod game_view;
@@ -1648,26 +1649,45 @@ impl State {
         let Some(v) = self.job.as_mut().and_then(|j| j.view.as_mut()) else {
             return;
         };
-        let key = match k {
+        let flow = match k {
+            // ⌃C closes a view from anywhere in it.
             In::Ctrl('c') => {
                 self.interrupted = true;
-                None
+                Flow::Quit
             }
-            In::Enter => Some(Key::Enter),
-            In::Left => Some(Key::Left),
-            In::Right => Some(Key::Right),
-            In::Up => Some(Key::Up),
-            In::Down => Some(Key::Down),
-            In::Tab => Some(Key::Tab),
-            In::BackTab => Some(Key::BackTab),
-            In::Home => Some(Key::Home),
-            In::End => Some(Key::End),
-            In::Esc => Some(Key::Esc),
-            In::Char(c) => Some(Key::Char(c)),
-            _ => return,
+            In::Paste(text) => {
+                let mut view = v.view.borrow_mut();
+                if !view.typing() {
+                    return;
+                }
+                // A line break or a tab still parts two words.
+                let text = text.replace(char::is_whitespace, " ");
+                for c in text.chars().filter(|c| !c.is_control()) {
+                    view.key(Key::Char(c));
+                }
+                Flow::Go
+            }
+            k => {
+                let key = match k {
+                    In::Enter => Key::Enter,
+                    In::Left => Key::Left,
+                    In::Right => Key::Right,
+                    In::Up => Key::Up,
+                    In::Down => Key::Down,
+                    In::Tab => Key::Tab,
+                    In::BackTab => Key::BackTab,
+                    In::Home => Key::Home,
+                    In::End => Key::End,
+                    In::Esc => Key::Esc,
+                    In::Backspace | In::Ctrl('h') => Key::Backspace,
+                    In::WordBackspace | In::Ctrl('w') => Key::BackWord,
+                    In::Ctrl('u') => Key::BackAll,
+                    In::Char(c) => Key::Char(c),
+                    _ => return,
+                };
+                v.view.borrow_mut().key(key)
+            }
         };
-        // ⌃C closes a view from anywhere in it.
-        let flow = key.map_or(Flow::Quit, |k| v.view.borrow_mut().key(k));
         if flow == Flow::Quit {
             v.done = true;
             if let Some(w) = v.waker.take() {

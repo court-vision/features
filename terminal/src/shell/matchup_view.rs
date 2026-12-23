@@ -27,9 +27,10 @@ use super::data::{
     TeamWeek,
 };
 use super::dime::epoch_seconds;
+use super::find::{Find, Took, Typed};
 use super::full::{
-    answer, bold, cut, draw_keys, empty, frame, picker, spans, strip, tabs, toggled, wide, Call,
-    Log, Reading, Reads, Then, Wire, TICK_MS,
+    answer, bold, cut, draw_find, draw_keys, empty, found, frame, picker, spans, strip, tabs,
+    toggled, wide, Call, Log, Reading, Reads, Then, Wire, TICK_MS,
 };
 use super::game_view::{stage, stands, BoxLine, Col, Detail, GameView, Sheet, COLS, DROPS, NAME_W};
 use super::paths::Where;
@@ -278,6 +279,8 @@ pub(super) struct MatchupView {
     kinds: Vec<Kind>,
     picking: bool,
     who: Who,
+    /// What the plays are searched for (`/`).
+    typed: Typed,
     /// The play the cursor is on, by its game and its id (None: the newest, whichever it is).
     play: Option<(usize, i64)>,
     /// The first play on screen, as last drawn (None: the newest).
@@ -371,6 +374,7 @@ impl MatchupView {
             kinds: vec![],
             picking: false,
             who: Who::All,
+            typed: Typed::default(),
             play: None,
             top: Cell::new(None),
             seen: Cell::new(u8::MAX),
@@ -702,6 +706,8 @@ impl MatchupView {
                         }
                     }
                 }
+                // The names in them are searched too.
+                self.relist();
             }
             "_retry" if i < self.days.len() => match (e["what"].as_str(), game) {
                 (Some("matchup"), _) => self.read_day(i),
@@ -850,7 +856,18 @@ impl MatchupView {
             team: None,
             theirs_only: true,
             people,
+            find: self.find(),
         }
+    }
+
+    /// What the plays are searched for. The box scores have the players' whole names, and the matchup
+    /// its own before they are read.
+    fn find(&self) -> Find {
+        let people = self.day().people(&self.rosters);
+        let ours = people.iter().map(|(id, m)| (*id, m.name.as_str()));
+        let lines = self.day().lines.values();
+        let all = lines.map(|l| (l.player_id, l.player_name.as_str()));
+        Find::new(&self.typed.text, all.chain(ours))
     }
 
     /// Every play of the day's games held, whoever's.
@@ -1060,11 +1077,25 @@ impl MatchupView {
 
     fn pressed(&mut self, key: Key) -> Flow {
         self.said = None;
+        match self.typed.key(key) {
+            Took::No => {}
+            took => {
+                self.focus = Pane::Plays;
+                if took == Took::Anew {
+                    self.listed_anew(true);
+                }
+                return Flow::Go;
+            }
+        }
         let far = isize::MAX;
         match key {
             Key::Char('q') => return Flow::Quit,
-            Key::Esc if !self.picking => return Flow::Quit,
-            Key::Esc => self.picking = false,
+            Key::Esc if self.picking => self.picking = false,
+            Key::Esc if self.typed.asks() => {
+                self.typed.clear();
+                self.listed_anew(true);
+            }
+            Key::Esc => return Flow::Quit,
             Key::Tab => self.cycle(false),
             Key::BackTab => self.cycle(true),
             Key::Char('[') => self.turn(-1),
@@ -1110,7 +1141,8 @@ impl MatchupView {
                     ));
                 }
             }
-            Key::Left | Key::Right | Key::Char(_) => {}
+            Key::Left | Key::Right => {}
+            Key::Backspace | Key::BackWord | Key::BackAll | Key::Char(_) => {}
         }
         Flow::Go
     }
@@ -1158,6 +1190,14 @@ impl Screen for MatchupView {
     fn asks(&self) -> bool {
         let over = matches!(&self.over, Some(Over::Game(v)) if v.asks());
         over || !self.calls.is_empty()
+    }
+
+    fn typing(&self) -> bool {
+        match &self.over {
+            Some(Over::Game(v)) => v.typing(),
+            Some(Over::Season(_)) => false,
+            None => self.typed.open,
+        }
     }
 
     fn draw(&self, f: &mut Frame) {
@@ -1977,6 +2017,9 @@ impl MatchupView {
             Who::Whose(_) => says.push("your players".into()),
             Who::Player(_, name) => says.push(initial(name)),
         }
+        if self.typed.asks() {
+            says.push(format!("\"{}\"", self.typed.text.trim()));
+        }
         (!says.is_empty()).then(|| says.join(" · "))
     }
 
@@ -2018,7 +2061,7 @@ impl MatchupView {
             Who::Whose(_) => "your players",
             Who::Player(_, name) => name,
         };
-        format!("no {what} by {whose}")
+        format!("no {what} by {whose}{}", self.find().said())
     }
 
     fn draw_plays(&self, f: &mut Frame, area: Rect) {
@@ -2032,7 +2075,8 @@ impl MatchupView {
         let items = self.items();
         let people = self.day().people(&self.rosters);
         let on = self.on(&items);
-        let row = |i: usize| self.item(&items[i], width, &people, lit && on == Some(i));
+        let find = self.find();
+        let row = |i: usize| self.item(&items[i], width, (&people, &find), lit && on == Some(i));
         // The rows on screen hold their place while plays come in over them, and follow the cursor.
         let mut start = match self.top.get() {
             Some(top) => items.partition_point(|i| i.at > top),
@@ -2094,7 +2138,13 @@ impl MatchupView {
 
     /// A row of the plays' list, wrapped under itself: when in its game, whose ball, what happened,
     /// and that game's score where it moved.
-    fn item(&self, item: &Item, width: u16, people: &People, here: bool) -> Vec<Row<'static>> {
+    fn item(
+        &self,
+        item: &Item,
+        width: u16,
+        (people, find): (&People, &Find),
+        here: bool,
+    ) -> Vec<Row<'static>> {
         let Some(first) = item.first() else {
             return vec![];
         };
@@ -2108,6 +2158,7 @@ impl MatchupView {
         if let (Some(Side::Theirs), Some(name)) = (side.map(|m| m.side), body.first_mut()) {
             name.style = name.style.fg(FORM);
         }
+        body = find.mark(body);
         // "14 pts" stays on one row.
         for i in 1..body.len() {
             if body[i].text == " " && body[i - 1].text.parse::<i64>().is_ok() {
@@ -2177,12 +2228,18 @@ impl MatchupView {
     }
 
     fn draw_keys(&self, f: &mut Frame, area: Rect) {
+        if self.typed.open {
+            let plays = self.plays();
+            let (found, of) = found(self.keep(self.kinds.clone()), plays.iter().copied());
+            return draw_find(f, area, &self.typed, found, of);
+        }
         let mut keys: Vec<(&'static str, &'static str)> = match self.focus {
             Pane::Lineups => vec![
                 ("↑↓←→", "player"),
                 ("o", "his game"),
                 ("⏎", "his season"),
                 ("p", "his plays"),
+                ("/", "search plays"),
             ],
             Pane::Plays if self.picking => {
                 vec![("1-9", "kinds"), ("0", "every play"), ("f", "done")]
@@ -2190,6 +2247,7 @@ impl MatchupView {
             Pane::Plays => vec![
                 ("↑↓", "play"),
                 ("f", "filter"),
+                ("/", "search"),
                 ("t", "whose"),
                 ("o", "its game"),
                 ("p", "his plays"),
@@ -2200,6 +2258,9 @@ impl MatchupView {
         keys.insert(1, ("⇥", "panel"));
         if self.focus != Pane::Week {
             keys.insert(3.min(keys.len()), ("[ ]", "day"));
+        }
+        if self.typed.asks() {
+            keys.insert(0, ("esc", "clear search"));
         }
         draw_keys(f, area, keys, "close", self.says());
     }
@@ -2603,6 +2664,48 @@ pub(super) mod tests {
         let s = screen(&v, 120, 40);
         assert!(s.contains("Plays · fouls · their players"), "{s}");
         assert!(s.contains("no fouls by their players"), "{s}");
+    }
+
+    #[test]
+    fn the_plays_of_all_the_games_are_searched() {
+        let mut v = live();
+        let all = told(&v);
+        keys(&mut v, "/victor");
+        assert_eq!((v.focus, v.typing()), (Pane::Plays, true));
+        assert_eq!(told(&v), ["SAS 3", "SAS 1"]);
+        let s = screen(&v, 180, 46);
+        assert!(s.contains("Plays · \"victor\""), "{s}");
+        assert!(s.contains("2 of 5 plays"), "{s}");
+        keys(&mut v, " dunk\r");
+        let s = screen(&v, 180, 46);
+        let none = "no plays by your players or theirs with \"victor dunk\"";
+        assert!(s.contains(none), "{s}");
+        // Another day keeps it; esc lets it go.
+        keys(&mut v, "]\x1b[");
+        assert_eq!(told(&v), all);
+        // It is typed in the game over the matchup too, and that one's is its own.
+        keys(&mut v, "o/q");
+        assert!(v.typing());
+        assert!(!v.typed.open);
+    }
+
+    #[test]
+    fn a_name_the_box_scores_bring_is_found_as_they_come() {
+        let mut v = live();
+        let mut fed = play(5, "SAS", W, "2pt", 2, 70);
+        fed["note"] = json!("D. Vassell assist");
+        fed["players"] = json!([WEMBY, 99]);
+        let next =
+            json!({ "game_id": SAS_DAL, "rev": 41, "final": false, "plays": [fed], "gone": [] });
+        push(&mut v, "plays", next);
+        // Someone on neither lineup: his whole name is only in the box score.
+        keys(&mut v, "/devin");
+        assert_eq!(told(&v), [""; 0]);
+        let lines = json!({ "game": game(SAS_DAL, "SAS", "DAL", "in_progress"), "lines": [
+            { "player_id": 99, "player_name": "Devin Vassell", "team": "SAS", "pts": 6 },
+        ]});
+        v.event(&json!({ "event": "_lines", "day": 1, "game": SAS_DAL, "data": lines }));
+        assert_eq!(told(&v), ["SAS 5"]);
     }
 
     #[test]

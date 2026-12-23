@@ -36,6 +36,7 @@ impl Key {
             "End" => Key::End,
             "Enter" => Key::Enter,
             "Escape" => Key::Esc,
+            "Backspace" => Key::Backspace,
             k => {
                 let mut chars = k.chars();
                 match (chars.next(), chars.next()) {

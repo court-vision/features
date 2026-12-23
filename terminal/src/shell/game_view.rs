@@ -22,9 +22,10 @@ use serde_json::{json, Value};
 use unicode_width::UnicodeWidthStr;
 
 use super::dime::epoch_seconds;
+use super::find::{Find, Took, Typed};
 use super::full::{
-    self, answer, cut, draw_keys, empty, name_color, picker, spans, strip, tabs, toggled, Call,
-    Log, Reading, Reads, Then, Wire, TICK_MS,
+    self, answer, cut, draw_find, draw_keys, empty, found, name_color, picker, spans, strip, tabs,
+    toggled, Call, Log, Reading, Reads, Then, Wire, TICK_MS,
 };
 use super::plays::{
     clock_of, clock_text, day_text, hang, lines_of, now, period_name, said, team_of, Change, Game,
@@ -607,6 +608,8 @@ pub(super) struct GameView {
     kinds: Vec<Kind>,
     picking: bool,
     who: Who,
+    /// What the plays are searched for (`/`).
+    typed: Typed,
     /// The play the cursor is on (None: the newest, whichever it is).
     play: Option<i64>,
     /// The first play on screen, by its place in the game, as last drawn (None: the newest).
@@ -671,6 +674,7 @@ impl GameView {
             kinds: vec![],
             picking: false,
             who: Who::All,
+            typed: Typed::default(),
             play: None,
             top: Cell::new(None),
             seen: Cell::new(u8::MAX),
@@ -1075,7 +1079,15 @@ impl GameView {
             },
             theirs_only: matches!(self.who, Who::Whose(_) | Who::Player(..)),
             people,
+            find: self.find(),
         }
+    }
+
+    /// What the plays are searched for. The box scores have the players' whole names.
+    fn find(&self) -> Find {
+        let lines = self.held().lines.values();
+        let names = lines.map(|l| (l.player_id, l.player_name.as_str()));
+        Find::new(&self.typed.text, names)
     }
 
     /// The plays listed, newest first, under their periods. A period's points, and who a basket put
@@ -1249,6 +1261,16 @@ impl GameView {
 
     fn pressed(&mut self, key: Key) -> Flow {
         self.said = None;
+        match self.typed.key(key) {
+            Took::No => {}
+            took => {
+                self.focus = Pane::Plays;
+                if took == Took::Anew {
+                    self.listed_anew();
+                }
+                return Flow::Go;
+            }
+        }
         let far = isize::MAX;
         let page = 10;
         let list = |v: &mut GameView, by: isize| match v.focus {
@@ -1259,7 +1281,12 @@ impl GameView {
         };
         match key {
             Key::Char('q') => return Flow::Quit,
-            Key::Esc if !self.picking => return Flow::Quit,
+            Key::Esc if self.picking => self.picking = false,
+            Key::Esc if self.typed.asks() => {
+                self.typed.clear();
+                self.listed_anew();
+            }
+            Key::Esc => return Flow::Quit,
             Key::Tab => self.cycle(false),
             Key::BackTab => self.cycle(true),
             Key::Char('[') => self.game_by(true),
@@ -1288,7 +1315,6 @@ impl GameView {
                 self.picking = !self.picking;
                 self.focus = Pane::Plays;
             }
-            Key::Esc => self.picking = false,
             Key::Char('0') => {
                 self.kinds.clear();
                 self.listed_anew();
@@ -1314,7 +1340,7 @@ impl GameView {
                     self.wants.push(Want::Player(id));
                 }
             }
-            Key::Char(_) => {}
+            Key::Backspace | Key::BackWord | Key::BackAll | Key::Char(_) => {}
         }
         Flow::Go
     }
@@ -1389,6 +1415,10 @@ impl Screen for GameView {
 
     fn asks(&self) -> bool {
         !self.wants.is_empty()
+    }
+
+    fn typing(&self) -> bool {
+        self.typed.open && self.over.is_none()
     }
 
     fn draw(&self, f: &mut Frame) {
@@ -2030,6 +2060,9 @@ impl GameView {
             Who::Whose(_) => says.push("your players".into()),
             Who::Player(_, name) => says.push(initial(name)),
         }
+        if self.typed.asks() {
+            says.push(format!("\"{}\"", self.typed.text.trim()));
+        }
         (!says.is_empty()).then(|| says.join(" · "))
     }
 
@@ -2066,10 +2099,12 @@ impl GameView {
             }
             None => 0,
         };
+        let find = self.find();
+        let lit = |i: usize| self.focus == Pane::Plays && cursor == Some(i);
         let drawn: Vec<Vec<Row>> = items
             .iter()
             .enumerate()
-            .map(|(i, item)| self.item(item, width, self.focus == Pane::Plays && cursor == Some(i)))
+            .map(|(i, item)| self.item(item, width, &find, lit(i)))
             .collect();
         if let Some(c) = cursor {
             start = start.min(c);
@@ -2135,7 +2170,7 @@ impl GameView {
 
     /// One row of the plays' list, wrapped under itself: the clock, whose ball, what happened, and
     /// at the right the score where it moved.
-    fn item(&self, item: &Item, width: u16, here: bool) -> Vec<Row<'static>> {
+    fn item(&self, item: &Item, width: u16, find: &Find, here: bool) -> Vec<Row<'static>> {
         let h = self.held();
         let (line, swing) = match item {
             Item::Period { n, away, home } => {
@@ -2161,6 +2196,7 @@ impl GameView {
             Line::Subs { plays, .. } => (&plays[0], self.look.subs(plays, &self.people)),
             _ => return vec![],
         };
+        body = find.mark(body);
         // "14 pts" stays on one row.
         for i in 1..body.len() {
             if body[i].text == " " && body[i - 1].text.parse::<i64>().is_ok() {
@@ -2364,6 +2400,11 @@ impl GameView {
     }
 
     fn draw_keys(&self, f: &mut Frame, area: Rect) {
+        if self.typed.open {
+            let plays = self.held().log.held.plays.iter();
+            let (found, of) = found(self.keep(self.kinds.clone()), plays);
+            return draw_find(f, area, &self.typed, found, of);
+        }
         let games = self.night.len() > 1;
         let mut keys: Vec<(&'static str, &'static str)> = match self.focus {
             Pane::Away | Pane::Home if self.held().to_tip() => {
@@ -2376,6 +2417,7 @@ impl GameView {
                 ("⏎", "his season"),
                 ("p", "his plays"),
                 ("f", "filter plays"),
+                ("/", "search plays"),
             ],
             Pane::Plays if self.picking => {
                 vec![("1-9", "kinds"), ("0", "every play"), ("f", "done")]
@@ -2383,6 +2425,7 @@ impl GameView {
             Pane::Plays => vec![
                 ("↑↓", "play"),
                 ("f", "filter"),
+                ("/", "search"),
                 ("t", "whose"),
                 ("p", "his plays"),
                 ("⏎", "his season"),
@@ -2392,6 +2435,9 @@ impl GameView {
         keys.insert(keys.len().min(2), ("⇥", "panel"));
         if games {
             keys.insert(3.min(keys.len()), ("[ ]", "game"));
+        }
+        if self.typed.asks() {
+            keys.insert(0, ("esc", "clear search"));
         }
         draw_keys(f, area, keys, "close", self.says());
     }
@@ -2813,6 +2859,55 @@ mod tests {
         assert_eq!(v.focus, Pane::Plays);
         let s = screen(&v, 80, 16);
         assert!(s.contains("Plays · S. Castle"), "{s}");
+    }
+
+    #[test]
+    fn the_plays_are_searched_as_it_is_typed() {
+        let mut v = live();
+        let all = listed(&v);
+        // Letters are words now, not keys: "q" doesn't close it.
+        keys(&mut v, "/q");
+        assert_eq!((v.focus, v.typing()), (Pane::Plays, true));
+        keys(&mut v, "\x7fspurs reb");
+        assert_eq!(listed(&v), [3]);
+        let s = screen(&v, 180, 46);
+        assert!(s.contains("Plays · \"spurs reb\""), "{s}");
+        assert!(s.contains(" /spurs reb  ⏎ done  esc clear"), "{s}");
+        assert!(s.contains("1 of 6 plays"), "{s}");
+        // Kept, the keys are keys again; it goes with the kinds, whose counts follow it.
+        keys(&mut v, "\rf");
+        let s = screen(&v, 180, 46);
+        assert!(s.contains("1 scoring 0"), "{s}");
+        assert!(s.contains("3 rebounds 1"), "{s}");
+        assert!(!s.contains("⏎ done"), "{s}");
+        keys(&mut v, "f1");
+        let s = screen(&v, 180, 46);
+        assert!(s.contains("no scoring with \"spurs reb\""), "{s}");
+        // Esc steps back: the kinds' line, then the search, and only then the view.
+        keys(&mut v, "0\x1b");
+        assert_eq!(listed(&v), [3]);
+        assert!(screen(&v, 180, 46).contains(" esc clear search"));
+        keys(&mut v, "\x1b");
+        assert_eq!(listed(&v), all);
+        assert_eq!(v.key(Key::Esc), Flow::Quit);
+    }
+
+    #[test]
+    fn a_pushed_play_that_was_searched_for_comes_in() {
+        let mut v = live();
+        keys(&mut v, "/wembanyama block");
+        let had = listed(&v);
+        for (id, kind) in [(7, "rebound"), (8, "block")] {
+            let p = play(id, 3, "SAS", (WEMBY, "V. Wembanyama"), kind, [0, 78, 71]);
+            say(
+                &mut v,
+                "plays",
+                json!({ "game_id": GAME, "game_date": "2026-12-22", "rev": 34 + id, "final": false,
+                    "plays": [p], "gone": [] }),
+            );
+        }
+        assert_eq!(listed(&v), [vec![8], had].concat());
+        assert_eq!(v.typed.text, "wembanyama block", "still typed into");
     }
 
     #[test]

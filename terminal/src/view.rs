@@ -38,6 +38,11 @@ pub enum Key {
     End,
     Enter,
     Esc,
+    Backspace,
+    /// ⌥⌫ or ⌃W: the word before the caret.
+    BackWord,
+    /// ⌃U: all that is typed.
+    BackAll,
     Char(char),
 }
 
@@ -55,6 +60,10 @@ pub trait Screen {
     /// Whether it waits for something to be read: the command behind it is told after the key that
     /// asked.
     fn asks(&self) -> bool {
+        false
+    }
+    /// Whether keys are typed into a line of it: a paste goes there too.
+    fn typing(&self) -> bool {
         false
     }
 }
@@ -170,7 +179,7 @@ impl StatsView {
                 self.metric = (self.metric + METRICS.len() - 1) % METRICS.len()
             }
             Key::Char(c @ '1'..='8') => self.metric = c as usize - '1' as usize,
-            Key::Enter | Key::Char(_) => {}
+            Key::Enter | Key::Backspace | Key::BackWord | Key::BackAll | Key::Char(_) => {}
         }
         Flow::Go
     }

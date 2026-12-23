@@ -25,6 +25,7 @@ use serde_json::{json, Value};
 
 use super::cmds::{name_player, read_team};
 use super::dime::{epoch_seconds, Clock};
+use super::find::Find;
 use super::paths::{
     all_players, fold, player_note, tab_players, Candidate, CompleteIn, Completion, ShellPlayer,
     Where, PICK_MAX,
@@ -552,6 +553,8 @@ pub(super) struct Keep {
     /// Only those of `people`: the plays they are in, or with kinds the ones that count for them.
     pub(super) theirs_only: bool,
     pub(super) people: People,
+    /// Only those with every word that was typed (a full-screen view's `/`).
+    pub(super) find: Find,
 }
 
 impl Keep {
@@ -567,6 +570,7 @@ impl Keep {
                     .iter()
                     .any(|k| k.is(p) && (!self.theirs_only || self.counts(*k, p).is_some()))
             }
+            && self.find.takes(p)
     }
 
     /// Which of `people` a play of a kind counts for.
@@ -609,7 +613,7 @@ impl Keep {
             (None, Some(_), Some(_)) => " by any of them".into(),
             (None, None, _) => " by your players or theirs".into(),
         };
-        format!("no {what}{by}")
+        format!("no {what}{by}{}", self.find.said())
     }
 }
 
@@ -967,7 +971,8 @@ impl Feed {
         for i in 0..self.games.len() {
             self.show(i, news);
         }
-        if !self.one && !self.follow && news.lines.len() == before {
+        let mut shown = news.lines[before..].iter();
+        if !self.one && !self.follow && shown.all(|l| matches!(l, Line::Final(_))) {
             news.lines
                 .push(Line::Said(format!("{} in these games", self.keep.none())));
         }
@@ -2639,6 +2644,18 @@ pub(super) mod tests {
         t.run("clear").run("plays spurs -n 5 --once | grep dunk");
         assert!(t.screen()[1].contains("no row has that"), "{}", t.all());
         assert!(t.host.calls_of("plays").is_empty(), "nothing to follow");
+    }
+
+    #[test]
+    fn a_pipe_on_a_night_without_your_players_says_so() {
+        let over = json!([game(GAME, "SAS", "DAL", "final")]);
+        let mut t = term(over, vec![]);
+        t.run("cd /week/paint-beasts");
+        for line in ["plays | wc", "plays | grep dunk | wc", "plays | sort"] {
+            t.run("clear").run(line);
+            let said = "  no plays by your players or theirs in these games";
+            assert_eq!(t.screen()[1], said, "{}", t.all());
+        }
     }
 
     #[test]
