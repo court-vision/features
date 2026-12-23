@@ -100,6 +100,12 @@ impl WebShell {
         self.shell.run(line);
     }
 
+    /// Puts a line on the prompt without running it; false when something else is in front. `team`:
+    /// it needs a team, so a prompt outside one goes into one first.
+    pub fn put(&self, line: &str, team: bool) -> bool {
+        self.shell.put(line, team)
+    }
+
     /// A click on one of Tab's choices (a `cv:pick/N` link).
     pub fn pick(&self, index: usize) {
         self.shell.pick(index);

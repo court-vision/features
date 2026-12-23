@@ -3,6 +3,7 @@
 #   public/wasm/cv_terminal_bg.<hash>.wasm    the module, named by its content so a cache never mixes builds
 #   src/lib/cv-terminal/cv_terminal.{js,d.ts} wasm-bindgen's bindings, bundled with the app
 #   src/lib/cv-terminal/wasm.ts               where the module is served
+#   src/lib/cv-terminal/reference.json        its commands as data, for the Developer desk's CLI docs
 #
 #   ./build-web.sh [path/to/frontend]          (default: ../../frontend, the repos side by side)
 #   ./build-web.sh --check [path/to/frontend]  builds, writes nothing, and says whether the app's
@@ -78,6 +79,8 @@ export const CV_TERMINAL_WASM = "/wasm/$module";
 export const CV_TERMINAL_SOURCE = "court-vision/features@$src";
 TS
 
+cargo run --quiet --manifest-path "$here/Cargo.toml" --locked --example reference > "$out/reference.json"
+
 if [ -n "$check" ]; then
   same() { cmp -s "$1" "$2" || { echo "differs: $2" >&2; return 1; }; }
   ok=1
@@ -85,6 +88,7 @@ if [ -n "$check" ]; then
   same "$out/web.js" "$web/src/lib/cv-terminal/cv_terminal.js" || ok=
   same "$out/cv_terminal.d.ts" "$web/src/lib/cv-terminal/cv_terminal.d.ts" || ok=
   same "$out/wasm.ts" "$web/src/lib/cv-terminal/wasm.ts" || ok=
+  same "$out/reference.json" "$web/src/lib/cv-terminal/reference.json" || ok=
   if [ -z "$ok" ]; then
     echo "the app's copy is not this commit's build ($src)" >&2
     exit 1
@@ -106,6 +110,7 @@ put "$out/cv_terminal_bg.wasm" "$web/public/wasm/$module"
 put "$out/web.js" "$web/src/lib/cv-terminal/cv_terminal.js"
 put "$out/cv_terminal.d.ts" "$web/src/lib/cv-terminal/cv_terminal.d.ts"
 put "$out/wasm.ts" "$web/src/lib/cv-terminal/wasm.ts"
+put "$out/reference.json" "$web/src/lib/cv-terminal/reference.json"
 for old in "$web"/public/wasm/cv_terminal_bg.*.wasm; do
   [ "$old" = "$web/public/wasm/$module" ] || rm -f "$old"
 done

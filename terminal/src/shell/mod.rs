@@ -29,6 +29,7 @@ mod game_view;
 mod matchup_view;
 mod pipe;
 mod plays;
+mod reference;
 mod team;
 pub(crate) mod unix;
 mod watch;
@@ -57,6 +58,8 @@ use paths::{
     ShellPlayer, ShellTeam, World, WEEK_DIR,
 };
 use print::{acc, dim, paint, plain, rows, Block, Doc, Mark, Row, Seg};
+
+pub use reference::reference;
 
 /// Codes that take the cursor from row `from` of the live region to the caret, or hide it.
 fn caret_codes(from: u16, caret: Option<(u16, u16)>) -> String {
@@ -359,6 +362,8 @@ pub(crate) struct State {
     /// A line whose Tab waits on an answer (the free agents, a macro), and whether it was ⇧⇥: Tab
     /// runs again, the same way, when it comes.
     tab_when_ready: Option<Waiting>,
+    /// The line put on the prompt wants a team's folder, and your teams weren't read yet.
+    team_wanted: bool,
     /// A macro's players, by its word and the day, for Tab (dropped after each command).
     macro_tab: HashMap<String, Vec<Candidate>>,
     /// Counts the times `macro_tab` was forgotten, so a late answer can tell it is stale.
@@ -430,6 +435,7 @@ impl Shell {
             job: None,
             dime_last: init.dime_last,
             tab_when_ready: None,
+            team_wanted: false,
             macro_tab: HashMap::new(),
             macro_gen: 0,
             name_tab: BTreeMap::new(),
@@ -492,6 +498,35 @@ impl Shell {
         self.core.update(|st| st.frame());
     }
 
+    /// Puts a line on the prompt and leaves it there, to be read or changed and then entered (the
+    /// docs' "try it", which may offer a write). What was being typed gives way, and ⌃Y brings it
+    /// back. False, and nothing is typed, while a command, a view or a question is in front: a
+    /// line that lands in a `[y/N]` would answer it.
+    ///
+    /// `team`: the line needs a team's folder, so a prompt outside one goes into the page's team,
+    /// else your first, and says so before you press ⏎.
+    pub fn put(&self, line: &str, team: bool) -> bool {
+        let took = self.core.update(|st| {
+            if st.job.is_some() {
+                return false;
+            }
+            st.menu = None;
+            st.walk = None;
+            st.tab_when_ready = None;
+            st.line.end();
+            if !st.line.is_empty() {
+                st.line.kill_start();
+            }
+            st.line.insert(&line.replace(['\r', '\n'], " "));
+            st.team_wanted = team;
+            st.enter_team();
+            st.frame();
+            true
+        });
+        self.read_cwd_week();
+        took
+    }
+
     /// A click on one of Tab's choices: it goes on the line, as Tab to it and Enter would.
     pub fn pick(&self, index: usize) {
         self.core.update(|st| {
@@ -547,6 +582,7 @@ impl Shell {
             st.teams_failed = world.failed;
             st.page = world.page;
             st.settle_cwd();
+            st.enter_team();
             st.notify();
             if st.job.is_none() {
                 st.frame();
@@ -730,6 +766,7 @@ impl Shell {
             st.walk = None;
             st.menu = None;
             st.tab_when_ready = None;
+            st.team_wanted = false;
             st.forget_macros();
             let kept = line.trim_end().to_string();
             if !st.once && !kept.trim().is_empty() && st.history.last() != Some(&kept) {
@@ -1328,6 +1365,21 @@ impl State {
         self.cwd = Some(path);
         self.cwd_moved();
         self.settle_cwd();
+    }
+
+    /// Takes a prompt that is in no team into one, for a line put there that needs it (`put`), as
+    /// soon as your teams are known.
+    fn enter_team(&mut self) {
+        let Some(teams) = self.teams.as_ref().filter(|_| self.team_wanted) else {
+            return;
+        };
+        let page = self.page.as_ref().and_then(|p| p.team);
+        let team = teams.iter().find(|t| Some(t.id) == page).or(teams.first());
+        let path = team.map(|t| vec![WEEK_DIR.to_string(), t.slug.clone()]);
+        self.team_wanted = false;
+        if let Some(path) = path.filter(|_| self.cwd_team().is_none()) {
+            self.set_cwd(path);
+        }
     }
 
     fn prompt_segs(&self) -> Vec<Seg> {

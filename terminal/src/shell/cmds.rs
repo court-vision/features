@@ -18,7 +18,7 @@ use super::paths::{
     Place, ShellPlayer, ShellTeam, DESK_DIRS, MACROS, WEEK_DIR, WRITE_FLAGS,
 };
 use super::print::{
-    acc, bold, dim, down, err, live, mid, note, plain, up, warn, Block, Doc, Seg, Table,
+    acc, app_link, bold, dim, down, err, live, mid, note, plain, up, warn, Block, Doc, Seg, Table,
 };
 use super::{dime, game, paths, pipe, plays, team, unix, writes, Cx, Failure, Fut};
 use crate::data::{GameLog, PlayerStats};
@@ -197,7 +197,7 @@ pub(crate) fn commands(home: &str) -> Vec<(&'static str, ArgKind, &'static str)>
 }
 
 /// What follows each command's name in `help`, in the order of [`TABLE`].
-const USAGE: [&str; 32] = [
+pub(crate) const USAGE: [&str; 32] = [
     " [place | .. | - | ~]",
     " [place | @macro]",
     " [team | day | .]",
@@ -1371,6 +1371,16 @@ fn help(cx: &Cx, args: &[String]) {
     if one.as_deref() == Some("view") {
         doc.extend(game::help_doc());
     }
+    if let Some(name) = &one {
+        // A filter's page is the one on pipes.
+        let own = is_command(name);
+        let page = if own {
+            format!("&c={name}")
+        } else {
+            "&g=pipes".into()
+        };
+        doc.push(docs(cx, "examples", &page));
+    }
     if one.is_none() {
         let keys = if cx.home() == "cli" {
             "⇥ completes commands, places and names (any letters of one), ⇥ again walks the choices · → takes the gray guess from your history · ↑↓ history · ⌃L clears · ⌃D quits"
@@ -1395,8 +1405,29 @@ fn help(cx: &Cx, args: &[String]) {
         ] {
             doc.push(Block::Para { segs: vec![dim(line)], indent: 2 });
         }
+        doc.push(docs(cx, "every command, with examples", ""));
     }
     cx.print(doc);
+}
+
+/// Whether a name is a command's, not only a filter's.
+fn is_command(name: &str) -> bool {
+    find(name).is_some() || unix::knows(name) || SIGN_IN.iter().any(|(n, _)| *n == name)
+}
+
+/// Where the Developer desk's CLI docs say more: the address is spelled out, for a terminal that
+/// draws no links.
+fn docs(cx: &Cx, what: &str, page: &str) -> Block {
+    let link = app_link(
+        &cx.st(|s| s.origin.clone()),
+        &format!("/developer?view=cli{page}"),
+    );
+    let shown = link.split_once("://").map_or(&link[..], |(_, l)| l);
+    let shown = mid(shown).linked(Some(link.clone()));
+    Block::Para {
+        segs: vec![dim(format!("{what}: ")), shown],
+        indent: 2,
+    }
 }
 
 fn history(cx: &Cx) {

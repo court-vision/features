@@ -47,7 +47,7 @@ const RETRIES: u32 = 4;
 const PUT_OFF_S: i64 = 3 * 3600;
 
 /// The flags, for Tab once `-` is typed and for `help plays`.
-const FLAGS: [(&str, &str); 4] = [
+pub(super) const FLAGS: [(&str, &str); 4] = [
     ("--scoring", "only the plays that put points on the board"),
     (
         "--all",
@@ -95,7 +95,7 @@ impl Kind {
     }
 
     /// Its word, then what else people write for it: one of them, and the box score's column.
-    fn words(self) -> &'static [&'static str] {
+    pub(super) fn words(self) -> &'static [&'static str] {
         match self {
             Kind::Scoring => &["scoring", "points", "pts"],
             Kind::Threes => &["threes", "three", "3s", "3pm"],
@@ -109,7 +109,7 @@ impl Kind {
         }
     }
 
-    fn about(self) -> &'static str {
+    pub(super) fn about(self) -> &'static str {
         match self {
             Kind::Scoring => "the plays that put points on the board",
             Kind::Threes => "threes made",
