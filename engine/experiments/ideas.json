@@ -1,0 +1,170 @@
+[
+  {
+    "id": "recent-minutes",
+    "name": "Lean minutes on his last few games, less so further out",
+    "why": "The model looks back over about six games of minutes for every game ahead. His last two or three say more about tonight, and less about next month.",
+    "kind": "new",
+    "aim": "points",
+    "grid": {
+      "minutes.near_memory": [1.5, 2.5, 4.0],
+      "minutes.near_memory_half_life": [2.0, 5.0, 10.0]
+    }
+  },
+  {
+    "id": "recent-minutes-bench",
+    "name": "Lean minutes on his last few games, less so for regulars",
+    "why": "The first form of this helped players off the bench and hurt the ones who play 30 minutes. A regular's minutes come back to his usual ones after an odd night, so the more he usually plays the less his last games count.",
+    "kind": "new",
+    "aim": "points",
+    "grid": {
+      "minutes.near_memory": [1.0, 1.5],
+      "minutes.near_memory_half_life": [10.0, 20.0],
+      "minutes.near_memory_regular": [40.0, 50.0, 70.0]
+    }
+  },
+  {
+    "id": "shorter-memory",
+    "name": "Lean minutes on his last few games, for every game ahead",
+    "why": "The simpler form of the same idea: one memory, shorter or longer, however far ahead the game is.",
+    "kind": "new",
+    "aim": "points",
+    "grid": { "minutes.half_life": [2.5, 4.0, 9.0, 12.0] }
+  },
+  {
+    "id": "sure-absences",
+    "name": "Move minutes less while it is not known who is out",
+    "why": "A teammate who is ruled out frees his minutes; one who might miss frees some of them on paper. The model reads both alike, which is right before tip-off and too much in the morning.",
+    "kind": "new",
+    "needs": "The engine adds sure and likely absences into one number of missing minutes."
+  },
+  {
+    "id": "opponent",
+    "name": "Size the line by the opponent, stat by stat",
+    "why": "Against the tenth of teams that give up the most, players beat their line by about 8%, and against the toughest they fall 7% short. Blocks, steals and free throws move most.",
+    "kind": "new",
+    "needs": "The engine does not know who a game is against yet."
+  },
+  {
+    "id": "recent-form",
+    "name": "Let a hot or cold stretch move his numbers a little",
+    "why": "About a quarter of what he did above or below his usual per minute lately carries on, and it is gone within 40 games.",
+    "kind": "new",
+    "needs": "The engine counts every game of the season the same, per minute."
+  },
+  {
+    "id": "part-projection-weight",
+    "name": "The preseason projection counts for less in the next games",
+    "why": "Its minutes are worth a quarter of a game he has played tonight, and three games far ahead. Without it, three for every game.",
+    "kind": "live",
+    "since": "2026-12-20",
+    "grid": { "minutes.near_prior_half_life": [0.0] }
+  },
+  {
+    "id": "part-teammates-out",
+    "name": "More minutes tonight when teammates are out",
+    "why": "A teammate's lost minutes move his by more tonight than for games further on. Without it, the same for every game.",
+    "kind": "live",
+    "since": "2026-12-20",
+    "grid": { "minutes.near_half_life": [0.0] }
+  },
+  {
+    "id": "part-return-ramp",
+    "name": "Fewer minutes in the first games back from an absence",
+    "why": "A regular back from a long absence plays about a quarter less in his first game, and closer to his usual in each one after. Without it, his usual minutes at once.",
+    "kind": "live",
+    "since": "2026-12-23",
+    "try": [
+      {
+        "minutes.return.one.0": 0.0,
+        "minutes.return.one.1": 0.0,
+        "minutes.return.one.2": 0.0,
+        "minutes.return.long.0": 0.0,
+        "minutes.return.long.1": 0.0,
+        "minutes.return.long.2": 0.0,
+        "minutes.return.debut.0": 0.0,
+        "minutes.return.debut.1": 0.0,
+        "minutes.return.debut.2": 0.0
+      }
+    ]
+  },
+  {
+    "id": "part-positions",
+    "name": "A lost teammate's minutes go to players of his position",
+    "why": "A missing center helps the other centers most. Without it, everyone on the team alike.",
+    "kind": "live",
+    "since": "2026-12-11",
+    "grid": { "minutes.position_lift": [0.0] }
+  },
+  {
+    "id": "part-level",
+    "name": "Hold the near games to how the league is scoring",
+    "why": "The next games read what players have really done against their projections this season, and no growth for young players yet. Without it, the whole season's numbers for every game.",
+    "kind": "live",
+    "since": "2026-12-22",
+    "grid": { "near_rates.half_life_days": [0.0] }
+  },
+  {
+    "id": "part-bench-chance",
+    "name": "A lower chance to play for the end of the bench",
+    "why": "A healthy player who gets ten minutes a night sits out more often than a regular. Without it, the same chance for both.",
+    "kind": "live",
+    "since": "2026-12-23",
+    "aim": "chance",
+    "try": [
+      {
+        "games.role.shares.0": 1.0,
+        "games.role.shares.1": 1.0,
+        "games.role.shares.2": 1.0,
+        "games.role.shares.3": 1.0,
+        "games.role.shares.4": 1.0,
+        "games.role.shares.5": 1.0
+      }
+    ]
+  },
+  {
+    "id": "part-back-to-backs",
+    "name": "A lower chance for a regular on the second night of a back-to-back",
+    "why": "Regulars sit some second nights, older ones and those who have sat before the most, and the bench plays more. Without it, the same chance as any other night.",
+    "kind": "live",
+    "since": "2026-12-23",
+    "aim": "chance",
+    "try": [
+      {
+        "games.second_nights.shares.0": 1.0,
+        "games.second_nights.shares.1": 1.0,
+        "games.second_nights.shares.2": 1.0,
+        "games.second_nights.shares.3": 1.0,
+        "games.second_nights.shares.4": 1.0,
+        "games.second_nights.shares.5": 1.0,
+        "games.second_nights.age": 0.0,
+        "games.second_nights.out": 0.0,
+        "games.second_nights.own": 1000000000.0
+      }
+    ]
+  },
+  {
+    "id": "part-return-word",
+    "name": "Let what the injury report says of his next game carry on",
+    "why": "What is said of his next game also moves the chance for the ones after it, half as much two games on. Without it, his next game alone.",
+    "kind": "live",
+    "since": "2026-12-23",
+    "aim": "chance",
+    "grid": { "games.words.half_life": [0.0] }
+  },
+  {
+    "id": "part-own-slope",
+    "name": "His own record of what he does with teammates out",
+    "why": "A player with six games or more is read partly on how his own minutes moved when teammates sat. Without it, on what players like him do.",
+    "kind": "live",
+    "since": "2026-11-15",
+    "grid": { "minutes.own_slope_ridge": [0.0] }
+  },
+  {
+    "id": "part-growth",
+    "name": "Young players get better as the season goes",
+    "why": "Players of 24 and under are given 4 to 6% more per minute over the rest of the season. Without it, none.",
+    "kind": "live",
+    "since": "2026-11-15",
+    "grid": { "development.u22": [0.0], "development.u24": [0.0] }
+  }
+]

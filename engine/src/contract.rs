@@ -461,12 +461,28 @@ pub fn price_stored(timeline: &[Run], stored: &StoredLine, rates: &Line, day: Na
     if run.4 < 0.0 {
         return Priced { chance, minutes: stored.min, line: stored.stats.to_line() };
     }
-    let (minutes, usage) = (run.4, if run.5 > 0.0 { run.5 } else { 1.0 });
+    let (minutes, usage) = (run.4, usage_of(run));
     let mut line = [0.0; 12];
     for (k, v) in line.iter_mut().enumerate() {
         *v = rates[k] * minutes * if USAGE_LINE[k] { usage } else { 1.0 };
     }
     Priced { chance, minutes, line }
+}
+
+/// His share of the offense in a run's games, against his usual one.
+fn usage_of(run: &Run) -> f64 {
+    if run.5 > 0.0 {
+        run.5
+    } else {
+        1.0
+    }
+}
+
+/// What `price_stored` gives him for a minute on `day`: his rates, the stats that follow the ball
+/// scaled by the run's usage. It says something of a player given no minutes too.
+pub fn a_minute_on(timeline: &[Run], rates: &Line, day: NaiveDate) -> Line {
+    let usage = run_on(timeline, day).map_or(1.0, usage_of);
+    std::array::from_fn(|k| rates[k] * if USAGE_LINE[k] { usage } else { 1.0 })
 }
 
 /// The most players one `lines` call may ask for: every rostered player in the league twice over,

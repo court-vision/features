@@ -257,8 +257,8 @@ stretch of nights is scored by adding them up. The data platform stores each nig
 `nba.model_scores` and shows them on its Model page.
 
 **Past seasons through the engine (`engine/src/replay/`):** a program, not a route, that prices any past
-morning again and scores it against what happened, so an idea for the model is tried on seven seasons in
-under ten seconds before anyone builds it. The mornings are built by the code that builds tonight's, and
+morning again and scores it against what happened, so an idea for the model is tried on eight seasons in
+seconds before anyone builds it. The mornings are built by the code that builds tonight's, and
 scored by the code that scores last night's. What a past morning knew is put together in one place
 (`replay::season`, whose comment lists what a live one knows beyond it): the box scores before it, the
 NBA's own injury report of the evening before (or of the day itself, `--at evening`), the team each player
@@ -280,12 +280,40 @@ cargo run --release --bin replay -- seasons 2019-20..2025-26 --preseason $C --we
 cargo run --release --bin replay -- seasons 2019-20..2025-26 --preseason $C --weights points.json --against main.jsonl
 ```
 
-`points.json` is what each stat is worth (`{"pts": 1, "reb": 1, ...}`). An idea is better when its squared
-misses fall by more than twice what luck moves them from night to night (`replay::report`), and worth a
-second look when that holds in most seasons, and on nights a week and a month out as well as tonight's
-(each distance is scored and compared alone).
-Two warnings: the coefficients were fitted on some of these same seasons, and a sweep of many values finds
-a lucky one, so what wins here is a candidate for the daily score, not yet a change.
+`points.json` is what each stat is worth (`{"pts": 1, "reb": 1, ...}`). A change reads as a share of the
+typical miss, above 0% for better, and each distance is compared alone. It is called better when it is three
+times what luck moves it, read from one month to the next (`replay::report`), and holds in three seasons of
+four; between two and three times is a maybe.
+
+**Ideas for the model (`engine/src/experiments.rs`):** three files in `engine/experiments/` keep what has been
+thought of and what came of it. `ideas.json` is the list: an idea names the coefficients it changes and the
+values to try, or says what the engine has to learn first. Some of them take a live part of the model away, to
+see what it is worth. `replay try` runs them:
+
+```bash
+cargo run --release --bin replay -- try 2019-20..2026-27 --preseason $C --weights points.json \
+  --idea recent-minutes --log experiments/log.jsonl
+```
+
+Every idea goes on the same scoreboard (`replay::board`): points, minutes, points at his real minutes and the
+chance to play, for tonight, 7 days ahead and 28; points, minutes and games over the rest of the season; what
+the night's three best pickups came to; how many close start-or-sit calls it had right; and tonight's points
+once more by group of players. Tonight is scored twice, as that morning had it and as the lineups lock with
+the day's injury report out: a rule that reads who is out can be right in one and wrong in the other. An
+idea's values are picked on what it aims for, and each season is scored on the values the *other* seasons
+pick, so a lucky value earns nothing (`replay::trial`). The verdict reads the whole board: better at
+something, and worse at nothing by more than 0.2%, which is what the gate for going live allows
+(`experiments::TOLERATED`). `--log` adds the run to the log, and a run is kept whichever way it went: the
+point is not to try the same thing twice. `POST /v1/experiments` tells the list and the log, and the data
+platform's Ideas page shows them, so a new run is there once the build that has it is live. `earlier.json` is
+what was measured before the scoreboard, on the next game alone.
+
+- A new idea that is code goes into the engine switched off: a coefficient the live file leaves out
+  (`experiments::OPTIONAL`), so trying it is a number like any other and the morning's build does not change.
+- A run belongs to an idea by its id. More values may be added to one, but an idea that becomes another one gets
+  an id of its own.
+- What wins here is a candidate, not yet a change. The coefficients were fitted on some of these same seasons,
+  and past mornings knew a little less than a live one does. Adopting it is its own change to the coefficients.
 
 **A morning's inputs, saved:** asked with `"inputs": true`, `POST /v1/morning` also answers with everything
 the build read, as one document of the engine's own (`replay::saved`). The data platform stores it with the
@@ -355,6 +383,7 @@ with no position (so his minutes count as before). The lift is `position_lift` i
 | `POST /v1/rerun` | gofer's events: rebuild, and answer once the new state is published (503 when Postgres can't be read) |
 | `POST /v1/morning` | The data platform's morning: `{season, as_of, notes: ["hand"], ["analyst"] or both, reading?, inputs?}` -> every player's stored-shape row per build, what was read, with `"reading": true` the season as the model reads it, and with `"inputs": true` everything the build read, to be stored (400 for a request it can't build, 503 when Postgres can't be read) |
 | `POST /v1/morning/try` | One player as he stands and as a note would leave him: `{season, as_of, analyst_notes, player_id, note}` -> `before`, `after` (line, games, timeline) and how the note stands; both sides null when he is not projected |
+| `POST /v1/experiments` | What has been tried on the model: `{}` -> every idea with its runs on past seasons, the newest first, and what was measured before the scoreboard (reads no table) |
 | `POST /v1/morning/score` | How a stored morning did on a night: `{as_of, game_date, weights, players: [{player_id, line, raw, age, average, had}]}` -> sums of the misses in points, minutes and each stat, his season's average scored beside them, the chance to play in bins, the same by group, and each player's night (400 for a request it can't score; reads no table) |
 
 | Module | What it holds |

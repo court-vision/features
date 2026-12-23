@@ -18,6 +18,9 @@
 //! the data platform's run fails so that the next one asks again. Neither stores anything, and
 //! neither moves the state the other routes answer from.
 //!
+//! `POST /v1/experiments` (`engine::experiments`) tells what has been tried on the model and what came
+//! of it, from the files this build carries: it reads no table and no state.
+//!
 //! `POST /v1/morning/score` (`engine::scorecard::ScoreRequest`) says how a stored morning did: the
 //! rows of that morning and a night's box scores, both in the request, in; how far off the rows
 //! were out. It reads no table and no state, so it answers with the engine off.
@@ -33,6 +36,7 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use chrono::NaiveDate;
 use engine::contract::{self, LinesRequest, LinesResponse};
+use engine::experiments::{ExperimentsAnswer, ExperimentsRequest};
 use engine::morning::{self, MorningAnswer, MorningRequest, TryAnswer, TryRequest};
 use engine::replay::saved::Saved;
 use engine::scorecard::{self, ScoreAnswer, ScoreRequest};
@@ -252,6 +256,12 @@ pub async fn morning_try(
         build_ms,
     );
     Ok(Json(WithBuild { answer, read_ms, build_ms }))
+}
+
+/// The ideas for the model, and every run of each on past seasons.
+pub async fn experiments(req: Result<Json<ExperimentsRequest>, JsonRejection>) -> Answer<ExperimentsAnswer> {
+    let Json(_) = req.map_err(|e| bad(&e.body_text()))?;
+    Ok(Json(engine::experiments::bundled().clone()))
 }
 
 /// A stored morning's rows against one night's box scores: how far off they were. Sums over a few
