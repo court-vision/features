@@ -430,6 +430,12 @@ impl Held {
         self.game.status == "final"
     }
 
+    /// Whether what was read of it is from after its end.
+    fn ended(&self) -> bool {
+        let last = |d: &Detail| d.game.status == "final";
+        self.detail.as_ref().is_some_and(last)
+    }
+
     fn to_tip(&self) -> bool {
         !self.live() && !self.over()
     }
@@ -810,7 +816,9 @@ impl GameView {
         self.wants.push(Want::Title(self.title()));
         let h = &self.night[i];
         let (tipped, over) = (!h.to_tip(), h.over());
-        if h.detail.is_none() || (!over && self.due(i)) {
+        // One that ended while another was on screen still holds its read from before the end.
+        let old = if over { !h.ended() } else { self.due(i) };
+        if h.detail.is_none() || old {
             self.read_detail(i);
         }
         let h = &self.night[i];
@@ -979,7 +987,8 @@ impl GameView {
     /// Reads the game on screen again, where it can have changed.
     fn catch_up(&mut self) {
         let i = self.at;
-        if self.night[i].over() && self.night[i].plays.r#final {
+        let h = &self.night[i];
+        if h.over() && h.ended() && h.plays.r#final {
             return;
         }
         // One just asked for is as new as this: the sheet brings the rest.
@@ -3144,6 +3153,22 @@ mod tests {
         keys(&mut v, "]");
         assert_eq!(v.wants(), [Want::Title("SAS at DAL".into())]);
         assert_eq!(names(&v, 0)[0], "Victor Wembanyama");
+    }
+
+    #[test]
+    fn a_game_that_ended_off_screen_is_read_again_once_you_are_back() {
+        let mut v = live();
+        keys(&mut v, "]");
+        v.wants();
+        let end = sheet(3, "PT00M00.00S", 110, 104, vec![]);
+        v.event(&json!({ "event": "final", "data": end }));
+        assert_eq!(v.wants(), [], "it isn't the one on screen");
+        keys(&mut v, "[");
+        assert!(v.wants().contains(&Want::Detail(0)));
+        say(&mut v, "_detail", detail("final", "settled"));
+        // Its last read is held now: coming back asks nothing.
+        keys(&mut v, "][");
+        assert!(!v.wants().contains(&Want::Detail(0)));
     }
 
     #[test]
