@@ -131,13 +131,18 @@ fn day_side(s: &SideDay) -> DaySide {
 }
 
 fn row(read: &Read, r: &DuelRow, day: usize) -> Row {
-    let man = |f: &Fighter| Man {
-        player: who(&f.name, f.nba_id, f.id),
-        game: read.game(f.game.as_ref(), day),
-        points: f.fpts,
-        projected: f.projected,
-        counts: f.counts,
-        health: health(f.injury.as_deref()),
+    let man = |f: &Fighter| {
+        let game = read.game(f.game.as_ref(), day);
+        // A game he sat out made no points, and none are to come from it.
+        let sat = game.as_ref().is_some_and(|g| g.state == "dnp");
+        Man {
+            player: who(&f.name, f.nba_id, f.id),
+            game,
+            points: f.fpts.filter(|_| !sat),
+            projected: f.projected && !sat,
+            counts: f.counts,
+            health: health(f.injury.as_deref()),
+        }
     };
     Row {
         slot: r.slot.clone(),

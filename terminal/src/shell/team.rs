@@ -138,14 +138,15 @@ fn tag(week: &TeamWeek, index: usize) -> Option<DayTag> {
 
 /// The line that takes the prompt where a write is for `day` (None: today), when it isn't there:
 /// "cd ..", "cd thu", "cd ../thu". A write works on the day folder it is typed in, today outside one.
-fn step_to(cx: &Cx, day: Option<&DayTag>) -> Option<String> {
+/// `today` is the server's own ("Tue 11/10"), when the week the shell holds may be yesterday's.
+fn step_to(cx: &Cx, day: Option<&DayTag>, today: Option<&str>) -> Option<String> {
     let at = match cx.place(&cx.cwd()) {
         Ok(Place::Day { day: at, key, .. }) => Some((at, key)),
         _ => None,
     };
     match (day, at) {
         (None, None) => None,
-        (None, Some((Some(d), _))) if d.today => None,
+        (None, Some((Some(d), _))) if today.map_or(d.today, |t| t == d.label) => None,
         (None, Some((None, key))) if fold(&key) == "today" => None,
         (None, Some(_)) => Some("cd ..".into()),
         (Some(to), None) => Some(format!("cd {}", to.key)),
@@ -155,10 +156,11 @@ fn step_to(cx: &Cx, day: Option<&DayTag>) -> Option<String> {
 }
 
 /// The widest of a table's layouts that fits the screen (they come widest first), else the last.
-fn fitting(cx: &Cx, mut layouts: Vec<Table>) -> Block {
+fn fitting(cx: &Cx, layouts: Vec<Table>) -> Block {
     let cols = cx.st(|s| s.cols);
     let last = layouts.len().saturating_sub(1);
-    let i = layouts.iter().position(|t| t.fits(cols, REMARK));
+    let mut layouts: Vec<Table> = layouts.into_iter().map(|t| t.tail(REMARK)).collect();
+    let i = layouts.iter().position(|t| t.fits(cols));
     Block::Table(layouts.swap_remove(i.unwrap_or(last)))
 }
 
@@ -205,7 +207,8 @@ fn today_doc(cx: &Cx, team: &str, t: &TodayRead) -> Doc {
     if t.moves.is_empty() {
         doc.push(note("nothing to do: your best lineup is in"));
     }
-    if let Some(step) = step_to(cx, None).filter(|_| t.moves.iter().any(|m| m.write.is_some())) {
+    let step = step_to(cx, None, t.day.as_deref());
+    if let Some(step) = step.filter(|_| t.moves.iter().any(|m| m.write.is_some())) {
         doc.push(para(vec![
             dim("a command works on the day you're in, so for today "),
             acc(step),
@@ -600,8 +603,8 @@ pub(crate) async fn roster(cx: &Cx, args: &[String]) {
 
 fn roster_doc(cx: &Cx, r: &RosterRead) -> Doc {
     let cols = cx.st(|s| s.cols);
-    let by_day = roster_table(cx, r, RosterLook::Days);
-    let wide = by_day.fits(cols, REMARK);
+    let by_day = roster_table(cx, r, RosterLook::Days).tail(REMARK);
+    let wide = by_day.fits(cols);
     let table = if wide {
         Block::Table(by_day)
     } else {
@@ -854,7 +857,7 @@ fn fa_doc(cx: &Cx, f: &FreeAgentsRead, days: &[DayTag], ask: &FaAsk) -> Doc {
         tail.push(format!("{} of {}", f.rows.len(), f.found));
     }
     tail.extend(f.adds.as_ref().and_then(adds_words));
-    tail.push(how_to_add(cx, f));
+    tail.extend(how_to_add(cx, f));
     doc.push(para(vec![dim(tail.join(" · "))]));
     doc
 }
@@ -948,17 +951,25 @@ fn adds_words(a: &Adds) -> Option<String> {
     Some(said)
 }
 
-fn how_to_add(cx: &Cx, f: &FreeAgentsRead) -> String {
-    let name = f.rows.first().map(|r| r.player.name.as_str());
-    let last = name.and_then(|n| n.split(' ').nth(1)).unwrap_or("name");
+/// How the first of them is picked up, as it would be typed, with who goes for him: "add derrick
+/// white drop walker kessler picks him up".
+fn how_to_add(cx: &Cx, f: &FreeAgentsRead) -> Option<String> {
+    let first = f.rows.first()?;
     let day = f.day.as_ref().filter(|_| f.scheduled);
-    let step = step_to(cx, day).map(|s| format!("{s}, then "));
-    let add = format!("{}add {}", step.unwrap_or_default(), last.to_lowercase());
-    match (day, &f.adds_from) {
+    let step = step_to(cx, day, None).map(|s| format!("{s}, then "));
+    let drop = first.drop.as_ref().or(f.drop.as_ref());
+    let drop = drop.map(|d| format!(" drop {}", d.name.to_lowercase()));
+    let add = format!(
+        "{}add {}{}",
+        step.unwrap_or_default(),
+        first.player.name.to_lowercase(),
+        drop.unwrap_or_default()
+    );
+    Some(match (day, &f.adds_from) {
         (Some(_), _) => format!("{add} schedules it"),
         (_, Some(from)) => format!("{add} now counts from {}", weekday(from)),
         _ => format!("{add} picks him up"),
-    }
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -1010,7 +1021,8 @@ fn pickup_table(cx: &Cx, title: &str, when: &str, rows: &[PickupRow]) -> Vec<Blo
             pickup_remarks(r),
         ]);
     }
-    if t.fits(cx.st(|s| s.cols), REMARK) {
+    let t = t.tail(REMARK);
+    if t.fits(cx.st(|s| s.cols)) {
         return vec![Block::Table(t)];
     }
     // No room for the columns: a line each, with how it stands under it.
@@ -1140,7 +1152,7 @@ fn games_doc(cx: &Cx, n: &NightRead) -> Doc {
         doc.push(Block::Table(scores));
         return doc;
     }
-    if full.fits(cx.st(|s| s.cols), usize::MAX) {
+    if full.fits(cx.st(|s| s.cols)) {
         doc.push(Block::Table(full));
     } else {
         // No room beside the scores: who plays goes under them.
@@ -1304,7 +1316,7 @@ fn news_list(cx: &Cx, n: &NewsRead, whose: &str) -> Doc {
     let mut doc = vec![para(vec![dim(format!(
         "the latest on {whose} · news <player> reads one in full"
     ))])];
-    if t.fits(cx.st(|s| s.cols), usize::MAX) {
+    if t.fits(cx.st(|s| s.cols)) {
         doc.push(Block::Table(t));
     } else {
         // The headline names him: whole, it says more than cut beside his name.

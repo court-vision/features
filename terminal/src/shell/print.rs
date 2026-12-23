@@ -133,6 +133,8 @@ pub struct Table {
     pub right: Vec<bool>,
     pub rows: Vec<Vec<Vec<Seg>>>,
     pub indent: u16,
+    /// The last column gives way first, down to this many cells: remarks, which read on when cut.
+    tail: Option<usize>,
     /// Rows (the heading counts as one) printed already: still measured for the columns' widths,
     /// not drawn again.
     skip: usize,
@@ -150,6 +152,7 @@ impl Table {
             ),
             rows: vec![],
             indent: 2,
+            tail: None,
             skip: 0,
         }
     }
@@ -163,6 +166,12 @@ impl Table {
 
     pub fn row(mut self, cells: Vec<Vec<Seg>>) -> Self {
         self.rows.push(cells);
+        self
+    }
+
+    /// The same table, its last column cut first where it is wider than the screen, down to `cells`.
+    pub fn tail(mut self, cells: usize) -> Self {
+        self.tail = Some(cells);
         self
     }
 
@@ -187,11 +196,11 @@ impl Table {
         out
     }
 
-    /// Whether it fits a screen `cols` wide with only its last column cut, and that to no less than
-    /// `tail` cells: what a command with a narrower layout to fall back on asks first.
-    pub fn fits(&self, cols: u16, tail: usize) -> bool {
+    /// Whether it fits a screen `cols` wide with nothing cut but its last column, and that only as
+    /// far as [`Table::tail`] lets it: what a command with a narrower layout to fall back on asks first.
+    pub fn fits(&self, cols: u16) -> bool {
         let mut widths = self.widths();
-        if let Some(last) = widths.last_mut() {
+        if let (Some(last), Some(tail)) = (widths.last_mut(), self.tail) {
             *last = (*last).min(tail);
         }
         // A column of nothing takes no room.
@@ -618,9 +627,13 @@ fn draw_table(t: &Table, canvas: &mut Canvas, top: u16, width: u16) {
     let total = |w: &[usize], gap: usize| {
         w.iter().sum::<usize>() + gap * w.iter().filter(|x| **x > 0).count().saturating_sub(1)
     };
-    // The widest column gives a cell at a time, down to three.
+    // The widest column gives a cell at a time, down to three, once the last has given what it may.
     let fit = |gap: usize| {
         let mut widths = widths.clone();
+        let over = total(&widths, gap).saturating_sub(room);
+        if let (Some(last), Some(tail)) = (widths.last_mut(), t.tail) {
+            *last -= over.min(last.saturating_sub(tail));
+        }
         while total(&widths, gap) > room {
             let (i, w) = widths
                 .iter()
@@ -822,11 +835,18 @@ mod tests {
             vec![plain("a long remark on him")],
         ]);
         // Two cells in, ten, two, twenty, and two between each.
-        assert!(t.fits(38, usize::MAX) && !t.fits(37, usize::MAX));
-        assert!(t.fits(24, 6) && !t.fits(23, 6));
+        assert!(t.fits(38) && !t.fits(37));
+        let t = t.tail(6);
+        assert!(t.fits(24) && !t.fits(23));
+        // It is drawn as it was measured: the remark gives way, though it isn't the only wide column.
+        let doc = [Block::Table(t)];
+        assert_eq!(show(&doc, 28)[1], "  0123456789  42  a long re…");
+        assert_eq!(show(&doc, 24)[1], "  0123456789  42  a lon…");
+        assert_eq!(show(&doc, 22)[1], "  0123456…  42  a lon…");
         let bare = Table::headed(&["A", ">B", ""]).row(vec![vec![plain("0123456789")]]);
+        let bare = bare.tail(6);
         assert!(
-            bare.fits(15, 6) && !bare.fits(14, 6),
+            bare.fits(15) && !bare.fits(14),
             "a column of nothing takes no room"
         );
     }

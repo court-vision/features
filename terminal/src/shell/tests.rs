@@ -1395,7 +1395,7 @@ fn free_agents_who_play_a_day() {
         "  #  PLAYER       POS  TEAM  GAME   +TUE  +WEEK  PLAYS  FPTS",
         "  1  Coby White   C    SAS   @BOS  +24.0  +48.0  ·T     24.0  waivers",
         "  2  Luke Kornet  C    SAS   LAL     0.0   −3.0  MT     18.2  questionable",
-        "  2 of 9 · 4 of 7 adds left this week, 1 scheduled · add white picks him up",
+        "  2 of 9 · 4 of 7 adds left this week, 1 scheduled · add coby white",
     ] {
         assert!(all.contains(row), "{row}\n{all}");
     }
@@ -1437,15 +1437,24 @@ fn the_free_agents_say_where_an_add_is_typed() {
         assert!(one_line.contains(tail), "{tail}\n{all}");
     };
     t.run("fa wed");
-    says(&mut t, "· cd wed, then add white schedules it");
+    says(
+        &mut t,
+        "· cd wed, then add coby white drop tyrese maxey schedules it",
+    );
     t.run("cd tue").run("fa wed");
-    says(&mut t, "· cd ../wed, then add white schedules it");
+    says(
+        &mut t,
+        "· cd ../wed, then add coby white drop tyrese maxey schedules it",
+    );
     t.run("cd ../wed").run("fa");
-    says(&mut t, "· add white schedules it");
+    says(&mut t, "· add coby white drop tyrese maxey schedules it");
     // From a later day's folder an add would wait for that day: tonight's is made outside it.
     t.host.answer("terminal", |_| Ok(free_agents_answer()));
     t.run("fa tue");
-    says(&mut t, "· cd .., then add white picks him up");
+    says(
+        &mut t,
+        "· cd .., then add coby white drop tyrese maxey picks him up",
+    );
 }
 
 #[test]
@@ -1613,6 +1622,14 @@ fn today_names_the_command_that_makes_each_move() {
     t.run("cd tue").run("today");
     assert!(!t.all().contains(first), "{}", t.all());
     t.run("cd ../mon").run("today");
+    assert!(t.all().contains(first), "{}", t.all());
+    // The day has turned since the shell read the week: the folder it calls today is yesterday's.
+    t.host.answer("terminal", |_| {
+        Ok(json!({ "day": "Wed 12/23", "moves": [
+            { "kind": "start", "title": "Start Derrick White at G", "write": "start",
+              "player": who("Derrick White", 1628401) }] }))
+    });
+    t.run("clear").run("cd ../tue").run("today");
     assert!(t.all().contains(first), "{}", t.all());
 
     t.host.answer("terminal", |_| {
