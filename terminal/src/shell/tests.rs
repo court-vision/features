@@ -3017,3 +3017,25 @@ fn a_pipe_leaves_its_rows_in_the_layout_that_fits() {
     t.run("clear").run("matchup | sort -r 2");
     assert!(t.all().contains("LAL"), "{}", t.all());
 }
+
+#[test]
+fn help_reads_whole_on_a_narrow_screen() {
+    let mut t = term();
+    resize_to(&mut t, 54, 24);
+    t.run("help");
+    let all = t.all();
+    for row in [
+        "  matchup    the score, and a day of it spot against",
+        "             spot (today, unless you name one)",
+        "  help <command> says what it takes",
+    ] {
+        assert!(all.contains(row), "{row}\n{all}");
+    }
+    assert!(!all.contains('…'), "nothing is cut: {all}");
+    t.run("clear").run("help chmod");
+    let all = t.all();
+    assert!(
+        all.contains("  chmod -w | +w <player> [-f | --dry]\n    -w: nothing drops him"),
+        "{all}"
+    );
+}

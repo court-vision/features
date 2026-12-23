@@ -1329,6 +1329,7 @@ fn help(cx: &Cx, args: &[String]) {
         ),
     ];
     let one = args.first().map(|a| fold(a));
+    let cols = cx.st(|s| s.cols);
     if let Some(name) = &one {
         if !parts
             .iter()
@@ -1338,21 +1339,47 @@ fn help(cx: &Cx, args: &[String]) {
         }
     }
     let mut doc = vec![];
+    let mut narrow = false;
     for (title, lines) in parts {
         let lines = lines
             .into_iter()
             .filter(|(n, ..)| one.as_ref().is_none_or(|o| o == n));
-        let t = lines.fold(Table::plain(), |t, (name, usage, about)| {
-            t.row(vec![vec![bold(name), plain(usage)], vec![dim(about)]])
-        });
-        if t.rows.is_empty() {
+        let lines: Vec<Line> = lines.collect();
+        if lines.is_empty() {
             continue;
         }
         if one.is_none() && !title.is_empty() {
             doc.push(Block::Line(vec![]));
-            doc.push(note(title));
+            doc.push(team::para(vec![dim(title)]));
         }
-        doc.push(Block::Table(t));
+        let t = lines
+            .iter()
+            .fold(Table::plain(), |t, (name, usage, about)| {
+                t.row(vec![vec![bold(*name), plain(*usage)], vec![dim(*about)]])
+            });
+        if t.fits(cols) {
+            doc.push(Block::Table(t));
+            continue;
+        }
+        narrow = true;
+        // No room for both side by side: one command's are under each other, and the list leaves
+        // out what each takes. What it does is never cut.
+        for (name, usage, about) in lines {
+            if one.is_some() {
+                let takes = vec![bold(name), plain(usage)];
+                doc.push(Block::Para {
+                    segs: takes,
+                    indent: 2,
+                });
+                doc.push(Block::Para {
+                    segs: vec![dim(about)],
+                    indent: 4,
+                });
+                continue;
+            }
+            let lead = vec![plain("  "), bold(format!("{name:<9}")), plain("  ")];
+            doc.extend(plays::hang(lead, vec![dim(about)], cols));
+        }
     }
     if one.as_deref() == Some("plays") {
         doc.extend(plays::help_doc());
@@ -1372,6 +1399,10 @@ fn help(cx: &Cx, args: &[String]) {
         } else {
             "cd moves the prompt and the app stays; nav opens a place in the app, bare nav where the prompt is"
         };
+        if narrow {
+            doc.push(Block::Line(vec![]));
+            doc.push(note("help <command> says what it takes"));
+        }
         for line in [
             keys.to_string(),
             format!("places: /week is your teams (~ for short), /week/team its week, /week/team/tue one day; {} are desks", desks.join(" ")),
