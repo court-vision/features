@@ -19,6 +19,7 @@ use super::paths::{path_text, Where};
 use super::print::{
     acc, app_link, bold, dim, down, err, live, mid, note, plain, Block, Doc, Mark, Seg, Table,
 };
+use super::writes::{self, Proposed};
 use super::{Cx, Interrupt, LetGo};
 
 /// The longest question the server takes (backend AGENT_MESSAGE_MAX).
@@ -27,6 +28,37 @@ pub const QUESTION_MAX: usize = 2000;
 pub const PLACE_MAX: usize = 300;
 /// Rows a table shows here; the rest are on the AI desk.
 pub const TABLE_ROWS: usize = 12;
+/// The chips that move players on ESPN (an add / drop, a scheduled pickup, a day's lineup): once the
+/// answer ends, the terminal asks each as its own write. Dime's steering chips (holds, lanes, a
+/// pickup's cancel) change no roster and are applied on the AI desk.
+pub const SENDABLE: [&str; 3] = ["transaction", "scheduled", "lineup"];
+
+fn sendable(b: &Value) -> bool {
+    b["type"] == "proposal"
+        && b["state"] == "proposed"
+        && SENDABLE.contains(&b["kind"].as_str().unwrap_or(""))
+}
+
+/// The moves the answer proposed that the terminal can send, in the order they came, each once.
+pub(crate) fn proposed(run: &Run) -> Vec<Proposed> {
+    let mut out: Vec<Proposed> = vec![];
+    for item in &run.items {
+        let Item::Block(b) = item else { continue };
+        let (Some(proposal), Some(team)) = (b["proposal_id"].as_i64(), b["team_id"].as_i64())
+        else {
+            continue;
+        };
+        if sendable(b) && !out.iter().any(|p| p.proposal == proposal) {
+            let summary = b["summary"].as_str().unwrap_or("").to_string();
+            out.push(Proposed {
+                proposal,
+                team,
+                summary,
+            });
+        }
+    }
+    out
+}
 
 /// What `dime` was asked: a follow-up or not, and the question without the shell's quotes.
 pub fn parse(rest: &str) -> Result<(bool, String), String> {
@@ -572,7 +604,9 @@ fn block(doc: &mut Doc, b: &Value, origin: &str, clock: &Clock) {
         ])),
         "proposal" => {
             let state = match b["state"].as_str().unwrap_or("") {
-                "proposed" => "stage it on the AI desk",
+                // Asked as a write once the answer ends; an answer cut short leaves it on the AI desk.
+                "proposed" if sendable(b) => "proposed",
+                "proposed" => "apply it on the AI desk",
                 "sent" => "sent",
                 "dismissed" => "dismissed",
                 "expired" => "expired",
@@ -991,6 +1025,15 @@ pub(crate) async fn run(cx: &Cx, rest: &str) {
     }
     cx.tell("dime_settle", json!({ "conversationId": chat }));
     land();
+    let chips = {
+        let r = run.borrow();
+        if r.phase == Phase::Done {
+            proposed(&r)
+        } else {
+            vec![]
+        }
+    };
+    writes::ask_chips(cx, &chips).await;
 }
 
 #[cfg(test)]

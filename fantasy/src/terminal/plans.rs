@@ -68,7 +68,7 @@ pub struct PlanAsk {
 }
 
 /// A write, its players by ESPN id.
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, JsonSchema)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq, JsonSchema)]
 #[schemars(rename = "WriteOp")]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum PlanOp {
@@ -87,6 +87,9 @@ pub enum PlanOp {
         #[serde(default)]
         drop: Option<i64>,
     },
+    /// Each `[player, slot]` into that slot on the day, as one lineup write: a lineup Dime proposed
+    /// (a chip), checked as ESPN checks any lineup.
+    Set { moves: Vec<[i64; 2]> },
 }
 
 /// What a write will do and the write that makes it: `plan` with `write`, or `error` alone.
@@ -211,12 +214,13 @@ impl<'d, 'a> Planner<'d, 'a> {
     }
 
     fn plan(&self) -> Planned {
-        match self.ask.op {
-            PlanOp::Swap { a, b } => self.lineup(|board| plan_swap(board, &self.named(a), &self.named(b))),
-            PlanOp::Start { p } => self.lineup(|board| plan_start(board, &self.named(p))),
-            PlanOp::Bench { p } => self.lineup(|board| plan_bench(board, &self.named(p))),
-            PlanOp::Add { fa, drop } => self.add(fa, drop),
-            PlanOp::Drop { p } => self.drop(p),
+        match &self.ask.op {
+            &PlanOp::Swap { a, b } => self.lineup(|board| plan_swap(board, &self.named(a), &self.named(b))),
+            &PlanOp::Start { p } => self.lineup(|board| plan_start(board, &self.named(p))),
+            &PlanOp::Bench { p } => self.lineup(|board| plan_bench(board, &self.named(p))),
+            &PlanOp::Add { fa, drop } => self.add(fa, drop),
+            &PlanOp::Drop { p } => self.drop(p),
+            PlanOp::Set { moves } => self.lineup(|board| plan_set(board, moves, |id| self.named(id))),
         }
     }
 
@@ -471,6 +475,25 @@ fn plan_swap(board: &LineupState, a: &Named, b: &Named) -> LineupPlan {
         return Err(format!("{} and {} are both at {at}: nothing to swap", pa.name, pb.name));
     }
     checked(board, Staged::from([(pa.player_id, pb.lineup_slot_id), (pb.player_id, pa.lineup_slot_id)]))
+}
+
+/// A lineup Dime proposed: each player into his slot. A player no longer on the day's board, or a
+/// lineup ESPN already shows, is refused; the rest is ESPN's own check of the day's lineup.
+fn plan_set(board: &LineupState, wanted: &[[i64; 2]], named: impl Fn(i64) -> Named) -> LineupPlan {
+    if wanted.is_empty() {
+        return Err("name a move".into());
+    }
+    let mut staged = Staged::new();
+    for &[player, slot] in wanted {
+        let p = on_board(board, &named(player))?;
+        if staged.insert(p.player_id, slot).is_some() {
+            return Err(format!("{} is moved twice", p.name));
+        }
+    }
+    if moves(board, &staged).is_empty() {
+        return Err("ESPN already shows this lineup: nothing to change".into());
+    }
+    checked(board, staged)
 }
 
 /// `bench p`: to the bench.
