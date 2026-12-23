@@ -73,6 +73,8 @@ struct Slot {
 struct Native {
     api: Api,
     store: Store,
+    /// The chats `dime -c` follows, as this shell last read or wrote them.
+    chats: RefCell<HashMap<String, i64>>,
     to: Sender<Msg>,
     zone: String,
     out: RefCell<String>,
@@ -234,7 +236,7 @@ impl Host for Native {
         match kind {
             "persist" => {
                 // A shell that can't keep its history still runs.
-                let _ = self.store.keep(&args);
+                let _ = self.store.keep(&args, &mut self.chats.borrow_mut());
                 now(Ok(Value::Null))
             }
             // The page's own: its head, its data, its keyboard. There is no page here.
@@ -328,6 +330,7 @@ impl Loop {
         let host = Rc::new(Native {
             api,
             store,
+            chats: RefCell::new(init.dime_last.clone()),
             to,
             zone,
             out: RefCell::default(),

@@ -172,6 +172,10 @@ impl Api {
         self
     }
 
+    pub fn token(&self) -> Option<&str> {
+        self.token.as_deref()
+    }
+
     pub fn signed_in(&self) -> bool {
         self.token.is_some()
     }

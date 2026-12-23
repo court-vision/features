@@ -57,13 +57,11 @@ pub fn login(api: &Api, store: &Store) -> Result<Account, String> {
         Ok(account) => account,
         Err(why) => {
             // A token nobody can use again shouldn't stay good.
-            let _ = signed.ask(&Ask::delete("/v1/internal/cv/me").signed());
+            let _ = end(&signed);
             return Err(why);
         }
     };
-    if api.signed_in() {
-        let _ = api.ask(&Ask::delete("/v1/internal/cv/me").signed());
-    }
+    let before = api.signed_in().then(|| end(api));
     say(&format!(
         "  {} as {} {}",
         green("✓ signed in"),
@@ -73,7 +71,23 @@ pub fn login(api: &Api, store: &Store) -> Result<Account, String> {
             account.name
         )),
     ));
+    if let Some(Err(r)) = before {
+        // cv has the new token alone now, so only the Account desk can end the old one.
+        say(&format!(
+            "  the sign-in it had before may still be good ({}): sign it out on the Account desk",
+            printable(&r.message)
+        ));
+    }
     Ok(account)
+}
+
+/// Ends this terminal's token on Court Vision; one ended already (on the Account desk) is ended.
+fn end(api: &Api) -> Result<(), Refusal> {
+    match api.ask(&Ask::delete("/v1/internal/cv/me").signed()) {
+        Ok(_) => Ok(()),
+        Err(r) if r.signed_out() || r.status == 404 && !r.no_route() => Ok(()),
+        Err(r) => Err(r),
+    }
 }
 
 /// Asks whose the new token is, and keeps it.
@@ -123,22 +137,17 @@ const EXPIRED: &str = "the code expired: cv login shows a new one";
 
 /// Signs this terminal out, on Court Vision first: a token forgotten only here would stay good.
 pub fn logout(api: &Api, store: &Store) -> Result<(), String> {
-    if !api.signed_in() {
+    let Some(token) = api.token() else {
         say("  not signed in");
         return Ok(());
-    }
-    match api.ask(&Ask::delete("/v1/internal/cv/me").signed()) {
-        Ok(_) => {}
-        // Signed out on the Account desk already.
-        Err(r) if r.signed_out() || r.status == 404 && !r.no_route() => {}
-        Err(r) => {
-            return Err(format!(
-                "still signed in, {}: try again, or sign this terminal out on the Account desk",
-                r.message
-            ))
-        }
-    }
-    store.sign_out(api.base()).map_err(|e| {
+    };
+    end(api).map_err(|r| {
+        format!(
+            "still signed in, {}: try again, or sign this terminal out on the Account desk",
+            r.message
+        )
+    })?;
+    store.sign_out(api.base(), token).map_err(|e| {
         format!("signed out on Court Vision, but the token is still in the file: {e}")
     })?;
     say("  signed out");

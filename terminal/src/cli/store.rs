@@ -2,7 +2,7 @@
 //! gave this terminal (`auth.json`), and what the shell remembers (`state.json`: its history, the
 //! place the prompt was in, the chat `dime -c` follows). Both are yours alone to read.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -35,7 +35,7 @@ impl std::fmt::Debug for Account {
 pub struct Kept {
     pub history: Vec<String>,
     pub cwd: Option<Vec<String>>,
-    pub dime_last: std::collections::HashMap<String, i64>,
+    pub dime_last: HashMap<String, i64>,
 }
 
 #[derive(Debug, Clone)]
@@ -76,22 +76,24 @@ impl Store {
         self.write("auth.json", &all)
     }
 
-    pub fn sign_out(&self, base: &str) -> io::Result<()> {
+    /// Forgets `token`, which Court Vision has ended. A sign-in another cv kept since stays.
+    pub fn sign_out(&self, base: &str, token: &str) -> io::Result<()> {
         let _alone = self.alone()?;
         let mut all = self.accounts()?;
-        if all.remove(base).is_none() {
+        if all.get(base).is_none_or(|a| a.token != token) {
             return Ok(());
         }
+        all.remove(base);
         self.write("auth.json", &all)
     }
 
-    /// Has `auth.json` to itself while it is read and written again (until the file this gives
-    /// closes): another cv signing in at the same moment waits, so neither drops the other's.
+    /// Has the files to itself while one is read and written again (until the file this gives
+    /// closes): another cv doing so at the same moment waits, so neither drops the other's.
     fn alone(&self) -> io::Result<fs::File> {
         make_private_dir(&self.dir)?;
         let mut open = fs::OpenOptions::new();
         open.write(true).create(true).truncate(false);
-        let file = owner_only(&mut open).open(self.dir.join("auth.lock"))?;
+        let file = owner_only(&mut open).open(self.dir.join("lock"))?;
         // A disk that has no locks (some network homes) goes without.
         let _ = file.lock();
         Ok(file)
@@ -113,9 +115,26 @@ impl Store {
             .unwrap_or_default()
     }
 
-    /// Keeps what the shell's `persist` call says.
-    pub fn keep(&self, state: &Value) -> io::Result<()> {
-        self.write("state.json", state)
+    /// Keeps what the shell's `persist` call says. `chats` is what this shell last read or wrote of
+    /// the chats `dime -c` follows: only those it changed since are written, so a shell left open
+    /// doesn't put back the one before a `cv dime` run beside it. The history and the place are
+    /// the last shell's to speak.
+    pub fn keep(&self, state: &Value, chats: &mut HashMap<String, i64>) -> io::Result<()> {
+        let mut now: Kept = serde_json::from_value(state.clone())?;
+        let _alone = self.alone()?;
+        let ours = now.dime_last;
+        now.dime_last = self.kept().dime_last;
+        for (key, chat) in &ours {
+            if chats.get(key) != Some(chat) {
+                now.dime_last.insert(key.clone(), *chat);
+            }
+        }
+        for key in chats.keys().filter(|k| !ours.contains_key(*k)) {
+            now.dime_last.remove(key);
+        }
+        self.write("state.json", &now)?;
+        *chats = ours;
+        Ok(())
     }
 
     /// Writes a file whole or not at all, for its owner's eyes only.
@@ -196,7 +215,10 @@ mod tests {
             .unwrap();
         assert_eq!(s.account("https://a"), Some(account("cvt_1")));
         assert_eq!(s.account("https://b"), None);
-        s.sign_out("https://a").unwrap();
+        // Another cv signed in again since: only the token that was ended goes.
+        s.sign_out("https://a", "cvt_0").unwrap();
+        assert_eq!(s.account("https://a"), Some(account("cvt_1")));
+        s.sign_out("https://a", "cvt_1").unwrap();
         assert_eq!(s.account("https://a"), None);
         assert_eq!(s.account("http://localhost:8000"), Some(account("cvt_2")));
         assert!(!format!("{:?}", account("cvt_1")).contains("cvt_1"));
@@ -208,11 +230,12 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let s = store("mode");
         s.sign_in("https://a", account("cvt_1")).unwrap();
-        s.keep(&json!({ "history": ["ls"] })).unwrap();
+        s.keep(&json!({ "history": ["ls"] }), &mut HashMap::new())
+            .unwrap();
         let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode(&s.dir), 0o700);
         assert_eq!(mode(&s.dir.join("auth.json")), 0o600);
-        assert_eq!(mode(&s.dir.join("auth.lock")), 0o600);
+        assert_eq!(mode(&s.dir.join("lock")), 0o600);
         assert_eq!(mode(&s.dir.join("state.json")), 0o600);
         // Nothing half written is left beside them.
         assert_eq!(fs::read_dir(&s.dir).unwrap().count(), 3);
@@ -239,11 +262,31 @@ mod tests {
     fn the_shell_reads_back_what_it_kept() {
         let s = store("state");
         assert_eq!(s.kept(), Kept::default());
-        s.keep(&json!({ "history": ["ls", "cd finest"], "cwd": ["week", "finest"], "dimeLast": { "u:21": 7 } }))
-            .unwrap();
+        let state = json!({ "history": ["ls", "cd finest"], "cwd": ["week", "finest"], "dimeLast": { "u:21": 7 } });
+        s.keep(&state, &mut HashMap::new()).unwrap();
         let k = s.kept();
         assert_eq!(k.history, vec!["ls", "cd finest"]);
         assert_eq!(k.cwd, Some(vec!["week".into(), "finest".into()]));
         assert_eq!(k.dime_last["u:21"], 7);
+    }
+
+    #[test]
+    fn a_shell_left_open_keeps_only_the_chats_it_changed() {
+        let s = store("chats");
+        let state = |chats: Value| json!({ "dimeLast": chats });
+        s.keep(&state(json!({ "u:21": 7, "u:24": 5 })), &mut HashMap::new())
+            .unwrap();
+        // A shell opens, and `cv dime` runs beside it: a chat of its own from team 21.
+        let mut open = s.kept().dime_last;
+        let mut beside = s.kept().dime_last;
+        s.keep(&state(json!({ "u:21": 9, "u:24": 5 })), &mut beside)
+            .unwrap();
+        // The open shell runs a line, which puts nothing back.
+        s.keep(&state(json!({ "u:21": 7, "u:24": 5 })), &mut open)
+            .unwrap();
+        assert_eq!(s.kept().dime_last["u:21"], 9);
+        // It asks Dime from there itself, and forgets the other team's.
+        s.keep(&state(json!({ "u:21": 12 })), &mut open).unwrap();
+        assert_eq!(s.kept().dime_last, HashMap::from([("u:21".into(), 12)]));
     }
 }
