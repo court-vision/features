@@ -485,29 +485,45 @@ fn tab_builds_a_write_up_from_letters() {
     t.keys("\t").keys("\r");
     assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯ add LeBron James");
     assert_eq!(t.all().matches("❯ add").count(), 1, "{}", t.all());
-    // Tab after a name lists what can come next: `drop`, then one of yours.
+    // Tab after a name puts what can come next: `drop` (the one choice), then one of yours.
     t.keys("\t");
     assert_eq!(
         t.cursor_row().1,
         "/week/paint-beasts ❯ add LeBron James drop"
     );
-    t.keys("\r").keys("\t");
+    t.keys("\t");
     assert_eq!(
         t.cursor_row().1,
         "/week/paint-beasts ❯ add LeBron James drop Victor Wembanyama"
     );
-    t.keys("\x1b[B");
-    assert_eq!(
-        t.cursor_row().1,
-        "/week/paint-beasts ❯ add LeBron James drop Tyrese Maxey"
+    t.keys("\x1b[B").keys("\r");
+    let whole = "/week/paint-beasts ❯ add LeBron James drop Tyrese Maxey";
+    assert_eq!(t.cursor_row().1, whole);
+    // The write is whole: Tab adds nothing, and never `-y` (the y/N stays).
+    t.keys("\t");
+    assert_eq!(t.cursor_row().1, whole);
+    assert!(
+        !t.screen().iter().any(|r| r.contains(" of ")),
+        "{:?}",
+        t.screen()
     );
+    // The flags come with a `-`, the one that sends nothing first.
+    t.keys("-").keys("\t");
+    assert_eq!(t.cursor_row().1, format!("{whole} --dry"));
     // Typing lets the picker go and goes on from the choice lit.
-    t.keys("-");
-    assert_eq!(
-        t.cursor_row().1,
-        "/week/paint-beasts ❯ add LeBron James drop Tyrese Maxey -"
+    t.keys("x");
+    assert_eq!(t.cursor_row().1, format!("{whole} --dry x"));
+    assert!(
+        !t.screen().iter().any(|r| r.contains(" of 3 ·")),
+        "{:?}",
+        t.screen()
     );
-    assert!(!t.all().contains(" of 2 ·"), "{}", t.all());
+    assert_eq!(
+        t.all().matches("❯ add").count(),
+        1,
+        "nothing ran: {}",
+        t.all()
+    );
 }
 
 #[test]
@@ -526,9 +542,9 @@ fn one_match_goes_straight_on_the_line() {
     );
 }
 
-#[test]
-fn the_picker_scrolls_to_the_choice_lit() {
-    let mut t = term();
+/// The test terminal with 20 free agents on the market.
+fn twenty_free_agents() -> Term {
+    let t = term();
     t.host.answer("market", |_| {
         let mut w = week();
         w["marketReady"] = json!(true);
@@ -543,6 +559,51 @@ fn the_picker_scrolls_to_the_choice_lit() {
         }
         Ok(w)
     });
+    t
+}
+
+#[test]
+fn a_waiting_tab_keeps_its_way() {
+    let mut t = twenty_free_agents();
+    // The free agents aren't read yet: ⇧⇥ waits for them, then lights the last, as it would have.
+    t.keys("add ").keys("\x1b[Z");
+    assert_eq!(t.host.calls_of("market").len(), 1);
+    assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯ add Free Agent 19");
+    assert!(
+        t.screen().iter().any(|r| r.contains("20 of 20")),
+        "{:?}",
+        t.screen()
+    );
+}
+
+#[test]
+fn the_picker_fits_and_follows_a_resize() {
+    let mut t = twenty_free_agents();
+    t.keys("add ").keys("\t");
+    for _ in 0..11 {
+        t.keys("\x1b[B");
+    }
+    assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯ add Free Agent 11");
+    // Twelve rows show six choices: the lit one is among them.
+    resize_to(&mut t, 80, 12);
+    let s = t.screen();
+    assert!(s.iter().any(|r| r.contains("12 of 20")), "{s:?}");
+    assert!(
+        s.iter()
+            .any(|r| r.trim_start().starts_with("Free Agent 11")),
+        "{s:?}"
+    );
+    // Four rows: the prompt, two choices and the picker's last line, the prompt still on screen.
+    resize_to(&mut t, 80, 4);
+    let s = t.screen();
+    assert_eq!(s.len(), 4, "{s:?}");
+    assert!(s[0].ends_with("❯ add Free Agent 11"), "{s:?}");
+    assert!(s[3].contains("12 of 20"), "{s:?}");
+}
+
+#[test]
+fn the_picker_scrolls_to_the_choice_lit() {
+    let mut t = twenty_free_agents();
     t.keys("add ").keys("\t");
     assert!(
         t.screen().iter().any(|r| r.contains("1 of 20")),

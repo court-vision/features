@@ -726,11 +726,12 @@ pub enum ArgKind {
     None,
 }
 
-/// The write commands' flags, for Tab.
+/// The write commands' flags, for Tab once `-` is typed: `--dry` first, so the one lit is the one
+/// that sends nothing.
 pub const WRITE_FLAGS: [(&str, &str); 3] = [
+    ("--dry", "say what it would do, send nothing"),
     ("-y", "send without asking"),
     ("--yes", "send without asking"),
-    ("--dry", "say what it would do, send nothing"),
 ];
 
 /// The players a whole macro names, numbered (None where it names none yet).
@@ -863,10 +864,16 @@ fn name_completion(line: &str, from: usize, pool: &[ShellPlayer]) -> Option<Comp
 /// one).
 fn names_in(words: &[&str], pool: &[ShellPlayer]) -> Vec<String> {
     let whole: HashSet<String> = pool.iter().map(|p| fold(&p.name)).collect();
+    // A whole name spans no more words than the longest name has.
+    let longest = pool
+        .iter()
+        .map(|p| p.name.split_whitespace().count())
+        .max()
+        .unwrap_or(1);
     let mut out = vec![];
     let mut i = 0;
     while i < words.len() {
-        let j = (i + 1..=words.len())
+        let j = (i + 1..=words.len().min(i + longest))
             .rev()
             .find(|&k| whole.contains(&fold(&words[i..k].join(" "))))
             .unwrap_or(i + 1);
@@ -883,7 +890,8 @@ fn names_in(words: &[&str], pool: &[ShellPlayer]) -> Vec<String> {
 
 /// What can come next in a write when nothing is typed where the caret is: the players it still
 /// needs (two for a swap, one otherwise; an add's free agent, then after `drop` one of yours),
-/// then for an add `drop`, then the flags if none is on the line yet.
+/// then for an add `drop`. The flags are listed only once `-` is typed: `-y` sends without the
+/// y/N, so it is never what a bare Tab puts on the line.
 fn next_in_write(
     c: &CompleteIn,
     name: &str,
@@ -894,7 +902,6 @@ fn next_in_write(
     // The words as a command reads them: a quoted name is one.
     let words = tokenize(&line[arg_start..]);
     let words: Vec<&str> = words.iter().map(String::as_str).collect();
-    let flagged = words.iter().any(|w| w.starts_with('-'));
     let drop_at = if kind == ArgKind::Add {
         words.iter().position(|w| fold(w) == "drop")
     } else {
@@ -935,13 +942,6 @@ fn next_in_write(
             label: "drop".into(),
             note: Some("then one of yours to let go".into()),
         });
-    }
-    if !flagged {
-        next.extend(WRITE_FLAGS.iter().map(|(f, note)| Candidate {
-            value: format!("{f} "),
-            label: (*f).into(),
-            note: Some((*note).into()),
-        }));
     }
     listed(line.len(), next)
 }
@@ -1325,25 +1325,18 @@ mod tests {
         assert_eq!(values("swap \"Tyrese Maxey\" "), vec!["Derrick White "]);
         assert_eq!(
             values("add 'Coby White' drop \"Derrick White\" "),
-            vec!["-y ", "--yes ", "--dry "]
+            Vec::<String>::new()
         );
-        assert_eq!(
-            values("swap Tyrese Maxey Derrick White "),
-            vec!["-y ", "--yes ", "--dry "]
-        );
+        assert_eq!(values("add 'Coby White' "), vec!["drop "]);
+        // A whole write: nothing more. A bare Tab never puts `-y` on the line (the flags need a `-`).
+        assert!(values("swap Tyrese Maxey Derrick White ").is_empty());
         assert_eq!(values("add "), vec!["Coby White "]);
-        assert_eq!(
-            values("add Coby White "),
-            vec!["drop ", "-y ", "--yes ", "--dry "]
-        );
+        assert_eq!(values("add Coby White "), vec!["drop "]);
         assert_eq!(
             values("add Coby White drop "),
             vec!["Tyrese Maxey ", "Derrick White "]
         );
-        assert_eq!(
-            values("add Coby White drop Derrick White "),
-            vec!["-y ", "--yes ", "--dry "]
-        );
+        assert!(values("add Coby White drop Derrick White ").is_empty());
         assert!(values("add Coby White -y drop Derrick White ").is_empty());
         assert_eq!(
             values("swap @worst "),

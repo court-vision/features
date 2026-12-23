@@ -281,8 +281,9 @@ pub(crate) struct State {
     menu: Option<Menu>,
     job: Option<Job>,
     dime_last: HashMap<String, i64>,
-    /// A line whose Tab waits on an answer (the free agents, a macro): Tab runs again when it comes.
-    tab_when_ready: Option<String>,
+    /// A line whose Tab waits on an answer (the free agents, a macro), and whether it was ⇧⇥: Tab
+    /// runs again, the same way, when it comes.
+    tab_when_ready: Option<(String, bool)>,
     /// A macro's players, by its word and the day, for Tab (dropped after each command).
     macro_tab: HashMap<String, Vec<Candidate>>,
     /// Counts the times `macro_tab` was forgotten, so a late answer can tell it is stale.
@@ -747,7 +748,7 @@ impl Shell {
                 .update(|st| st.cwd_week().filter(|w| !w.market_ready).map(|w| w.team_id));
             if let Some(team) = want {
                 self.core
-                    .update(|st| st.tab_when_ready = Some(line.clone()));
+                    .update(|st| st.tab_when_ready = Some((line.clone(), back)));
                 self.read_market(team);
             }
         }
@@ -758,7 +759,7 @@ impl Shell {
                 .update(|st| st.macro_tab.contains_key(&st.macro_key(&word)));
             if !known && self.core.update(|st| st.cwd_week().is_some()) {
                 self.core
-                    .update(|st| st.tab_when_ready = Some(line.clone()));
+                    .update(|st| st.tab_when_ready = Some((line.clone(), back)));
                 self.read_macro_tab(word);
                 return;
             }
@@ -1276,7 +1277,7 @@ impl State {
             macro_picks: Some(&picks_of),
         });
         let Some(c) = c else {
-            if self.tab_when_ready.as_deref() != Some(line) {
+            if self.tab_when_ready.as_ref().map(|w| w.0.as_str()) != Some(line) {
                 self.tab_when_ready = None;
             }
             return;
@@ -1307,14 +1308,14 @@ impl State {
     /// A Tab that waited (on the free agents, a macro's players) runs once its answer is in, if the
     /// line still stands as it was.
     fn retab(&mut self) {
-        let Some(want) = self.tab_when_ready.clone() else {
+        let Some((want, back)) = self.tab_when_ready.clone() else {
             return;
         };
         if self.job.is_some() || self.menu.is_some() || self.line.text() != want {
             return;
         }
         let before = self.line.before();
-        self.complete(&want, &before, false);
+        self.complete(&want, &before, back);
         self.frame();
     }
 
@@ -1591,7 +1592,9 @@ impl State {
 
     /// How many of Tab's choices show at once.
     fn menu_window(&self) -> usize {
-        ((self.rows as usize) / 2).clamp(3, 12)
+        // Half the screen, and never so many that the prompt and the picker's last line don't fit.
+        let rows = self.rows as usize;
+        (rows / 2).clamp(3, 12).min(rows.saturating_sub(2)).max(1)
     }
 
     /// Moves the picker's window so the lit choice is in it.
@@ -1613,7 +1616,12 @@ impl State {
         let cols = self.cols as usize;
         let n = m.candidates.len();
         let shown = self.menu_window().min(n);
-        let top = m.top.min(n - shown);
+        // The window as last scrolled, moved if a resize left the lit choice outside it.
+        let at = m.index.unwrap_or(0);
+        let top = m
+            .top
+            .min(n - shown)
+            .clamp((at + 1).saturating_sub(shown), at);
         let pick = |i: usize| (self.home == "pane").then(|| format!("cv:pick/{i}"));
         let label_w = m
             .candidates
@@ -1633,10 +1641,10 @@ impl State {
             }
             doc.push(Block::Line(trim_to(segs, cols)));
         }
-        let at = m.index.map_or(0, |i| i + 1);
         doc.push(Block::Line(trim_to(
             vec![dim(format!(
-                " {at} of {n} · ⇥ ↓ next · ⇧⇥ ↑ back · ⏎ take · esc undo"
+                " {} of {n} · ⇥ ↓ next · ⇧⇥ ↑ back · ⏎ take · esc undo",
+                at + 1
             ))],
             cols,
         )));
