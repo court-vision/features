@@ -579,8 +579,15 @@ fn tab_finds_any_player_outside_a_team() {
     // Once he is found, what comes after his name is offered.
     t.keys("\x15").keys("plays wemban").keys("\t");
     assert_eq!(t.cursor_row().1, "/scout ❯ plays Victor Wembanyama");
+    let asked = t.host.calls_of("search").len();
+    t.host.hold("search");
     t.keys(" thr").keys("\t");
     assert_eq!(t.cursor_row().1, "/scout ❯ plays Victor Wembanyama threes");
+    assert_eq!(
+        t.host.calls_of("search").len(),
+        asked,
+        "he is found already: nothing to wait for"
+    );
 }
 
 #[test]

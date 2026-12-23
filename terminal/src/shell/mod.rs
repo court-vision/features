@@ -1482,16 +1482,21 @@ impl State {
         self.at_caret(before, players, paths::complete)
     }
 
-    /// The name typed that nobody here has, until the player directory has answered for it.
+    /// The name typed that nobody here has, until the player directory has answered for it. A
+    /// player it found stays known with more typed after his name (`plays victor wembanyama thr`):
+    /// any longer name was in the same answer.
     fn unknown_name(&self, before: &str) -> Option<String> {
         if self.offered_here(before).1.is_some() {
             return None;
         }
         let name = self.at_caret(before, &[], paths::name_typed).1?;
-        match self.name_tab.get(&name) {
-            Some(Some(_)) => None,
-            _ => Some(name),
-        }
+        let goes_on = |p: &ShellPlayer| {
+            let rest = name.strip_prefix(&paths::fold(&p.name));
+            rest.is_some_and(|r| !r.starts_with(char::is_alphanumeric))
+        };
+        let mut found = self.name_tab.values().flatten().flatten();
+        let known = matches!(self.name_tab.get(&name), Some(Some(_))) || found.any(goes_on);
+        (!known).then_some(name)
     }
 
     /// What Tab offers: from the players here, else from those the player directory found.
