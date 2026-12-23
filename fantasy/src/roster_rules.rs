@@ -93,6 +93,12 @@ pub struct Pending {
     #[serde(default)]
     pub drop: Option<i64>,
     pub date: NaiveDate,
+    /// What the backend stores it as, for calling it off.
+    #[serde(default)]
+    pub id: Option<i64>,
+    /// A stream lane's: the lane made it and calls it off.
+    #[serde(default)]
+    pub lane: bool,
 }
 
 const LANE_HOLDS: &str = "A stream lane is streaming his spot: stop it to drop him.";

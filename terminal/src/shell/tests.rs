@@ -1807,6 +1807,7 @@ fn pickups_scheduled_and_lately() {
     for row in [
         "  Thu 12/24  Coby White CHI  Tyrese Maxey  now    waiting: he's on waivers",
         "  Sun 12/20  Luke Kornet  nobody  ·     failed · too many tries · stream lane",
+        "  cancel white calls one off",
         "  1 of 7 adds left this week, 1 scheduled",
     ] {
         assert!(all.contains(row), "{row}\n{all}");
@@ -1824,10 +1825,14 @@ fn today_names_the_command_that_makes_each_move() {
         Ok(json!({
             "day": "Tue 12/22",
             "moves": [
-                { "kind": "ir_in", "title": "Move Tyrese Maxey to IR", "detail": "OUT · frees PG", "write": null,
+                { "kind": "ir_in", "title": "Move Tyrese Maxey to IR", "detail": "OUT · frees PG", "write": "ir",
                   "player": { "name": "Tyrese Maxey", "nba_id": 2, "espn_id": 3 }, "other": null },
                 { "kind": "start", "title": "Start Derrick White", "detail": "@ LAL · 9:30P · UT", "write": "swap",
                   "player": { "name": "Derrick White" }, "other": { "name": "Josh Hart" } },
+                { "kind": "start", "title": "Start Cam Johnson", "detail": null, "write": "auto",
+                  "player": { "name": "Cam Johnson" }, "other": null },
+                { "kind": "ir_out", "title": "Move Kawhi Leonard off IR", "detail": "Healthy · your roster is full",
+                  "write": null, "player": { "name": "Kawhi Leonard" }, "other": null },
                 { "kind": "add_drop", "title": "Drop Walker Kessler, pick up Ausar Thompson", "detail": null,
                   "write": "add", "player": { "name": "Ausar Thompson" }, "other": { "name": "Walker Kessler" } }
             ],
@@ -1839,18 +1844,16 @@ fn today_names_the_command_that_makes_each_move() {
     for row in [
         "  Paint Beasts   today · Tue 12/22",
         "  Move Tyrese Maxey to IR  OUT · frees PG",
+        "    ❯ ir tyrese maxey",
         "  Start Derrick White  @ LAL · 9:30P · UT",
         "    ❯ swap derrick white josh hart",
+        "    ❯ auto",
+        "  Move Kawhi Leonard off IR  Healthy · your roster is full",
         "    ❯ add ausar thompson drop walker kessler",
         "  a game today and no spot to play it: Cam Thomas",
     ] {
         assert!(all.contains(row), "{row}\n{all}");
     }
-    assert_eq!(
-        all.matches("    ❯ ").count(),
-        2,
-        "nothing types to IR: {all}"
-    );
     assert_eq!(
         t.host.calls_of("terminal"),
         vec![json!({ "teamId": 7, "what": "today", "query": {} })]
@@ -1884,6 +1887,153 @@ fn today_names_the_command_that_makes_each_move() {
         all.contains("  no pickup to offer: every add is used (7 of 7)"),
         "{all}"
     );
+}
+
+fn planned_move(name: &str, role: &str, from: &str, to: &str) -> Value {
+    json!({ "who": who(name, 5), "role": role, "from": from, "to": to, "game": "@LAL 7:30P", "status": null,
+            "proj": 31.25, "hasGame": true })
+}
+
+#[test]
+fn auto_plans_a_day_or_the_week() {
+    let mut t = term();
+    t.host.answer("plan", |a| {
+        let mv = |n: &str| planned_move(n, "start", "BE", "G");
+        let days = json!([{ "day": "Tue 12/22", "moves": [mv("Derrick White"), planned_move("Josh Hart", "bench", "G", "BE")] },
+                          { "day": "Wed 12/23", "moves": [mv("Tyrese Maxey")] }]);
+        let week = a["op"]["week"] == json!(true);
+        Ok(json!({ "plan": {
+            "id": 9, "kind": "lineup", "team": "Paint Beasts", "gain": 12.0,
+            "day": if week { Value::Null } else { json!("Tue 12/22") },
+            "moves": if week { json!([]) } else { json!([mv("Derrick White")]) },
+            "days": if week { days } else { json!([]) },
+        } }))
+    });
+    t.run("auto --dry");
+    let all = t.all();
+    for row in [
+        "  Paint Beasts · lineup · Tue 12/22",
+        "  ↑  Derrick White  BE → G  @LAL 7:30P",
+        "  +12.0 to your week, as projected",
+        "  --dry · nothing sent",
+    ] {
+        assert!(all.contains(row), "{row}\n{all}");
+    }
+    t.run("auto week --dry");
+    let all = t.all();
+    for row in [
+        "  Paint Beasts · lineups · 2 days",
+        "  Tue 12/22  ↑  Derrick White  BE → G  @LAL 7:30P",
+        "             ↓  Josh Hart      G → BE  @LAL 7:30P",
+        "  Wed 12/23  ↑  Tyrese Maxey   BE → G  @LAL 7:30P",
+    ] {
+        assert!(all.contains(row), "{row}\n{all}");
+    }
+    t.run("cd tue")
+        .run("auto --dry")
+        .run("auto mon --dry")
+        .run("auto week --dry");
+    let asked: Vec<Value> = t.host.calls_of("plan");
+    let asked: Vec<(Value, Value)> = asked
+        .iter()
+        .map(|c| (c["day"].clone(), c["op"].clone()))
+        .collect();
+    let day = |d: Value| (d, json!({ "kind": "auto", "week": false }));
+    let week = |d: Value| (d, json!({ "kind": "auto", "week": true }));
+    assert_eq!(
+        asked,
+        vec![
+            day(Value::Null),
+            week(Value::Null),
+            day(json!(1)),
+            day(json!(0)),
+            week(json!(1))
+        ]
+    );
+    t.run("auto fri").run("auto tue wed").run("auto --now");
+    let all = t.all();
+    assert!(all.contains("auto: no day fri this week"), "{all}");
+    assert!(
+        all.contains("auto: a day or week: help auto says what it takes"),
+        "{all}"
+    );
+    assert!(all.contains("auto: no flag --now"), "{all}");
+    assert_eq!(t.host.calls_of("plan").len(), 5);
+}
+
+#[test]
+fn ir_is_planned_and_sent() {
+    let mut t = term();
+    t.host.answer("plan", |a| {
+        assert_eq!(a["op"], json!({ "kind": "ir", "p": 4431678 }));
+        Ok(json!({ "plan": { "id": 9, "kind": "lineup", "team": "Paint Beasts", "day": "Tue 12/22", "gain": 0.0,
+                             "moves": [planned_move("Tyrese Maxey", "move", "PG", "IR")] } }))
+    });
+    t.host.answer("send", |_| {
+        Ok(json!({ "ok": true, "message": "ESPN has it", "ms": 900 }))
+    });
+    t.run("ir maxey -y");
+    let all = t.all();
+    assert!(all.contains("  →  Tyrese Maxey  PG → IR"), "{all}");
+    assert!(all.contains("  ✓ sent · ESPN has it · 0.9 s"), "{all}");
+}
+
+#[test]
+fn cancel_names_a_pickup_that_waits() {
+    let mut t = term();
+    let row = |id: i64, name: &str, day: &str| {
+        json!({ "id": id, "day": day, "add": who(name, id), "team": "CHI", "drop": who("Tyrese Maxey", 2),
+                "status": "pending", "at": null, "note": null, "lane": false })
+    };
+    let rows = json!([
+        row(4, "Coby White", "Thu 12/24"),
+        row(5, "Luke Kornet", "Fri 12/25"),
+        row(6, "Coby White", "Sat 12/26")
+    ]);
+    t.host
+        .answer("terminal", move |_| Ok(json!({ "waiting": rows.clone() })));
+    t.host.answer("plan", |a| {
+        assert_eq!(a["op"], json!({ "kind": "cancel", "pickup": 4 }));
+        Ok(
+            json!({ "plan": { "id": 9, "kind": "cancel", "team": "Paint Beasts", "day": "Thu 12/24", "moves": [],
+                             "add": { "who": who("Coby White", 4) }, "drop": { "who": who("Tyrese Maxey", 2) } } }),
+        )
+    });
+    t.host.answer("send", |_| {
+        Ok(json!({ "ok": true, "message": "called off: nothing goes to ESPN", "ms": 40 }))
+    });
+    t.run("cancel");
+    assert!(t
+        .all()
+        .contains("cancel: which one? Coby White (Thu 12/24), Luke Kornet (Fri 12/25)"));
+    t.run("cancel wembanyama");
+    assert!(t
+        .all()
+        .contains("cancel: no pickup waiting for a player named \"wembanyama\""));
+    t.run("cancel white");
+    let all = t.all();
+    for row in [
+        "  Paint Beasts · cancel the pickup for Thu 12/24",
+        "  Coby White    isn't picked up",
+        "  Tyrese Maxey  stays",
+        "  Call it off? [y/N]",
+    ] {
+        assert!(all.contains(row), "{row}\n{all}");
+    }
+    assert!(!all.contains("to your week"), "{all}");
+    t.keys("y\r");
+    assert!(
+        t.all()
+            .contains("  ✓ done · called off: nothing goes to ESPN"),
+        "{}",
+        t.all()
+    );
+    t.host
+        .answer("terminal", |_| Ok(json!({ "waiting": [], "done": [] })));
+    t.run("cancel white");
+    assert!(t
+        .all()
+        .contains("cancel: no pickup is waiting: nothing to call off"));
 }
 
 #[test]
@@ -1923,6 +2073,10 @@ fn tab_knows_what_each_takes() {
     assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯ fa tue");
     t.keys("--w").keys("\t");
     assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯ fa tue --waivers");
+    t.keys("\x15").keys("auto we").keys("\t");
+    assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯ auto week");
+    t.keys("-").keys("\t");
+    assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯ auto week --dry");
     t.keys("\x15").keys("roster ").keys("\t");
     assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯ roster them");
     t.keys("\x15").keys("games tom").keys("\t");

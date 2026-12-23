@@ -5,6 +5,10 @@
 //! refused for what the desk refuses it for (`roster_rules`), and what a write does to the week is the
 //! desk's projected week with it less the week without it.
 //!
+//! Three more are the terminal's own: `ir` (an injured player to an IR spot), `auto` (the best lineup
+//! for a day, or for every day left, as the desk's autoslot plans it) and `cancel` (a pickup scheduled
+//! for a later day, called off).
+//!
 //! The plan is what the shell prints above `Send to ESPN? [y/N]` (`Plan` in the shell's `data.rs`); the
 //! write (`Write`) is what the backend keeps for the send and makes through the Week desk's own write
 //! paths. A send plans the same op again on a fresh read and makes the write only when it comes out the
@@ -19,19 +23,24 @@ use serde::{Deserialize, Serialize};
 
 use super::macros::{day_label, game_label, BASE_POSITIONS, MAX_TEAM_NAME};
 use crate::adds::matchup_adds;
+use crate::desk::autoslot::{whole_lineup, with_lineup};
 use crate::desk::check_days;
-use crate::desk::choices::Choices;
+use crate::desk::choices::{apply, Act, Acted, Choices};
 use crate::desk::market::FreeAgent;
 use crate::desk::state::{anchor, Desk, DeskFacts};
 use crate::desk::view::schedulable;
-use crate::lineup_rules::{is_injured, moves, occupants, slot_capacity, stage, targets, validate, Move, Role};
+use crate::lineup_rules::{
+    can_occupy, is_injured, moves, occupants, slot_capacity, stage, targets, validate, Move, Role,
+};
 use crate::pickup_timing::{pickup_timing, Leaving};
 use crate::roster_rules::{add_refusal, write_blocked, Add, Named};
-use crate::week::board::{is_active_slot, slot_name, LineupPlayer, LineupState, Staged, BENCH_SLOT_ID, IR_SLOT_ID};
+use crate::week::board::{
+    is_active_slot, normalize, slot_name, LineupPlayer, LineupState, Staged, BENCH_SLOT_ID, IR_SLOT_ID,
+};
 use crate::week::facts::Facts;
 use crate::week::grid::{week_roster, Leave};
 use crate::week::source::{DayKind, SourcePlayer};
-use crate::week::terminal::{shell_players, Who};
+use crate::week::terminal::{date_label, shell_players, Who};
 use crate::week::BAD;
 use crate::Refused;
 
@@ -65,6 +74,10 @@ pub struct PlanAsk {
     /// The reader's IANA zone, for tip times; ET when none or unknown.
     #[serde(default)]
     pub tz: Option<String>,
+    /// `auto` on today: today's lineup as the lineup editor fills it, which knows ESPN's locks and
+    /// Dime's pins; the slot of each player it moves.
+    #[serde(default)]
+    pub today: Option<Vec<(i64, i64)>>,
 }
 
 /// A write, its players by ESPN id.
@@ -87,6 +100,15 @@ pub enum PlanOp {
         #[serde(default)]
         drop: Option<i64>,
     },
+    /// An injured player to an IR spot.
+    Ir { p: i64 },
+    /// The best lineup for the day, or for every day left in the week.
+    Auto {
+        #[serde(default)]
+        week: bool,
+    },
+    /// A pickup scheduled for a later day, called off.
+    Cancel { pickup: i64 },
     /// Each `[player, slot]` into that slot on the day, as one lineup write: a lineup Dime proposed
     /// (a chip), checked as ESPN checks any lineup.
     Set { moves: Vec<[i64; 2]> },
@@ -111,12 +133,15 @@ pub struct PlanAnswer {
 #[schemars(rename = "WritePlan")]
 #[serde(rename_all = "camelCase")]
 pub struct Plan {
-    /// `lineup`, `add` or `drop`.
+    /// `lineup`, `add`, `drop` or `cancel`.
     pub kind: String,
     pub team: String,
     /// "Tue 12/22": the lineup's day, or the day a pickup is scheduled for.
     pub day: Option<String>,
     pub moves: Vec<PlanMove>,
+    /// The lineups of a plan for several days, soonest first; `day` and `moves` are a single day's.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub days: Vec<PlanDay>,
     /// The days after it that ESPN carries the lineup into ("Wed–Sun").
     pub carries: Option<String>,
     pub add: Option<PlanPlayer>,
@@ -135,6 +160,15 @@ pub struct Plan {
     pub gain: Option<f64>,
     /// Adds left this matchup before this one.
     pub adds_left: Option<i64>,
+}
+
+/// One day's lineup in a plan for several.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+#[schemars(rename = "WritePlanDay")]
+pub struct PlanDay {
+    /// "Tue 12/22"
+    pub day: String,
+    pub moves: Vec<PlanMove>,
 }
 
 /// A player in a plan.
@@ -175,10 +209,28 @@ pub struct PlanMove {
 pub enum Write {
     /// Lineup moves on one ESPN day (`LineupEditorService.apply_manual`).
     Lineup { day: usize, scoring_period_id: i64, roster_version: String, moves: Vec<Move> },
+    /// Several days' lineups, made in turn, soonest first: ESPN carries each into the days after it.
+    #[schemars(extend("x-readers-first" = true))]
+    Lineups { days: Vec<DayLineup> },
     /// An add, a drop or both, made now on today's board (`RosterTransactionService.apply`).
     Transact { add: Option<i64>, drop: Option<i64>, scoring_period_id: i64, roster_version: String },
     /// A pickup for a later day, made before that day's games (`ScheduledPickupService.schedule`).
     Schedule { add: i64, drop: Option<i64>, day: usize, scoring_period_id: i64 },
+    /// A pickup still to be made, called off (`ScheduledPickupService.cancel`).
+    #[schemars(extend("x-readers-first" = true))]
+    Cancel { pickup: i64 },
+}
+
+/// A day's whole lineup.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+#[schemars(rename = "PlannedDayLineup")]
+pub struct DayLineup {
+    pub day: usize,
+    pub scoring_period_id: i64,
+    /// Every player's slot, so what is sent is the plan whatever an earlier day's write carried in.
+    pub lineup: Vec<(i64, i64)>,
+    /// Its moves from the lineup it will find, as the plan prints them.
+    pub moves: Vec<Move>,
 }
 
 /// What the write would do. An ask that names a day the week doesn't have is refused (`WEEK_BAD_ASK`),
@@ -189,7 +241,7 @@ pub fn answer(req: &PlanRequest) -> Result<PlanAnswer, Refused> {
         return Err(Refused::new(BAD, format!("a team name over {MAX_TEAM_NAME} letters")));
     }
     let desk = Desk::new(&req.week, &req.desk, Choices::default());
-    let planner = Planner::new(&desk, &req.pool, &req.ask);
+    let planner = Planner::new(&desk, req);
     Ok(match planner.plan() {
         Ok((plan, write)) => PlanAnswer { plan: Some(Box::new(plan)), write: Some(write), error: None },
         Err(error) => PlanAnswer { error: Some(error), ..PlanAnswer::default() },
@@ -200,6 +252,7 @@ type Planned = Result<(Plan, Write), String>;
 
 struct Planner<'d, 'a> {
     desk: &'d Desk<'a>,
+    week: &'a Facts,
     pool: &'a [FreeAgent],
     ask: &'a PlanAsk,
     tz: Tz,
@@ -208,9 +261,10 @@ struct Planner<'d, 'a> {
 }
 
 impl<'d, 'a> Planner<'d, 'a> {
-    fn new(desk: &'d Desk<'a>, pool: &'a [FreeAgent], ask: &'a PlanAsk) -> Self {
+    fn new(desk: &'d Desk<'a>, req: &'a PlanRequest) -> Self {
+        let PlanRequest { week, pool, ask, .. } = req;
         let tz = ask.tz.as_deref().and_then(|t| t.parse().ok()).unwrap_or(chrono_tz::America::New_York);
-        Planner { desk, pool, ask, tz, now: desk.finish_with(&[]).week }
+        Planner { desk, week, pool, ask, tz, now: desk.finish_with(&[]).week }
     }
 
     fn plan(&self) -> Planned {
@@ -221,6 +275,10 @@ impl<'d, 'a> Planner<'d, 'a> {
             &PlanOp::Add { fa, drop } => self.add(fa, drop),
             &PlanOp::Drop { p } => self.drop(p),
             PlanOp::Set { moves } => self.lineup(|board| plan_set(board, moves, |id| self.named(id))),
+            &PlanOp::Ir { p } => self.lineup(|board| plan_ir(board, &self.named(p))),
+            &PlanOp::Auto { week: true } => self.auto_week(),
+            &PlanOp::Auto { week: false } => self.auto_day(),
+            &PlanOp::Cancel { pickup } => self.cancel(pickup),
         }
     }
 
@@ -239,20 +297,8 @@ impl<'d, 'a> Planner<'d, 'a> {
 
     fn lineup(&self, op: impl Fn(&LineupState) -> LineupPlan) -> Planned {
         let desk = self.desk;
-        let Some(d) = self.ask.day.or(desk.today) else {
-            return Err("today isn't in this week: cd into one of its days".into());
-        };
-        let Some(wd) = desk.source.days.get(d) else { return Err("that day isn't in this week".into()) };
-        let label = day_label(desk, d);
-        if wd.kind == DayKind::Past {
-            return Err(format!("{label} has been played"));
-        }
-        let Some(board) = desk.raw.get(d).and_then(Option::as_ref) else {
-            return Err(format!("{label}'s lineup can't be read from ESPN"));
-        };
-        if !desk.facts.sample && !board.can_write {
-            return Err(write_blocked(board.write_blocked_reason.as_deref()).into());
-        }
+        let d = self.lineup_day()?;
+        let (label, date, board) = self.open_board(d)?;
         let (staged, moved) = op(board)?;
         let (Some(scoring_period_id), Some(roster_version)) = (board.scoring_period_id, board.roster_version.clone())
         else {
@@ -264,10 +310,94 @@ impl<'d, 'a> Planner<'d, 'a> {
             Some(last) => format!("{}–{}", first.dow, last.dow),
             None => first.dow.clone(),
         });
-        let plan_moves = moved.iter().map(|m| self.plan_move(board, m, &wd.date)).collect();
+        let plan_moves = moved.iter().map(|m| self.plan_move(board, m, date)).collect();
         let gain = desk.week_with_day(d, &staged, &HashSet::new()) - self.now;
         let plan = Plan { day: Some(label), moves: plan_moves, carries, gain: Some(gain), ..self.base("lineup") };
         Ok((plan, Write::Lineup { day: d, scoring_period_id, roster_version, moves: moved }))
+    }
+
+    /// The day a lineup write is for: the prompt's, else today.
+    fn lineup_day(&self) -> Result<usize, String> {
+        self.ask.day.or(self.desk.today).ok_or_else(|| "today isn't in this week: cd into one of its days".into())
+    }
+
+    /// A day still to play whose lineup can be written: its label, its date and its board on ESPN.
+    fn open_board(&self, d: usize) -> Result<(String, &str, &LineupState), String> {
+        let desk = self.desk;
+        let Some(wd) = desk.source.days.get(d) else { return Err("that day isn't in this week".into()) };
+        let label = day_label(desk, d);
+        if wd.kind == DayKind::Past {
+            return Err(format!("{label} has been played"));
+        }
+        let Some(board) = desk.raw.get(d).and_then(Option::as_ref) else {
+            return Err(format!("{label}'s lineup can't be read from ESPN"));
+        };
+        if !desk.facts.sample && !board.can_write {
+            return Err(write_blocked(board.write_blocked_reason.as_deref()).into());
+        }
+        Ok((label, &wd.date, board))
+    }
+
+    // ---- auto ----
+
+    /// The day's best lineup, as the desk's autoslot plans it.
+    fn auto_day(&self) -> Planned {
+        let d = self.lineup_day()?;
+        let label = self.open_board(d)?.0;
+        let best = self.autoslot(&[d])?;
+        let (mut plan, write) = self.lineup(|board| match best.choices.staged.get(&d) {
+            Some(staged) => checked(board, normalize(board, staged)),
+            None => Err(format!("{label}'s best lineup is in already")),
+        })?;
+        if plan.gain.is_some_and(|g| g < -0.05) {
+            plan.timing = Some("The days after it do worse with this lineup: auto week sets them too".into());
+        }
+        Ok((plan, write))
+    }
+
+    /// The best lineup for every day left, each worked out on the lineup the days before it leave.
+    fn auto_week(&self) -> Planned {
+        let days: Vec<usize> =
+            self.desk.source.days.iter().enumerate().filter(|(_, d)| d.kind != DayKind::Past).map(|(i, _)| i).collect();
+        let mut boards = BTreeMap::new();
+        for &d in &days {
+            boards.insert(d, self.open_board(d)?);
+        }
+        if boards.is_empty() {
+            return Err("every day of this week has been played".into());
+        }
+        let best = Desk::new(self.week, self.desk.facts, self.autoslot(&days)?.choices);
+        let (mut printed, mut writes) = (Vec::new(), Vec::new());
+        for (d, (label, date, board)) in boards {
+            let moves = best.day_moves(d);
+            let Some(before) = best.before(d).filter(|_| !moves.is_empty()) else { continue };
+            // Each move starts where the send will find him, an earlier day's lineup carried in.
+            let found = with_lineup(board, Some(before));
+            let lineup = whole_lineup(board, best.staging(d));
+            if let Some(e) = validate(&found, &lineup).into_iter().next() {
+                return Err(format!("{label}: {}", e.message));
+            }
+            let Some(scoring_period_id) = board.scoring_period_id else {
+                return Err(write_blocked(Some("no_scoring_period")).into());
+            };
+            printed
+                .push(PlanDay { day: label, moves: moves.iter().map(|m| self.plan_move(&found, m, date)).collect() });
+            writes.push(DayLineup { day: d, scoring_period_id, lineup: lineup.into_iter().collect(), moves });
+        }
+        if writes.is_empty() {
+            return Err("your best lineup is in already for every day left".into());
+        }
+        let gain = best.finish_with(&[]).week - self.now;
+        let plan = Plan { days: printed, gain: Some(gain), ..self.base("lineup") };
+        Ok((plan, Write::Lineups { days: writes }))
+    }
+
+    /// The desk's autoslot on these days, with nothing else staged.
+    fn autoslot(&self, days: &[usize]) -> Result<Acted, String> {
+        if self.desk.today.is_some_and(|t| days.contains(&t)) && self.ask.today.is_none() {
+            return Err("today's best lineup couldn't be worked out: try again".into());
+        }
+        Ok(apply(self.desk, &Act::Autoslot { days: days.to_vec(), today: self.ask.today.clone() }))
     }
 
     fn plan_move(&self, board: &LineupState, m: &Move, date: &str) -> PlanMove {
@@ -412,6 +542,33 @@ impl<'d, 'a> Planner<'d, 'a> {
         Ok((plan, self.made_now(None, Some(leaving.id))?))
     }
 
+    // ---- cancel ----
+
+    /// A pickup still to be made, called off. A stream lane's is the lane's to call off.
+    fn cancel(&self, id: i64) -> Planned {
+        let desk = self.desk;
+        let Some(p) = desk.facts.pickups.iter().find(|p| p.id == Some(id)) else {
+            return Err("that pickup isn't waiting any more: pickups lists the ones that are".into());
+        };
+        if p.lane {
+            return Err(format!("a stream lane made the pickup of {}: stop the lane on the Week desk", p.add.name));
+        }
+        let leaving = p.drop.and_then(|d| week_roster(&desk.source).into_iter().find(|r| r.id == d));
+        let named = |n: &Named| PlanPlayer {
+            who: Who { name: n.name.clone(), nba_id: None, espn_id: Some(n.id) },
+            team: None,
+            ros: None,
+            avg: None,
+        };
+        let plan = Plan {
+            day: Some(date_label(&p.date.to_string())),
+            add: Some(named(&p.add)),
+            drop: leaving.map(plan_player),
+            ..self.base("cancel")
+        };
+        Ok((plan, Write::Cancel { pickup: id }))
+    }
+
     /// An add or a drop made now, on today's board as ESPN holds it.
     fn made_now(&self, add: Option<i64>, drop: Option<i64>) -> Result<Write, String> {
         let Some(today) = self.desk.espn_today() else { return Err("today's lineup can't be read from ESPN".into()) };
@@ -503,6 +660,26 @@ fn plan_bench(board: &LineupState, p: &Named) -> LineupPlan {
         return Err(format!("{} is on the bench already", lp.name));
     }
     checked(board, Staged::from([(lp.player_id, BENCH_SLOT_ID)]))
+}
+
+/// `ir p`: to an IR spot, which only a player ESPN lists as out may take.
+fn plan_ir(board: &LineupState, p: &Named) -> LineupPlan {
+    let lp = on_board(board, p)?;
+    let last = |name: &str| name.split(' ').next_back().unwrap_or_default().to_lowercase();
+    let short = last(&lp.name);
+    if lp.lineup_slot_id == IR_SLOT_ID {
+        return Err(format!("{} is on IR already: start {short} or bench {short} brings him back", lp.name));
+    }
+    let staged = Staged::from([(lp.player_id, IR_SLOT_ID)]);
+    let holders = occupants(board, &Staged::new(), IR_SLOT_ID);
+    // His own refusals (healthy, locked) come before the spot's.
+    let allowed = can_occupy(lp, IR_SLOT_ID) && !lp.locked;
+    if allowed && !holders.is_empty() && holders.len() as i64 >= slot_capacity(board, IR_SLOT_ID) {
+        let names: Vec<&str> = holders.iter().map(|h| h.name.as_str()).collect();
+        let first = last(&holders[0].name);
+        return Err(format!("IR is full ({}): swap {short} {first} trades their spots", names.join(", ")));
+    }
+    checked(board, staged)
 }
 
 /// `start p`: into the first open spot he can play (PG before G before UT), or else in place of a

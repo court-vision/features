@@ -82,7 +82,7 @@ fn unknown(cx: &Cx, cmd: &str, word: &str) {
 
 /// The day of the team's week a line is about: the one it names (`thu`, `tomorrow`), else the day
 /// folder the prompt is in, else None (the server's own pick). Err once why not is printed.
-async fn day_of(
+pub(super) async fn day_of(
     cx: &Cx,
     cmd: &str,
     team: &ShellTeam,
@@ -250,6 +250,7 @@ fn command(m: &TodayMove) -> Option<String> {
     let write = m.write.as_ref()?;
     let who = m.player.name.to_lowercase();
     Some(match (write.as_str(), &m.other) {
+        ("auto", _) => write.clone(),
         ("add", Some(o)) => format!("add {who} drop {}", o.name.to_lowercase()),
         (_, Some(o)) => format!("{write} {who} {}", o.name.to_lowercase()),
         (_, None) => format!("{write} {who}"),
@@ -1010,6 +1011,13 @@ fn pickups_doc(cx: &Cx, p: &PickupsRead) -> Doc {
         ));
     } else {
         doc.extend(pickup_table(cx, "SCHEDULED", "TRIED", &p.waiting));
+        if let Some(one) = p.waiting.iter().find(|r| !r.lane) {
+            let last = one.add.name.split(' ').next_back().unwrap_or_default();
+            doc.push(note(format!(
+                "cancel {} calls one off",
+                last.to_lowercase()
+            )));
+        }
     }
     if !p.done.is_empty() {
         doc.push(Block::Line(vec![]));

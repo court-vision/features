@@ -257,18 +257,29 @@ pub struct PlanMove {
     pub has_game: bool,
 }
 
+/// One day's lineup in a plan for several.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct PlanDay {
+    /// "Tue 12/22"
+    pub day: String,
+    pub moves: Vec<PlanMove>,
+}
+
 /// What a write will do, as the app plans it against your team now. Sent only after the y.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Plan {
     /// The plan's number, for the send.
     pub id: i64,
-    /// `lineup`, `add` or `drop`
+    /// `lineup`, `add`, `drop` or `cancel`
     pub kind: String,
     pub team: String,
     /// "Tue 12/22": the lineup's day, or the day a pickup is scheduled for.
     pub day: Option<String>,
     pub moves: Vec<PlanMove>,
+    /// The lineups of a plan for several days, soonest first; `day` and `moves` are a single day's.
+    pub days: Vec<PlanDay>,
     /// The days after it that ESPN carries a lineup into ("Wed–Sun").
     pub carries: Option<String>,
     pub add: Option<PlanPlayer>,

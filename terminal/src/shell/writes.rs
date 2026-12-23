@@ -1,5 +1,5 @@
-//! The writes: `swap`, `start`, `bench`, `add`, `drop`. A write names its players here (names,
-//! quoted names, macros), has the app plan it against your team as it stands, prints what it will
+//! The writes: `auto`, `swap`, `start`, `bench`, `ir`, `add`, `drop`, `cancel`. A write names its
+//! players here (names, quoted names, macros), has the app plan it against your team as it stands, prints what it will
 //! do, then asks `Send to ESPN? [y/N]` on the line below: `y` sends, anything else (Enter alone
 //! too) sends nothing. `-y` / `--yes` sends without asking, `--dry` only prints. Never the Week
 //! desk's tray (James, 2026-12-20).
@@ -9,10 +9,10 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use super::cmds::{macro_picks_in, many_doc, num, read_team, signed};
-use super::data::{Plan, PlanMove, PlanPlayer, Sent, TeamWeek};
+use super::data::{PickupsRead, Plan, PlanMove, PlanPlayer, Sent, TeamWeek};
 use super::paths::{fold, match_players, parse_macro, Macro, ShellPlayer, ShellTeam, Where};
 use super::print::{acc, bold, dim, down, err, mid, note, plain, up, warn, Block, Doc, Seg, Table};
-use super::{Cx, Interrupt};
+use super::{team, Cx, Interrupt};
 
 // ---------------------------------------------------------------------------
 // A write's line
@@ -290,7 +290,7 @@ pub(crate) async fn run(cx: &Cx, cmd: &str, words: &[String]) {
     let Some(mut week) = read_team(cx, &team, cmd).await else {
         return;
     };
-    let day = match cx.day_at(&asked) {
+    let mut day = match cx.day_at(&asked) {
         Ok(d) => d,
         Err(e) => return cx.print(vec![err(cmd, format!("{} has {e}", team.slug))]),
     };
@@ -302,7 +302,31 @@ pub(crate) async fn run(cx: &Cx, cmd: &str, words: &[String]) {
         "swap" => pick(cx, at, &line.main, 2, &mine, whose)
             .await
             .map(|p| json!({ "kind": "swap", "a": p[0].espn_id, "b": p[1].espn_id })),
-        "start" | "bench" => pick(cx, at, &line.main, 1, &mine, whose)
+        "auto" => {
+            let word = match &line.main[..] {
+                [] => None,
+                [Segment::Words(w)] if w.len() == 1 => Some(w[0].clone()),
+                _ => {
+                    return failed(
+                        cx,
+                        cmd,
+                        Miss::new("a day or week: help auto says what it takes"),
+                    )
+                }
+            };
+            let week = word.as_deref().is_some_and(|w| fold(w) == "week");
+            if let Some(w) = word.filter(|_| !week) {
+                match team::day_of(cx, cmd, &team, Some(&w)).await {
+                    Ok(named) => day = named.map(|d| d.index),
+                    Err(()) => return,
+                }
+            }
+            Ok(json!({ "kind": "auto", "week": week }))
+        }
+        "cancel" => waiting(cx, &team, &line.main)
+            .await
+            .map(|id| json!({ "kind": "cancel", "pickup": id })),
+        "start" | "bench" | "ir" => pick(cx, at, &line.main, 1, &mine, whose)
             .await
             .map(|p| json!({ "kind": cmd, "p": p[0].espn_id })),
         "drop" => pick(cx, at, &line.main, 1, &mine, whose)
@@ -352,6 +376,11 @@ pub(crate) async fn run(cx: &Cx, cmd: &str, words: &[String]) {
 /// asking and `--dry` sends nothing; a line run on its own, with nobody to ask, sends nothing. A
 /// plan not sent is let go of. False when the answer was ⌃C.
 async fn confirm(cx: &Cx, team: &ShellTeam, plan: &Plan, flags: &Flags) -> bool {
+    // Calling a pickup off is between you and Court Vision: ESPN never had it.
+    let (ask, done) = match plan.kind.as_str() {
+        "cancel" => ("  Call it off? ", "✓ done"),
+        _ => ("  Send to ESPN? ", "✓ sent"),
+    };
     if flags.dry {
         cx.tell("forget", json!({ "id": plan.id, "teamId": team.id }));
         cx.print(vec![note("--dry · nothing sent")]);
@@ -359,7 +388,7 @@ async fn confirm(cx: &Cx, team: &ShellTeam, plan: &Plan, flags: &Flags) -> bool 
     }
     if flags.yes {
         cx.print(vec![Block::Line(vec![
-            plain("  Send to ESPN? "),
+            plain(ask),
             dim("[y/N] "),
             plain("-y"),
         ])]);
@@ -371,7 +400,7 @@ async fn confirm(cx: &Cx, team: &ShellTeam, plan: &Plan, flags: &Flags) -> bool 
         )]);
         return true;
     } else {
-        let answer = cx.ask(vec![plain("  Send to ESPN? "), dim("[y/N] ")]).await;
+        let answer = cx.ask(vec![plain(ask), dim("[y/N] ")]).await;
         if !matches!(answer.trim().to_lowercase().as_str(), "y" | "yes") {
             cx.tell("forget", json!({ "id": plan.id, "teamId": team.id }));
             cx.fail();
@@ -379,7 +408,7 @@ async fn confirm(cx: &Cx, team: &ShellTeam, plan: &Plan, flags: &Flags) -> bool 
             return answer != "^C";
         }
     }
-    send(cx, team, plan.id).await;
+    send(cx, team, plan.id, done).await;
     true
 }
 
@@ -457,6 +486,46 @@ pub(crate) async fn ask_chips(cx: &Cx, chips: &[Proposed]) {
     }
 }
 
+/// The scheduled pickup a `cancel` names, by the player it is for.
+async fn waiting(cx: &Cx, team: &ShellTeam, segs: &[Segment]) -> Result<i64, Miss> {
+    cx.live(vec![note("reading the scheduled pickups…")]);
+    let args = json!({ "teamId": team.id, "what": "pickups", "query": {} });
+    let read = cx.get::<PickupsRead>("terminal", args).await;
+    let rows = read.map_err(|f| Miss::new(f.message))?.waiting;
+    if rows.is_empty() {
+        return Err(Miss::new("no pickup is waiting: nothing to call off"));
+    }
+    let named = match segs {
+        [Segment::Words(w)] => w.join(" "),
+        [] => {
+            let all: Vec<String> = rows
+                .iter()
+                .map(|r| format!("{} ({})", r.add.name, r.day))
+                .collect();
+            return Err(Miss::new(format!("which one? {}", all.join(", "))));
+        }
+        _ => return Err(Miss::new("name the player whose pickup it is")),
+    };
+    let mut pool: Vec<ShellPlayer> = vec![];
+    for r in &rows {
+        // The same player waited for twice is one name: his soonest goes.
+        if !pool.iter().any(|p| p.name == r.add.name) {
+            pool.push(ShellPlayer {
+                name: r.add.name.clone(),
+                team: r.team.clone(),
+                pos: None,
+                nba_id: r.add.nba_id,
+                espn_id: r.add.espn_id,
+                r#where: Where::Fa,
+            });
+        }
+    }
+    let one = name_one(&pool, &named, "pickup waiting for a player")?;
+    let row = rows.iter().find(|r| r.add.name == one.name);
+    row.map(|r| r.id)
+        .ok_or_else(|| Miss::new("no such pickup is waiting"))
+}
+
 fn failed(cx: &Cx, cmd: &str, m: Miss) {
     if m.many.is_empty() {
         cx.land(vec![err(cmd, m.error)]);
@@ -468,7 +537,7 @@ fn failed(cx: &Cx, cmd: &str, m: Miss) {
 }
 
 /// The send: ⌃C can't stop it once it is out.
-async fn send(cx: &Cx, team: &ShellTeam, id: i64) {
+async fn send(cx: &Cx, team: &ShellTeam, id: i64, done: &str) {
     cx.on_interrupt(Interrupt::Hold);
     cx.live(vec![note("sending…")]);
     // An answer says sent or not made; no answer (the call failed, or its answer didn't read)
@@ -503,7 +572,7 @@ async fn send(cx: &Cx, team: &ShellTeam, id: i64) {
         }
     );
     let mark = if sent.ok {
-        up("✓ sent")
+        up(done)
     } else {
         cx.fail();
         down("✗ not made")
@@ -518,7 +587,15 @@ async fn send(cx: &Cx, team: &ShellTeam, id: i64) {
 /// The plan, as the line above `Send to ESPN?`: what it moves, then what it does to the week.
 pub(crate) fn plan_doc(cx: &Cx, p: &Plan) -> Doc {
     let what = match p.kind.as_str() {
+        "lineup" if !p.days.is_empty() => match p.days.len() {
+            1 => "lineup · 1 day".to_string(),
+            n => format!("lineups · {n} days"),
+        },
         "lineup" => format!("lineup · {}", p.day.clone().unwrap_or_default()),
+        "cancel" => format!(
+            "cancel the pickup for {}",
+            p.day.clone().unwrap_or_default()
+        ),
         "add" => {
             let verb = if p.drop.is_some() {
                 "add and drop"
@@ -543,6 +620,25 @@ pub(crate) fn plan_doc(cx: &Cx, p: &Plan) -> Doc {
         dim(format!(" · {what}")),
     ])];
     let mut t = Table::plain();
+    for d in &p.days {
+        // The day is said once, on its first move.
+        for (i, m) in d.moves.iter().enumerate() {
+            let day = if i == 0 { d.day.as_str() } else { "" };
+            t = t.row([vec![vec![mid(day)]], move_row(cx, m)].concat());
+        }
+    }
+    if p.kind == "cancel" {
+        let rows = [(&p.add, "isn't picked up"), (&p.drop, "stays")];
+        for (who, what) in rows {
+            let Some(who) = who else { continue };
+            t = t.row(vec![
+                vec![cx.name(&who.who, Style::default())],
+                vec![dim(what)],
+            ]);
+        }
+        doc.push(Block::Table(t));
+        return doc;
+    }
     if p.kind == "lineup" {
         for m in &p.moves {
             t = t.row(move_row(cx, m));

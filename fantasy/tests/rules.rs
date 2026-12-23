@@ -334,7 +334,7 @@ fn november(day: u32) -> NaiveDate {
 
 /// One pickup waiting for the week's Thursday.
 fn waiting(add: Named, drop: Option<i64>) -> Holds {
-    let pending = vec![Pending { add, drop, date: november(12) }];
+    let pending = vec![Pending { add, drop, date: november(12), id: None, lane: false }];
     Holds { pending, week: Some((november(9), november(15))), ..Default::default() }
 }
 
