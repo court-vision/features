@@ -20,6 +20,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use chrono::{NaiveDate, NaiveDateTime};
 use indexmap::IndexMap;
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::coefficients::Coefficients;
@@ -78,7 +79,8 @@ pub struct State {
 }
 
 /// How a state came to be.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(rename = "StateBasis")]
 #[serde(rename_all = "snake_case")]
 pub enum Basis {
     /// Built as the data platform's stored morning came in, beside it and compared with it.
@@ -90,7 +92,7 @@ pub enum Basis {
 }
 
 /// The stored morning a state stands on.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct MorningRef {
     /// The state built as it came in.
     pub version: u64,
@@ -194,16 +196,16 @@ impl State {
 }
 
 /// The state an answer was priced against.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct StateRef {
     pub version: u64,
     pub as_of: NaiveDate,
     pub built_at: NaiveDateTime,
-    /// The stored snapshot it was built beside (`State::stored_run`).
+    /// The stored snapshot it was built beside.
     pub stored_run: Option<String>,
     #[serde(default)]
     pub basis: Basis,
-    /// The morning it stands on, and whether that matched the stored snapshot (`State::morning`).
+    /// The morning it stands on, and whether that matched the stored snapshot.
     #[serde(default)]
     pub morning: Option<MorningRef>,
 }
@@ -241,43 +243,47 @@ pub(crate) fn refuse<T>(reason: impl Into<String>) -> Result<T, Refused> {
 // ---- POST /v1/lines -------------------------------------------------------------------------------
 
 /// Which estimate a `lines` call reads.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(rename = "LinesView")]
 #[serde(rename_all = "snake_case")]
 pub enum View {
     /// The model: skill, role and games.
     #[default]
     Projection,
-    /// Recent form, which replaces the stored averages (step 7).
+    /// Recent form alone, as the stored averages have it. Refused until it is built.
     RecentForm,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// Players to price over a run of nights.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct LinesRequest {
     /// NBA player ids.
     pub players: Vec<i64>,
     /// The first and last night, both included.
     pub start: NaiveDate,
     pub end: NaiveDate,
-    /// One number per stat (`pts`, `reb`, ... as `LINE_KEYS`); with them each night carries a value,
-    /// without them the line itself.
+    /// One number per stat of a line (`pts`, `reb`, ...); with them each night carries a value, without
+    /// them the line itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub weights: Option<BTreeMap<String, f64>>,
     #[serde(default)]
     pub view: View,
     /// Each night also names the minutes each absent teammate's expected absence adds to his
-    /// (`Night::owed`) and his minutes with every regular available.
+    /// (`owed` on the night) and his minutes with every regular available.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub owed: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+/// What each player is expected to do on each night.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
 pub struct LinesResponse {
     pub state: StateRef,
     /// In the order asked.
     pub players: Vec<PlayerLines>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+/// One player over the range.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
 pub struct PlayerLines {
     pub player_id: i64,
     /// Why he could not be estimated; when set, nothing else is.
@@ -289,7 +295,9 @@ pub struct PlayerLines {
     pub window: Option<Window>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+/// One of his team's games.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+#[schemars(rename = "ProjectedNight")]
 pub struct Night {
     pub date: NaiveDate,
     pub opponent: Option<String>,
@@ -323,7 +331,8 @@ pub struct Night {
 }
 
 /// One teammate's share of the minutes his absence leaves to a player.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+#[schemars(rename = "OwedMinutes")]
 pub struct Owed {
     pub player_id: i64,
     pub minutes: f64,
@@ -379,7 +388,8 @@ fn owed_on(state: &State, p: &Projection, index: Option<usize>, minutes: f64) ->
 }
 
 /// The range's totals.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+#[schemars(rename = "ProjectedWindow")]
 pub struct Window {
     /// His team's games in the range.
     pub team_games: usize,

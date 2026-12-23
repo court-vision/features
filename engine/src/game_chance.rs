@@ -22,6 +22,7 @@
 //! finals-sized spread would say. `PRIOR_WEIGHT` is the share that keeps the tip's chance where the
 //! finals put it (`Phi(expected / 13.7)`; 12.75 fitted on the finals alone).
 
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 /// Points a home side is worth before anything else is known.
@@ -45,14 +46,16 @@ const QUARTER: f64 = 720.0;
 const OVERTIME: f64 = 300.0;
 
 /// Games played and the points scored minus allowed over them, summed.
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
+#[schemars(rename = "GameRecord")]
 pub struct Record {
     pub games: u32,
     pub margin: f64,
 }
 
 /// A side's record this season before the game, and last season's.
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
+#[schemars(rename = "GameSide")]
 pub struct Side {
     pub season: Record,
     #[serde(default)]
@@ -61,7 +64,8 @@ pub struct Side {
 
 /// One score snapshot: the period (1-4, then overtimes), the clock as the league's feed has it
 /// (`PT05M12.00S`), the score, and the status (1 scheduled, 2 in play, 3 final).
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[schemars(rename = "ScoreMoment")]
 pub struct Moment {
     pub period: Option<u32>,
     pub clock: Option<String>,
@@ -70,7 +74,8 @@ pub struct Moment {
     pub status: u8,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+/// One NBA game: both teams' records and the scores along the way.
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
 pub struct ChanceRequest {
     pub home: Side,
     pub away: Side,
@@ -78,7 +83,8 @@ pub struct ChanceRequest {
     pub moments: Vec<Moment>,
 }
 
-#[derive(Clone, Debug, Serialize)]
+/// The home side's chance of winning, before the tip and at each moment.
+#[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct ChanceAnswer {
     /// The home side's expected margin before the tip.
     pub expected_margin: f64,

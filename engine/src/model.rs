@@ -17,6 +17,7 @@ use std::collections::{HashMap, HashSet};
 
 use chrono::NaiveDate;
 use indexmap::IndexMap;
+use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::coefficients::{Coefficients, FG2, FG3, FT};
@@ -986,7 +987,8 @@ pub struct GameAhead {
 }
 
 /// What each part of the model read, kept on the stored row for the reasons shown later.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+#[schemars(rename = "ProjectionParts")]
 pub struct Parts {
     pub games_played: usize,
     pub season_minutes: Option<f64>,
@@ -1006,7 +1008,7 @@ pub struct Parts {
 }
 
 /// The season note whose role part was priced.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
 pub struct NotePart {
     pub id: i64,
     pub kind: String,
@@ -1021,7 +1023,7 @@ pub struct NotePart {
 }
 
 /// What was known about his absence, and the note it was read from.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
 pub struct KnownPart {
     pub out_next: bool,
     pub out_for_season: bool,

@@ -22,6 +22,7 @@
 use std::collections::{BTreeMap, HashSet};
 
 use chrono::{Datelike, NaiveDate, NaiveDateTime};
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::coefficients::Coefficients;
@@ -45,7 +46,8 @@ const MAX_USAGE: f64 = 2.0;
 pub struct Refused(pub String);
 
 /// Whose notes a build reads.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[schemars(rename = "NotesRead")]
 #[serde(rename_all = "snake_case")]
 pub enum Notes {
     /// The notes written by hand alone.
@@ -86,17 +88,16 @@ fn check_day(season: &str, as_of: NaiveDate) -> Result<(), Refused> {
 }
 
 /// A morning to build.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MorningRequest {
     pub season: String,
     /// The day to price from: its games count as played once their lines are in the game log.
     pub as_of: NaiveDate,
-    /// The builds to answer with, each at most once. Left out: the notes written by hand alone.
+    /// The builds to answer with, each at most once.
     #[serde(default = "hand_alone")]
     pub notes: Vec<Notes>,
-    /// Whether to answer with the season as the model reads it (`Reading`). Left out: no, and the
-    /// answer is the one it was before there was such a thing.
+    /// Whether to answer with the season as the model reads it.
     #[serde(default)]
     pub reading: bool,
 }
@@ -121,7 +122,8 @@ impl MorningRequest {
 }
 
 /// What the build read, whichever notes it was asked with.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+#[schemars(rename = "MorningRead")]
 pub struct Read {
     /// This season's box-score lines through the day, and the newest one's date.
     pub lines: usize,
@@ -138,7 +140,8 @@ pub struct Read {
 }
 
 /// One build of the morning.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+#[schemars(rename = "MorningBuild")]
 pub struct Built {
     /// Every projected player's row, in the order the model holds its players.
     pub rows: Vec<Row>,
@@ -154,7 +157,7 @@ pub struct Built {
 pub const RECENT_GAMES: usize = 5;
 
 /// One player as the model reads him on the morning.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
 pub struct PlayerRead {
     pub player_id: i64,
     /// The team the model projects him under.
@@ -173,9 +176,10 @@ pub struct PlayerRead {
 }
 
 /// One of a team's regulars: a player established at twenty minutes a game or more. He is one of
-/// `Reading::players`, read under this team, and says of him what that record says: the data
+/// the reading's `players`, read under this team, and says of him what that record says: the data
 /// platform refuses a reading where the two differ.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+#[schemars(rename = "TeamRegular")]
 pub struct Regular {
     pub player_id: i64,
     pub usual_minutes: f64,
@@ -185,7 +189,8 @@ pub struct Regular {
 
 /// The season as the model reads it on the morning, before any note: the same whichever builds
 /// are asked for.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+#[schemars(rename = "MorningReading")]
 pub struct Reading {
     /// Every player the model holds, in its order: first appearance in the box scores, then the
     /// projected players still waiting for a first game.
@@ -233,7 +238,8 @@ impl Reading {
 }
 
 /// The builds asked for.
-#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, JsonSchema)]
+#[schemars(rename = "MorningBuilds")]
 pub struct Builds {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hand: Option<Built>,
@@ -242,7 +248,7 @@ pub struct Builds {
 }
 
 /// A morning, built.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
 pub struct MorningAnswer {
     pub season: String,
     pub as_of: NaiveDate,
@@ -250,7 +256,7 @@ pub struct MorningAnswer {
     pub version: String,
     pub coefficients: String,
     pub read: Read,
-    /// The season as the model reads it, when asked for (`MorningRequest::reading`).
+    /// The season as the model reads it, when asked for.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reading: Option<Reading>,
     pub builds: Builds,
@@ -306,7 +312,7 @@ pub fn morning(inputs: &Inputs, coeffs: &Coefficients, kinds: &[Notes], reading:
 // ---- a note tried on a player ---------------------------------------------------------------------
 
 /// A season note as the projections editor would save it.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct TriedNote {
     /// When it would be saved, Eastern wall-clock time.
@@ -362,7 +368,7 @@ impl TriedNote {
 }
 
 /// One player, and the note to try on him.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct TryRequest {
     pub season: String,
@@ -386,10 +392,14 @@ impl TryRequest {
 
 /// One side of a preview: the line in a game he plays, the games he is expected to play from the
 /// day on (unrounded), and the runs of alike games the two are averaged over.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+#[schemars(rename = "PreviewSide")]
 pub struct Side {
+    /// Per game over the rest of the season.
     pub line: StoredLine,
+    /// The games he is expected to play.
     pub games: f64,
+    /// The games ahead, in runs of alike ones: first day, last day, games, chance, minutes, usage.
     pub timeline: Vec<Run>,
 }
 
@@ -404,7 +414,8 @@ impl Side {
 }
 
 /// How a note stands on the morning, as the editor shows it.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+#[schemars(rename = "NoteStanding")]
 pub struct Standing {
     /// `in_force`, `review_due` or `ended`.
     pub state: &'static str,
@@ -428,7 +439,7 @@ impl Standing {
 }
 
 /// One player before and after a note.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
 pub struct TryAnswer {
     pub player_id: i64,
     pub as_of: NaiveDate,
