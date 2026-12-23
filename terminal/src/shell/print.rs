@@ -4,6 +4,8 @@
 //! escape codes, the way any program prints to a terminal. Player names and app links are terminal
 //! hyperlinks (OSC 8): the pane opens them in the app, and iTerm or Ghostty open the page.
 
+use std::rc::Rc;
+
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
@@ -105,9 +107,10 @@ pub fn bold(t: impl Into<String>) -> Seg {
 }
 
 /// A drawing a command paints itself (a sparkline), `height` rows tall.
-pub type Draw = Box<dyn Fn(Rect, &mut Buffer)>;
+pub type Draw = Rc<dyn Fn(Rect, &mut Buffer)>;
 
 /// One piece of what a command prints.
+#[derive(Clone)]
 pub enum Block {
     /// One line. Longer than the screen, it runs on to the next row, as a terminal wraps a line.
     Line(Vec<Seg>),

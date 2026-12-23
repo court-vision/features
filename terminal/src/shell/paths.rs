@@ -508,6 +508,43 @@ fn fit(name: &str, q: &str) -> Option<u8> {
     }
 }
 
+/// What everyone calls a player where his name doesn't say it (`jok` and `bron` are in theirs).
+const CALLED: [(&str, &str); 21] = [
+    ("ad", "Anthony Davis"),
+    ("beard", "James Harden"),
+    ("dame", "Damian Lillard"),
+    ("dlo", "D'Angelo Russell"),
+    ("fvv", "Fred VanVleet"),
+    ("greekfreak", "Giannis Antetokounmpo"),
+    ("jdub", "Jalen Williams"),
+    ("jjj", "Jaren Jackson Jr."),
+    ("joker", "Nikola Jokic"),
+    ("kat", "Karl-Anthony Towns"),
+    ("kcp", "Kentavious Caldwell-Pope"),
+    ("kd", "Kevin Durant"),
+    ("klaw", "Kawhi Leonard"),
+    ("kp", "Kristaps Porzingis"),
+    ("melo", "LaMelo Ball"),
+    ("mpj", "Michael Porter Jr."),
+    ("naw", "Nickeil Alexander-Walker"),
+    ("sga", "Shai Gilgeous-Alexander"),
+    ("spida", "Donovan Mitchell"),
+    ("tjd", "Trayce Jackson-Davis"),
+    ("wemby", "Victor Wembanyama"),
+];
+
+/// The letters of a name, folded, without what stands between them: "J-Dub" is `jdub`.
+fn letters(name: &str) -> String {
+    fold(name).chars().filter(|c| c.is_alphanumeric()).collect()
+}
+
+/// The name of the player people call `q`: "wemby", "SGA", "the beard".
+pub fn called(q: &str) -> Option<&'static str> {
+    let q = letters(q);
+    let q = q.strip_prefix("the").unwrap_or(&q);
+    CALLED.iter().find(|(nick, _)| *nick == q).map(|c| c.1)
+}
+
 /// The fit of letters found only somewhere inside a name.
 const ANYWHERE: u8 = 4;
 
@@ -521,6 +558,7 @@ fn ranked<'a>(players: &'a [ShellPlayer], query: &str) -> Vec<(&'a ShellPlayer, 
     if q.is_empty() {
         return vec![];
     }
+    let nick = called(&q).map(letters);
     let mut seen = HashSet::new();
     let mut scored: Vec<(&ShellPlayer, u8, usize)> = vec![];
     for (i, p) in players.iter().enumerate() {
@@ -528,9 +566,11 @@ fn ranked<'a>(players: &'a [ShellPlayer], query: &str) -> Vec<(&'a ShellPlayer, 
         if seen.contains(&key) {
             continue;
         }
-        let Some(rank) = fit(&fold(&p.name), &q) else {
-            continue;
+        let rank = match &nick {
+            Some(n) if *n == letters(&p.name) => Some(0),
+            _ => fit(&fold(&p.name), &q),
         };
+        let Some(rank) = rank else { continue };
         seen.insert(key);
         scored.push((p, rank, i));
     }
@@ -555,9 +595,15 @@ fn where_order(w: Where) -> u8 {
 }
 
 /// The players a name in a command names, best first. Letters found only inside a name count
-/// when nothing fits better, so `stats bron` is LeBron and `stats al` stays Al Horford.
+/// when nothing fits better, so `stats bron` is LeBron and `stats al` stays Al Horford. What
+/// everyone calls a player names him alone.
 pub fn match_players<'a>(players: &'a [ShellPlayer], query: &str) -> Vec<&'a ShellPlayer> {
     let all = ranked(players, query);
+    if let Some(name) = called(query).map(letters) {
+        if let Some((him, _)) = all.iter().find(|(p, _)| letters(&p.name) == name) {
+            return vec![him];
+        }
+    }
     let better = all.iter().any(|(_, r)| *r < ANYWHERE);
     all.into_iter()
         .filter(|(_, r)| !better || *r < ANYWHERE)
@@ -943,6 +989,19 @@ fn names_in(words: &[&str], pool: &[ShellPlayer]) -> Vec<String> {
     out
 }
 
+/// The spots `mv` takes that start with `word`, besides the lineup's own (`UT`).
+fn spots(word: &str) -> Vec<Candidate> {
+    let q = fold(word);
+    let all = [("bench", "sits him"), ("ir", "an injured player's spot")];
+    let fit = all.into_iter().filter(|(s, _)| s.starts_with(&q));
+    fit.map(|(s, note)| Candidate {
+        value: format!("{s} "),
+        label: s.into(),
+        note: Some(note.into()),
+    })
+    .collect()
+}
+
 /// What can come next in a write when nothing is typed where the caret is: the players it still
 /// needs (two for a swap, one otherwise; an add's free agent, then after `drop` one of yours),
 /// then for an add `drop`. The flags are listed only once `-` is typed: `-y` sends without the
@@ -967,7 +1026,7 @@ fn next_in_write(
         (ArgKind::Add, Some(d)) => (&words[d + 1..], 1, Where::Roster),
         _ => (
             &words[..],
-            if name == "swap" { 2 } else { 1 },
+            if matches!(name, "swap" | "mv") { 2 } else { 1 },
             Where::Roster,
         ),
     };
@@ -988,7 +1047,11 @@ fn next_in_write(
             .into_iter()
             .filter(|p| !named.contains(&fold(&p.name)))
             .collect();
-        return listed(line.len(), pick_players(left, " "));
+        // `mv` takes where he goes as well as whose place he takes.
+        let spots = (name == "mv" && !named.is_empty()).then(|| spots(""));
+        let mut next = spots.unwrap_or_default();
+        next.extend(pick_players(left, " "));
+        return listed(line.len(), next);
     }
     let mut next = vec![];
     if kind == ArgKind::Add && drop_at.is_none() {
@@ -1102,7 +1165,19 @@ pub fn complete(c: &CompleteIn) -> Option<Completion> {
                 .filter(|p| p.r#where == want)
                 .cloned()
                 .collect();
-            name_completion(line, from, &pool)
+            let named = name_completion(line, from, &pool);
+            let mut spots = match name == "mv" && word_start > arg_start {
+                true => spots(word),
+                false => vec![],
+            };
+            match named {
+                // A longer run of words names someone: that is what is being typed.
+                Some(n) if spots.is_empty() || n.start != word_start => Some(n),
+                n => {
+                    spots.extend(n.map(|n| n.candidates).unwrap_or_default());
+                    listed(word_start, spots)
+                }
+            }
         }
         ArgKind::Player => {
             if arg.starts_with('@') {
@@ -1345,6 +1420,33 @@ mod tests {
         assert_eq!(hits, vec!["Jalen Williams", "Jaren Jackson Jr."]);
         assert_eq!(match_players(&pool, "jackson")[0].name, "Jaren Jackson Jr.");
         assert_eq!(match_players(&pool, "wemb")[0].name, "Victor Wembanyama");
+    }
+
+    #[test]
+    fn what_everyone_calls_them() {
+        let pool = vec![
+            p("Adem Bona", Where::Roster),
+            p("Anthony Davis", Where::Fa),
+            p("Victor Wembanyama", Where::Opp),
+            p("Nikola Jokić", Where::Opp),
+            p("Jalen Williams", Where::Fa),
+            p("Kristaps Porziņģis", Where::Fa),
+        ];
+        for (q, name) in [
+            ("wemby", "Victor Wembanyama"),
+            ("Joker", "Nikola Jokić"),
+            ("j-dub", "Jalen Williams"),
+            ("ad", "Anthony Davis"),
+            ("KP", "Kristaps Porziņģis"),
+            ("ade", "Adem Bona"),
+        ] {
+            let hits = match_players(&pool, q);
+            assert_eq!(hits.len(), 1, "{q}");
+            assert_eq!(hits[0].name, name, "{q}");
+        }
+        // Nobody of that name here: the letters count as any do.
+        assert_eq!(match_players(&pool[..1], "ad")[0].name, "Adem Bona");
+        assert_eq!(called("the beard"), Some("James Harden"));
     }
 
     #[test]

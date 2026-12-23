@@ -22,6 +22,7 @@ mod store;
 use std::process::ExitCode;
 
 use crate::shell::paths::fold;
+use crate::shell::unix::{self, line_of};
 use api::Api;
 use run::Needs;
 use store::{Account, Store};
@@ -90,7 +91,7 @@ fn start(args: &[String]) -> Result<u8, String> {
                 &api(&account),
                 &store,
                 account.as_ref(),
-                &joined(args),
+                &line_of(args),
                 needs(name, args),
             )?;
             return Ok(end.code);
@@ -124,25 +125,14 @@ fn command(args: &[String]) -> (Option<String>, &[String]) {
     (args.first().map(|a| fold(a)), args)
 }
 
-/// The words your own shell split, as one line of cv's: a word with a space in it (a name, a
-/// question, quoted there) is quoted again.
-fn joined(args: &[String]) -> String {
-    let quoted = args.iter().map(|a| {
-        let a = a.replace(['\r', '\n'], " ");
-        if !a.is_empty() && !a.contains(char::is_whitespace) && !a.starts_with(['"', '\'']) {
-            a
-        } else if a.contains('"') {
-            format!("'{a}'")
-        } else {
-            format!("\"{a}\"")
-        }
-    });
-    quoted.collect::<Vec<_>>().join(" ")
-}
-
 /// What a line needs of your terminal: only one that asks, or draws a whole screen, takes its keys
 /// (what you type while the others run is for your own shell).
 fn needs(name: &str, args: &[String]) -> Needs {
+    // `top` is `matchup --watch`, `rm -f` is `drop -y`: what a line really runs says.
+    let words = [&[name.to_string()], args.get(1..).unwrap_or_default()].concat();
+    if let Some(own) = unix::meant(&words) {
+        return needs(&own[0], &own);
+    }
     let has = |flags: &[&str]| args.iter().any(|a| flags.contains(&a.as_str()));
     match name {
         "help" | "macros" | "history" | "whoami" => Needs::Nothing,
@@ -152,8 +142,15 @@ fn needs(name: &str, args: &[String]) -> Needs {
         {
             Needs::Keys
         }
-        // It stays up until ⌃C, which leaves the whole matchup printed.
+        "mv" if !has(&["-f", "-y", "--yes", "--dry"]) => Needs::Keys,
+        // `at thu add sochan`: as the command it runs that day.
+        "at" => match args.get(2..) {
+            Some(own) if !own.is_empty() => needs(&fold(&own[0]), own),
+            _ => Needs::Teams,
+        },
+        // They stay up until ⌃C, which leaves what they show printed.
         "matchup" if has(&["-w", "--watch"]) => Needs::Keys,
+        "watch" => Needs::Keys,
         _ => Needs::Teams,
     }
 }
@@ -174,11 +171,13 @@ mod tests {
             &["dime", "who sits, \"The Alien\" or Sabonis?"],
             &["stats", "wemby"],
             &["cd", ""],
+            &["watch", "games | grep SAS"],
+            &["grep", "C|PF"],
         ] {
-            assert_eq!(tokenize(&joined(&words(args))), words(args));
+            assert_eq!(tokenize(&line_of(&words(args))), words(args));
         }
         // A question is read as it was typed, not by its words.
-        let line = joined(&words(&["dime", "what's  up?"]));
+        let line = line_of(&words(&["dime", "what's  up?"]));
         assert_eq!(unquote(line.strip_prefix("dime").unwrap()), "what's  up?");
     }
 
@@ -206,5 +205,30 @@ mod tests {
         assert_eq!(of(&["VIEW", "wemby"]), Needs::Keys);
         assert_eq!(of(&["cv", "Bench", "wemby"]), Needs::Keys);
         assert_eq!(of(&["help"]), Needs::Nothing);
+        // A Unix name, as what it stands for.
+        for keys in [
+            &["top"][..],
+            &["watch", "games"],
+            &["less", "wemby"],
+            &["rm", "wemby"],
+            &["mv", "wemby", "bench"],
+            &["atrm", "wemby"],
+            &["at", "thu", "add", "wemby"],
+        ] {
+            assert_eq!(of(keys), Needs::Keys, "{keys:?}");
+        }
+        for not in [
+            &["rm", "wemby", "-f"][..],
+            &["mv", "wemby", "bench", "-f"],
+            &["at", "thu", "add", "wemby", "-y"],
+            &["at", "thu", "games"],
+            &["at", "thu"],
+            &["df"],
+            &["tail", "-f", "spurs"],
+            &["git", "status"],
+        ] {
+            assert_eq!(of(not), Needs::Teams, "{not:?}");
+        }
+        assert_eq!(of(&["man", "fa"]), Needs::Nothing);
     }
 }

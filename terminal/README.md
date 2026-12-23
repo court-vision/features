@@ -54,6 +54,24 @@ answers (`terminal-host.ts` in the frontend); in `cv` the API and the live wire 
 has each call's request), with your terminal and your browser. So nothing in the shell may depend on
 the browser. A call the server doesn't answer yet says so instead of failing.
 
+## Named as on any Unix
+
+Where a Unix name means the same thing, it works (`src/shell/unix.rs`). Most are another name for a
+command of the shell's own, and the writes among them print their plan and ask, whatever they are called:
+
+- **To watch:** `top` (the matchup, kept up to date), `tail -f` (the plays as they come), `watch <command>`
+  (any reading the scores change, run again each time they do; nothing asks on a timer), `who` (who is on
+  the court now).
+- **To move and let go:** `mv wemby bench` (or `ir`, `UT`, or a player whose place he takes), `rm <player>`,
+  `at thu add <player>`, `atq`, `atrm <player>`. `-f` doesn't ask, as `-y`.
+- **To look things up:** `diff wemby jokic` and `diff tue wed`, `git log` (the moves made) and `git status`
+  (those worth making), `df` (the adds and spots left), `whereis <player>`, `less`, `man`.
+- **Pipes** (`src/shell/pipe.rs`): `fa | grep C | sort -r fpts | head -5`. `grep`, `sort`, `head`, `tail` and
+  `wc` work on a table's rows, so its heading stays and a name stays a link. In your own terminal
+  `cv fa | grep C` is your shell's pipe, and gets plain text.
+
+What everyone calls a player names him too: `wemby`, `joker`, `sga` (`CALLED` in `src/shell/paths.rs`).
+
 ## `view`: the whole screen
 
 `view` is the one way into anything that takes the whole screen (the alternate screen, as a TUI
@@ -87,6 +105,7 @@ terminal's, decides how it looks.
 | `src/shell/print.rs` | output as ratatui buffers, then rows of escape codes, links included |
 | `src/shell/cmds.rs` | the commands, and `help` |
 | `src/shell/team.rs` | a team day to day: `today`, `matchup`, `roster`, `fa`, `games`, `news`, `pickups` |
+| `src/shell/unix.rs`, `src/shell/pipe.rs` | the Unix names (`top`, `mv`, `at`, `git log`), and pipes (`grep`, `sort`, `head`, `wc`) |
 | `src/shell/writes.rs` | `swap`, `start`, `bench`, `add`, `drop`, `ir`, `auto`, `cancel`: the plan, `Send to ESPN? [y/N]`, the send |
 | `src/shell/dime.rs` | `dime`: Dime's answer as it streams |
 | `src/shell/watch.rs` | `matchup --watch`: the matchup redrawn as the live wire pushes box scores |

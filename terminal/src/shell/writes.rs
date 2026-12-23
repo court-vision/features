@@ -264,6 +264,15 @@ struct Planned {
 }
 
 pub(crate) async fn run(cx: &Cx, cmd: &str, words: &[String]) {
+    write(cx, cmd, words, None).await;
+}
+
+/// `mv <player> UT`: into that very spot, where `start` takes the first he can play.
+pub(crate) async fn into_spot(cx: &Cx, words: &[String], spot: &str) {
+    write(cx, "mv", words, Some(spot)).await;
+}
+
+async fn write(cx: &Cx, cmd: &str, words: &[String], spot: Option<&str>) {
     let line = parse_line(words, cmd == "add");
     if let Some(u) = line.unknown.first() {
         let why = if u.starts_with('@') {
@@ -329,6 +338,9 @@ pub(crate) async fn run(cx: &Cx, cmd: &str, words: &[String]) {
         "start" | "bench" | "ir" => pick(cx, at, &line.main, 1, &mine, whose)
             .await
             .map(|p| json!({ "kind": cmd, "p": p[0].espn_id })),
+        "mv" => pick(cx, at, &line.main, 1, &mine, whose)
+            .await
+            .map(|p| json!({ "kind": "move", "p": p[0].espn_id, "slot": spot })),
         "drop" => pick(cx, at, &line.main, 1, &mine, whose)
             .await
             .map(|p| json!({ "kind": "drop", "p": p[0].espn_id })),
@@ -778,10 +790,10 @@ mod tests {
             p("Derrick White", 3),
             p("Coby White", 4),
         ];
-        let two = split_two(&words("wemby maxey"), &pool, "player");
-        assert!(two.is_err(), "wemby is a nickname the names don't hold");
-        let two = split_two(&words("wembanyama maxey"), &pool, "player").unwrap();
-        assert_eq!((two[0].espn_id, two[1].espn_id), (Some(1), Some(2)));
+        for line in ["wembanyama maxey", "wemby maxey"] {
+            let two = split_two(&words(line), &pool, "player").unwrap();
+            assert_eq!((two[0].espn_id, two[1].espn_id), (Some(1), Some(2)));
+        }
         let miss = split_two(&words("maxey white"), &pool, "player").unwrap_err();
         assert_eq!(miss.many.len(), 2, "which White: {miss:?}");
         assert!(name_one(&pool, "derrick white", "player").is_ok());

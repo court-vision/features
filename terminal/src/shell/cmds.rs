@@ -20,7 +20,7 @@ use super::paths::{
 use super::print::{
     acc, bold, dim, down, err, live, mid, note, plain, up, warn, Block, Doc, Seg, Table,
 };
-use super::{dime, game, plays, team, writes, Cx, Failure};
+use super::{dime, game, paths, pipe, plays, team, unix, writes, Cx, Failure, Fut};
 use crate::data::{GameLog, PlayerStats};
 
 /// Each command: its name, what Tab completes after it, and its line in `help`.
@@ -183,6 +183,7 @@ pub(crate) const SIGN_IN: [(&str, &str); 3] = [
 /// The commands where the shell runs: the command line has its own beside the rest.
 pub(crate) fn commands(home: &str) -> Vec<(&'static str, ArgKind, &'static str)> {
     let mut all = TABLE.to_vec();
+    all.extend(unix::NAMES.map(|(name, kind, _, about)| (name, kind, about)));
     if home == "cli" {
         all.extend(SIGN_IN.map(|(name, about)| (name, ArgKind::None, about)));
     }
@@ -228,6 +229,38 @@ pub(crate) fn find(name: &str) -> Option<usize> {
     TABLE.iter().position(|(n, _, _)| *n == name)
 }
 
+/// Runs a line of one command, as it was typed or as another command hands it on (`at`, `rm`).
+pub(crate) fn run_line(cx: Cx, line: String) -> Fut<()> {
+    Box::pin(async move {
+        let words = paths::tokenize(&line);
+        let Some(first) = words.first() else { return };
+        let name = fold(first);
+        let lead = line.trim_start();
+        let rest = lead.find(char::is_whitespace).map_or("", |i| &lead[i..]);
+        match find(&name) {
+            Some(cmd) => run(cx, cmd, words[1..].to_vec(), rest.to_string()).await,
+            None if unix::knows(&name) => unix::run(cx, words).await,
+            None => {
+                cx.fail();
+                cx.print(vec![no_such(first)]);
+            }
+        }
+    })
+}
+
+/// What a line that names no command prints.
+pub(crate) fn no_such(name: &str) -> Block {
+    let why = match pipe::FILTERS.iter().any(|(n, ..)| *n == fold(name)) {
+        true => format!(" {name} works on what a command prints "),
+        false => format!(" command not found: {name} "),
+    };
+    let say = match why.contains("not found") {
+        true => "· help lists them".to_string(),
+        false => format!("· fa | {name}"),
+    };
+    Block::Line(vec![down("cv:"), plain(why), dim(say)])
+}
+
 /// Runs one command: `args` are the line's words after its name, `rest` the line after it as typed.
 pub(crate) async fn run(cx: Cx, cmd: usize, args: Vec<String>, rest: String) {
     match TABLE[cmd].0 {
@@ -235,8 +268,7 @@ pub(crate) async fn run(cx: Cx, cmd: usize, args: Vec<String>, rest: String) {
         "ls" => ls(&cx, &args).await,
         "cat" => cat(&cx, &args).await,
         "pwd" => {
-            let cwd = cx.st(|s| s.cwd.clone().unwrap_or_default());
-            cx.print(vec![Block::Line(vec![plain(path_text(&cwd))])]);
+            cx.print(vec![Block::Line(vec![plain(path_text(&cx.cwd()))])]);
         }
         "nav" => nav(&cx, &args).await,
         "today" => team::today(&cx, &args).await,
@@ -267,7 +299,10 @@ pub(crate) async fn run(cx: Cx, cmd: usize, args: Vec<String>, rest: String) {
 
 impl Cx {
     pub(crate) fn cwd(&self) -> Vec<String> {
-        self.st(|s| s.cwd.clone().unwrap_or_default())
+        match &self.folder {
+            Some(f) => f.to_vec(),
+            None => self.st(|s| s.cwd.clone().unwrap_or_default()),
+        }
     }
 
     /// The pane (`pane`) or the command line (`cli`).
@@ -863,6 +898,7 @@ pub(crate) async fn name_player(cx: &Cx, cmd: &str, q: &str) -> Option<ShellPlay
         return None;
     }
     cx.live(vec![note(format!("looking for {q}…"))]);
+    let q = paths::called(q).unwrap_or(q);
     let found: Vec<Found> = match cx.get("search", json!({ "q": q })).await {
         Ok(f) => f,
         Err(_) => {
@@ -1105,7 +1141,7 @@ fn spark(s: &PlayerStats) -> Option<Block> {
     Some(Block::Draw {
         height: 3,
         indent: 2,
-        draw: Box::new(move |area: Rect, buf: &mut Buffer| {
+        draw: Rc::new(move |area: Rect, buf: &mut Buffer| {
             // The newest games, as many as fit; a label under them.
             let width = area.width as usize;
             let shown = &values[n.saturating_sub(width)..];
@@ -1263,27 +1299,58 @@ pub(crate) async fn whoami(cx: Cx) {
 }
 
 fn help(cx: &Cx, args: &[String]) {
-    let commands = commands(&cx.home());
-    let one = match args.first() {
-        Some(a) => match commands.iter().position(|(n, _, _)| *n == fold(a)) {
-            Some(i) => Some(i),
-            None => return cx.print(vec![err("help", format!("no command {a}"))]),
-        },
-        None => None,
+    type Line = (&'static str, &'static str, &'static str);
+    let own = TABLE.iter().zip(USAGE);
+    let mut own: Vec<Line> = own
+        .map(|((name, _, about), usage)| (*name, usage, *about))
+        .collect();
+    if cx.home() == "cli" {
+        own.extend(SIGN_IN.map(|(name, about)| (name, "", about)));
+    }
+    let of = |all: &[(&'static str, ArgKind, &'static str, &'static str)]| {
+        let lines = all
+            .iter()
+            .map(|(name, _, usage, about)| (*name, *usage, *about));
+        lines.collect::<Vec<Line>>()
     };
-    let mut t = Table::plain();
-    for (i, (name, _, about)) in commands.iter().enumerate() {
-        if one.is_some_and(|o| o != i) {
+    let parts = [
+        ("", own),
+        ("as on any Unix, for a fantasy team", of(&unix::NAMES)),
+        (
+            "after a |, on what a command prints: fa | grep C | head -5",
+            of(&pipe::FILTERS),
+        ),
+    ];
+    let one = args.first().map(|a| fold(a));
+    if let Some(name) = &one {
+        if !parts
+            .iter()
+            .any(|(_, lines)| lines.iter().any(|(n, ..)| n == name))
+        {
+            return cx.print(vec![err("help", format!("no command {}", args[0]))]);
+        }
+    }
+    let mut doc = vec![];
+    for (title, lines) in parts {
+        let lines = lines
+            .into_iter()
+            .filter(|(n, ..)| one.as_ref().is_none_or(|o| o == n));
+        let t = lines.fold(Table::plain(), |t, (name, usage, about)| {
+            t.row(vec![vec![bold(name), plain(usage)], vec![dim(about)]])
+        });
+        if t.rows.is_empty() {
             continue;
         }
-        let usage = USAGE.get(i).copied().unwrap_or("");
-        t = t.row(vec![vec![bold(*name), plain(usage)], vec![dim(*about)]]);
+        if one.is_none() && !title.is_empty() {
+            doc.push(Block::Line(vec![]));
+            doc.push(note(title));
+        }
+        doc.push(Block::Table(t));
     }
-    let mut doc = vec![Block::Table(t)];
-    if one.is_some_and(|i| TABLE[i].0 == "plays") {
+    if one.as_deref() == Some("plays") {
         doc.extend(plays::help_doc());
     }
-    if one.is_some_and(|i| TABLE[i].0 == "view") {
+    if one.as_deref() == Some("view") {
         doc.extend(game::help_doc());
     }
     if one.is_none() {
