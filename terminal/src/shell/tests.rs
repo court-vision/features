@@ -2890,6 +2890,19 @@ fn git_log_lists_the_moves_made() {
         all.contains("+ Jeremy Sochan") && all.contains("for Thu 12/24"),
         "{all}"
     );
+    // On a narrow screen it reads as git's own: each move's head, then who went where.
+    resize_to(&mut t, 50, 24);
+    t.run("clear").run("git log -2");
+    let all = t.all();
+    for row in [
+        "  w812  5:12P  you",
+        "    ↑ Derrick White  BE → G",
+        "    ↓ Josh Hart  G → BE  no game today",
+        "  p44  Tue 9:00A  scheduled pickup · for Thu",
+        "    + Jeremy Sochan",
+    ] {
+        assert!(all.contains(row), "{row}\n{all}");
+    }
     t.run("git log many");
     assert!(t.all().contains("git: how many is \"many\"?"));
     t.host
@@ -2986,4 +2999,21 @@ fn chmod_locks_a_player_against_drops() {
     t.run("chmod wemby");
     assert!(t.all().contains("chmod: -w <player> so nothing drops him"));
     assert_eq!(t.host.calls_of("plan").len(), 3);
+}
+
+#[test]
+fn a_pipe_leaves_its_rows_in_the_layout_that_fits() {
+    let mut t = term();
+    t.host.answer("terminal", |_| Ok(matchup_answer()));
+    resize_to(&mut t, 54, 24);
+    // Found by the game the narrow layout leaves out, and shown with whole columns.
+    t.run("matchup | grep LAL");
+    let all = t.all();
+    assert!(
+        all.contains("  Victor Wembanyama  41.5  ◂ C     33.0  Derrick White"),
+        "{all}"
+    );
+    // Sorted by the game, the game stays.
+    t.run("clear").run("matchup | sort -r 2");
+    assert!(t.all().contains("LAL"), "{}", t.all());
 }

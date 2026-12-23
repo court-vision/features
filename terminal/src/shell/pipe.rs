@@ -227,7 +227,8 @@ fn kept(doc: Doc, keep: impl Fn(&[&Seg]) -> bool) -> Doc {
     doc.into_iter()
         .filter_map(|b| match b {
             Block::Table(mut t) => {
-                t.rows.retain(|r| line(&cells(r)));
+                let keeps = |i: &usize| line(&cells(&t.rows[*i]));
+                t.pick(&(0..t.rows.len()).filter(keeps).collect::<Vec<_>>());
                 (!t.rows.is_empty()).then_some(Block::Table(t))
             }
             Block::Line(segs) => line(&segs).then_some(Block::Line(segs)),
@@ -270,7 +271,7 @@ fn picked(doc: Doc, take: impl Fn(usize, usize) -> bool) -> Doc {
     doc.into_iter()
         .filter_map(|b| match b {
             Block::Table(mut t) => {
-                t.rows.retain(|_| next());
+                t.pick(&(0..t.rows.len()).filter(|_| next()).collect::<Vec<_>>());
                 (!t.rows.is_empty()).then_some(Block::Table(t))
             }
             Block::Line(s) if !tables && !blank(&s) => next().then_some(Block::Line(s)),
@@ -322,8 +323,14 @@ fn sorted(mut doc: Doc, by: Option<&str>, back: bool) -> Result<Doc, String> {
             continue;
         };
         found = true;
-        t.rows.sort_by(|a, b| {
-            let (a, b) = (key(a.get(i)), key(b.get(i)));
+        // What it is sorted by stays on the screen: only a layout with that heading may stand in.
+        let head = t.head.as_ref().and_then(|h| h.get(i));
+        let head = head.cloned().unwrap_or_default();
+        let has = |n: &Table| n.head.iter().flatten().any(|h| *h == head);
+        t.narrower.retain(|n| !head.is_empty() && has(n));
+        let mut order: Vec<usize> = (0..t.rows.len()).collect();
+        order.sort_by(|a, b| {
+            let (a, b) = (key(t.rows[*a].get(i)), key(t.rows[*b].get(i)));
             let order = match (&a, &b) {
                 (Key::Nothing, Key::Nothing) => return Ordering::Equal,
                 (Key::Nothing, _) => return Ordering::Greater,
@@ -339,6 +346,7 @@ fn sorted(mut doc: Doc, by: Option<&str>, back: bool) -> Result<Doc, String> {
                 order
             }
         });
+        t.pick(&order);
     }
     match by {
         Some(c) if !found && heads.is_empty() => Err(format!("no table here to sort by {c}")),
@@ -388,7 +396,7 @@ pub(crate) async fn run(cx: Cx, first: String, filters: Vec<Filter>) {
         // Into another program, nothing is nothing.
         doc.extend((!cx.batch()).then(|| note(NO_ROW)));
     }
-    cx.print(doc);
+    cx.print(fitted(cx.st(|s| s.cols), doc));
 }
 
 /// What a line prints, its pipes worked and its errors in it: what `watch` shows.
@@ -413,7 +421,17 @@ pub(crate) async fn output(cx: &Cx, line: &str) -> Doc {
     if doc.is_empty() && stages.len() > 1 && !cx.batch() {
         doc.push(note(NO_ROW));
     }
-    doc
+    fitted(cx.st(|s| s.cols), doc)
+}
+
+/// What the pipes left, each table in the layout that fits the screen.
+fn fitted(cols: u16, doc: Doc) -> Doc {
+    doc.into_iter()
+        .map(|b| match b {
+            Block::Table(t) => Block::Table(t.fitted(cols)),
+            b => b,
+        })
+        .collect()
 }
 
 #[cfg(test)]

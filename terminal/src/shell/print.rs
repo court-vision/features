@@ -18,14 +18,34 @@ pub struct Seg {
     pub text: String,
     pub style: Style,
     pub link: Option<String>,
+    /// What a table too wide for the screen prints instead: a player's name with his first name's
+    /// letter.
+    pub short: Option<String>,
+}
+
+/// "Victor Wembanyama" as "V. Wembanyama".
+pub fn initial(name: &str) -> String {
+    match (name.chars().next(), name.split_once(' ')) {
+        (Some(c), Some((_, rest))) if !name.contains(". ") => format!("{c}. {rest}"),
+        _ => name.to_string(),
+    }
 }
 
 impl Seg {
+    /// A player's name: a table with no room for it whole prints it as [`initial`] does.
+    pub fn name(name: &str, style: Style) -> Self {
+        Seg {
+            short: Some(initial(name)),
+            ..Seg::new(name, style)
+        }
+    }
+
     pub fn new(text: impl Into<String>, style: Style) -> Self {
         Seg {
             text: text.into(),
             style,
             link: None,
+            short: None,
         }
     }
 
@@ -38,6 +58,14 @@ impl Seg {
 
     pub fn width(&self) -> usize {
         self.text.width()
+    }
+
+    /// Its text in a table, `short` where that is too wide for the screen.
+    fn told(&self, short: bool) -> &str {
+        match &self.short {
+            Some(s) if short => s,
+            _ => &self.text,
+        }
     }
 }
 
@@ -119,7 +147,8 @@ pub enum Block {
     /// Prose: words wrap at the screen's edge, every row `indent` cells in.
     Para { segs: Vec<Seg>, indent: u16 },
     /// Rows of cells in columns, `indent` cells in, two cells between columns. A column fits its
-    /// widest cell; on a narrow screen the widest columns give way and their cells end in "…".
+    /// widest cell; on a narrow screen players go by their first name's letter, then the widest
+    /// columns give way and their cells end in "…".
     Table(Table),
     /// A drawing of its own, `height` rows tall, from `indent` cells in.
     Draw {
@@ -141,6 +170,8 @@ pub struct Table {
     /// Rows (the heading counts as one) printed already: still measured for the columns' widths,
     /// not drawn again.
     skip: usize,
+    /// The same rows laid out for a narrower screen, widest first ([`Table::fitted`]).
+    pub narrower: Vec<Table>,
 }
 
 impl Table {
@@ -157,6 +188,7 @@ impl Table {
             indent: 2,
             tail: None,
             skip: 0,
+            narrower: vec![],
         }
     }
 
@@ -178,8 +210,28 @@ impl Table {
         self
     }
 
-    /// How wide each column is with nothing cut.
-    fn widths(&self) -> Vec<usize> {
+    /// Its rows at these places, in this order, here and in its narrower layouts.
+    pub fn pick(&mut self, places: &[usize]) {
+        let rows = places.iter().filter_map(|i| self.rows.get(*i).cloned());
+        self.rows = rows.collect();
+        self.narrower.iter_mut().for_each(|t| t.pick(places));
+    }
+
+    /// The widest of its layouts that fits a screen `cols` wide, or the narrowest.
+    pub fn fitted(mut self, cols: u16) -> Table {
+        let narrower = std::mem::take(&mut self.narrower);
+        let mut out = self;
+        for t in narrower {
+            if out.fits(cols) {
+                break;
+            }
+            out = t;
+        }
+        out
+    }
+
+    /// How wide each column is with nothing cut, the players' names whole or `short`.
+    fn widths(&self, short: bool) -> Vec<usize> {
         let heads = self.head.iter().map(|h| {
             h.iter()
                 .map(|s| UnicodeWidthStr::width(s.as_str()))
@@ -188,7 +240,7 @@ impl Table {
         let rows = self
             .rows
             .iter()
-            .map(|r| r.iter().map(|c| c.iter().map(Seg::width).sum()).collect());
+            .map(|r| r.iter().map(|c| cell_width(c, short)).collect());
         let mut out: Vec<usize> = vec![];
         for row in heads.chain(rows).collect::<Vec<Vec<usize>>>() {
             out.resize(out.len().max(row.len()), 0);
@@ -202,7 +254,7 @@ impl Table {
     /// Whether it fits a screen `cols` wide with nothing cut but its last column, and that only as
     /// far as [`Table::tail`] lets it: what a command with a narrower layout to fall back on asks first.
     pub fn fits(&self, cols: u16) -> bool {
-        let mut widths = self.widths();
+        let mut widths = self.widths(false);
         if let (Some(last), Some(tail)) = (widths.last_mut(), self.tail) {
             *last = (*last).min(tail);
         }
@@ -620,8 +672,14 @@ fn para_layout(segs: &[Seg], width: u16, indent: u16) -> Vec<(usize, Vec<Seg>)> 
     rows
 }
 
+fn cell_width(cell: &[Seg], short: bool) -> usize {
+    cell.iter().map(|s| s.told(short).width()).sum()
+}
+
 fn draw_table(t: &Table, canvas: &mut Canvas, top: u16, width: u16) {
-    let widths = t.widths();
+    // Every name in it whole, or none.
+    let short = !t.fits(width);
+    let widths = t.widths(short);
     if widths.is_empty() {
         return;
     }
@@ -668,34 +726,44 @@ fn draw_table(t: &Table, canvas: &mut Canvas, top: u16, width: u16) {
         .head
         .as_ref()
         .map(|h| h.iter().map(|s| vec![dim(s.clone())]).collect());
+    let columns = Columns { widths, gap, short };
     // Rows printed already (`skip`) are measured above, not drawn.
     for (y, cells) in (top..).zip(head.iter().chain(&t.rows).skip(t.skip)) {
-        draw_row(canvas, cells, &widths, &right, t.indent, y, gap);
+        draw_row(canvas, cells, &columns, &right, t.indent, y);
     }
+}
+
+/// A table's columns as a screen shows them.
+struct Columns {
+    widths: Vec<usize>,
+    /// The cells between two of them.
+    gap: usize,
+    /// Whether the players go by their first name's letter.
+    short: bool,
 }
 
 fn draw_row(
     canvas: &mut Canvas,
     cells: &[Vec<Seg>],
-    widths: &[usize],
+    columns: &Columns,
     right: &dyn Fn(usize) -> bool,
     indent: u16,
     y: u16,
-    gap: usize,
 ) {
+    let short = columns.short;
     let mut x = indent as usize;
-    for (i, w) in widths.iter().enumerate() {
+    for (i, w) in columns.widths.iter().enumerate() {
         if *w == 0 {
             continue;
         }
         let cell = cells.get(i).map(Vec::as_slice).unwrap_or(&[]);
-        let have: usize = cell.iter().map(Seg::width).sum();
+        let have = cell_width(cell, short);
         let fits = have <= *w;
         let mut cx = if right(i) && fits { x + w - have } else { x };
         let end = x + w;
         let mut after_space = false;
         'cell: for seg in cell {
-            for s in seg.text.graphemes(true) {
+            for s in seg.told(short).graphemes(true) {
                 let cw = s.width();
                 // Too long: the last cell that fits says so, right after the last letter.
                 if !fits && cx + cw >= end {
@@ -709,7 +777,7 @@ fn draw_row(
                 cx += put(canvas, cx as u16, y, s, seg.style, seg.link.as_ref()) as usize;
             }
         }
-        x = end + gap;
+        x = end + columns.gap;
     }
 }
 
@@ -893,6 +961,28 @@ mod tests {
             show(&[Block::Table(t)], 16),
             vec!["  NAME       PTS", "  Victor…   24.1"]
         );
+    }
+
+    #[test]
+    fn a_table_too_wide_shortens_every_name_before_it_cuts() {
+        let named = |n: &str| vec![Seg::name(n, Style::default())];
+        let t = Table::headed(&["NAME", ">PTS"])
+            .row(vec![named("Victor Wembanyama"), vec![plain("24.1")]])
+            .row(vec![named("Cade Cunningham"), vec![plain("9.0")]])
+            .row(vec![named("P.J. Washington"), vec![plain("7.0")]]);
+        let doc = [Block::Table(t)];
+        assert_eq!(show(&doc, 25)[1], "  Victor Wembanyama  24.1");
+        // One cell short: every name gives its first name, and nothing is cut.
+        assert_eq!(
+            show(&doc, 24),
+            vec![
+                "  NAME              PTS",
+                "  V. Wembanyama    24.1",
+                "  C. Cunningham     9.0",
+                "  P.J. Washington   7.0"
+            ]
+        );
+        assert_eq!(show(&doc, 18)[1], "  V. Wemban…  24.1");
     }
 
     #[test]

@@ -26,7 +26,7 @@ use super::plays::{
     clock_of, clock_text, day_text, hang, lay, lines_of, now, period_name, said, team_of, Change,
     Game, Keep, Kind, Laid, Line, Look, Night, People, Person, Plays, Side, KEPT,
 };
-use super::print::{self, dim, plain, Seg};
+use super::print::{self, dim, initial, plain, Seg};
 use crate::data::{PlayerStats, ViewInput};
 use crate::view::{
     fit_sides, middle, num, too_small, wrap, Flow, Key, Screen, StatsView, ACCENT, FORM, MUTED,
@@ -2571,14 +2571,6 @@ fn empty(f: &mut Frame, area: Rect, why: &str) {
             .wrap(ratatui::widgets::Wrap { trim: true }),
         middle(area, rows.min(area.height)),
     );
-}
-
-/// "Victor Wembanyama" as "V. Wembanyama", as the plays name him.
-fn initial(name: &str) -> String {
-    match (name.chars().next(), name.split_once(' ')) {
-        (Some(c), Some((_, rest))) if !name.contains(". ") => format!("{c}. {rest}"),
-        _ => name.to_string(),
-    }
 }
 
 /// A text in exactly `w` columns.
