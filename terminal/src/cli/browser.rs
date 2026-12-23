@@ -15,14 +15,19 @@ pub fn open(url: &str) -> bool {
     } else {
         ("xdg-open", &[])
     };
-    Command::new(program)
+    let opener = Command::new(program)
         .args(args)
         .arg(url)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .spawn()
-        .is_ok()
+        .spawn();
+    let Ok(mut opener) = opener else {
+        return false;
+    };
+    // Waited for on the side: one nobody waits for stays in the process table until cv ends.
+    std::thread::spawn(move || opener.wait());
+    true
 }
 
 fn away() -> bool {

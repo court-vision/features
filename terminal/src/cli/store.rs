@@ -70,17 +70,31 @@ impl Store {
     }
 
     pub fn sign_in(&self, base: &str, account: Account) -> io::Result<()> {
+        let _alone = self.alone()?;
         let mut all = self.accounts()?;
         all.insert(base.into(), account);
         self.write("auth.json", &all)
     }
 
     pub fn sign_out(&self, base: &str) -> io::Result<()> {
+        let _alone = self.alone()?;
         let mut all = self.accounts()?;
         if all.remove(base).is_none() {
             return Ok(());
         }
         self.write("auth.json", &all)
+    }
+
+    /// Has `auth.json` to itself while it is read and written again (until the file this gives
+    /// closes): another cv signing in at the same moment waits, so neither drops the other's.
+    fn alone(&self) -> io::Result<fs::File> {
+        make_private_dir(&self.dir)?;
+        let mut open = fs::OpenOptions::new();
+        open.write(true).create(true).truncate(false);
+        let file = owner_only(&mut open).open(self.dir.join("auth.lock"))?;
+        // A disk that has no locks (some network homes) goes without.
+        let _ = file.lock();
+        Ok(file)
     }
 
     fn accounts(&self) -> io::Result<BTreeMap<String, Account>> {
@@ -141,12 +155,17 @@ fn private_file(path: &Path) -> io::Result<fs::File> {
     let _ = fs::remove_file(path);
     let mut open = fs::OpenOptions::new();
     open.write(true).create_new(true);
+    owner_only(&mut open).open(path)
+}
+
+/// A file made this way is its owner's alone to read.
+fn owner_only(open: &mut fs::OpenOptions) -> &mut fs::OpenOptions {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
         open.mode(0o600);
     }
-    open.open(path)
+    open
 }
 
 #[cfg(test)]
@@ -193,9 +212,27 @@ mod tests {
         let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode(&s.dir), 0o700);
         assert_eq!(mode(&s.dir.join("auth.json")), 0o600);
+        assert_eq!(mode(&s.dir.join("auth.lock")), 0o600);
         assert_eq!(mode(&s.dir.join("state.json")), 0o600);
         // Nothing half written is left beside them.
-        assert_eq!(fs::read_dir(&s.dir).unwrap().count(), 2);
+        assert_eq!(fs::read_dir(&s.dir).unwrap().count(), 3);
+    }
+
+    #[test]
+    fn two_sign_ins_at_once_both_stay() {
+        let s = store("both");
+        std::thread::scope(|scope| {
+            for i in 0..8 {
+                let s = &s;
+                scope.spawn(move || {
+                    s.sign_in(&format!("https://{i}"), account("cvt_1"))
+                        .unwrap()
+                });
+            }
+        });
+        for i in 0..8 {
+            assert!(s.account(&format!("https://{i}")).is_some(), "{i}");
+        }
     }
 
     #[test]

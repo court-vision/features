@@ -261,6 +261,15 @@ struct StreamQ {
     waker: Option<Waker>,
 }
 
+/// A question whose reading ⌃C stopped before the server said it took it.
+pub(crate) struct LetGo {
+    /// Whose chat `-c` follows, by [`State::dime_last`]'s key.
+    pub key: String,
+    pub chat: i64,
+    /// The chat it followed then.
+    pub was: Option<i64>,
+}
+
 pub(crate) struct State {
     cols: u16,
     rows: u16,
@@ -272,6 +281,8 @@ pub(crate) struct State {
     batch: bool,
     /// The command in front (or the last one) printed an error, or said it failed.
     failed: bool,
+    /// ⌃C was its answer, or closed its view.
+    interrupted: bool,
     reader: Reader,
     line: Line,
     history: Vec<String>,
@@ -303,6 +314,8 @@ pub(crate) struct State {
     /// Counts the times `macro_tab` was forgotten, so a late answer can tell it is stale.
     macro_gen: u64,
     streams: HashMap<u32, StreamQ>,
+    /// Questions ⌃C let go of before the server's answer began, by their streams.
+    let_go: HashMap<u32, LetGo>,
     waiters: Vec<Waker>,
     /// The live region on screen: how many rows, and the row the cursor sits on.
     shown: (u16, u16),
@@ -344,6 +357,7 @@ impl Shell {
             once: init.once,
             batch: init.batch,
             failed: false,
+            interrupted: false,
             reader: Reader::default(),
             line: Line::default(),
             history: init.history,
@@ -366,6 +380,7 @@ impl Shell {
             macro_tab: HashMap::new(),
             macro_gen: 0,
             streams: HashMap::new(),
+            let_go: HashMap::new(),
             waiters: vec![],
             shown: (0, 0),
             drawn: vec![],
@@ -491,7 +506,12 @@ impl Shell {
     /// One event of a stream a host call is reading (Dime's answer).
     pub fn event(&self, stream: u32, event: Value) {
         self.core.update(|st| {
-            let q = st.streams.entry(stream).or_default();
+            let Some(q) = st.streams.get_mut(&stream) else {
+                if event["event"] == "_open" {
+                    st.opened_after_all(stream);
+                }
+                return;
+            };
             q.events.push_back(event);
             if let Some(w) = q.waker.take() {
                 st.wake.push(w);
@@ -736,6 +756,7 @@ impl Shell {
             st.seq += 1;
             let token = st.seq;
             st.failed = false;
+            st.interrupted = false;
             st.job = Some(Job {
                 token,
                 live: vec![],
@@ -993,7 +1014,8 @@ impl Core {
             st.forget_macros();
             st.settle_cwd();
             if st.once {
-                let code = match (cancelled, st.failed) {
+                let stopped = cancelled || st.interrupted || job.cancel.stop.get();
+                let code = match (stopped, st.failed) {
                     (true, _) => 130,
                     (_, failed) => i32::from(failed),
                 };
@@ -1028,6 +1050,18 @@ impl State {
             "persist",
             json!({ "history": self.history, "cwd": self.cwd, "dimeLast": self.dime_last }),
         ));
+    }
+
+    /// The server took a question after ⌃C let go of it: `-c` follows that chat, unless another
+    /// question went since.
+    fn opened_after_all(&mut self, stream: u32) {
+        let Some(LetGo { key, chat, was }) = self.let_go.remove(&stream) else {
+            return;
+        };
+        if self.dime_last.get(&key).copied() == was {
+            self.dime_last.insert(key, chat);
+            self.persist();
+        }
     }
 
     /// What paths resolve against: your teams, and the days of the week read.
@@ -1396,7 +1430,10 @@ impl State {
         let answer = match k {
             In::Enter => Some(self.line.text()),
             In::Esc => Some(String::new()),
-            In::Ctrl('c') => Some("^C".to_string()),
+            In::Ctrl('c') => {
+                self.interrupted = true;
+                Some("^C".to_string())
+            }
             In::Char(c) => {
                 self.line.insert(&c.to_string());
                 None
@@ -1442,7 +1479,10 @@ impl State {
             return;
         };
         let key = match k {
-            In::Ctrl('c') => Some(Key::Esc),
+            In::Ctrl('c') => {
+                self.interrupted = true;
+                Some(Key::Esc)
+            }
             In::Left => Some(Key::Left),
             In::Right => Some(Key::Right),
             In::Up => Some(Key::Up),
@@ -2077,6 +2117,13 @@ impl Cx {
             st.streams.remove(&stream);
         });
         done.unwrap_or_else(|| Err(Failure::new("the stream ended")))
+    }
+
+    /// ⌃C let go of a stream before its answer began: should it begin after all, `-c` follows its chat.
+    pub fn let_go(&self, stream: u32, question: LetGo) {
+        self.st_mut(|s| {
+            s.let_go.insert(stream, question);
+        });
     }
 
     /// The cwd's team's week, read now (it waits while the app reads it); kept for Tab.

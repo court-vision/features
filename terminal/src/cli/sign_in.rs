@@ -53,30 +53,41 @@ pub fn login(api: &Api, store: &Store) -> Result<Account, String> {
     let token = token?;
 
     let signed = api.clone().with_token(Some(token.clone()));
-    let me: Me =
-        read(signed.ask(&Ask::get("/v1/internal/cv/me").signed())).map_err(|r| r.message)?;
-    let account = Account {
-        token,
-        email: me.email,
-        name: me.name,
+    let account = match keep(&signed, store, token) {
+        Ok(account) => account,
+        Err(why) => {
+            // A token nobody can use again shouldn't stay good.
+            let _ = signed.ask(&Ask::delete("/v1/internal/cv/me").signed());
+            return Err(why);
+        }
     };
-    if let Err(e) = store.sign_in(api.base(), account.clone()) {
-        // A token nobody can use again shouldn't stay good.
-        let _ = signed.ask(&Ask::delete("/v1/internal/cv/me").signed());
-        return Err(format!("the sign-in couldn't be kept: {e}"));
-    }
     if api.signed_in() {
         let _ = api.ask(&Ask::delete("/v1/internal/cv/me").signed());
     }
     say(&format!(
         "  {} as {} {}",
         green("✓ signed in"),
-        account.email,
+        printable(&account.email),
         dim(&format!(
             "· this terminal is \"{}\" on the Account desk",
             account.name
         )),
     ));
+    Ok(account)
+}
+
+/// Asks whose the new token is, and keeps it.
+fn keep(signed: &Api, store: &Store, token: String) -> Result<Account, String> {
+    let me: Me = read(signed.ask(&Ask::get("/v1/internal/cv/me").signed()))
+        .map_err(|r| format!("the sign-in couldn't be finished: {}", r.message))?;
+    let account = Account {
+        token,
+        email: me.email,
+        name: me.name,
+    };
+    store
+        .sign_in(signed.base(), account.clone())
+        .map_err(|e| format!("the sign-in couldn't be kept: {e}"))?;
     Ok(account)
 }
 

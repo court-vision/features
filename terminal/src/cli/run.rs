@@ -83,7 +83,9 @@ struct Native {
     /// The streams being read: each one's call, and the word to stop it.
     streams: RefCell<HashMap<u32, (u64, Arc<AtomicBool>)>>,
     /// The weeks being read, and the calls that wait for each: asked twice, read once.
-    reading: RefCell<HashMap<String, Vec<u64>>>,
+    reading: RefCell<HashMap<(u64, String), Vec<u64>>>,
+    /// How many sends went out: a read shared before one isn't shared after it.
+    sends: Cell<u64>,
     next: Cell<u64>,
     end: RefCell<Option<End>>,
 }
@@ -142,7 +144,7 @@ impl Native {
         };
         let (id, answer) = self.slot();
         if matches!(kind, "week" | "market") {
-            let key = format!("{:?}", call.ask);
+            let key = (self.sends.get(), format!("{:?}", call.ask));
             let mut reading = self.reading.borrow_mut();
             let ids = reading.entry(key).or_default();
             ids.push(id);
@@ -150,8 +152,9 @@ impl Native {
                 return answer;
             }
         } else if kind == "send" {
-            // What was being read is the team before this: the next to ask reads it anew.
-            self.reading.borrow_mut().clear();
+            // What is being read is the team before this: the next to ask reads it anew, and those
+            // who wait already still get their answer.
+            self.sends.set(self.sends.get() + 1);
         }
         let (api, to) = (self.api.clone(), self.to.clone());
         std::thread::spawn(move || {
@@ -333,6 +336,7 @@ impl Loop {
             timers: RefCell::default(),
             streams: RefCell::default(),
             reading: RefCell::default(),
+            sends: Cell::new(0),
             next: Cell::new(1),
             end: RefCell::default(),
         });
@@ -571,4 +575,33 @@ pub fn line(
     }
     drop(raw);
     Ok(end)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ready(answer: &mut Fut<Answered>) -> bool {
+        let mut cx = Context::from_waker(Waker::noop());
+        answer.as_mut().poll(&mut cx).is_ready()
+    }
+
+    #[test]
+    fn a_send_leaves_nobody_waiting() {
+        let dir = std::env::temp_dir().join(format!("cv-run-{}", std::process::id()));
+        // A port nothing listens on: the test hands out the answers.
+        let api = Api::new("http://127.0.0.1:9").unwrap();
+        let (init, zone) = init(String::new(), Kept::default());
+        let l = Loop::new(api, Store::at(dir), None, init, zone, Paint::Text, false);
+        let market = || l.host.call("market", json!({ "teamId": 21 }));
+        let (mut first, mut second) = (market(), market());
+        let mut send = l.host.call("send", json!({ "teamId": 21, "id": 3 }));
+        let mut after = market();
+        // The read two waited for answers both; the one asked after the send is a read of its own.
+        l.host.answered(1, Ok(Value::Null));
+        assert!(ready(&mut first) && ready(&mut second));
+        assert!(!ready(&mut send) && !ready(&mut after));
+        l.host.answered(4, Ok(Value::Null));
+        assert!(ready(&mut after));
+    }
 }

@@ -16,7 +16,8 @@ required-features = ["cli"]
 [features]
 # The native command line: crossterm reads your terminal's keys and size, ureq asks the API, jiff
 # knows your time zone, and gethostname what your computer is called on the approve page.
-cli = ["ratatui/crossterm", "dep:ureq", "dep:jiff", "dep:gethostname"]
+# On a Unix, signal-hook gives the terminal back when `kill` ends cv.
+cli = ["ratatui/crossterm", "dep:ureq", "dep:jiff", "dep:gethostname", "dep:signal-hook"]
 
 [dependencies]
 # No backend by default: the web build writes its own escape codes (src/ansi.rs).
@@ -30,6 +31,10 @@ unicode-segmentation = "1"
 ureq = { version = "3", optional = true, features = ["json"] }
 jiff = { version = "1", optional = true }
 gethostname = { version = "1", optional = true }
+
+[target.'cfg(unix)'.dependencies]
+# The version crossterm already brings.
+signal-hook = { version = "0.3", optional = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 # Pinned: the web app's copy of the bindings is made by wasm-bindgen-cli of this same version.

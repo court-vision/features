@@ -116,6 +116,9 @@ pub fn write(text: &str) -> bool {
 /// The terminal in raw mode, each key read as it is typed, and given back when this goes.
 pub struct Raw(());
 
+/// It is in raw mode now.
+static RAW: AtomicBool = AtomicBool::new(false);
+
 /// No bracketed paste, the caret shown, no colors.
 const RESTORE: &str = "\x1b[?2004l\x1b[?25h\x1b[0m";
 
@@ -129,8 +132,10 @@ impl Raw {
                 give_back();
                 say(p);
             }));
+            give_back_when_killed();
         });
         terminal::enable_raw_mode()?;
+        RAW.store(true, Ordering::Relaxed);
         Ok(Raw(()))
     }
 }
@@ -141,7 +146,29 @@ impl Drop for Raw {
     }
 }
 
+/// `kill` ends cv as it would have, once the terminal is given back. A thread waits for it, so
+/// nothing here runs inside a signal's handler.
+#[cfg(unix)]
+fn give_back_when_killed() {
+    use signal_hook::consts::{SIGHUP, SIGTERM};
+    let Ok(mut signals) = signal_hook::iterator::Signals::new([SIGTERM, SIGHUP]) else {
+        return;
+    };
+    std::thread::spawn(move || {
+        for signal in signals.forever() {
+            if RAW.load(Ordering::Relaxed) {
+                give_back();
+            }
+            let _ = signal_hook::low_level::emulate_default_handler(signal);
+        }
+    });
+}
+
+#[cfg(not(unix))]
+fn give_back_when_killed() {}
+
 fn give_back() {
+    RAW.store(false, Ordering::Relaxed);
     if VIEWING.load(Ordering::Relaxed) {
         write(VIEW_OFF);
     }

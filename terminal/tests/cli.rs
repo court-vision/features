@@ -180,7 +180,7 @@ fn signs_in_with_a_code_you_approve_and_out_again() {
                 }
             }
             "GET /v1/internal/cv/me" if mine => {
-                ok(json!({ "email": "james@example.com", "name": "laptop (Linux)" }))
+                ok(json!({ "email": "james@example.com\u{1b}[2J", "name": "laptop (Linux)" }))
             }
             "DELETE /v1/internal/cv/me" if mine => ok(Value::Null),
             "GET /v1/internal/teams/" if mine => teams(),
@@ -197,6 +197,7 @@ fn signs_in_with_a_code_you_approve_and_out_again() {
     assert!(out.contains("your code WDJB-MJHT"), "{out}");
     assert!(out.contains("https://cv.test/cv?code=WDJB-MJHT"), "{out}");
     assert!(out.contains("✓ signed in as james@example.com"), "{out}");
+    assert!(!out.contains('\x1b'), "an email drives nothing: {out:?}");
     assert!(
         !out.contains("cvt_") && !out.contains("a-long-secret"),
         "a secret was printed: {out}"
@@ -230,6 +231,26 @@ fn a_login_turned_away_signs_nothing_in() {
     let (code, _, err) = cv.run(&["login"]);
     assert_eq!(code, 1);
     assert!(err.contains("you turned this sign-in away"), "{err}");
+    assert!(!cv.home.join(".config/cv/auth.json").exists());
+}
+
+#[test]
+fn a_login_that_cant_be_finished_leaves_no_token_good() {
+    let cv = Cv::new("unfinished", |a| match a.line.as_str() {
+        "POST /v1/cv/login" => ok(json!({
+            "device_code": "d", "code": "WDJB-MJHT", "url": "https://cv.test/cv",
+            "expires_in_seconds": 600, "poll_seconds": 1
+        })),
+        "POST /v1/cv/login/token" => ok(json!({ "state": "approved", "token": TOKEN })),
+        "DELETE /v1/internal/cv/me" => ok(Value::Null),
+        _ => no(500, "INTERNAL_ERROR", "something broke"),
+    });
+    let (code, _, err) = cv.run(&["login"]);
+    assert_eq!(code, 1);
+    assert!(err.contains("something broke"), "{err}");
+    let ended = cv.asked("DELETE /v1/internal/cv/me");
+    assert_eq!(ended.len(), 1);
+    assert_eq!(ended[0].token.as_deref(), Some(TOKEN));
     assert!(!cv.home.join(".config/cv/auth.json").exists());
 }
 

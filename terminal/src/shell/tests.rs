@@ -858,6 +858,42 @@ fn a_cut_stream_is_a_turn_taken() {
 }
 
 #[test]
+fn a_question_let_go_of_is_followed_once_taken() {
+    // ⌃C before the server's answer began, and the host lets go at once; the server took the
+    // question all the same, and says so later.
+    let mut t = term();
+    let ids = std::cell::Cell::new(43);
+    t.host.answer("dime_new", move |_| {
+        ids.set(ids.get() + 1);
+        Ok(json!({ "id": ids.get() }))
+    });
+    let let_go = |t: &mut Term| {
+        t.host.hold("dime_turn");
+        t.run("dime what now");
+        let turns = t.host.calls_of("dime_turn");
+        let stream = turns.last().unwrap()["stream"].as_u64().unwrap() as u32;
+        t.shell.event(stream, json!({ "event": "_sent" }));
+        t.keys("\x03");
+        t.host.release("dime_turn", Ok(Value::Null));
+        t.flush();
+        stream
+    };
+    let followed = |t: &Term| t.host.calls_of("persist").last().unwrap()["dimeLast"].clone();
+    let first = let_go(&mut t);
+    assert_eq!(followed(&t), json!({}));
+    t.shell.event(first, json!({ "event": "_open" }));
+    t.flush();
+    assert_eq!(followed(&t), json!({ "u1:7": 44 }));
+    // Two let go of: the one taken first is followed, and the older one's late word changes nothing.
+    let second = let_go(&mut t);
+    let third = let_go(&mut t);
+    t.shell.event(third, json!({ "event": "_open" }));
+    t.shell.event(second, json!({ "event": "_open" }));
+    t.flush();
+    assert_eq!(followed(&t), json!({ "u1:7": 46 }));
+}
+
+#[test]
 fn a_folder_stays_with_its_team() {
     let mut t = term();
     t.run("cd tue");
@@ -1358,6 +1394,32 @@ fn a_line_on_its_own_can_ask() {
     t.shell.run("ls");
     t.keys("\x03");
     assert_eq!(t.host.calls_of("exit"), vec![json!({ "code": 130 })]);
+    // So is ⌃C at the question, and in a view; q leaves one as it should.
+    for (line, keys, code) in [
+        ("drop maxey", "\x03", 130),
+        ("view wembanyama", "\x03", 130),
+        ("view wembanyama", "q", 0),
+    ] {
+        let mut t = cv(Init {
+            once: true,
+            ..Init::default()
+        });
+        t.host.answer("plan", |_| {
+            Ok(json!({ "plan": { "id": 3, "kind": "drop", "team": "Paint Beasts" } }))
+        });
+        t.host.answer("stats", |_| {
+            Ok(json!({ "id": 1641705, "name": "Victor Wembanyama", "team": "SAS", "games_played": 0 }))
+        });
+        t.shell.run(line);
+        t.flush();
+        assert!(t.host.calls_of("exit").is_empty(), "{line} waits for a key");
+        t.keys(keys);
+        assert_eq!(
+            t.host.calls_of("exit"),
+            vec![json!({ "code": code })],
+            "{line}"
+        );
+    }
 }
 
 #[test]

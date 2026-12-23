@@ -5,7 +5,7 @@ use std::io::{BufRead, BufReader};
 use std::time::Duration;
 
 use serde_json::Value;
-use ureq::http::{Request, Response};
+use ureq::http::{Request, Response, Uri};
 use ureq::{Agent, Body};
 
 use crate::shell::Failure;
@@ -280,15 +280,20 @@ impl Api {
     }
 }
 
-/// An address on this computer.
+/// An address on this computer, in full: its host and a port, with no name or password before them
+/// (`[::1]:x@elsewhere` asks elsewhere). Split as the request will split it.
 fn loopback(base: &str) -> bool {
-    let rest = base.split_once("://").map_or(base, |(_, r)| r);
-    let host = rest.split('/').next().unwrap_or("");
-    if let Some(v6) = host.strip_prefix("[::1]") {
-        return v6.is_empty() || v6.starts_with(':');
-    }
-    let name = host.split(':').next().unwrap_or("");
-    !host.contains('@') && matches!(name, "localhost" | "127.0.0.1")
+    let Ok(uri) = base.parse::<Uri>() else {
+        return false;
+    };
+    let at = uri.authority().map_or("", |a| a.as_str());
+    let port = |rest: &str| {
+        let digits = |p: &str| p.bytes().all(|b| b.is_ascii_digit());
+        rest.is_empty() || rest.strip_prefix(':').is_some_and(digits)
+    };
+    ["localhost", "127.0.0.1", "[::1]"]
+        .iter()
+        .any(|host| at.strip_prefix(host).is_some_and(port))
 }
 
 fn refused(message: String) -> Refusal {
@@ -373,6 +378,11 @@ mod tests {
             "http://localhost.evil.dev",
             "http://127.0.0.1@evil.dev",
             "http://localhost:x@evil.dev",
+            "http://[::1]:x@evil.dev",
+            "http://[::1]@evil.dev",
+            "http://[::1].evil.dev",
+            "http://localhost:80.evil.dev",
+            "http://localhost\\@evil.dev",
             "ftp://localhost",
             "",
         ] {
