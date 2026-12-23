@@ -23,7 +23,7 @@ use serde_json::Value;
 
 use engine::coefficients::Coefficients;
 use engine::compare::{first_difference, same};
-use engine::model::{Availability, BoxLine, Line, Prior};
+use engine::model::{Availability, BoxLine, Line, Prior, Word};
 use engine::morning::{morning, tried, Notes, Side, TriedNote};
 use engine::notes::Note;
 use engine::replay::load::SavedMorning;
@@ -184,6 +184,15 @@ fn inputs(case: &Value, s: &Season) -> Inputs {
             })
             .unwrap_or_default(),
         status_table: case["status_table"].as_i64(),
+        words: case["words"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| {
+                let said = |i: usize| p[i].as_bool().unwrap();
+                (p[0].as_i64().unwrap(), Word { was_out: said(1), filed: said(2), available: said(3) })
+            })
+            .collect(),
     }
 }
 

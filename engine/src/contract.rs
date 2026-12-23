@@ -117,7 +117,7 @@ impl State {
     ) -> Self {
         let rows = build_rows(inputs, &built, coefficients).into_iter().map(|r| (r.player, r)).collect();
         let (opponents, nights) = schedule_of(games, inputs.as_of);
-        let vacancies = vacancies(&built.morning, coefficients, &built.noted.known, &inputs.statuses);
+        let vacancies = vacancies(&built.morning, coefficients, &built.noted.known, &inputs.statuses, &inputs.words);
         let positions = built.morning.positions.clone();
         State {
             version,
