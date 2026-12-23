@@ -123,8 +123,10 @@ const METRICS: [Metric; 8] = [
 const FORM_GAMES: usize = 5;
 
 /// The least room the view draws in; below it, it says how much it needs.
-pub const MIN_COLS: u16 = 60;
-pub const MIN_ROWS: u16 = 12;
+pub const MIN_COLS: u16 = 44;
+pub const MIN_ROWS: u16 = 8;
+/// The chart has the numbers beside it from this width; a narrower screen puts them under it.
+const BESIDE_COLS: u16 = 72;
 
 pub struct StatsView {
     stats: PlayerStats,
@@ -205,6 +207,21 @@ impl StatsView {
             );
             return;
         }
+        if body.width < BESIDE_COLS {
+            // Narrow: the chart over the numbers, or with few rows the chart alone.
+            let low = if body.height >= 22 {
+                body.height * 3 / 5
+            } else {
+                0
+            };
+            let [chart, side] =
+                Layout::vertical([Constraint::Fill(1), Constraint::Length(low)]).areas(body);
+            self.draw_chart(f, chart);
+            if low > 0 {
+                self.draw_side(f, side);
+            }
+            return;
+        }
         let side_w = (body.width * 2 / 5).clamp(36, 50);
         let [left, side] =
             Layout::horizontal([Constraint::Fill(1), Constraint::Length(side_w)]).areas(body);
@@ -282,11 +299,22 @@ impl StatsView {
     }
 
     fn draw_tabs(&self, f: &mut Frame, area: Rect) {
+        // A narrow screen gives up the numbers, then the room around the names.
+        let names: usize = METRICS.iter().map(|m| m.label.len() + 1).sum::<usize>() - 1;
+        let n = METRICS.len();
+        let numbers = area.width as usize >= names + 4 * n;
+        let pad = if area.width as usize >= names + 2 * n {
+            " "
+        } else {
+            ""
+        };
         let titles = METRICS.iter().enumerate().map(|(i, m)| {
-            Line::from(vec![
-                Span::styled(format!("{}", i + 1), Style::new().fg(MUTED)),
-                Span::raw(format!(" {}", m.label)),
-            ])
+            let mut title = vec![];
+            if numbers {
+                title.push(Span::styled(format!("{} ", i + 1), Style::new().fg(MUTED)));
+            }
+            title.push(Span::raw(m.label));
+            Line::from(title)
         });
         f.render_widget(
             Tabs::new(titles)
@@ -294,7 +322,7 @@ impl StatsView {
                 .style(Style::new().fg(SOFT))
                 .highlight_style(Style::new().fg(ACCENT).bold().underlined())
                 .divider(Span::styled("│", Style::new().fg(MUTED)))
-                .padding(" ", " "),
+                .padding(pad, pad),
             area,
         );
     }
@@ -302,7 +330,7 @@ impl StatsView {
     fn draw_keys(&self, f: &mut Frame, area: Rect) {
         let key = |k: &'static str| Span::styled(k, Style::new().fg(TEXT).bold());
         let say = |s: &'static str| Span::styled(s, Style::new().fg(MUTED));
-        let keys = vec![
+        let mut keys = vec![
             Span::raw(" "),
             key("←→"),
             say(" game   "),
@@ -315,6 +343,10 @@ impl StatsView {
             key("q"),
             say(" close"),
         ];
+        let wide: usize = keys.iter().map(Span::width).sum();
+        if area.width as usize <= wide {
+            keys.drain(7..9);
+        }
         let credit = if self.credit.is_empty() {
             vec![]
         } else {
@@ -915,7 +947,15 @@ mod tests {
     #[test]
     fn small_and_short_screens() {
         let v = wemby();
-        assert!(screen(&v, 50, 10).contains("needs 60×12"));
+        assert!(screen(&v, 43, 10).contains("needs 44×8"));
+        for (w, h) in [(44, 8), (54, 11), (54, 46), (71, 25), (72, 9), (230, 11)] {
+            let s = screen(&v, w, h);
+            for k in ["VICTOR WEMBANYAMA", "FPTS", "MIN", "game", "q close"] {
+                assert!(s.contains(k), "{w}×{h}: {k} missing\n{s}");
+            }
+            let numbers = s.contains("Season");
+            assert_eq!(numbers, w >= 72 || h >= 25, "{w}×{h}\n{s}");
+        }
         // A short pane keeps the chart and drops the form strip.
         let s = screen(&v, 120, 16);
         assert!(

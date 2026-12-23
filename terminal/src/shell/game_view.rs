@@ -2610,6 +2610,7 @@ fn spans(b: &print::Block) -> Row<'static> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::view::{MIN_COLS, MIN_ROWS};
     use ratatui::backend::TestBackend;
     use ratatui::Terminal;
     use serde_json::json;
@@ -3254,7 +3255,10 @@ mod tests {
                     v.picking = picking;
                     for (w, h) in [
                         (1, 1),
-                        (59, 11),
+                        (43, 7),
+                        (44, 8),
+                        (54, 11),
+                        (54, 46),
                         (60, 12),
                         (61, 13),
                         (79, 15),
@@ -3268,11 +3272,12 @@ mod tests {
                         (130, 40),
                         (171, 60),
                         (172, 13),
+                        (230, 11),
                         (172, 28),
                         (240, 70),
                     ] {
                         let s = screen(v, w, h);
-                        if w >= 60 && h >= 12 {
+                        if w >= MIN_COLS && h >= MIN_ROWS {
                             assert!(s.contains("q close"), "{w}×{h} {focus:?}\n{s}");
                             assert!(v.seen.get() & focus.bit() != 0, "{w}×{h} {focus:?}\n{s}");
                         }
