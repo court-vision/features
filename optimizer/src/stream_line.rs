@@ -2,8 +2,9 @@
 //! streaming would pick up, with each matchup's adds.
 //!
 //! A port of the backend's `services/streaming_line.py` (`matchup_line` and what it calls), built to
-//! give the same line for the same input. The reasoning is documented there; the comments here say
-//! only where the port has to take care to match it.
+//! give the same line for the same input. The reasoning is documented there (as of backend
+//! commit `203c502`, the last that has it); the comments here say only where the port has to take
+//! care to match it.
 //!
 //! What the port adds is order: `matchup_line` solves one lane count after another and one matchup
 //! after another, but every lane count's plan depends only on the inputs, and so does every

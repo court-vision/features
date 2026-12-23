@@ -11,7 +11,7 @@
 //!
 //! Neither reads the engine: the request carries every fact, so the routes answer with the engine
 //! off too. Each answer carries `ms`. A request the data platform never sends answers 400
-//! `BOARD_BAD_REQUEST`, and the data platform asks the backend instead.
+//! `BOARD_BAD_REQUEST`.
 
 use std::time::Instant;
 

@@ -1,6 +1,6 @@
 //! A move tested against the league: a trade, an add or a drop re-projected for both teams it
 //! touches (the backend's `league_moves.apply_move` and `move_test`, whose docstring has the
-//! reasoning). Nothing here sends a move.
+//! reasoning, as of backend commit `203c502`, the last that has it). Nothing here sends a move.
 //!
 //! The move counts from `from_day`, tomorrow by default. The players received sit on the bench
 //! until a lineup is set. Each roster must fit the league's spots (every lineup slot and the bench;

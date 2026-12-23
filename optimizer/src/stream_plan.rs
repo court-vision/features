@@ -4,8 +4,9 @@
 //! A port of the backend's `services/multi_stream_planner.py` (`plan_streams` and `_plan`), built
 //! to give the same plan for the same input: the same integer program, columns and rows in the same
 //! order, the same objective weights, the same HiGHS options and start, and the plan read back the
-//! same way. The model and the reasoning behind it are documented there; the comments here say only
-//! where the port has to take care to match it.
+//! same way. The model and the reasoning behind it are documented there (as of backend commit
+//! `203c502`, the last that has it); the comments here say only where the port has to take care to
+//! match it.
 //!
 //! ```text
 //! x[j,d]    player j holds a spot on day d (0/1)

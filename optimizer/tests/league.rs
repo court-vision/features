@@ -237,7 +237,7 @@ async fn a_request_the_backend_never_sends_is_refused() {
     assert!(answer["error"].as_str().unwrap().contains("league"), "{answer}");
 }
 
-/// Without an engine state the backend answers from its Python: 503.
+/// Without an engine state: 503.
 #[tokio::test]
 async fn no_engine_no_answer() {
     let (status, answer) = call(app(None), "/v1/league/projection", league()).await;

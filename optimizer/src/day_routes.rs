@@ -10,7 +10,7 @@
 //! The engine prices the players when it has a state (a category league at its category value);
 //! without one every player keeps the value the backend sent, so the route still answers, with
 //! `engine: null`. The answer carries `ms`. A request the backend never sends answers 400
-//! `DAY_BAD_REQUEST`, and the backend plans in Python.
+//! `DAY_BAD_REQUEST`, which the backend shows as an error.
 
 use axum::extract::rejection::JsonRejection;
 use axum::extract::State;

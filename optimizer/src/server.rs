@@ -4,7 +4,9 @@
 //! the streamer list, the day's swap and a board's season prices (`stream_routes`), the matchup's
 //! what-if and win chance (`matchup_routes`), an NBA game's win chance as it ran (`game_routes`), the
 //! Draft lab's board, recap and mock seats (`draft_routes`), the stats rankings' category scores
-//! (`stats_routes`), and the pricing engine's contract (`engine_routes`).
+//! (`stats_routes`), a team's matchup week (`week_routes`), the Week desk (`desk_routes`), the
+//! terminal's macros, reads and plans (`terminal_routes`), the preseason projection
+//! (`preseason_routes`), and the pricing engine's contract (`engine_routes`).
 
 use std::sync::Arc;
 use std::time::Instant;
