@@ -602,6 +602,8 @@ pub struct RoleExplain {
     /// Regulars' minutes missing from his games so far, and expected ahead, a game.
     pub missing_so_far: Option<f64>,
     pub missing_ahead: Option<f64>,
+    /// The share of his next game's minutes he is short of, coming back from an absence.
+    pub short_next: f64,
 }
 
 /// The games he is expected to play.
@@ -638,6 +640,7 @@ pub fn explain(state: &State, player_id: i64) -> Option<Explain> {
             slope: parts.slope,
             missing_so_far: parts.missing_so_far,
             missing_ahead: parts.missing_ahead,
+            short_next: p.short_next,
         },
         games: GamesExplain {
             expected: p.games,
