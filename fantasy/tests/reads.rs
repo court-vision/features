@@ -144,6 +144,50 @@ fn a_days_free_agents_all_play_it() {
     assert!(day.windows(2).all(|w| w[0] >= w[1]), "{day:?}");
 }
 
+/// The week once a player of yours was dropped after tonight's games began: on today's board still, on
+/// none after it, and back among the free agents.
+fn dropped_tonight(name: &str) -> (ReadRequest, i64) {
+    let mut req = sample();
+    let boards = req.week.boards.as_mut().expect("the boards");
+    let today = req.week.today_day.expect("today");
+    let him = boards[today].as_ref().and_then(|b| b.players.iter().find(|p| p.name == name)).expect("him");
+    let (id, team, nba_id) = (him.player_id, him.team.clone(), him.nba_player_id);
+    for board in boards[today + 1..].iter_mut().flatten() {
+        board.players.retain(|p| p.player_id != id);
+    }
+    req.desk.pickups.retain(|p| p.drop != Some(id));
+    req.pool.truncate(1);
+    let listed = &mut req.pool[0];
+    (listed.player_id, listed.nba_player_id, listed.name) = (id, nba_id, name.to_string());
+    // On another team's schedule he would be another player.
+    assert!(req.desk.schedules.contains_key(&team), "{team}'s games");
+    listed.team = team;
+    (req, id)
+}
+
+#[test]
+fn a_player_dropped_tonight_counts_once_when_he_is_added_back() {
+    let (req, id) = dropped_tonight("Keegan Murray");
+    let back = read(&req, json!({"what": "free_agents"}));
+    // The same player under another name and id: what an add of him is worth.
+    let mut twin = req.clone();
+    (twin.pool[0].player_id, twin.pool[0].name) = (id + 1_000_000, "His Twin".to_string());
+    let as_new = read(&twin, json!({"what": "free_agents"}));
+    assert!(as_new["rows"][0]["week"].as_f64().expect("a gain") > 0.0);
+    assert_eq!(back["rows"][0]["week"], as_new["rows"][0]["week"]);
+    assert_eq!(back["rows"][0]["player"]["name"], "Keegan Murray");
+}
+
+#[test]
+fn a_player_dropped_tonight_has_no_games_left() {
+    let (req, _) = dropped_tonight("Keegan Murray");
+    let r = read(&req, json!({"what": "roster"}));
+    assert_eq!(named(rows(&r, "/rows"), "Keegan Murray")["left"], 0);
+    assert!(
+        named(rows(&read(&sample(), json!({"what": "roster"})), "/rows"), "Keegan Murray")["left"].as_u64() > Some(0)
+    );
+}
+
 #[test]
 fn a_waiver_filter_splits_the_list() {
     let req = sample();
@@ -182,6 +226,18 @@ fn a_roster_says_what_is_up_with_each_player() {
     assert_eq!(named(list, "Walker Kessler")["notes"], json!(["protected"]));
     assert_eq!(named(list, "Keegan Murray")["notes"], json!(["leaves Thu 11/12 for Scotty Pippen Jr."]));
     assert_eq!(list.last().map(|r| (&r["slot"], &r["player"])), Some((&json!("IR"), &Value::Null)));
+}
+
+#[test]
+fn the_box_scores_code_is_no_reason() {
+    let mut req = sample();
+    let verdict = |v: &&mut fantasy::week::facts::Verdict| v.reason.as_deref() == Some("Left Knee; Soreness");
+    for v in req.week.verdicts.iter_mut().filter(verdict) {
+        (v.decided_by, v.reason) = (Some("nba_boxscore".into()), Some("INACTIVE_INJURY".into()));
+    }
+    let r = read(&req, json!({"what": "roster"}));
+    let maxey = named(rows(&r, "/rows"), "Tyrese Maxey");
+    assert_eq!((&maxey["health"], &maxey["reason"]), (&json!("out"), &Value::Null));
 }
 
 #[test]
