@@ -1023,6 +1023,8 @@ impl GameView {
             }
         }
         let mut changed: HashMap<usize, HashSet<(i64, Col)>> = HashMap::new();
+        // A game's first lines are what it stands at, not a change.
+        let first: Vec<bool> = self.night.iter().map(|h| h.lines.is_empty()).collect();
         for l in sheet.lines {
             let is = |h: &Held| h.game.game_id == l.game_id;
             let Some(i) = self.night.iter().position(is) else {
@@ -1034,9 +1036,9 @@ impl GameView {
             if h.detail.as_ref().is_some_and(settled) {
                 continue;
             }
-            let (id, fresh) = (l.player_id, h.lines.is_empty());
+            let id = l.player_id;
             let cols = h.line(l);
-            if !fresh {
+            if !first[i] {
                 let cols = cols.into_iter().map(|c| (id, c));
                 changed.entry(i).or_default().extend(cols);
             }
@@ -2885,6 +2887,30 @@ mod tests {
             }
         }
         assert_eq!(columns(70, Col::Fpts).0, COLS[1..]);
+    }
+
+    #[test]
+    fn the_first_lines_of_a_game_are_no_change() {
+        let mut v = live();
+        v.night[0].lines.clear();
+        let two = || {
+            vec![
+                line(
+                    (WEMBY, "Victor Wembanyama"),
+                    Some("SAS"),
+                    [28, 24, 11, 9, 14, 50],
+                ),
+                line((7, "Devin Vassell"), Some("SAS"), [25, 12, 2, 5, 10, 20]),
+            ]
+        };
+        say(&mut v, "snapshot", sheet(2, "PT07M12.00S", 78, 71, two()));
+        assert_eq!(v.held().lines.len(), 2);
+        assert!(v.held().changed.is_empty(), "{:?}", v.held().changed);
+        let mut next = two();
+        next[1] = line((7, "Devin Vassell"), Some("SAS"), [25, 14, 2, 6, 11, 22]);
+        say(&mut v, "lines", sheet(2, "PT06M50.00S", 80, 71, next));
+        assert!(v.held().changed.contains(&(7, Col::Pts)));
+        assert!(!v.held().changed.iter().any(|(id, _)| *id == WEMBY));
     }
 
     #[test]
