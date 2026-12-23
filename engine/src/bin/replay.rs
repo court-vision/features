@@ -18,7 +18,7 @@ use std::time::Instant;
 use engine::coefficients::{Coefficients, BUNDLED};
 use engine::load::{adopted_table, StatusTable};
 use engine::preseason::CoefficientsDoc;
-use engine::replay::report::{compare, total, Compared, Night, MEASURES};
+use engine::replay::report::{by_days_ahead, compare, total, Compared, Night, MEASURES};
 use engine::replay::{load, replay, replay_saved, At, Scored, Season, Settings};
 use serde_json::Value;
 use tokio_postgres::{Client, NoTls};
@@ -159,8 +159,23 @@ fn nights(scored: &[Scored]) -> Vec<Night> {
     scored.iter().map(Night::from).collect()
 }
 
-/// How one run did: a line a season, and one for all of them.
+fn distance(days_ahead: i64) -> String {
+    match days_ahead {
+        0 => "the morning's own night".into(),
+        1 => "1 day ahead".into(),
+        days => format!("{days} days ahead"),
+    }
+}
+
+/// How one run did, each distance alone: a line a season, and one for all of them.
 fn print_run(nights: &[Night]) {
+    for (days, nights) in by_days_ahead(nights) {
+        println!("\n{}", distance(days));
+        print_nights(&nights);
+    }
+}
+
+fn print_nights(nights: &[Night]) {
     println!(
         "{:<10}{:>7}{:>9} | {:>15} | {:>15} | {:>11} | {:>21}",
         "", "nights", "lines", "points", "minutes", "pts/min", "chance to play"
@@ -202,25 +217,33 @@ fn verdict(found: &Compared) -> &'static str {
     }
 }
 
-/// An idea held to a base, a line a measure. Changes are in the squared miss, as a share of the base's.
+/// An idea held to a base, each distance alone, a line a measure. Changes are in the squared miss, as a share of
+/// the base's. The base may know more distances than the idea was run on.
 fn print_compared(base: &[Night], idea: &[Night]) -> Result<(), String> {
-    for measure in MEASURES {
-        let found = compare(base, idea, measure)?;
-        println!(
-            "  {:<27}{:>8.4} -> {:>8.4}  {:>+7.2}% (noise {:.2}%)  better in {} of {}  {}",
-            measure.name(),
-            found.base,
-            found.idea,
-            100.0 * found.change,
-            100.0 * found.noise,
-            found.better,
-            found.seasons,
-            verdict(&found),
-        );
+    let base = by_days_ahead(base);
+    for (days, idea) in by_days_ahead(idea) {
+        let named = distance(days);
+        println!("  {named}");
+        let base = base.get(&days).ok_or_else(|| format!("{named}: the other run has no such nights"))?;
+        for measure in MEASURES {
+            let found = compare(base, &idea, measure)?;
+            println!(
+                "    {:<27}{:>8.4} -> {:>8.4}  {:>+7.2}% (noise {:.2}%)  better in {} of {}  {}",
+                measure.name(),
+                found.base,
+                found.idea,
+                100.0 * found.change,
+                100.0 * found.noise,
+                found.better,
+                found.seasons,
+                verdict(&found),
+            );
+        }
     }
     Ok(())
 }
 
+/// Whether every saved morning asked about came out as it was stored; past seasons have none to hold to.
 async fn run(args: Args) -> Result<bool, String> {
     let doc = match args.one("--coefficients") {
         Some(path) => json(path)?,
@@ -273,11 +296,11 @@ async fn run(args: Args) -> Result<bool, String> {
     let client = connect().await?;
     let started = Instant::now();
     let mut saved = Vec::new();
+    let mut whole = true;
     if args.saved {
         for season in &args.seasons {
             saved.push(load::saved_mornings(&client, season).await?);
         }
-        let mut whole = true;
         for morning in saved.iter().flatten() {
             let found = morning.check(&ideas[0].1);
             whole &= found.whole();
@@ -345,7 +368,7 @@ async fn run(args: Args) -> Result<bool, String> {
             writeln!(out, "{line}").map_err(|e| format!("{path}: {e}"))?;
         }
     }
-    Ok(true)
+    Ok(whole)
 }
 
 fn main() -> ExitCode {

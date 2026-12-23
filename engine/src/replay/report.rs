@@ -8,6 +8,8 @@
 //! The measure is the squared miss, not the plain one. A box score is lopsided (many quiet nights,
 //! a few huge ones), so a line that leans low wins on the plain miss for leaning low.
 
+use std::collections::BTreeMap;
+
 use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 
@@ -113,6 +115,16 @@ pub fn total<'a>(nights: impl IntoIterator<Item = &'a Night>) -> Sums {
     out
 }
 
+/// A run's nights by how many days ahead of them it was priced. Tonight's and a month out are two
+/// questions, and an idea can help the one and hurt the other: each is read and compared alone.
+pub fn by_days_ahead(nights: &[Night]) -> BTreeMap<i64, Vec<Night>> {
+    let mut out: BTreeMap<i64, Vec<Night>> = BTreeMap::new();
+    for night in nights {
+        out.entry(night.days_ahead).or_default().push(night.clone());
+    }
+    out
+}
+
 /// One measure of an idea against the run it is held to.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Compared {
@@ -214,6 +226,18 @@ mod tests {
         assert!(compare(&base, &[idea[0].clone(), idea[1].clone(), night("b", 3, 19, 380.0)], Measure::Points).is_err());
         assert!(compare(&[], &[], Measure::Points).is_err());
         assert!(compare(&base, &idea, Measure::Chance).is_err(), "no chance was judged");
+    }
+
+    #[test]
+    fn each_distance_is_compared_alone() {
+        let run = |tonight: f64, month: f64| {
+            let far = |day| Night { days_ahead: 28, ..night("a", day, 10, month) };
+            vec![night("a", 1, 10, tonight), far(1), night("a", 2, 10, tonight), far(2)]
+        };
+        let (base, idea) = (by_days_ahead(&run(100.0, 100.0)), by_days_ahead(&run(90.0, 110.0)));
+        assert_eq!(idea.keys().copied().collect::<Vec<_>>(), [0, 28]);
+        let change = |days: i64| compare(&base[&days], &idea[&days], Measure::Points).unwrap().change;
+        assert!((change(0) + 0.1).abs() < 1e-12 && (change(28) - 0.1).abs() < 1e-12);
     }
 
     #[test]

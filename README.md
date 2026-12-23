@@ -261,7 +261,8 @@ cargo run --release --bin replay -- seasons 2019-20..2025-26 --preseason $C --we
 
 `points.json` is what each stat is worth (`{"pts": 1, "reb": 1, ...}`). An idea is better when its squared
 misses fall by more than twice what luck moves them from night to night (`replay::report`), and worth a
-second look when that holds in most seasons, and on nights a week and a month out as well as tonight's.
+second look when that holds in most seasons, and on nights a week and a month out as well as tonight's
+(each distance is scored and compared alone).
 Two warnings: the coefficients were fitted on some of these same seasons, and a sweep of many values finds
 a lucky one, so what wins here is a candidate for the daily score, not yet a change.
 
