@@ -1,0 +1,224 @@
+//! The writes the terminal plans on its own: `ir`, `auto` and `cancel`, on the weeks of the parity
+//! fixture (`fixtures/plan_parity.json.gz`). `swap`, `start`, `bench`, `drop` and `add` are held to the
+//! web pane's plans in `plan_parity.rs`.
+
+mod answers;
+
+use std::collections::BTreeMap;
+
+use fantasy::desk::choices::Choices;
+use fantasy::desk::market::FreeAgent;
+use fantasy::desk::state::{Desk, DeskFacts};
+use fantasy::roster_rules::{Named, Pending};
+use fantasy::terminal::plans::{answer, Plan, PlanAnswer, PlanAsk, PlanOp, PlanRequest, Write};
+use fantasy::week::board::{is_active_slot, LineupPlayer, LineupState, BENCH_SLOT_ID, IR_SLOT_ID};
+use fantasy::week::facts::Facts;
+use fantasy::week::source::DayKind;
+use serde::Deserialize;
+
+#[derive(Deserialize)]
+struct Case {
+    facts: Facts,
+    desk: DeskFacts,
+    pool: Vec<FreeAgent>,
+}
+
+fn weeks() -> Vec<PlanRequest> {
+    let ask =
+        PlanAsk { team: "Paint Beasts".into(), day: None, op: PlanOp::Auto { week: true }, tz: None, today: None };
+    answers::cases::<Case>("PLAN_PARITY", "plan_parity.json.gz")
+        .into_iter()
+        .map(|c| PlanRequest { week: c.facts, desk: c.desk, pool: c.pool, ask: ask.clone() })
+        .collect()
+}
+
+fn asked(req: &PlanRequest, day: Option<usize>, op: PlanOp) -> PlanRequest {
+    // Today's fill is the backend's: the lineup as it stands.
+    let ask = PlanAsk { day, op, today: Some(vec![]), ..req.ask.clone() };
+    PlanRequest { ask, ..req.clone() }
+}
+
+fn made(req: &PlanRequest) -> Result<(Plan, Write), String> {
+    match answer(req).expect("an answer") {
+        PlanAnswer { plan: Some(plan), write: Some(write), error: None } => Ok((*plan, write)),
+        PlanAnswer { plan: None, write: None, error: Some(error) } => Err(error),
+        _ => panic!("a plan with its write, or why there is none"),
+    }
+}
+
+/// The boards of the days still to play.
+fn boards(req: &PlanRequest) -> impl Iterator<Item = (usize, &LineupState)> {
+    let days = Desk::new(&req.week, &req.desk, Choices::default()).source.days;
+    let boards = req.week.boards.as_deref().unwrap_or_default();
+    boards
+        .iter()
+        .zip(days)
+        .enumerate()
+        .filter_map(|(i, (b, d))| Some((i, b.as_ref().filter(|_| d.kind != DayKind::Past)?)))
+}
+
+fn sits(board: &LineupState) -> BTreeMap<i64, i64> {
+    board.players.iter().map(|p| (p.player_id, p.lineup_slot_id)).collect()
+}
+
+/// The week once these lineups are sent.
+fn sent(req: &PlanRequest, lineups: &BTreeMap<usize, BTreeMap<i64, i64>>) -> PlanRequest {
+    let mut req = req.clone();
+    for (day, lineup) in lineups {
+        let board = req.week.boards.as_mut().and_then(|b| b[*day].as_mut()).expect("a board that was written");
+        for p in &mut board.players {
+            p.lineup_slot_id = lineup[&p.player_id];
+        }
+    }
+    req
+}
+
+#[test]
+fn auto_fills_a_later_day_once() {
+    let (mut filled, mut set) = (0, 0);
+    for req in weeks() {
+        for (day, board) in boards(&req).filter(|(d, _)| Some(*d) != req.week.today_day) {
+            let ask = asked(&req, Some(day), PlanOp::Auto { week: false });
+            let (plan, write) = match made(&ask) {
+                Ok(made) => made,
+                Err(why) => {
+                    set += usize::from(why.ends_with("best lineup is in already"));
+                    continue;
+                }
+            };
+            let Write::Lineup { day: on, moves, roster_version, .. } = write else { panic!("one day: {write:?}") };
+            assert_eq!((on, Some(roster_version)), (day, board.roster_version.clone()));
+            assert_eq!(plan.moves.len(), moves.len());
+            // ESPN carries the day into those after it, which can cost more than it wins: it says so.
+            assert_eq!(plan.gain.expect("a gain") < -0.05, plan.timing.is_some(), "{plan:?}");
+            assert!(plan.days.is_empty());
+            let mut lineup = sits(board);
+            for m in &moves {
+                assert_eq!(lineup.insert(m.player_id, m.to_slot_id), Some(m.from_slot_id));
+            }
+            let after = sent(&ask, &BTreeMap::from([(day, lineup)]));
+            assert!(made(&after).unwrap_err().ends_with("best lineup is in already"), "once is enough");
+            filled += 1;
+        }
+    }
+    assert!(filled > 10 && set > 0, "{filled} filled, {set} set already");
+}
+
+#[test]
+fn auto_for_the_week_plans_each_day_on_what_the_days_before_it_leave() {
+    let (mut several, mut carried) = (0, 0);
+    for req in weeks() {
+        let week = asked(&req, None, PlanOp::Auto { week: true });
+        let Ok((plan, write)) = made(&week) else { continue };
+        let Write::Lineups { days } = write else { panic!("the week's: {write:?}") };
+        assert_eq!(plan.days.len(), days.len());
+        assert!(plan.day.is_none() && plan.moves.is_empty());
+        several += usize::from(days.len() > 1);
+        let mut lineups = BTreeMap::new();
+        for d in &days {
+            let lineup: BTreeMap<i64, i64> = d.lineup.iter().copied().collect();
+            let raw = boards(&req).find(|(on, _)| *on == d.day).expect("its board").1;
+            assert!(!d.moves.is_empty(), "a day with nothing to send isn't written");
+            assert_eq!(Some(d.scoring_period_id), raw.scoring_period_id);
+            let found = sits(raw);
+            for m in &d.moves {
+                assert_eq!(lineup[&m.player_id], m.to_slot_id);
+                carried += usize::from(found[&m.player_id] != m.from_slot_id);
+            }
+            lineups.insert(d.day, lineup);
+        }
+        // Sent, there is nothing left to do on the days it wrote.
+        let after = sent(&week, &lineups);
+        for day in lineups.keys().filter(|d| Some(**d) != req.week.today_day) {
+            let again = made(&asked(&after, Some(*day), PlanOp::Auto { week: false }));
+            assert!(again.unwrap_err().ends_with("best lineup is in already"));
+        }
+    }
+    assert!(several > 5, "{several} weeks with more than one day to write");
+    assert!(carried > 0, "a move that starts where an earlier day's lineup put him");
+}
+
+#[test]
+fn auto_on_today_is_the_lineup_editors_fill() {
+    let req = weeks().into_iter().find(|r| {
+        let today = r.week.today_day;
+        boards(r).any(|(d, b)| Some(d) == today && b.can_write && benched(b).is_some())
+    });
+    let req = req.expect("a week with someone to bench today");
+    let today = req.week.today_day;
+    let board = boards(&req).find(|(d, _)| Some(*d) == today).expect("today's board").1;
+    let (p, _) = benched(board).expect("someone to bench");
+    let mut ask = asked(&req, None, PlanOp::Auto { week: false });
+    ask.ask.today = Some(vec![(p, BENCH_SLOT_ID)]);
+    match made(&ask) {
+        Ok((_, Write::Lineup { day, moves, .. })) => {
+            assert_eq!(Some(day), today);
+            assert!(!moves.is_empty());
+        }
+        other => panic!("{other:?}"),
+    }
+    ask.ask.today = None;
+    assert_eq!(made(&ask).unwrap_err(), "today's best lineup couldn't be worked out: try again");
+}
+
+/// A starter who can go to the bench, and his spot.
+fn benched(board: &LineupState) -> Option<(i64, i64)> {
+    let can = |p: &&LineupPlayer| is_active_slot(p.lineup_slot_id) && !p.locked && p.has_game_today;
+    board.players.iter().find(can).map(|p| (p.player_id, p.lineup_slot_id))
+}
+
+#[test]
+fn ir_takes_an_injured_player_while_a_spot_is_open() {
+    let injured = |p: &LineupPlayer| {
+        p.injury_status.as_deref() == Some("OUT") && p.eligible_slot_ids.contains(&IR_SLOT_ID) && !p.locked
+    };
+    let (mut moved, mut full, mut healthy, mut back) = (0, 0, 0, 0);
+    for req in weeks() {
+        for (day, board) in boards(&req).filter(|(_, b)| b.can_write) {
+            let spots = board.slots.iter().find(|s| s.slot_id == IR_SLOT_ID).map_or(0, |s| s.count);
+            let held = board.players.iter().filter(|p| p.lineup_slot_id == IR_SLOT_ID).count() as i64;
+            for p in &board.players {
+                let got = made(&asked(&req, Some(day), PlanOp::Ir { p: p.player_id }));
+                if p.lineup_slot_id == IR_SLOT_ID {
+                    assert!(got.unwrap_err().contains("is on IR already: start "));
+                    back += 1;
+                } else if injured(p) && held < spots {
+                    let Ok((plan, Write::Lineup { moves, .. })) = got else { panic!("{got:?}") };
+                    let m = moves.iter().map(|m| (m.player_id, m.to_slot_id)).collect::<Vec<_>>();
+                    assert_eq!((m, plan.moves[0].to.as_str()), (vec![(p.player_id, IR_SLOT_ID)], "IR"));
+                    moved += 1;
+                } else if injured(p) && spots > 0 {
+                    let why = got.unwrap_err();
+                    assert!(why.starts_with("IR is full (") && why.ends_with(" trades their spots"), "{why}");
+                    full += 1;
+                } else if !p.injured && p.injury_status.as_deref().is_none_or(|s| s == "ACTIVE") {
+                    assert!(got.is_err());
+                    healthy += 1;
+                }
+            }
+        }
+    }
+    assert!(moved > 0 && full > 0 && healthy > 0 && back > 0, "{moved} {full} {healthy} {back}");
+}
+
+#[test]
+fn cancel_calls_off_a_pickup_that_waits() {
+    let mut req = weeks().remove(0);
+    let mine = boards(&req).next().expect("a board").1.players[0].clone();
+    let pending = |id: i64, name: &str, lane: bool| Pending {
+        add: Named { id: 4395651, name: name.into() },
+        drop: Some(mine.player_id),
+        date: "2026-12-24".parse().expect("a date"),
+        id: Some(id),
+        lane,
+    };
+    req.desk.pickups = vec![pending(7, "Coby White", false), pending(8, "Luke Kornet", true)];
+    let cancel = |pickup| made(&asked(&req, None, PlanOp::Cancel { pickup }));
+    let (plan, write) = cancel(7).expect("a plan");
+    assert_eq!(write, Write::Cancel { pickup: 7 });
+    assert_eq!((plan.kind.as_str(), plan.day.as_deref()), ("cancel", Some("Thu 12/24")));
+    assert_eq!(plan.add.expect("who was coming").who.name, "Coby White");
+    assert_eq!(plan.drop.expect("who stays").who.name, mine.name);
+    assert_eq!(cancel(8).unwrap_err(), "a stream lane made the pickup of Luke Kornet: stop the lane on the Week desk");
+    assert_eq!(cancel(9).unwrap_err(), "that pickup isn't waiting any more: pickups lists the ones that are");
+}

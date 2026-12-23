@@ -1025,7 +1025,8 @@ async fn the_terminal_s_writes_are_planned_on_the_week_as_espn_holds_it() {
     let ask = |op: Value, at: Option<usize>| {
         let body = json!({
             "week": {"week": {"matchup_period": 10, "days": days}, "boards": [board, null], "today_day": 0},
-            "desk": {"now": "2026-12-22T12:00:00", "protected": [2]},
+            "desk": {"now": "2026-12-22T12:00:00", "protected": [2],
+                     "pickups": [{"id": 7, "add": {"id": 78, "name": "Coby White"}, "date": "2026-12-23"}]},
             "pool": [agent],
             "ask": {"team": "Paint Beasts", "day": at, "op": op, "tz": "America/Chicago"},
         });
@@ -1058,10 +1059,38 @@ async fn the_terminal_s_writes_are_planned_on_the_week_as_espn_holds_it() {
     assert_eq!((&later["plan"]["scheduled"], &later["plan"]["games"]), (&json!(true), &json!(1)));
     assert_eq!(later["write"], json!({"kind": "schedule", "add": 77, "drop": null, "day": 1, "scoring_period_id": 61}));
 
+    // The best lineup: today's as the lineup editor filled it, and every day's left.
+    let mut wednesday = board.clone();
+    wednesday["nba_date"] = json!("2026-12-23");
+    wednesday["scoring_period_id"] = json!(61);
+    let auto = |week: bool| {
+        let body = json!({
+            "week": {"week": {"matchup_period": 10, "days": days}, "boards": [board, wednesday], "today_day": 0},
+            "desk": {"now": "2026-12-22T12:00:00"},
+            "ask": {"team": "Paint Beasts", "op": {"kind": "auto", "week": week}, "today": [[1, 4], [2, 12]]},
+        });
+        call(app(Some("t")), "POST", "/v1/terminal/plan", Some("t"), body)
+    };
+    let (_, tonight) = auto(false).await;
+    assert_eq!(tonight["plan"]["day"], "Tue 12/22", "{tonight}");
+    assert_eq!(tonight["write"]["moves"], start["write"]["moves"]);
+    assert!(tonight["plan"].get("days").is_none(), "{tonight}");
+    let (_, week) = auto(true).await;
+    assert_eq!(week["plan"]["days"][0]["day"], "Tue 12/22", "{week}");
+    assert_eq!(week["write"]["kind"], "lineups");
+    assert_eq!(week["write"]["days"][0]["lineup"], json!([[1, 4], [2, 12]]));
+
     // Kornet is protected: the write is refused with the desk's own sentence.
     let (status, drop) = ask(json!({"kind": "drop", "p": 2}), None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(drop["error"], "Luke Kornet is protected: unprotect him to drop him.");
+
+    // A healthy player can't go to IR, and a pickup is called off by its id.
+    let (_, ir) = ask(json!({"kind": "ir", "p": 1}), None).await;
+    assert!(ir["error"].as_str().is_some_and(|e| e.contains("Victor Wembanyama")), "{ir}");
+    let (_, cancel) = ask(json!({"kind": "cancel", "pickup": 7}), None).await;
+    assert_eq!((&cancel["plan"]["kind"], &cancel["plan"]["day"]), (&json!("cancel"), &json!("Wed 12/23")));
+    assert_eq!(cancel["write"], json!({"kind": "cancel", "pickup": 7}));
 
     // A day the week doesn't have is refused, and an op the terminal doesn't have isn't an ask.
     let (status, bad) = ask(json!({"kind": "bench", "p": 1}), Some(2)).await;

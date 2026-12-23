@@ -15,7 +15,7 @@ use serde_json::json;
 use super::data::{DayKind, DayPts, Found, Me, Picks, Seat, TeamStanding, TeamWeek, Who};
 use super::paths::{
     fold, match_players, parse_macro, path_text, place_path, resolve_path, unquote, ArgKind, Macro,
-    Place, ShellPlayer, ShellTeam, Where, DESK_DIRS, MACROS, WEEK_DIR,
+    Place, ShellPlayer, ShellTeam, Where, DESK_DIRS, MACROS, WEEK_DIR, WRITE_FLAGS,
 };
 use super::print::{
     acc, bold, dim, down, err, live, mid, note, plain, up, warn, Block, Doc, Seg, Table,
@@ -24,7 +24,7 @@ use super::{dime, plays, team, writes, Cx, Failure};
 use crate::data::{GameLog, PlayerStats, ViewInput};
 
 /// Each command: its name, what Tab completes after it, and its line in `help`.
-pub(crate) const TABLE: [(&str, ArgKind, &str); 27] = [
+pub(crate) const TABLE: [(&str, ArgKind, &str); 30] = [
     (
         "cd",
         ArgKind::Path,
@@ -122,6 +122,15 @@ pub(crate) const TABLE: [(&str, ArgKind, &str); 27] = [
         "open a player in the app: the Week desk's stats pane, else Scout",
     ),
     (
+        "auto",
+        ArgKind::Words {
+            days: true,
+            words: &[("week", "every day left in the week")],
+            flags: &WRITE_FLAGS,
+        },
+        "the best lineup, for the day you're in or for every day left",
+    ),
+    (
         "swap",
         ArgKind::Roster,
         "two of yours trade spots on the day (on the week: today)",
@@ -133,11 +142,21 @@ pub(crate) const TABLE: [(&str, ArgKind, &str); 27] = [
     ),
     ("bench", ArgKind::Roster, "a starter to the bench"),
     (
+        "ir",
+        ArgKind::Roster,
+        "an injured player to an IR spot (start or bench brings him back)",
+    ),
+    (
         "add",
         ArgKind::Add,
         "pick up a free agent (on a later day: scheduled for it)",
     ),
     ("drop", ArgKind::Roster, "let a player go, now"),
+    (
+        "cancel",
+        ArgKind::None,
+        "call off a pickup that is still waiting for its day",
+    ),
     (
         "macros",
         ArgKind::None,
@@ -171,7 +190,7 @@ pub(crate) fn commands(home: &str) -> Vec<(&'static str, ArgKind, &'static str)>
 }
 
 /// What follows each command's name in `help`, in the order of [`TABLE`].
-const USAGE: [&str; 27] = [
+const USAGE: [&str; 30] = [
     " [place | .. | - | ~]",
     " [place | @macro]",
     " [team | day | .]",
@@ -188,10 +207,13 @@ const USAGE: [&str; 27] = [
     " <player>",
     " <player>",
     " <player>",
+    " [day | week] [-y | --dry]",
     " <player> <player> [-y | --dry]",
     " <player> [-y | --dry]",
     " <player> [-y | --dry]",
+    " <player> [-y | --dry]",
     " <free agent> [drop <player>] [-y | --dry]",
+    " <player> [-y | --dry]",
     " <player> [-y | --dry]",
     "",
     " [-c] \"question\"",
@@ -227,7 +249,9 @@ pub(crate) async fn run(cx: Cx, cmd: usize, args: Vec<String>, rest: String) {
         "stats" => stats(&cx, &rest).await,
         "view" => view(&cx, &rest).await,
         "open" => open(&cx, &rest).await,
-        "swap" | "start" | "bench" | "add" | "drop" => writes::run(&cx, TABLE[cmd].0, &args).await,
+        "auto" | "swap" | "start" | "bench" | "ir" | "add" | "drop" | "cancel" => {
+            writes::run(&cx, TABLE[cmd].0, &args).await
+        }
         "macros" => macros(&cx),
         "dime" => dime::run(&cx, &rest).await,
         "plays" => plays::run(&cx, &args).await,

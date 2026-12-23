@@ -958,7 +958,7 @@ fn macro_word(before: &str) -> Option<String> {
     let cmd = paths::fold(before.split_whitespace().next().unwrap_or(""));
     let names = matches!(
         cmd.as_str(),
-        "stats" | "view" | "open" | "swap" | "start" | "bench" | "add" | "drop"
+        "stats" | "view" | "open" | "swap" | "start" | "bench" | "ir" | "add" | "drop"
     );
     (names && before.contains(' ') && paths::parse_macro(word).is_some()).then(|| word.to_string())
 }
