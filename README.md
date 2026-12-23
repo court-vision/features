@@ -247,6 +247,44 @@ them, so the same rows can be judged on that night or on one weeks later. The an
 stretch of nights is scored by adding them up. The data platform stores each night's in
 `nba.model_scores` and shows them on its Model page.
 
+**Past seasons through the engine (`engine/src/replay/`):** a program, not a route, that prices any past
+morning again and scores it against what happened, so an idea for the model is tried on seven seasons in
+under ten seconds before anyone builds it. The mornings are built by the code that builds tonight's, and
+scored by the code that scores last night's. What a past morning knew is put together in one place
+(`replay::season`, whose comment lists what a live one knows beyond it): the box scores before it, the
+NBA's own injury report of the evening before (or of the day itself, `--at evening`), the team each player
+was last seen with, and the preseason projection made again from the three seasons before.
+
+```bash
+# once: a local copy of the tables, about ten minutes (in data-platform)
+DATABASE_URL=postgresql://localhost/cv_replay python scripts/pull_replay_db.py 2019 2026
+
+cd engine
+export DATABASE_URL=postgresql://localhost/cv_replay
+C=../../data-platform/static/cv_projection_coefficients.json
+cargo run --release --bin replay -- seasons 2019-20..2025-26 --preseason $C --weights points.json
+# a weight changed: every value is held to the model as it is, on the same nights
+cargo run --release --bin replay -- seasons 2019-20..2025-26 --preseason $C --weights points.json \
+  --ahead 0,7,28 --set minutes.half_life=2.5,4
+# code changed: write the nights on main, then hold the branch to them
+cargo run --release --bin replay -- seasons 2019-20..2025-26 --preseason $C --weights points.json --out main.jsonl
+cargo run --release --bin replay -- seasons 2019-20..2025-26 --preseason $C --weights points.json --against main.jsonl
+```
+
+`points.json` is what each stat is worth (`{"pts": 1, "reb": 1, ...}`). An idea is better when its squared
+misses fall by more than twice what luck moves them from night to night (`replay::report`), and worth a
+second look when that holds in most seasons, and on nights a week and a month out as well as tonight's
+(each distance is scored and compared alone).
+Two warnings: the coefficients were fitted on some of these same seasons, and a sweep of many values finds
+a lucky one, so what wins here is a candidate for the daily score, not yet a change.
+
+**A morning's inputs, saved:** asked with `"inputs": true`, `POST /v1/morning` also answers with everything
+the build read, as one document of the engine's own (`replay::saved`). The data platform stores it with the
+rows (`nba.morning_inputs`), because most of it is overwritten as the season goes on. `replay saved 2026-27`
+builds every saved morning again and compares it with the rows that were stored: on the coefficients of that
+morning they are the same in every field, and it exits with 2 when one is not. With `--weights` it scores
+them too, `--set` and all: what an idea would have said on what was really known, notes included.
+
 **The season as the engine reads it (step 6c):** asked with `"reading": true`, `POST /v1/morning` also
 answers with `reading`: every player the model holds (the team it projects him under, his games, his
 established minutes a game, the minutes of his last five games, how many of his team's games he has
@@ -306,7 +344,7 @@ with no position (so his minutes count as before). The lift is `position_lift` i
 | `GET /v1/changes?since=N` | Who moved between two kept states |
 | `GET /v1/rows` | Every player's row as `nba.player_projections` stores it, from the state answering, with that state |
 | `POST /v1/rerun` | gofer's events: rebuild, and answer once the new state is published (503 when Postgres can't be read) |
-| `POST /v1/morning` | The data platform's morning: `{season, as_of, notes: ["hand"], ["analyst"] or both, reading?}` -> every player's stored-shape row per build, what was read, and with `"reading": true` the season as the model reads it (400 for a request it can't build, 503 when Postgres can't be read) |
+| `POST /v1/morning` | The data platform's morning: `{season, as_of, notes: ["hand"], ["analyst"] or both, reading?, inputs?}` -> every player's stored-shape row per build, what was read, with `"reading": true` the season as the model reads it, and with `"inputs": true` everything the build read, to be stored (400 for a request it can't build, 503 when Postgres can't be read) |
 | `POST /v1/morning/try` | One player as he stands and as a note would leave him: `{season, as_of, analyst_notes, player_id, note}` -> `before`, `after` (line, games, timeline) and how the note stands; both sides null when he is not projected |
 | `POST /v1/morning/score` | How a stored morning did on a night: `{as_of, game_date, weights, players: [{player_id, line, raw, age, average, had}]}` -> sums of the misses in points, minutes and each stat, his season's average scored beside them, the chance to play in bins, the same by group, and each player's night (400 for a request it can't score; reads no table) |
 
@@ -318,6 +356,7 @@ with no position (so his minutes count as before). The lift is `position_lift` i
 | `contract` | `lines`, `explain`, `state` and `changes`: what a caller asks and what comes back |
 | `morning` | A morning built to order for the data platform (its rows, by hand and with the analyst's notes; the season as the model reads it), and a note tried on a player |
 | `scorecard` | A stored morning's rows against a night's box scores: the misses summed, by measure, by group and player by player |
+| `replay` | Past mornings priced again and scored the same way: a season put together as it was known, a stored morning's inputs, two runs compared (`src/bin/replay.rs`) |
 | `preseason` | The preseason projection, from the request alone: the statistical line, the blend with ESPN's, the adjustments |
 | `coefficients` | The fitted coefficients: the data platform's file, bundled (`coefficients/`) |
 | `load` | A morning's inputs and the stored rows, read from Postgres as the data platform reads them |
@@ -331,6 +370,8 @@ injuries, trades, late signings, verdicts and notes of every kind, from the seco
 the day after its last game, under the fitted coefficients and with their switches off. Every player's
 stored row must be the same, and his unrounded expected games, minutes and line the same float to the
 last bit. Real mornings are compared in the shadow deploy (step 2).
+
+The same mornings are saved and read back (`replay::saved`), and built again they give the same rows.
 
 The preseason projection is held the same way: `tests/preseason.rs` asks for every league in
 `tests/preseason/leagues.json.gz`, 15 made-up leagues (veterans, rookies ESPN alone projects, players

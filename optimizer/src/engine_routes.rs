@@ -34,6 +34,7 @@ use axum::Json;
 use chrono::NaiveDate;
 use engine::contract::{self, LinesRequest, LinesResponse};
 use engine::morning::{self, MorningAnswer, MorningRequest, TryAnswer, TryRequest};
+use engine::replay::saved::Saved;
 use engine::scorecard::{self, ScoreAnswer, ScoreRequest};
 use engine::service::Engine;
 use engine::snapshot::Inputs;
@@ -202,8 +203,11 @@ pub async fn morning(
     let Json(req) = req.map_err(|e| bad(&e.body_text()))?;
     req.check().map_err(|refused| bad(&refused.0))?;
     let (inputs, read_ms) = read(&config, &req.season, req.as_of, req.reads_analyst()).await?;
-    let (kinds, reading) = (req.notes.clone(), req.reading);
-    let work = move |engine: &Engine| morning::morning(&inputs, &engine.coefficients, &kinds, reading);
+    let (kinds, reading, saved) = (req.notes.clone(), req.reading, req.inputs);
+    let work = move |engine: &Engine| {
+        let answer = morning::morning(&inputs, &engine.coefficients, &kinds, reading);
+        MorningAnswer { inputs: saved.then(|| Saved::from(&inputs)), ..answer }
+    };
     let (answer, build_ms) = built(&config, work).await?;
     // every build of a morning prices the same players
     let rows = answer.builds.hand.as_ref().or(answer.builds.analyst.as_ref()).map_or(0, |b| b.rows.len());
@@ -213,6 +217,7 @@ pub async fn morning(
         as_of = %answer.as_of,
         notes = ?req.notes,
         reading = req.reading,
+        inputs = req.inputs,
         players = rows,
         projected = answer.read.projected,
         lines = answer.read.lines,
