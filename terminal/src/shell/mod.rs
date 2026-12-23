@@ -22,6 +22,7 @@ pub mod print;
 
 mod cmds;
 mod dime;
+mod plays;
 mod team;
 mod writes;
 
@@ -151,6 +152,11 @@ impl Failure {
 /// | `dime_turn` | `{conversationId, question, place, stream}` | nothing once the stream ends; its events come through [`Shell::event`], with `{"event": "_sent"}` once the question is taken and `{"event": "_open"}` once the chat holds it |
 /// | `dime_stop` | `{stream}` | nothing: stop reading that stream |
 /// | `dime_settle` | `{conversationId}` | nothing: the chat's turn ended (the app rereads it) |
+/// | `games` | `{date}` (null: tonight, by the NBA's day) | the API's games of that date |
+/// | `team_games` | `{team}` (`SAS`) | the API's schedule of that team, the whole season, or null |
+/// | `game_plays` | `{date, gameId}` | the API's plays of that game (`{rev, final, plays}`), or null |
+/// | `plays` | `{games, stream}` (game ids) | nothing, once stopped: holds the live wire's stream of those games' plays, and reconnects it when it drops; through [`Shell::event`] come `{"event": "_up"}` each time it is up (the shell then reads the games), `{"event": "_lost"}` when it drops, and `{"event": "plays", "data": …}` with each change as the wire sent it |
+/// | `plays_stop` | `{stream}` | nothing: stop that stream |
 /// | `nav` | `{path, href, teamId, day}` | nothing, or a failure: move the page (the command line opens it in a browser) |
 /// | `open` | `{name, nbaId, espnId}` | `{where}`: open a player (the stats pane, Scout, a browser) |
 /// | `mode` | `{view}` | nothing: a full-screen view opened (its title) or closed (null) |

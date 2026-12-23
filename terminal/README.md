@@ -3,8 +3,8 @@
 The whole terminal: the shell that runs in the web app's terminal pane, drawn with
 [ratatui](https://ratatui.rs). It reads typed bytes the way a program reads stdin, keeps the line,
 the history and Tab, runs every command (`cd`, `ls`, `today`, `matchup`, `roster`, `fa`, `games`,
-`news`, `stats`, `view`, `swap`, `add`, `drop`, `dime`, the macros), and paints what they print as
-escape codes. One crate, two homes:
+`news`, `plays`, `stats`, `view`, `swap`, `add`, `drop`, `dime`, the macros), and paints what they
+print as escape codes. One crate, two homes:
 
 - **The web app's terminal pane.** Compiled to Wasm (`WebShell`), the shell writes into
   [xterm.js](https://xtermjs.org), a real terminal emulator, which draws the characters and hands
@@ -36,18 +36,20 @@ cv logout
   there isn't, and 130 for ⌃C. A write asks `Send to ESPN? [y/N]` as in the shell; in a pipe, where
   there is nobody to ask, it sends only with `-y`.
 - **`nav` and `open`** print the address and open it in your browser (over SSH they only print it).
-- `CV_API` points it at another API (https, or one on this computer) and `CV_APP` at another app;
-  each API has a sign-in of its own. `NO_COLOR` turns the colors off.
+- **`plays`** needs no sign-in outside a team's folder. It follows the live wire until the games end
+  or ⌃C; into a pipe it prints what has happened so far.
+- `CV_API` points it at another API (https, or one on this computer), `CV_WIRE` at another live wire
+  and `CV_APP` at another app; each API has a sign-in of its own. `NO_COLOR` turns the colors off.
 
 ## The one boundary
 
 The shell reaches nothing by itself. Everything outside it is a call to its host, by name, with
 JSON in and out (`Host` in `src/shell/mod.rs` has the table): your teams' weeks, a write's plan and
-its send, Dime's answer as a stream, moving the page. Answers are data, never drawn rows: the shell
-words and lays out everything it prints. In the pane the page answers (`terminal-host.ts` in the
-frontend); in `cv` the API does (`src/cli/calls.rs` has each call's request), with your terminal and
-your browser. So nothing in the shell may depend on the browser. A call the server doesn't answer
-yet says so instead of failing.
+its send, Dime's answer as a stream, a game's plays as they are pushed, moving the page. Answers are
+data, never drawn rows: the shell words and lays out everything it prints. In the pane the page
+answers (`terminal-host.ts` in the frontend); in `cv` the API and the live wire do (`src/cli/calls.rs`
+has each call's request), with your terminal and your browser. So nothing in the shell may depend on
+the browser. A call the server doesn't answer yet says so instead of failing.
 
 `view` takes the whole screen (the alternate screen, as a TUI does) until q: one player's season,
 the stat you pick game by game with his five-game form and the season's average, every stat as a
@@ -68,6 +70,7 @@ looks.
 | `src/shell/team.rs` | a team day to day: `today`, `matchup`, `roster`, `fa`, `games`, `news`, `pickups` |
 | `src/shell/writes.rs` | `swap`, `start`, `bench`, `add`, `drop`: the plan, `Send to ESPN? [y/N]`, the send |
 | `src/shell/dime.rs` | `dime`: Dime's answer as it streams |
+| `src/shell/plays.rs` | `plays`: a game's plays (your matchup's, every game's) as the live wire pushes them |
 | `src/shell/data.rs` | the host's answers, as the shell reads them |
 | `src/shell/tests.rs` | the shell end to end: keys in, a terminal model's screen out (vt100) |
 | `src/view.rs` | the stats view (`view`) |
@@ -99,7 +102,7 @@ cargo install wasm-bindgen-cli --version 0.2.130   # the version Cargo.toml pins
 ./build-web.sh --check ../../frontend   # is the app's copy exactly this commit's build?
 ```
 
-The frontend carries the built module (about 785 KB, 290 KB gzipped, loaded only when the pane
+The frontend carries the built module (about 915 KB, 330 KB gzipped, loaded only when the pane
 first opens), so Vercel needs no Rust. Its `wasm.ts` names the commit the module was built from, and
 the build leaves this machine's paths out, so the same toolchain at that commit builds the same
 bytes: `--check` there shows the app ships the reviewed shell, whose tests hold the y/N rule for

@@ -1,8 +1,8 @@
 //! The shell's commands. Where you are (`cd`, `ls`, `pwd`) moves only the prompt and `nav` moves
 //! the app (James, 2026-12-21); a team day to day (`matchup`, `fa` and the like: `team.rs`); players
-//! (`stats`, `view`, `open`); the writes (`writes.rs`); `dime` (`dime.rs`); and the shell's own
-//! (`help`, `history`, `clear`). A command prints through its [`Cx`]; what it reads, it asks the
-//! host for.
+//! (`stats`, `view`, `open`); the writes (`writes.rs`); `dime` (`dime.rs`); `plays` (`plays.rs`);
+//! and the shell's own (`help`, `history`, `clear`). A command prints through its [`Cx`]; what it
+//! reads, it asks the host for.
 
 use std::rc::Rc;
 
@@ -20,11 +20,11 @@ use super::paths::{
 use super::print::{
     acc, bold, dim, down, err, live, mid, note, plain, up, warn, Block, Doc, Seg, Table,
 };
-use super::{dime, team, writes, Cx, Failure};
+use super::{dime, plays, team, writes, Cx, Failure};
 use crate::data::{GameLog, PlayerStats, ViewInput};
 
 /// Each command: its name, what Tab completes after it, and its line in `help`.
-pub(crate) const TABLE: [(&str, ArgKind, &str); 25] = [
+pub(crate) const TABLE: [(&str, ArgKind, &str); 26] = [
     (
         "cd",
         ArgKind::Path,
@@ -90,6 +90,11 @@ pub(crate) const TABLE: [(&str, ArgKind, &str); 25] = [
             flags: &[],
         },
         "a night's NBA games and scores, with who of your matchup plays",
+    ),
+    (
+        "plays",
+        ArgKind::Plays,
+        "a game's plays as they happen: your matchup's in a team, else tonight's",
     ),
     (
         "news",
@@ -161,7 +166,7 @@ pub(crate) fn commands(home: &str) -> Vec<(&'static str, ArgKind, &'static str)>
 }
 
 /// What follows each command's name in `help`, in the order of [`TABLE`].
-const USAGE: [&str; 25] = [
+const USAGE: [&str; 26] = [
     " [place | .. | - | ~]",
     " [place | @macro]",
     "",
@@ -172,6 +177,7 @@ const USAGE: [&str; 25] = [
     " [day] [--pos C] [--n 15] [--waivers | --free]",
     "",
     " [day | 12/25]",
+    " [team | player] [-n 20] [--once]",
     " [player | --league]",
     " <player>",
     " <player>",
@@ -217,6 +223,7 @@ pub(crate) async fn run(cx: Cx, cmd: usize, args: Vec<String>, rest: String) {
         "swap" | "start" | "bench" | "add" | "drop" => writes::run(&cx, TABLE[cmd].0, &args).await,
         "macros" => macros(&cx),
         "dime" => dime::run(&cx, &rest).await,
+        "plays" => plays::run(&cx, &args).await,
         "help" => help(&cx, &args),
         "history" => history(&cx),
         _ => {}
@@ -1204,6 +1211,9 @@ fn help(cx: &Cx, args: &[String]) {
         t = t.row(vec![vec![bold(*name), plain(usage)], vec![dim(*about)]]);
     }
     let mut doc = vec![Block::Table(t)];
+    if one.is_some_and(|i| TABLE[i].0 == "plays") {
+        doc.extend(plays::help_doc());
+    }
     if one.is_none() {
         let keys = if cx.home() == "cli" {
             "⇥ completes commands, places and names (any letters of one), ⇥ again walks the choices · → takes the gray guess from your history · ↑↓ history · ⌃L clears · ⌃D quits"
