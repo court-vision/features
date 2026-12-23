@@ -917,7 +917,8 @@ fn return_depth(minutes: f64, missed: i64, pre: bool, coeffs: &Coefficients) -> 
 /// so each game is every return the chances allow, weighed by how likely it is: he comes back in that
 /// game, or he came back in an earlier one and has played some since, each of which leaves the fade's
 /// share of it. A player who is back already (`missed` is `None`) has what is left of his latest
-/// absence. A game he has no chance of playing is nobody's first back, and is short of nothing.
+/// absence. A game he has no chance of playing is nobody's first back: it is short of nothing, and he
+/// is as far from his usual minutes after it as before.
 pub fn return_ramp(
     state: &PlayerState,
     role: Option<&Role>,
@@ -932,8 +933,17 @@ pub fn return_ramp(
     }
     let usual = role.map(Role::usual).or(state.prior.as_ref().map(|p| p.minutes)).unwrap_or(0.0);
     let Some(missed) = missed else {
-        let left = return_depth(usual, state.gap, false, coeffs);
-        return (0..chances.len()).map(|i| left * pyfloat::pow(ramp.fade, (state.back + i as i64) as f64)).collect();
+        let (left, mut back) = (return_depth(usual, state.gap, false, coeffs), state.back);
+        return chances
+            .iter()
+            .map(|&chance| {
+                if chance <= 0.0 {
+                    return 0.0;
+                }
+                back += 1;
+                left * pyfloat::pow(ramp.fade, (back - 1) as f64)
+            })
+            .collect();
     };
     let fade = if state.pre { ramp.debut_fade } else { ramp.fade };
     // the chance he came back in an earlier game, and what he would still be short of
@@ -942,6 +952,9 @@ pub fn return_ramp(
         .iter()
         .enumerate()
         .map(|(i, &chance)| {
+            if chance <= 0.0 {
+                return 0.0;
+            }
             let depth = return_depth(usual, missed + i as i64, state.pre, coeffs);
             let first = pyfloat::min(pyfloat::max(chance - again * came, 0.0), 1.0 - came);
             let plays = first + again * came;
@@ -1950,6 +1963,8 @@ mod return_tests {
         close(&ramp(&[0.5, 0.75], 1.0), &[0.1, (0.25 * two + 0.5 * 0.05) / 0.75]);
         // half of the games once back: one he sits out leaves what he is short of
         close(&ramp(&[1.0, 0.5, 0.5], 0.5), &[0.1, 0.05, 0.0375]);
+        // and so does one he is ruled out of
+        close(&ramp(&[1.0, 0.0, 1.0], 1.0), &[0.1, 0.0, 0.05]);
     }
 
     #[test]
@@ -1958,6 +1973,7 @@ mod return_tests {
         let mut state = waiting();
         (state.gap, state.back) = (3, 1);
         close(&return_ramp(&state, None, &[0.9, 0.9, 0.9], None, 0.8, &c), &[0.1, 0.05, 0.025]);
+        close(&return_ramp(&state, None, &[0.9, 0.0, 0.9], None, 0.8, &c), &[0.1, 0.0, 0.05]);
         (state.gap, state.back) = (0, 0);
         close(&return_ramp(&state, None, &[0.9, 0.9], None, 0.8, &c), &[0.0, 0.0]);
         state.pre = true;
