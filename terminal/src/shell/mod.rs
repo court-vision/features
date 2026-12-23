@@ -22,8 +22,10 @@ pub mod print;
 
 mod cmds;
 mod dime;
+mod full;
 mod game;
 mod game_view;
+mod matchup_view;
 mod pipe;
 mod plays;
 mod team;

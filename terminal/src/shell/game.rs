@@ -1,10 +1,12 @@
-//! `view`: everything that takes the whole screen. A player's season (`view wembanyama`), or one of a
+//! `view`: everything that takes the whole screen. A player's season (`view wembanyama`), one of a
 //! night's games, live (`view spurs`, `view sas@dal`, `view game`): the box scores, the plays, the
-//! margin (`game_view.rs`). What reads inline is a command of its own (`stats`, `plays`, `games`).
+//! margin (`game_view.rs`), or your whole matchup, live (`view matchup`, `view .`): both lineups, the
+//! plays of all their games, the week (`matchup_view.rs`). What reads inline is a command of its own
+//! (`stats`, `plays`, `games`, `matchup`).
 //!
-//! The game's command asks for what the view wants read and hands it each answer, and holds one
-//! stream of the live wire while the night has a game to come or on: the night's sheet and every
-//! game's plays.
+//! The last two are read for here: the command asks for what the view wants, hands it each answer,
+//! and holds one stream of the live wire while the night has a game to come or on: the night's sheet
+//! and every game's plays.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -12,22 +14,32 @@ use std::rc::Rc;
 
 use serde_json::{json, Value};
 
-use super::cmds::{name_player, read_stats, read_team};
-use super::dime::Clock;
-use super::game_view::{GameView, Want};
+use super::cmds::{lineup_at, name_player, read_stats, read_team};
+use super::full::{Call, Reads};
+use super::game_view::GameView;
+use super::matchup_view::{MatchupView, Opened};
 use super::paths::{
-    all_players, fold, tab_players, Candidate, CompleteIn, Completion, ShellPlayer, Where, PICK_MAX,
+    all_players, fold, tab_players, word_completion, ArgKind, Candidate, CompleteIn, Completion,
+    ShellPlayer, ShellTeam, Where, PICK_MAX,
 };
 use super::plays::{
     self, day_text, game_for, night, pair_of, result, team_of, Game, Look, Night, People, Person,
     Side,
 };
 use super::print::{bold, dim, err, mid, note, plain, Block, Doc, Table};
-use super::{Cx, Failure};
+use super::team::{day_of, finish_line, my_team, para, score_line};
+use super::Cx;
 use crate::data::ViewInput;
 
+/// The one view that is about a team of yours: a day of the week follows it, not a name.
+const MATCHUP: &str = "matchup";
+
+/// The words that ask for a player's season, whatever else his name is.
+const PLAYER: [&str; 2] = ["player", "season"];
+
 /// The words that say which kind of view is meant, for a name that could be either.
-const KINDS: [(&str, &str); 2] = [
+const KINDS: [(&str, &str); 3] = [
+    (MATCHUP, "your whole matchup, live, with every game's plays"),
     ("game", "a game: tonight's, or a team's or player's, live"),
     ("player", "a player's season"),
 ];
@@ -48,6 +60,10 @@ enum Asked {
     Player(String),
     /// A game: whose (nobody's: the night's), and the night.
     Game { name: String, day: Option<String> },
+    /// The matchup of the team the prompt is in, on a day of its week (None: the prompt's, or today).
+    Matchup(Option<String>),
+    /// The matchup of the team, or its day, a path names: `.`, `~/paint-beasts/thu`.
+    At(String),
     /// Nothing: what there is to view.
     Nothing,
 }
@@ -77,7 +93,11 @@ fn asked(args: &[String]) -> Asked {
     let (kind, rest) = match first.as_str() {
         "" => return Asked::Nothing,
         "game" | "games" => (Some("game"), &args[1..]),
-        "player" | "season" => (Some("player"), &args[1..]),
+        w if PLAYER.contains(&w) => (Some("player"), &args[1..]),
+        MATCHUP => {
+            let day = args[1..].join(" ");
+            return Asked::Matchup((!day.is_empty()).then_some(day));
+        }
         _ => (None, args),
     };
     if kind == Some("player") {
@@ -92,18 +112,36 @@ fn asked(args: &[String]) -> Asked {
         kind.is_some() || day.is_some() || team_of(&name).is_some() || pair_of(&name).is_some();
     if game {
         Asked::Game { name, day }
+    } else if name.starts_with(['.', '~', '/']) || name.contains('/') {
+        Asked::At(name)
     } else {
         Asked::Player(name)
     }
 }
 
 pub(crate) async fn run(cx: &Cx, args: &[String]) {
-    let asked = asked(args);
+    let mut asked = asked(args);
+    // One of your teams by its own name is its matchup, unless a player was asked for.
+    let kind = args
+        .first()
+        .is_some_and(|w| PLAYER.contains(&fold(w).as_str()));
+    if let (Asked::Player(name), false) = (&asked, kind) {
+        let mine = |t: &ShellTeam| fold(&t.name) == fold(name) || t.slug == fold(name);
+        let teams = cx.st(|s| s.teams.clone()).unwrap_or_default();
+        if let Some(t) = teams.into_iter().find(mine) {
+            asked = Asked::At(format!("~/{}", t.slug));
+        }
+    }
     if cx.batch() && asked != Asked::Nothing {
         let instead = match &asked {
             Asked::Game { name, .. } if name.is_empty() => "games prints the night".to_string(),
             Asked::Game { name, .. } => format!("plays {name} prints the game"),
             Asked::Player(q) => format!("stats {q} prints him"),
+            Asked::Matchup(day) => {
+                let day = day.as_ref().map(|d| format!(" {d}")).unwrap_or_default();
+                format!("matchup{day} prints it")
+            }
+            Asked::At(_) => "in the team's folder, matchup prints it".into(),
             Asked::Nothing => unreachable!("it draws nothing"),
         };
         return cx.print(vec![err(
@@ -115,6 +153,17 @@ pub(crate) async fn run(cx: &Cx, args: &[String]) {
         Asked::Nothing => cx.print(help_doc()),
         Asked::Player(q) => player(cx, &q).await,
         Asked::Game { name, day } => game(cx, &name, day.as_deref()).await,
+        Asked::Matchup(day) => {
+            if let Some(team) = my_team(cx, "view") {
+                if let Ok(day) = day_of(cx, "view", &team, day.as_deref()).await {
+                    whole(cx, &team, day.map(|d| d.key)).await;
+                }
+            }
+        }
+        Asked::At(path) => match lineup_at(cx, &path).await {
+            Ok((team, day)) => whole(cx, &team, day).await,
+            Err(why) => cx.print(vec![err("view", why)]),
+        },
     }
 }
 
@@ -133,6 +182,14 @@ pub(crate) fn help_doc() -> Doc {
         ),
         ("view game wembanyama", "the game he plays in"),
         ("view spurs 12/20", "a night by its date, or yesterday, tue"),
+        (
+            "view matchup",
+            "your whole matchup, live: both lineups, the plays of every game they are in, the week",
+        ),
+        (
+            "view matchup thu",
+            "a day of it · view . and view paint-beasts are a team's too",
+        ),
         (
             "view player washington",
             "a player whose name is also a team's",
@@ -161,6 +218,49 @@ async fn player(cx: &Cx, q: &str) {
         cx.name(&super::data::Who::from(&p), Default::default()),
         dim(" · his season, drawn with ratatui"),
     ])]);
+}
+
+// ---------------------------------------------------------------------------
+// Your matchup
+// ---------------------------------------------------------------------------
+
+/// A team's matchup on the whole screen, opened on a day of its week (by its folder; None: today).
+async fn whole(cx: &Cx, team: &ShellTeam, day: Option<String>) {
+    let Some(week) = read_team(cx, team, "view").await else {
+        return;
+    };
+    let fail = |why: String| cx.land(vec![err("view", why)]);
+    let index = match &day {
+        None => None,
+        Some(key) => match week.days.iter().find(|d| d.key == *key) {
+            Some(d) => Some(d.index),
+            None => return fail(format!("{} has no day {key} this week", team.slug)),
+        },
+    };
+    if week.days.is_empty() {
+        return fail(format!("{} has no matchup this week", team.name));
+    }
+    cx.live(vec![note("reading tonight's games…")]);
+    let tonight = match night(cx, None).await {
+        Ok(night) => night,
+        Err(why) => return fail(why),
+    };
+    let view = MatchupView::new(Opened {
+        team: team.id,
+        week,
+        tonight,
+        day: index,
+        demo: cx.st(|s| s.demo),
+        look: Look::now(cx),
+    });
+    let (title, follow) = (view.title(), view.follows());
+    let view = Rc::new(RefCell::new(view));
+    hold(cx, &view, &title, follow).await;
+    let view = view.borrow();
+    cx.land(match view.last() {
+        Some(m) => vec![para(score_line(m)), para(finish_line(m))],
+        None => vec![],
+    });
 }
 
 // ---------------------------------------------------------------------------
@@ -336,29 +436,50 @@ async fn game(cx: &Cx, name: &str, day: Option<&str>) {
         let side = Side::Asked;
         people.entry(*id).or_insert(Person { name, side });
     }
-    let look = cx.st(|s| Look {
-        cols: s.cols,
-        origin: s.origin.clone(),
-        clock: Clock {
-            offset_min: s.tz_offset,
-            name: s.tz_name.clone(),
-        },
-    });
     let ids: Vec<String> = all.games.iter().filter_map(|g| g.game_id.clone()).collect();
-    let mut view = GameView::new(all, at, going, people, look);
+    let mut view = GameView::new(all, at, going, people, Look::now(cx));
     if let Some((team, id, name)) = &him {
         view.point(team, *id, name);
     }
     show(cx, view, going.then_some(ids)).await;
 }
 
-/// The view on the screen until it is closed: it is handed what it asks for and what is pushed.
+/// A game's view on the screen until it is closed, and how the game stood then.
 async fn show(cx: &Cx, view: GameView, follow: Option<Vec<String>>) {
-    let stream = cx.stream();
     let title = view.title();
     let view = Rc::new(RefCell::new(view));
-    cx.show(view.clone(), &title, Some(stream));
-    ask(cx, &view, stream);
+    hold(cx, &view, &title, follow).await;
+    let view = view.borrow();
+    let g = view.game();
+    let mut line = vec![plain("  ")];
+    if g.status == "final" || g.status == "in_progress" {
+        line.extend(result(
+            g,
+            g.away_score.unwrap_or(0),
+            g.home_score.unwrap_or(0),
+        ));
+    } else {
+        line.push(bold(view.title()));
+    }
+    line.push(dim(format!(
+        " · {} · {}",
+        view.status(),
+        day_text(&g.game_date)
+    )));
+    cx.print(vec![Block::Line(line)]);
+}
+
+/// Holds a view on the screen until it is closed: it is handed what it asks for and, while the games
+/// to `follow` are on or to come, what is pushed of them.
+async fn hold<V: Reads + 'static>(
+    cx: &Cx,
+    view: &Rc<RefCell<V>>,
+    title: &str,
+    follow: Option<Vec<String>>,
+) {
+    let stream = cx.stream();
+    cx.show(view.clone(), title, Some(stream));
+    ask(cx, view, stream);
     let held = follow.is_some();
     if let Some(ids) = follow {
         cx.call_into(
@@ -381,89 +502,31 @@ async fn show(cx: &Cx, view: GameView, follow: Option<Vec<String>>) {
     let _ = cx
         .read_stream(stream, closed, |e| {
             view.borrow_mut().event(&e);
-            ask(cx, &view, stream);
+            ask(cx, view, stream);
             cx.redraw();
         })
         .await;
     if held {
         cx.tell("plays_stop", json!({ "stream": stream }));
     }
-    let view = view.borrow();
-    let g = view.game();
-    let mut line = vec![plain("  ")];
-    if g.status == "final" || g.status == "in_progress" {
-        line.extend(result(
-            g,
-            g.away_score.unwrap_or(0),
-            g.home_score.unwrap_or(0),
-        ));
-    } else {
-        line.push(bold(view.title()));
-    }
-    line.push(dim(format!(
-        " · {} · {}",
-        view.status(),
-        day_text(&g.game_date)
-    )));
-    cx.print(vec![Block::Line(line)]);
 }
 
-/// Asks for everything the view wants, each answer an event of its stream.
-fn ask(cx: &Cx, view: &Rc<RefCell<GameView>>, stream: u32) {
-    let wants = view.borrow_mut().wants();
-    for want in wants {
-        let named = |i: usize| view.borrow().named(i);
-        match want {
-            Want::Title(title) => cx.tell("mode", json!({ "view": title })),
-            Want::Detail(i) | Want::Plays(i) => {
-                let (date, id) = named(i);
-                let (kind, event) = match want {
-                    Want::Plays(_) => ("game_plays", "_plays"),
-                    _ => ("game_detail", "_detail"),
-                };
-                let args = json!({ "date": date, "gameId": id });
-                cx.call_into(stream, kind, args, answered(event, json!({ "game": id })));
+/// Asks for everything the view wants, each answer an event of its stream: `data`, or `message` when
+/// there is none, with what was asked.
+fn ask<V: Reads>(cx: &Cx, view: &Rc<RefCell<V>>, stream: u32) {
+    let calls = view.borrow_mut().calls();
+    for Call { kind, args, to } in calls {
+        let Some(mut to) = to else {
+            cx.tell(kind, args);
+            continue;
+        };
+        cx.call_into(stream, kind, args, move |a| {
+            match a {
+                Ok(data) => to["data"] = data,
+                Err(f) => to["message"] = json!(f.message),
             }
-            Want::Out(i, side) => {
-                let (_, id) = named(i);
-                let args = json!({ "team": view.borrow().team(i, side) });
-                let to = json!({ "game": id, "side": side });
-                cx.call_into(stream, "team_live", args, answered("_out", to));
-            }
-            Want::Player(id) => {
-                let to = json!({ "id": id });
-                let args = json!({ "nbaId": id });
-                cx.call_into(stream, "stats", args, answered("_player", to));
-            }
-            Want::Night => {
-                let args = json!({ "date": null });
-                cx.call_into(stream, "games", args, answered("_night", json!({})));
-            }
-            Want::Again(what, i, ms) => {
-                let (_, id) = named(i);
-                let to = json!({ "game": id, "what": what });
-                cx.call_into(stream, "sleep", json!({ "ms": ms }), answered("_again", to));
-            }
-            Want::Tick(ms) => {
-                let args = json!({ "ms": ms });
-                cx.call_into(stream, "sleep", args, answered("_tick", json!({})));
-            }
-        }
-    }
-}
-
-/// An answer as an event: `to` says what was asked, and `data` or `message` what came of it.
-fn answered(
-    event: &'static str,
-    mut to: Value,
-) -> impl FnOnce(Result<Value, Failure>) -> Value + 'static {
-    move |a| {
-        to["event"] = json!(event);
-        match a {
-            Ok(data) => to["data"] = data,
-            Err(f) => to["message"] = json!(f.message),
-        }
-        to
+            to
+        });
     }
 }
 
@@ -477,8 +540,8 @@ fn kind_typed(typed: &str) -> Option<&'static str> {
     KINDS.iter().find(|(n, _)| *n == k).map(|(n, _)| *n)
 }
 
-/// Where the name after `view` starts: after the kind, if one is there.
-pub(super) fn name_start(line: &str, arg: usize) -> usize {
+/// Where what comes after the kind of view starts, if a kind is there.
+fn after_kind(line: &str, arg: usize) -> usize {
     let typed = &line[arg..];
     match kind_typed(typed) {
         Some(k) => arg + typed.len() - typed[k.len()..].trim_start().len(),
@@ -486,8 +549,15 @@ pub(super) fn name_start(line: &str, arg: usize) -> usize {
     }
 }
 
-/// What Tab offers after `view`: the two kinds, the players its week names and the NBA's teams;
-/// after `view player` every player of the week alone, and after a game's name another night.
+/// Where the name after `view` starts: None where a day goes instead.
+pub(super) fn name_start(line: &str, arg: usize) -> Option<usize> {
+    let named = kind_typed(&line[arg..]) != Some(MATCHUP);
+    named.then(|| after_kind(line, arg))
+}
+
+/// What Tab offers after `view`: the kinds, the players its week names, the NBA's teams and yours;
+/// after `view player` every player of the week alone, after `view matchup` a day of it, and after a
+/// game's name another night.
 /// `arg` is where the words after the command start, `word` the one at the caret.
 pub(super) fn complete(c: &CompleteIn, arg: usize, word: usize) -> Option<Completion> {
     let listed = |start: usize, candidates: Vec<Candidate>| {
@@ -503,7 +573,15 @@ pub(super) fn complete(c: &CompleteIn, arg: usize, word: usize) -> Option<Comple
         list.iter().filter(begins).map(of).collect()
     };
     let kind = kind_typed(&c.line[arg..]);
-    let from = name_start(c.line, arg);
+    let from = after_kind(c.line, arg);
+    if kind == Some(MATCHUP) {
+        let day = ArgKind::Words {
+            days: true,
+            words: &[],
+            flags: &[],
+        };
+        return word_completion(c, day, from, word.max(from));
+    }
     let q = fold(c.line[from..].trim_start_matches(['"', '\'']));
     if kind == Some("player") {
         let hits = if q.trim().is_empty() {
@@ -537,9 +615,20 @@ pub(super) fn complete(c: &CompleteIn, arg: usize, word: usize) -> Option<Comple
     // With nothing typed, your matchup's players come before the league's teams; a word typed is a
     // team's before it is letters inside a name.
     let first = kinds.into_iter().chain(nights);
+    let yours = c
+        .world
+        .teams
+        .iter()
+        .filter(|t| kind.is_none() && t.slug.starts_with(&q));
+    let yours = yours.map(|t| Candidate {
+        value: format!("{} ", t.slug),
+        label: t.slug.clone(),
+        note: Some(format!("{}'s matchup, live", t.name)),
+    });
     let all: Vec<Candidate> = if q.is_empty() {
         first.chain(players).chain(teams).take(PICK_MAX).collect()
     } else {
+        let teams = teams.into_iter().chain(yours);
         first.chain(teams).chain(players).take(PICK_MAX).collect()
     };
     listed(from, all)
@@ -547,8 +636,9 @@ pub(super) fn complete(c: &CompleteIn, arg: usize, word: usize) -> Option<Comple
 
 #[cfg(test)]
 mod tests {
+    use super::super::matchup_view::tests as matchup_view;
     use super::super::plays::tests::{
-        board, change, dunk, game, push, stream, term, up, FLAGG, GAME, WEMBY,
+        board, change, dunk, game, push, stream, term, term_in, up, FLAGG, GAME, WEMBY,
     };
     use super::super::testing::Term;
     use super::super::Failure;
@@ -816,5 +906,116 @@ mod tests {
         assert!(row(&mut t, "view player coo\t").starts_with("view player Cooper Flagg"));
         // The kinds of play are `plays`' own.
         assert_eq!(row(&mut t, "view game rebo\t"), "view game rebo");
+        // A team of yours by its folder's name, and after `matchup` the days of its week.
+        assert_eq!(row(&mut t, "view pai\t"), "view paint-beasts");
+        let mut t = matched();
+        assert_eq!(row(&mut t, "view match\t"), "view matchup");
+        assert_eq!(row(&mut t, "view matchup we\t"), "view matchup wed");
+        // It takes no player's name, so none is looked up.
+        assert_eq!(row(&mut t, "view matchup wem\t"), "view matchup wem");
+        assert_eq!(t.host.calls_of("search").len(), 0);
+    }
+
+    /// A shell in the folder of a team whose matchup reads.
+    fn matched() -> Term {
+        let t = term_in(matchup_view::week(), json!([]), vec![]);
+        t.host.answer("games", |_| Ok(matchup_view::tonight()));
+        t.host.answer("terminal", |a| {
+            let day = a["query"]["day"].as_u64().unwrap_or(1) as usize;
+            Ok(matchup_view::matchup(day, 52.0))
+        });
+        t
+    }
+
+    #[test]
+    fn the_matchup_opens_and_follows_every_game() {
+        let mut t = matched();
+        t.run("view matchup");
+        let named = json!({ "view": "Paint Beasts v Lvl. 9 Ogres" });
+        assert_eq!(t.host.calls_of("mode"), [named]);
+        shown(&t, "Tue 12/22 · You 52.0");
+        shown(&t, "62% to win");
+        let call = &t.host.calls_of("plays")[0];
+        assert_eq!(call["games"].as_array().unwrap().len(), 3);
+        assert_eq!(call["sheet"], json!(true));
+        let read = json!({ "teamId": 7, "what": "matchup", "query": { "day": 1 } });
+        assert_eq!(t.host.calls_of("terminal"), [read]);
+        up(&mut t);
+        shown(&t, "● live");
+        // A push of one of its players' lines has the points read.
+        t.host
+            .answer("terminal", |_| Ok(matchup_view::matchup(1, 55.0)));
+        let sheet = json!({ "game_date": "2026-12-22", "games": [], "lines": [
+            { "player_id": WEMBY, "game_id": "0022600400", "pts": 27 },
+        ]});
+        push(&mut t, json!({ "event": "lines", "data": sheet }));
+        shown(&t, "V. Wembanyama +3.0");
+        // Closed, the prompt is back under where the matchup stands.
+        t.keys("q");
+        let all = t.all();
+        assert!(
+            all.contains("Paint Beasts 403.5 v Lvl. 9 Ogres 398.0"),
+            "{all}"
+        );
+        assert!(all.contains("projected 1,412.5 v 1,380.0"), "{all}");
+        assert_eq!(t.host.calls_of("plays_stop").len(), 1);
+        assert!(t.cursor_row().1.starts_with("/week/paint-beasts ❯"));
+    }
+
+    #[test]
+    fn a_matchup_is_named_by_its_team_or_its_day() {
+        let day = |line: &str| {
+            let mut t = matched();
+            t.run(line);
+            let asked = t.host.calls_of("terminal");
+            assert_eq!(asked.len(), 1, "{line}: {}", t.all());
+            assert_eq!(asked[0]["teamId"], json!(7));
+            asked[0]["query"]["day"].as_u64().unwrap()
+        };
+        assert_eq!(day("view ."), 1);
+        assert_eq!(day("view paint beasts"), 1);
+        assert_eq!(day("view paint-beasts"), 1);
+        assert_eq!(day("view ~/paint-beasts/mon"), 0);
+        assert_eq!(day("view matchup wed"), 2);
+        assert_eq!(day("view matchup tomorrow"), 2);
+        // A player asked for as one is a player, whatever your teams are called.
+        for line in ["view player paint beasts", "view season paint beasts"] {
+            let mut t = matched();
+            t.run(line);
+            assert!(t.host.calls_of("terminal").is_empty(), "{}", t.all());
+        }
+        // A day's folder is its day.
+        let mut t = matched();
+        t.run("cd mon").run("view matchup");
+        assert_eq!(t.host.calls_of("terminal")[0]["query"]["day"], json!(0));
+    }
+
+    #[test]
+    fn a_matchup_that_cant_open_says_why() {
+        let says = |line: &str| {
+            let mut t = matched();
+            t.run(line);
+            assert!(t.host.calls_of("mode").is_empty(), "{line}");
+            t.all()
+        };
+        assert!(says("view matchup sun").contains("no day sun"));
+        assert!(says("view ~/nobody").contains("no team nobody"));
+        assert!(says("view ~").contains("that is no lineup"));
+        let mut t = matched();
+        t.run("cd ~").run("view matchup");
+        assert!(t.all().contains("that needs a team"), "{}", t.all());
+        let mut t = matched();
+        t.run("view matchup | head");
+        assert!(t.all().contains("matchup prints it"), "{}", t.all());
+        // Tonight's games not read, there is nothing to follow it by.
+        let mut t = matched();
+        let down = Failure {
+            message: "no answer".into(),
+            ..Default::default()
+        };
+        t.host.answer("games", move |_| Err(down.clone()));
+        t.run("view matchup");
+        assert!(t.all().contains("no answer"), "{}", t.all());
+        assert!(t.host.calls_of("mode").is_empty());
     }
 }
