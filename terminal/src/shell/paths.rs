@@ -1132,6 +1132,10 @@ pub fn complete(c: &CompleteIn) -> Option<Completion> {
             {
                 kids.insert(0, ("..".into(), "up one".into()));
             }
+            // `cat` takes a team by its name from anywhere.
+            if name == "cat" && dir_part.is_empty() && dir != Place::Teams {
+                kids.extend(children_of(&c.world, &Place::Teams));
+            }
             // The folders that start with what is typed, else (from two letters) any with it inside.
             let q = name_part.as_str();
             let starts = kids.iter().any(|(n, _)| n.starts_with(q));

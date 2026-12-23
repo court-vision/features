@@ -17,8 +17,11 @@ use super::paths::{fold, Choice, Place, ShellTeam};
 use super::print::{
     acc, bold, dim, down, err, live, mid, note, plain, tone, up, warn, Block, Doc, Seg, Table,
 };
-use super::Cx;
+use super::{watch, Cx};
 
+/// `matchup`'s flags, for Tab.
+pub(crate) const MATCHUP_FLAGS: [Choice; 1] =
+    [("--watch", "keep it up to date while today's games are on")];
 /// `fa`'s flags, for Tab.
 pub(crate) const FA_FLAGS: [Choice; 4] = [
     ("--pos", "only a position: C, G, PG/SF"),
@@ -156,7 +159,7 @@ fn step_to(cx: &Cx, day: Option<&DayTag>, today: Option<&str>) -> Option<String>
 }
 
 /// The widest of a table's layouts that fits the screen (they come widest first), else the last.
-fn fitting(cx: &Cx, layouts: Vec<Table>) -> Block {
+pub(super) fn fitting(cx: &Cx, layouts: Vec<Table>) -> Block {
     let cols = cx.st(|s| s.cols);
     let last = layouts.len().saturating_sub(1);
     let mut layouts: Vec<Table> = layouts.into_iter().map(|t| t.tail(REMARK)).collect();
@@ -165,12 +168,12 @@ fn fitting(cx: &Cx, layouts: Vec<Table>) -> Block {
 }
 
 /// Prose two cells in.
-fn para(segs: Vec<Seg>) -> Block {
+pub(super) fn para(segs: Vec<Seg>) -> Block {
     Block::Para { segs, indent: 2 }
 }
 
 /// Remarks on one line: "out Left Knee · protected".
-fn remarks(parts: Vec<Vec<Seg>>) -> Vec<Seg> {
+pub(super) fn remarks(parts: Vec<Vec<Seg>>) -> Vec<Seg> {
     let mut out = vec![];
     for part in parts.into_iter().filter(|p| !p.is_empty()) {
         if !out.is_empty() {
@@ -270,21 +273,31 @@ pub(crate) async fn matchup(cx: &Cx, args: &[String]) {
     let Some(team) = my_team(cx, "matchup") else {
         return;
     };
-    if let Some(w) = args.get(1) {
+    let is_watch = |w: &&String| matches!(w.as_str(), "--watch" | "-w");
+    let words: Vec<&String> = args.iter().filter(|w| !is_watch(w)).collect();
+    if let Some(w) = words.iter().find(|w| w.starts_with('-')).or(words.get(1)) {
         return unknown(cx, "matchup", w);
     }
-    let word = args.first().map(String::as_str);
+    let word = words.first().map(|w| w.as_str());
     let Ok(day) = day_of(cx, "matchup", &team, word).await else {
         return;
     };
+    // A pipe gets the matchup as it stands, and its end.
+    let watch = args.iter().any(|w| is_watch(&w)) && !cx.batch();
+    if watch && day.as_ref().is_some_and(|d| d.kind != DayKind::Today) {
+        let why = "--watch follows today's games: matchup today --watch";
+        return cx.print(vec![err("matchup", why)]);
+    }
     let query = json!({ "day": day.map(|d| d.index) });
     let reading = format!("{}'s matchup", team.name);
-    if let Some(m) = read::<MatchupRead>(cx, "matchup", Some(&team), query, &reading).await {
-        cx.print(matchup_doc(cx, &m));
+    match read::<MatchupRead>(cx, "matchup", Some(&team), query, &reading).await {
+        Some(m) if watch => watch::follow(cx, &team, m).await,
+        Some(m) => cx.print(matchup_doc(cx, &m)),
+        None => {}
     }
 }
 
-fn matchup_doc(cx: &Cx, m: &MatchupRead) -> Doc {
+pub(super) fn matchup_doc(cx: &Cx, m: &MatchupRead) -> Doc {
     let mut doc = vec![para(score_line(m)), para(finish_line(m))];
     if !m.categories.is_empty() {
         doc.push(Block::Table(categories(m)));
@@ -304,7 +317,7 @@ fn matchup_doc(cx: &Cx, m: &MatchupRead) -> Doc {
 }
 
 /// "Paint Beasts 412.5 v Lvl. 9 Ogres 398.0   week 10 · Dec 21 – 27"
-fn score_line(m: &MatchupRead) -> Vec<Seg> {
+pub(super) fn score_line(m: &MatchupRead) -> Vec<Seg> {
     let side = |s: &SideScore, count: Option<u32>| {
         let score = match (count, s.now) {
             (Some(n), _) => format!(" {n}"),
@@ -333,7 +346,7 @@ fn week_words(w: &WeekTag) -> String {
 }
 
 /// The projected finish, the chance to win, and the starts left; how old the score is, once it is.
-fn finish_line(m: &MatchupRead) -> Vec<Seg> {
+pub(super) fn finish_line(m: &MatchupRead) -> Vec<Seg> {
     let mut parts: Vec<Vec<Seg>> = vec![];
     if m.you.projected.is_some() || m.opp.projected.is_some() {
         parts.push(vec![
@@ -370,7 +383,7 @@ fn ago(seconds: f64) -> String {
 }
 
 /// A category league's stats, the one who leads each in green (you) or red (them).
-fn categories(m: &MatchupRead) -> Table {
+pub(super) fn categories(m: &MatchupRead) -> Table {
     let ahead = m.categories.iter().any(|c| c.projected);
     let mut t = Table::headed(&["CAT", ">YOU", ">THEM", ""]);
     for c in &m.categories {
@@ -415,7 +428,7 @@ fn stat(c: &Category, n: f64) -> String {
 }
 
 /// "Tue 12/22 · today   you 140.0 of 202.4 · 3 on now   them …": on a narrow screen, a row a side.
-fn day_line(cx: &Cx, d: &MatchDay) -> Vec<Seg> {
+pub(super) fn day_line(cx: &Cx, d: &MatchDay) -> Vec<Seg> {
     let when = match d.tag.kind {
         DayKind::Today => " · today",
         DayKind::Past => " · final",
@@ -467,7 +480,7 @@ fn count(n: u32, word: &str) -> String {
 /// Both sides around the spot: name, game and points on the left, the same mirrored on the right.
 /// Without the games (a narrow screen), the points' look still says how each stands: bold scored,
 /// live in the live color, gray to come.
-fn day_table(cx: &Cx, d: &MatchDay, wide: bool) -> Table {
+pub(super) fn day_table(cx: &Cx, d: &MatchDay, wide: bool) -> Table {
     let mut t = if wide {
         Table::headed(&["YOU", "", ">", "", ">", "", "THEM"])
     } else {

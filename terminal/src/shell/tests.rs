@@ -158,6 +158,57 @@ fn cd_into_a_team_reads_its_week_for_tab() {
 }
 
 #[test]
+fn cat_prints_a_lineup_from_anywhere() {
+    let mut t = term();
+    let lineup = "C     Victor Wembanyama  v LAL 3rd 4:12  41.5";
+    let head = "  Paint Beasts · Tue 12/22 · today";
+    // The team the prompt is in, bare or as `.`, is today's; a day is its own.
+    for line in ["cat .", "cat", "cat tue"] {
+        t.run("clear").run(line);
+        let s = t.screen().join("\n");
+        assert!(s.contains(head) && s.contains(lineup), "{line}\n{s}");
+    }
+    t.run("cat mon");
+    assert!(
+        t.all().contains("Paint Beasts · Mon 12/21 · played"),
+        "{}",
+        t.all()
+    );
+    // From a day's folder `.` is that day, and from any place a team goes by its name.
+    t.run("cd mon").run("clear").run("cat .");
+    assert!(t.screen().join("\n").contains("Mon 12/21 · played"));
+    t.run("cd /scout");
+    for line in [
+        "cat paint-beasts",
+        "cat ~/paint-beasts",
+        "cat paint-beasts/tue",
+    ] {
+        t.run("clear").run(line);
+        assert!(t.screen().join("\n").contains(head), "{line}");
+    }
+    t.run("cat minomjep");
+    assert_eq!(
+        t.host.calls_of("week").last(),
+        Some(&json!({ "teamId": 9 }))
+    );
+    assert_eq!(t.cursor_row().1, "/scout ❯", "the prompt stays");
+    // Tab knows the teams from there, too.
+    t.keys("cat mino").keys("\t");
+    assert_eq!(t.cursor_row().1, "/scout ❯ cat minomjep/");
+    t.keys("\x15");
+    // What holds no lineup says so.
+    t.run("cat").run("cat nobody").run("cat paint-beasts/fri");
+    let all = t.all();
+    for said in [
+        "cat: that is no lineup: name a team",
+        "cat: no team nobody in /week",
+        "has no day fri this week",
+    ] {
+        assert!(all.contains(said), "{said}\n{all}");
+    }
+}
+
+#[test]
 fn nav_moves_the_page() {
     let mut t = term();
     t.run("nav /home");
@@ -1279,6 +1330,158 @@ fn matchup_shows_a_day_spot_against_spot() {
         "{all}"
     );
     assert_eq!(t.host.calls_of("terminal").len(), 4);
+}
+
+/// The matchup while games are on, Wemby at `points` and `to_play` of yours still to come.
+fn matchup_at(points: f64, live: u32, to_play: u32) -> Value {
+    let mut m = matchup_answer();
+    m["you"]["now"] = json!(371.0 + points);
+    m["day"]["you"] =
+        json!({ "actual": points, "projected": 230.0, "live": live, "done": 0, "toPlay": to_play });
+    m["day"]["opp"]["toPlay"] = json!(to_play);
+    m["day"]["rows"][0]["you"]["points"] = json!(points);
+    m
+}
+
+/// `matchup --watch` with the stream up.
+fn watching() -> (Term, u32) {
+    let mut t = term();
+    t.host.hold("live");
+    t.host.answer("terminal", |_| Ok(matchup_at(41.5, 1, 6)));
+    t.run("matchup --watch");
+    let stream = t.host.calls_of("live")[0]["stream"].as_u64().unwrap() as u32;
+    t.shell.event(stream, json!({ "event": "_up" }));
+    t.flush();
+    (t, stream)
+}
+
+fn pushed(nba: i64) -> Value {
+    json!({ "event": "lines", "data": { "games": [], "lines": [{ "player_id": nba, "fpts": 44.5 }] } })
+}
+
+#[test]
+fn a_watched_matchup_follows_the_box_scores() {
+    let (mut t, stream) = watching();
+    let shown = t.screen().join("\n");
+    assert!(shown.contains("● live · ⌃C stops"), "{shown}");
+    assert!(
+        !shown.contains("Tyler Herro"),
+        "the bench waits for the end: {shown}"
+    );
+    let reads = |t: &Term| t.host.calls_of("terminal").len();
+    assert_eq!(
+        reads(&t),
+        2,
+        "read for the command, and once the stream is up"
+    );
+
+    // Nobody of the matchup's: nothing to read. One of its players: read again, in place.
+    t.shell.event(stream, pushed(999));
+    t.flush();
+    assert_eq!(reads(&t), 2);
+    t.host.answer("terminal", |_| Ok(matchup_at(44.5, 1, 6)));
+    t.shell.event(stream, pushed(5));
+    t.flush();
+    assert_eq!(reads(&t), 3);
+    let all = t.all();
+    assert!(all.contains("Paint Beasts 415.5 v"), "{all}");
+    assert!(all.contains("● live · Victor Wembanyama +3.0"), "{all}");
+    assert_eq!(
+        all.matches("Lvl. 9 Ogres 398.0").count(),
+        1,
+        "redrawn: {all}"
+    );
+
+    // Pushes that come while a read is out are one read after it.
+    t.host.hold("terminal");
+    for _ in 0..3 {
+        t.shell.event(stream, pushed(5));
+        t.flush();
+    }
+    assert_eq!(reads(&t), 4);
+    t.host.release("terminal", Ok(matchup_at(46.5, 1, 6)));
+    t.flush();
+    assert_eq!(reads(&t), 5);
+
+    // A dropped stream says so, and what was missed is read when it is back.
+    t.shell.event(stream, json!({ "event": "_lost" }));
+    t.flush();
+    assert!(t.all().contains("the live scores dropped"));
+    t.shell.event(stream, json!({ "event": "_up" }));
+    t.flush();
+    assert_eq!(reads(&t), 6);
+
+    // ⌃C leaves the whole of it printed, once, and tells the host.
+    t.keys("\u{3}");
+    let all = t.all();
+    assert!(
+        all.contains("Tyler Herro") && all.contains("^C · stopped"),
+        "{all}"
+    );
+    assert_eq!(all.matches("Lvl. 9 Ogres 398.0").count(), 1, "{all}");
+    assert_eq!(
+        t.host.calls_of("plays_stop"),
+        vec![json!({ "stream": stream })]
+    );
+    t.keys("ls");
+    assert!(t.cursor_row().1.ends_with("❯ ls"), "{:?}", t.cursor_row());
+}
+
+#[test]
+fn a_watched_matchup_ends_with_the_days_games() {
+    let (mut t, stream) = watching();
+    t.host.answer("terminal", |_| Ok(matchup_at(52.0, 0, 0)));
+    t.shell.event(
+        stream,
+        json!({ "event": "final", "data": { "games": [], "lines": [] } }),
+    );
+    t.flush();
+    let all = t.all();
+    assert!(all.contains("Paint Beasts 423.0 v"), "{all}");
+    assert!(all.contains("today's games are over"), "{all}");
+    assert_eq!(t.host.calls_of("plays_stop").len(), 1);
+    // Asked for again, there is nothing to follow.
+    t.run("matchup -w");
+    assert!(t.all().contains("nobody left to play today"));
+    assert_eq!(t.host.calls_of("live").len(), 1);
+}
+
+#[test]
+fn what_a_matchup_cannot_watch_is_said() {
+    let mut t = term();
+    t.host.answer("terminal", |_| Ok(matchup_at(41.5, 1, 6)));
+    t.run("matchup mon --watch").run("matchup --follow");
+    let all = t.all();
+    assert!(
+        all.contains("matchup: --watch follows today's games"),
+        "{all}"
+    );
+    assert!(all.contains("matchup: don't know \"--follow\""), "{all}");
+    assert!(t.host.calls_of("terminal").is_empty());
+    // A host with no live wire: the matchup as it stands, and why it stops there.
+    t.host.answer("live", |_| {
+        Err(Failure::new("live scores aren't pushed here"))
+    });
+    t.run("matchup --watch");
+    let all = t.all();
+    assert!(all.contains("Tyler Herro"), "{all}");
+    assert!(
+        all.contains("live scores aren't pushed here: run it again to go on"),
+        "{all}"
+    );
+    // A read that fails keeps what is shown.
+    let (mut t, stream) = watching();
+    t.host.answer("terminal", |_| {
+        Err(Failure::new("the server is restarting"))
+    });
+    t.shell.event(stream, pushed(5));
+    t.flush();
+    let all = t.all();
+    assert!(
+        all.contains("not read again just now: the server is restarting"),
+        "{all}"
+    );
+    assert!(all.contains("Paint Beasts 412.5 v"), "{all}");
 }
 
 #[test]
