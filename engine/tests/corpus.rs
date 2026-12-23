@@ -26,6 +26,8 @@ use engine::compare::{first_difference, same};
 use engine::model::{Availability, BoxLine, Line, Prior};
 use engine::morning::{morning, tried, Notes, Side, TriedNote};
 use engine::notes::Note;
+use engine::replay::load::SavedMorning;
+use engine::replay::saved::Saved;
 use engine::snapshot::{build, build_rows, noted, Inputs};
 
 const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/corpus");
@@ -316,6 +318,44 @@ fn a_morning_built_to_order_is_the_parity_build_and_the_one_by_hand() {
         assert!(answer.reading.is_none() && one.reading.is_none(), "{name}");
     }
     assert!(with_analyst > 0 && moved > 0, "the analyst's notes moved no row on any of {with_analyst} mornings");
+}
+
+/// A morning's inputs stored and read back (`replay::saved`) are the same morning: built again they
+/// give every row the Python stored, on the notes those rows read.
+#[test]
+fn a_saved_morning_is_built_again_to_the_same_rows() {
+    let coeffs = coefficients();
+    let mut seasons: HashMap<String, Season> = HashMap::new();
+    let mut players = 0;
+    for case in cases() {
+        let name = case["name"].as_str().unwrap();
+        let s = seasons.entry(case["season"].as_str().unwrap().to_string()).or_insert_with_key(|k| season(k));
+        let coeffs = &coeffs[case["coefficients"].as_str().unwrap()];
+        let read = inputs(&case, s);
+
+        // as it goes through the answer, the data platform and the table
+        let text = serde_json::to_string(&Saved::from(&read)).unwrap();
+        let saved: Saved = serde_json::from_str(&text).unwrap();
+        assert_eq!(saved, Saved::from(&read), "{name}");
+        let back = saved.inputs().unwrap();
+        assert_eq!(text, serde_json::to_string(&Saved::from(&back)).unwrap(), "{name}: the same text again");
+
+        let rows = case["expected"].as_array().unwrap().iter().map(|e| &e["row"]);
+        let stored: IndexMap<i64, Value> = rows.map(|row| (row["player"].as_i64().unwrap(), row.clone())).collect();
+        players += stored.len();
+        let morning = SavedMorning { as_of: back.as_of, analyst: true, inputs: back, stored };
+        let found = morning.check(coeffs);
+        assert!(found.whole(), "{name}: {found:?}");
+
+        // one that is not the same says so, and where
+        let mut other = morning.clone();
+        let pid = other.stored.keys().next().copied().expect("a player");
+        other.stored[&pid]["line"]["min"] = Value::from(99.5);
+        let found = other.check(coeffs);
+        assert_eq!((found.differ, found.same, found.whole()), (1, other.stored.len() - 1, false), "{name}");
+        assert!(found.example.unwrap().starts_with(&format!("{pid}: ")), "{name}");
+    }
+    assert!(players > 0);
 }
 
 /// The season as the model reads it (step 6c), on every recorded morning: it is what the rows the

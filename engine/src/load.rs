@@ -50,7 +50,7 @@ const FIXED: [(&str, f64); 4] = [("doubtful", 0.05), ("questionable", 0.15), ("d
 /// A read that failed, or a row the Python could not have read either.
 pub type LoadError = String;
 
-fn db(e: tokio_postgres::Error) -> LoadError {
+pub(crate) fn db(e: tokio_postgres::Error) -> LoadError {
     format!("database: {e}")
 }
 
@@ -60,12 +60,12 @@ fn stat_columns() -> String {
 }
 
 /// `2026-27` -> 2026.
-fn season_start(season: &str) -> Result<i32, LoadError> {
+pub(crate) fn season_start(season: &str) -> Result<i32, LoadError> {
     season.get(..4).and_then(|y| y.parse().ok()).ok_or_else(|| format!("not a season: {season}"))
 }
 
 /// 2025 -> `2025-26`.
-fn season_label(start: i32) -> String {
+pub(crate) fn season_label(start: i32) -> String {
     format!("{start}-{:02}", (start + 1) % 100)
 }
 
@@ -186,7 +186,7 @@ fn ahead_of(games: &[Game]) -> HashMap<String, Vec<NaiveDate>> {
 }
 
 /// This season's regular-season lines before `before`.
-async fn box_lines(client: &Client, season: &str, before: NaiveDate) -> Result<Vec<BoxLine>, LoadError> {
+pub(crate) async fn box_lines(client: &Client, season: &str, before: NaiveDate) -> Result<Vec<BoxLine>, LoadError> {
     let rows = client
         .query(
             &format!(
@@ -219,7 +219,10 @@ async fn box_lines(client: &Client, season: &str, before: NaiveDate) -> Result<V
 }
 
 /// The newest preseason projection: its source and each player's (with minutes above 0).
-async fn preseason_priors(client: &Client, season: &str) -> Result<(Option<String>, HashMap<i64, Prior>), LoadError> {
+pub(crate) async fn preseason_priors(
+    client: &Client,
+    season: &str,
+) -> Result<(Option<String>, HashMap<i64, Prior>), LoadError> {
     for source in PRIOR_SOURCES {
         let latest = client
             .query_opt(
@@ -281,7 +284,7 @@ async fn current_teams(client: &Client) -> Result<IndexMap<i64, String>, LoadErr
 }
 
 /// Last season's age plus a year, the birthdate's age on Oct 20 where there is none.
-async fn player_ages(client: &Client, season: &str) -> Result<HashMap<i64, f64>, LoadError> {
+pub(crate) async fn player_ages(client: &Client, season: &str) -> Result<HashMap<i64, f64>, LoadError> {
     let start = season_start(season)?;
     let rows = client
         .query(
@@ -305,7 +308,7 @@ async fn player_ages(client: &Client, season: &str) -> Result<HashMap<i64, f64>,
 }
 
 /// Player -> his position letters (`nba.players.position`), for those that have one.
-async fn player_positions(client: &Client) -> Result<HashMap<i64, String>, LoadError> {
+pub(crate) async fn player_positions(client: &Client) -> Result<HashMap<i64, String>, LoadError> {
     let rows =
         client.query("SELECT id::int8, position FROM nba.players WHERE position IS NOT NULL", &[]).await.map_err(db)?;
     Ok(rows
@@ -461,7 +464,7 @@ impl StatusTable {
 
 /// The newest adopted status table; the hand-set chances alone when none is adopted (or there is no
 /// table yet: the backend's migration has not run). Python: `adopted_table`.
-async fn adopted_table(client: &Client) -> Result<StatusTable, LoadError> {
+pub async fn adopted_table(client: &Client) -> Result<StatusTable, LoadError> {
     let exists: bool =
         client.query_one("SELECT to_regclass('nba.status_chances') IS NOT NULL", &[]).await.map_err(db)?.get(0);
     if !exists {
