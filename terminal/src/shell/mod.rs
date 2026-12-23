@@ -83,9 +83,10 @@ fn caret_codes(from: u16, caret: Option<(u16, u16)>) -> String {
 }
 
 /// The rows of a live region that changed, each written over itself, from the cursor on row `from`
-/// to where [`State::frame`] leaves a hidden one: after the last row's last cell.
-fn changed_codes(old: &[Row], new: &[Row], from: u16) -> String {
-    let mut s = String::new();
+/// back to the caret, or to where [`State::frame`] leaves a hidden one: after the last row's last cell.
+fn changed_codes(old: &[Row], new: &[Row], from: u16, caret: Option<(u16, u16)>) -> String {
+    // The cursor isn't seen on its way to the rows and back.
+    let mut s = String::from(caret.map_or("", |_| "\x1b[?25l"));
     let mut at = i32::from(from);
     let mut to = |s: &mut String, row: usize| {
         match row as i32 - at {
@@ -104,6 +105,10 @@ fn changed_codes(old: &[Row], new: &[Row], from: u16) -> String {
                 s.push_str("\x1b[K");
             }
         }
+    }
+    if caret.is_some() {
+        s.push_str(&caret_codes(at as u16, caret));
+        return s;
     }
     let last = new.len() - 1;
     to(&mut s, last);
@@ -208,8 +213,8 @@ impl Failure {
 /// | `open` | `{name, nbaId, espnId}` | `{where}`: open a player (the stats pane, Scout, a browser) |
 /// | `mode` | `{view}` | nothing: a full-screen view opened (its title) or closed (null) |
 /// | `sleep` | `{ms}` | nothing, after that long |
-/// | `beat` | `{ms}` | nothing, after that long, to the cat that plays while a command waits; a failure where nothing should move (a reader who asked for less motion), and it stays in |
-/// | `moving` | `{on}` | nothing: the cat came out, or went. A screen that is read aloud as it is written isn't, meanwhile |
+/// | `beat` | `{ms}` | nothing, after that long, to the cat that plays while a command waits and when the terminal opens; a failure where nothing should move (a reader who asked for less motion), and it stays in |
+/// | `moving` | `{on}` | nothing: the cat came out, or went. Told before what is written then. A screen that is read aloud as it is written isn't, meanwhile |
 /// | `blur` | `{}` | nothing: give the keyboard back to the page |
 /// | `exit` | `{code, then}` | nothing: close the shell. `code` is how a line run on its own went (0, 1, or 130 for ⌃C), `then` what the command line does next (`login`, `logout`) |
 /// | `teams` | `{}` | nothing: read your teams again, they couldn't be read ([`WorldIn::failed`]); the world says how it went |
@@ -420,6 +425,8 @@ pub(crate) struct State {
     shown: (u16, u16),
     /// The cat is among them, as the host was told (`moving`).
     moving: bool,
+    /// The cat that greets you: which opening of the terminal it is for, and the picture it is at.
+    door: Option<(u32, usize)>,
     /// Its rows as written, and where the caret was (None: hidden), so the next frame can write
     /// only what changed.
     drawn: Vec<Row>,
@@ -487,6 +494,7 @@ impl Shell {
             waiters: vec![],
             shown: (0, 0),
             moving: false,
+            door: None,
             drawn: vec![],
             drawn_caret: None,
             seq: 0,
@@ -519,9 +527,29 @@ impl Shell {
         shell
     }
 
+    /// You opened the terminal (it started, or its pane came back): the cat greets you under the
+    /// prompt, unless something is in front or on the line already.
+    pub fn greet(&self) {
+        let visit = self.core.update(|st| {
+            let free = st.job.is_none() && st.line.is_empty() && st.menu.is_none() && !st.once;
+            free.then(|| {
+                st.seq += 1;
+                st.door = Some((st.seq, 0));
+                st.seq
+            })
+        });
+        if let Some(visit) = visit {
+            let greet = cat::greet(self.core.clone(), visit);
+            self.core.host.spawn(Box::pin(greet));
+        }
+    }
+
     /// What was typed (or pasted), as the terminal sends it.
     pub fn input(&self, data: &str) {
-        let keys = self.core.update(|st| st.reader.read(data));
+        let keys = self.core.update(|st| {
+            st.door = None;
+            st.reader.read(data)
+        });
         for k in keys {
             self.key(k);
         }
@@ -543,6 +571,7 @@ impl Shell {
         self.core.update(|st| {
             st.line.set(line);
             st.menu = None;
+            st.door = None;
         });
         self.enter();
         self.core.update(|st| st.frame());
@@ -561,6 +590,7 @@ impl Shell {
                 return false;
             }
             st.menu = None;
+            st.door = None;
             st.walk = None;
             st.tab_when_ready = None;
             st.line.end();
@@ -1178,15 +1208,20 @@ impl Core {
                 std::mem::take(&mut st.wake),
             )
         };
-        if !out.is_empty() {
-            self.host.write(&out);
-        }
-        for (kind, args) in calls {
+        let tell = |(kind, args): (&'static str, Value)| {
             let call = self.host.call(kind, args);
             self.host.spawn(Box::pin(async move {
                 let _ = call.await;
             }));
+        };
+        // That the cat comes out is told before it is drawn, and that it went before what takes its
+        // place: who hears the screen read aloud misses the one and hears the other.
+        let (moving, calls): (Vec<_>, Vec<_>) = calls.into_iter().partition(|c| c.0 == "moving");
+        moving.into_iter().for_each(tell);
+        if !out.is_empty() {
+            self.host.write(&out);
         }
+        calls.into_iter().for_each(tell);
         for w in wake {
             w.wake();
         }
@@ -1227,6 +1262,19 @@ impl Core {
             }
             st.frame();
         });
+    }
+
+    /// The next picture of the cat that greets you, while the visit it came out for has it still.
+    fn greets(&self, visit: u32) -> bool {
+        self.update(|st| {
+            let Some((_, beat)) = st.door.filter(|d| d.0 == visit) else {
+                return false;
+            };
+            let on = cat::court(st.cols, st.rows, 2).is_some_and(|w| beat < cat::both_ways(w));
+            st.door = on.then_some((visit, beat + 1));
+            st.frame();
+            on
+        })
     }
 
     fn week_read(&self, w: TeamWeek) {
@@ -1982,9 +2030,17 @@ impl State {
         }
         let cat = self.cat_rows(live.len() + prompt_rows.len() + menu_rows.len());
         self.moves(!cat.is_empty());
-        live.extend(cat);
-        let top = live.len() as u16;
-        live.extend(prompt_rows);
+        // Under what a command says it waits for, or under the prompt, which stays where it is when
+        // the cat goes.
+        let mut top = live.len() as u16;
+        if self.job.is_some() {
+            top += cat.len() as u16;
+            live.extend(cat);
+            live.extend(prompt_rows);
+        } else {
+            live.extend(prompt_rows);
+            live.extend(cat);
+        }
         live.extend(menu_rows);
         let caret = caret.map(|(r, c)| (top + r, c));
         if above.is_empty() && self.redraw(&live, caret) {
@@ -2009,11 +2065,15 @@ impl State {
         self.drawn_caret = caret;
     }
 
-    /// The cat, under a command that waits for an answer, where the screen has room for it beside
-    /// the `taken` rows it shows.
+    /// The cat, under a command that waits for an answer or at the door, where the screen has room
+    /// for it beside the `taken` rows it shows.
     fn cat_rows(&self, taken: usize) -> Vec<Row> {
-        let job = self.job.as_ref().filter(|j| j.waits && j.ask.is_none());
-        let Some(beat) = job.and_then(|j| j.cat) else {
+        let beat = match &self.job {
+            Some(j) => j.cat.filter(|_| j.waits && j.ask.is_none()),
+            // Before its first beat nobody knows that anything may move.
+            None => self.door.and_then(|(_, n)| n.checked_sub(1)),
+        };
+        let Some(beat) = beat else {
             return vec![];
         };
         match cat::court(self.cols, self.rows, taken) {
@@ -2051,9 +2111,14 @@ impl State {
                     caret_codes(cur, caret)
                 }
             }
-            // As many rows as there were and no caret (the cat at play): each that changed, in place.
-            Some(_) if n == old.len() && caret.is_none() && self.drawn_caret.is_none() => {
-                changed_codes(old, live, cur)
+            // As many rows as there were, and the caret and its row as they were (the cat at play):
+            // each that changed, in place.
+            Some(_)
+                if n == old.len()
+                    && caret == self.drawn_caret
+                    && caret.is_none_or(|(r, _)| old[r as usize] == live[r as usize]) =>
+            {
+                changed_codes(old, live, cur, caret)
             }
             first => {
                 let f = first.unwrap_or(n - 1).min(old.len() - 1);

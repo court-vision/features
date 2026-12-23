@@ -600,6 +600,7 @@ pub fn shell(api: &Api, store: &Store, account: Option<&Account>) -> Result<End,
     screen::read_keys(&l.host.to);
     l.world(None);
     l.host.read_teams();
+    l.shell.greet();
     let end = l.run();
     drop(raw);
     Ok(end)

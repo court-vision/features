@@ -77,9 +77,13 @@ A command that waits says what for (`cx.wait("reading the games…")`). When the
 a second, a cat dribbles down a court under that line after a mouse, dunks and celebrates while the mouse
 slips back past it, and turns around to do it at the other basket, until the answer is in
 (`src/shell/cat.rs`). `dime` has it until the first word of its answer. A quicker command never shows it,
-and none is held back for it. It stays in where there is no room for the court (48 columns, and 8 rows
-more than what is shown), into a pipe, and where the reader has asked for less motion. `cat cat` plays it
-until ⌃C.
+and none is held back for it.
+
+It greets you too when you open the terminal (`Shell::greet`: `cv`, or the pane), under the prompt, once
+there and back or until you type. `cat cat` plays it until ⌃C.
+
+It stays in where there is no room for the court (56 columns, and 10 rows more than what is shown), into a
+pipe, and where the reader has asked for less motion.
 
 ## The one boundary
 
