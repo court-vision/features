@@ -23,6 +23,7 @@ RUN mkdir src ../engine/src ../fantasy/src && echo 'fn main() {}' > src/main.rs 
 
 COPY engine/src ../engine/src
 COPY engine/coefficients ../engine/coefficients
+COPY engine/experiments ../engine/experiments
 COPY fantasy/src ../fantasy/src
 COPY optimizer/src ./src
 RUN touch src/main.rs src/lib.rs ../engine/src/lib.rs ../fantasy/src/lib.rs && cargo build --release --locked

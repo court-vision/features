@@ -4,6 +4,7 @@
 //!     replay seasons 2019-20..2025-26 --preseason C.json --weights W.json
 //!     replay seasons 2023-24..2025-26 ... --set minutes.half_life=2.5,4 --set minutes.near_slope=0.12
 //!     replay seasons 2023-24..2025-26 ... --out idea.jsonl --against main.jsonl
+//!     replay try 2019-20..2026-27 --idea recent-minutes ...    # an idea from experiments/ideas.json, on the scoreboard
 //!     replay saved 2026-27                                     # every saved morning built again, and compared
 //!     replay saved 2026-27 --weights W.json --set ...          # and scored, on what was really known
 //!
@@ -16,15 +17,21 @@ use std::process::ExitCode;
 use std::time::Instant;
 
 use engine::coefficients::{Coefficients, BUNDLED};
+use engine::experiments::{self, set, with, Figure, Idea, Tried, When};
 use engine::load::{adopted_table, StatusTable};
 use engine::preseason::CoefficientsDoc;
-use engine::replay::report::{by_days_ahead, compare, total, Compared, Night, MEASURES};
-use engine::replay::{load, replay, replay_saved, At, Scored, Season, Settings};
+use engine::replay::board::Replayed;
+use engine::replay::report::{by_days_ahead, compare, total, Compared, Night, Reads, MEASURES};
+use engine::replay::trial::{tried, Base};
+use engine::replay::{load, replay, replay_saved, At, Run, Scored, Season, Settings};
 use serde_json::Value;
 use tokio_postgres::{Client, NoTls};
 
 const USAGE: &str = "\
 replay seasons FIRST[..LAST] [options]   price every morning of past seasons again, and score them
+replay try FIRST..LAST [options]         try the ideas of experiments/ideas.json: each one's values are
+                                         picked and the best put on the scoreboard, a season always
+                                         on the values the others pick
 replay saved SEASON [options]            build each saved morning again and compare it with the rows
                                          that were stored; with --weights, score them too
 
@@ -41,19 +48,31 @@ replay saved SEASON [options]            build each saved morning again and comp
   --ahead 0,7,28          days from the morning to the night it is scored on (default 0)
   --against FILE          hold the unchanged model of this run to an earlier run's --out
   --out FILE              write each night's sums of the unchanged model, a JSON line each
-  --threads N             default: every core";
+  --threads N             default: every core
+ try:
+  --idea ID               the idea to try, one or several (default: every one that can be)
+  --ideas FILE            a list like experiments/ideas.json (default: the one this build carries)
+  --log FILE              add each run to a log: experiments/log.jsonl, when the run is one to keep";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum What {
+    Seasons,
+    Saved,
+    Try,
+}
 
 struct Args {
-    saved: bool,
+    what: What,
     seasons: Vec<String>,
     options: BTreeMap<String, Vec<String>>,
 }
 
 impl Args {
     fn read(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
-        let saved = match args.next().as_deref() {
-            Some("seasons") => false,
-            Some("saved") => true,
+        let what = match args.next().as_deref() {
+            Some("seasons") => What::Seasons,
+            Some("saved") => What::Saved,
+            Some("try") => What::Try,
             _ => return Err(USAGE.into()),
         };
         let seasons = seasons(&args.next().ok_or(USAGE)?)?;
@@ -70,6 +89,9 @@ impl Args {
                 "--against",
                 "--out",
                 "--threads",
+                "--idea",
+                "--ideas",
+                "--log",
             ];
             if !known.contains(&name.as_str()) {
                 return Err(format!("no option {name}\n\n{USAGE}"));
@@ -77,7 +99,11 @@ impl Args {
             let value = args.next().ok_or_else(|| format!("{name} takes a value"))?;
             options.entry(name).or_default().push(value);
         }
-        Ok(Args { saved, seasons, options })
+        Ok(Args { what, seasons, options })
+    }
+
+    fn all(&self, name: &str) -> &[String] {
+        self.options.get(name).map_or(&[], Vec::as_slice)
     }
 
     fn one(&self, name: &str) -> Option<&str> {
@@ -109,23 +135,6 @@ fn json(path: &str) -> Result<Value, String> {
     serde_json::from_str(&text).map_err(|e| format!("{path}: {e}"))
 }
 
-/// A coefficient changed in the document: `path` must name a number that is there.
-fn set(doc: &mut Value, path: &str, value: f64) -> Result<(), String> {
-    let at = path.split('.').try_fold(doc, |at, key| match at {
-        Value::Object(map) => map.get_mut(key),
-        Value::Array(list) => key.parse::<usize>().ok().and_then(|i| list.get_mut(i)),
-        _ => None,
-    });
-    match at {
-        Some(number @ Value::Number(_)) => {
-            *number = Value::from(value);
-            Ok(())
-        }
-        Some(_) => Err(format!("--set {path}: not a number in the coefficients")),
-        None => Err(format!("--set {path}: not in the coefficients")),
-    }
-}
-
 /// The unchanged model first, then every combination of the values `--set` names.
 fn ideas(doc: &Value, sets: &[String]) -> Result<Vec<(String, Coefficients)>, String> {
     let mut found = vec![(String::new(), doc.clone())];
@@ -136,7 +145,7 @@ fn ideas(doc: &Value, sets: &[String]) -> Result<Vec<(String, Coefficients)>, St
             let number: f64 = value.trim().parse().map_err(|_| format!("--set {named}: {value} is not a number"))?;
             for (label, doc) in &found {
                 let mut changed = doc.clone();
-                set(&mut changed, path, number)?;
+                set(&mut changed, path, number).map_err(|why| format!("--set {why}"))?;
                 next.push((format!("{label} {path}={value}").trim().to_string(), changed));
             }
         }
@@ -209,16 +218,32 @@ fn print_nights(nights: &[Night]) {
     }
 }
 
-fn verdict(found: &Compared) -> &'static str {
-    match (found.clear(), found.change < 0.0) {
-        (true, true) => "better",
-        (true, false) => "worse",
-        (false, _) => "no clear difference",
+fn told(reads: Reads) -> &'static str {
+    match reads {
+        Reads::Better => "better",
+        Reads::MaybeBetter => "maybe better",
+        Reads::Same => "no clear difference",
+        Reads::MaybeWorse => "maybe worse",
+        Reads::Worse => "worse",
     }
 }
 
-/// An idea held to a base, each distance alone, a line a measure. Changes are in the squared miss, as a share of
-/// the base's. The base may know more distances than the idea was run on.
+/// How a figure of the idea's stands beside the base's.
+fn beside(name: &str, found: &Compared, reads: Reads) -> String {
+    format!(
+        "    {name:<34}{:>8.4} -> {:>8.4}  {:>+7.2}% (noise {:.2}%)  better in {} of {}  {}",
+        found.base,
+        found.idea,
+        100.0 * found.gain,
+        100.0 * found.noise,
+        found.better,
+        found.seasons,
+        told(reads),
+    )
+}
+
+/// An idea held to a base, each distance alone, a line a measure: above 0% is better. The base may know more
+/// distances than the idea was run on.
 fn print_compared(base: &[Night], idea: &[Night]) -> Result<(), String> {
     let base = by_days_ahead(base);
     for (days, idea) in by_days_ahead(idea) {
@@ -227,20 +252,110 @@ fn print_compared(base: &[Night], idea: &[Night]) -> Result<(), String> {
         let base = base.get(&days).ok_or_else(|| format!("{named}: the other run has no such nights"))?;
         for measure in MEASURES {
             let found = compare(base, &idea, measure)?;
-            println!(
-                "    {:<27}{:>8.4} -> {:>8.4}  {:>+7.2}% (noise {:.2}%)  better in {} of {}  {}",
-                measure.name(),
-                found.base,
-                found.idea,
-                100.0 * found.change,
-                100.0 * found.noise,
-                found.better,
-                found.seasons,
-                verdict(&found),
-            );
+            println!("{}", beside(measure.name(), &found, found.reads(measure.shown())));
         }
     }
     Ok(())
+}
+
+/// The ideas asked for: every one that can be tried, unless some are named.
+fn to_try(args: &Args) -> Result<Vec<Idea>, String> {
+    let known = match args.one("--ideas") {
+        Some(path) => experiments::ideas(&fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?)?,
+        None => experiments::bundled_ideas()?,
+    };
+    let named = args.all("--idea");
+    if let Some(id) = named.iter().find(|id| !known.iter().any(|idea| idea.id == **id)) {
+        let ids: Vec<&str> = known.iter().map(|idea| idea.id.as_str()).collect();
+        return Err(format!("no idea is called {id}: {}", ids.join(", ")));
+    }
+    let wanted: Vec<Idea> = known
+        .into_iter()
+        .filter(|idea| if named.is_empty() { idea.needs.is_none() } else { named.contains(&idea.id) })
+        .collect();
+    match wanted.iter().find_map(|idea| Some((&idea.id, idea.needs.as_ref()?))) {
+        Some((id, needs)) => Err(format!("{id} can't be tried yet: {needs}")),
+        None => Ok(wanted),
+    }
+}
+
+/// Try each idea against the model of `doc`, print what it came to and add it to `log`.
+fn try_ideas(
+    doc: &Value,
+    ideas: &[Idea],
+    run: impl Fn(&[Coefficients]) -> Result<Vec<Replayed>, String>,
+    log: Option<&str>,
+) -> Result<(), String> {
+    let live = Coefficients::from_json(doc)?;
+    let started = Instant::now();
+    let base = Base::of(&live.version, &run(std::slice::from_ref(&live))?[0]);
+    eprintln!("the live model in {:.1} s", started.elapsed().as_secs_f64());
+    for idea in ideas {
+        let started = Instant::now();
+        let variants = idea.variants();
+        let coeffs = variants.iter().map(|values| with(doc, values)).collect::<Result<Vec<_>, _>>();
+        let coeffs = coeffs.map_err(|why| format!("{}: {why}", idea.id))?;
+        let found = tried(&base, idea, &variants, &run(&coeffs)?, chrono::Utc::now().date_naive())?;
+        print_tried(idea, &found);
+        eprintln!("{} models in {:.1} s", variants.len(), started.elapsed().as_secs_f64());
+        if let Some(path) = log {
+            let line = serde_json::to_string(&found).map_err(|e| e.to_string())?;
+            // a line the list can't read would take every other one with it
+            serde_json::from_str::<Tried>(&line)
+                .map_err(|e| format!("{}: the log can't take this run: {e}", idea.id))?;
+            let mut file =
+                fs::File::options().create(true).append(true).open(path).map_err(|e| format!("{path}: {e}"))?;
+            writeln!(file, "{line}").map_err(|e| format!("{path}: {e}"))?;
+        }
+    }
+    Ok(())
+}
+
+fn print_tried(idea: &Idea, found: &Tried) {
+    let values: Vec<String> = found.values.iter().map(|(path, value)| format!("{path}={value}")).collect();
+    println!("\n{}: {}", idea.id, idea.name);
+    println!(
+        "  {:?}, on {} nights and {} lines of {}",
+        found.verdict,
+        found.nights,
+        found.lines,
+        found.seasons.join(", ")
+    );
+    println!(
+        "  {} (of {} tried; {} of {} seasons picked them)",
+        values.join(" "),
+        found.variants,
+        found.agreed,
+        found.seasons.len()
+    );
+    for when in [When::Tonight, When::Tipoff, When::Week, When::Month, When::RestOfSeason] {
+        println!(
+            "  {}",
+            match when {
+                When::Tonight => "tonight, that morning",
+                When::Tipoff => "tonight, as lineups lock",
+                When::Week => "7 days ahead",
+                When::Month => "28 days ahead",
+                When::RestOfSeason => "the rest of the season",
+            }
+        );
+        for mark in found.board.iter().filter(|mark| mark.when == when) {
+            let name = match mark.figure {
+                Figure::Points => "points",
+                Figure::Minutes => "minutes",
+                Figure::PointsAtHisMinutes => "points at his real minutes",
+                Figure::Chance => "chance to play",
+                Figure::Games => "games played",
+                Figure::Pickups => "points of a pickup",
+                Figure::CloseCalls => "close calls right",
+            };
+            println!("{}", beside(name, &mark.held, mark.reads));
+        }
+    }
+    println!("  tonight's points, by group");
+    for mark in &found.groups {
+        println!("{}", beside(&format!("{} {}", mark.by, mark.key), &mark.held, mark.reads));
+    }
 }
 
 /// Whether every saved morning asked about came out as it was stored; past seasons have none to hold to.
@@ -249,8 +364,7 @@ async fn run(args: Args) -> Result<bool, String> {
         Some(path) => json(path)?,
         None => serde_json::from_str(BUNDLED).map_err(|e| format!("coefficients: {e}"))?,
     };
-    let sets = args.options.get("--set").cloned().unwrap_or_default();
-    let ideas = ideas(&doc, &sets)?;
+    let ideas = ideas(&doc, args.all("--set"))?;
     let weights: Option<BTreeMap<String, f64>> = match args.one("--weights") {
         Some(path) => Some(serde_json::from_value(json(path)?).map_err(|e| format!("{path}: {e}"))?),
         None => None,
@@ -283,6 +397,15 @@ async fn run(args: Args) -> Result<bool, String> {
         "evening" => At::Evening,
         other => return Err(format!("--at {other}: morning or evening")),
     };
+    let trying = args.what == What::Try;
+    if trying && ["--set", "--ahead", "--against", "--out", "--at"].iter().any(|name| args.options.contains_key(*name))
+    {
+        return Err(
+            "an idea is tried as its file has it, on the whole scoreboard: no --set, --ahead, --at, --against or --out"
+                .into(),
+        );
+    }
+    let to_try = if trying { to_try(&args)? } else { Vec::new() };
     let ahead = args.one("--ahead").unwrap_or("0").split(',').map(|d| d.trim().parse::<i64>());
     let ahead: Vec<i64> = ahead.collect::<Result<_, _>>().map_err(|e| format!("--ahead: {e}"))?;
     if ahead.iter().any(|days| *days < 0) {
@@ -297,7 +420,7 @@ async fn run(args: Args) -> Result<bool, String> {
     let started = Instant::now();
     let mut saved = Vec::new();
     let mut whole = true;
-    if args.saved {
+    if args.what == What::Saved {
         for season in &args.seasons {
             saved.push(load::saved_mornings(&client, season).await?);
         }
@@ -320,7 +443,8 @@ async fn run(args: Args) -> Result<bool, String> {
             return Ok(whole);
         }
     }
-    let settings = Settings { at, ahead, weights: weights.ok_or("name the weights to score on (--weights)")? };
+    let weights = weights.ok_or("name the weights to score on (--weights)")?;
+    let settings = Settings { at, ahead, rest: false, weights };
     let chances = match args.one("--chances").unwrap_or("fitted") {
         "fitted" => adopted_table(&client).await?,
         "hand" => StatusTable::default(),
@@ -332,22 +456,36 @@ async fn run(args: Args) -> Result<bool, String> {
     }
     eprintln!("read in {:.1} s", started.elapsed().as_secs_f64());
 
+    if trying {
+        let [morning, tipoff] = Replayed::settings(&settings.weights);
+        let run = |coeffs: &[Coefficients]| -> Result<Vec<Replayed>, String> {
+            let mornings = replay(&seasons, coeffs, &chances, &morning, threads)?;
+            let tipoffs = replay(&seasons, coeffs, &chances, &tipoff, threads)?;
+            Ok(mornings.into_iter().zip(tipoffs).map(|(morning, tipoff)| Replayed { morning, tipoff }).collect())
+        };
+        return try_ideas(&doc, &to_try, run, args.one("--log")).map(|()| true);
+    }
     let started = Instant::now();
     let coeffs: Vec<Coefficients> = ideas.iter().map(|(_, c)| c.clone()).collect();
-    let runs = if args.saved {
-        let mut runs = vec![Vec::new(); coeffs.len()];
+    let runs = if args.what == What::Saved {
+        let mut runs = vec![Run::default(); coeffs.len()];
         for (season, saved) in seasons.iter().zip(&saved) {
             for (run, scored) in runs.iter_mut().zip(replay_saved(season, saved, &coeffs, &settings, threads)?) {
-                run.extend(scored);
+                run.nights.extend(scored.nights);
             }
         }
         runs
     } else {
         replay(&seasons, &coeffs, &chances, &settings, threads)?
     };
-    eprintln!("{} mornings scored on {} models in {:.1} s", runs[0].len(), runs.len(), started.elapsed().as_secs_f64());
+    eprintln!(
+        "{} mornings scored on {} models in {:.1} s",
+        runs[0].nights.len(),
+        runs.len(),
+        started.elapsed().as_secs_f64()
+    );
 
-    let base = nights(&runs[0]);
+    let base = nights(&runs[0].nights);
     println!("\n{}", coeffs[0].version);
     print_run(&base);
     if let Some(path) = args.one("--against") {
@@ -359,11 +497,11 @@ async fn run(args: Args) -> Result<bool, String> {
     }
     for ((label, _), run) in ideas.iter().zip(&runs).skip(1) {
         println!("\n{label}");
-        print_compared(&base, &nights(run))?;
+        print_compared(&base, &nights(&run.nights))?;
     }
     if let Some(path) = args.one("--out") {
         let mut out = fs::File::create(path).map_err(|e| format!("{path}: {e}"))?;
-        for scored in &runs[0] {
+        for scored in &runs[0].nights {
             let line = serde_json::to_string(scored).map_err(|e| e.to_string())?;
             writeln!(out, "{line}").map_err(|e| format!("{path}: {e}"))?;
         }
