@@ -16,6 +16,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{Duration, NaiveDate};
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::valuation::{check_categories, check_weights, Category, StatLine, Weights};
@@ -41,7 +42,9 @@ pub const MAX_WEIGHTS: usize = 64;
 
 // ---- the request -------------------------------------------------------------------------------
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// How a league scores.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(rename = "ScoringFormat")]
 #[serde(rename_all = "lowercase")]
 pub enum Format {
     Points,
@@ -50,7 +53,8 @@ pub enum Format {
 
 /// The league's scoring (`cv_core.league_scoring`): its points weights, and its categories when it
 /// plays categories.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[schemars(rename = "LedgerScoring")]
 pub struct Scoring {
     pub format: Format,
     /// The weights a points league scores, in the league's order, zeros and rate stats left out.
@@ -61,17 +65,19 @@ pub struct Scoring {
 }
 
 /// One box score line of a player.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[schemars(rename = "LedgerGameIn")]
 pub struct GameIn {
     pub player_id: i64,
     pub date: NaiveDate,
-    /// The stat table's columns (`StatLine.ROW_KEYS`); the double-double flags are made here.
+    /// The stat table's columns, by name; the double-double flags are made here.
     pub line: BTreeMap<String, f64>,
 }
 
 /// The added player: his NBA id (None when it isn't known: no games) and the days he sat in an
 /// active slot on this team.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[schemars(rename = "LedgerAddIn")]
 pub struct AddIn {
     #[serde(default)]
     pub player_id: Option<i64>,
@@ -79,14 +85,17 @@ pub struct AddIn {
     pub active_days: Vec<NaiveDate>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+/// The dropped player: his NBA id (None when it isn't known: no games).
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[schemars(rename = "LedgerDropIn")]
 pub struct DropIn {
     #[serde(default)]
     pub player_id: Option<i64>,
 }
 
 /// One move: the day it counted, the last day of that matchup, and its sides.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[schemars(rename = "LedgerMoveIn")]
 pub struct MoveIn {
     pub day: NaiveDate,
     #[serde(default)]
@@ -97,7 +106,8 @@ pub struct MoveIn {
     pub drop: Option<DropIn>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+/// Roster moves to score, and the box scores to score them from.
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
 pub struct LedgerRequest {
     pub scoring: Scoring,
     /// The last day with box scores (None before the first).
@@ -111,7 +121,8 @@ pub struct LedgerRequest {
 // ---- the answer --------------------------------------------------------------------------------
 
 /// One side of a window: its games and points (a points league) or category totals.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+#[schemars(rename = "LedgerSide")]
 pub struct Side {
     pub games: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -126,15 +137,18 @@ pub struct Side {
     pub counted_totals: Option<BTreeMap<String, f64>>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+/// The categories the add won, lost and tied against the drop.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+#[schemars(rename = "LedgerEdge")]
 pub struct Edge {
     pub won: Vec<String>,
     pub lost: Vec<String>,
     pub tied: Vec<String>,
 }
 
-/// One window's result (`score_window`).
-#[derive(Clone, Debug, PartialEq, Serialize)]
+/// One window's result.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+#[schemars(rename = "LedgerWindow")]
 pub struct Window {
     pub start: NaiveDate,
     pub end: NaiveDate,
@@ -148,14 +162,16 @@ pub struct Window {
 }
 
 /// A move's three windows.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+#[schemars(rename = "LedgerWindows")]
 pub struct Windows {
     pub day: Window,
     pub matchup: Window,
     pub two_weeks: Window,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+/// What each move gained over its windows.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
 pub struct LedgerAnswer {
     /// One per move sent, in the order sent.
     pub moves: Vec<Windows>,

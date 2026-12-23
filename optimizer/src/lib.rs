@@ -29,8 +29,12 @@
 //! day's lineup, cells and totals from the facts the backend read and the desk's what-ifs.
 //! The Week desk (`desk_routes`) is the whole desk on top of it (`fantasy::desk`): what a press leaves
 //! staged, what every move left would do, the tray, and the market's free agents.
+//!
+//! What the routes take and answer is a contract (`contract`), read off the handlers' own types.
 
+pub mod answer;
 pub mod board_routes;
+pub mod contract;
 pub mod day_routes;
 pub mod desk_routes;
 pub mod draft_routes;

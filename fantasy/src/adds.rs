@@ -9,10 +9,11 @@
 //! staged on the desk, take adds the counter doesn't show yet, so they are counted beside it.
 
 use chrono::NaiveDate;
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 /// ESPN's limits on adds and the team's use of them, as the backend reads them.
-#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, JsonSchema)]
 pub struct Acquisitions {
     pub per: Per,
     /// The matchup's total, once known.
@@ -35,7 +36,8 @@ pub struct Acquisitions {
 }
 
 /// What the league's limit is counted over.
-#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq, JsonSchema)]
+#[schemars(rename = "AddsPer")]
 #[serde(rename_all = "snake_case")]
 pub enum Per {
     #[default]
@@ -45,7 +47,8 @@ pub enum Per {
 
 /// How the league sets the matchup's adds: a known total, one whose days aren't counted yet, or no
 /// limit.
-#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq, JsonSchema)]
+#[schemars(rename = "AddsLimitKind")]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
     Total,
@@ -53,13 +56,14 @@ pub enum Kind {
     None,
 }
 
-#[derive(Clone, Debug, Serialize, PartialEq)]
+/// The matchup's adds: what is used, waiting and staged, and what that leaves.
+#[derive(Clone, Debug, Serialize, PartialEq, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct MatchupAdds {
     /// ESPN's count of the team's adds this matchup.
     pub used: i64,
     pub kind: Kind,
-    /// The matchup's total, when `kind` is `Total`.
+    /// The matchup's total, when `kind` is `total`.
     pub total: Option<i64>,
     pub per_game_day: Option<i64>,
     pub game_days: Option<i64>,

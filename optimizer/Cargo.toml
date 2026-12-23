@@ -5,6 +5,11 @@ edition = "2021"
 description = "Court Vision's optimizers: the stream planner, the streaming line and the trade finder, served over HTTP to the backend."
 publish = false
 
+[features]
+# For examples/contract.rs alone: a type's fields in the order they are written, which serde_json's
+# maps lose by default. It changes those maps in the whole build, so the service doesn't have it.
+contract = ["schemars/preserve_order"]
+
 [dependencies]
 # The pricing engine (step 2 of its plan: in shadow). It never depends on this crate.
 engine = { path = "../engine" }
@@ -14,6 +19,8 @@ fantasy = { path = "../fantasy" }
 chrono = { version = "0.4", default-features = false, features = ["std", "serde"] }
 axum = "0.8"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "sync"] }
+# Reads a type's shape off its serde attributes, for the service's contract (optimizer/src/contract.rs).
+schemars = { version = "1.2", features = ["chrono04"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 socket2 = "0.6"

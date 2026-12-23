@@ -7,6 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use chrono::{NaiveDate, NaiveDateTime};
+use schemars::JsonSchema;
 use serde::Deserialize;
 
 use super::autoslot::{held_moves, lineups_before_send, whole_lineup, Carry, Lineup};
@@ -29,7 +30,7 @@ use crate::week::source::{source_from_facts, DayGame, DayKind, GameStatus, WeekD
 use crate::week::without_dropped;
 
 /// What the desk reads beside the week's own facts.
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct DeskFacts {
     /// The time now, Eastern: after today's first tip an add made now counts from tomorrow.

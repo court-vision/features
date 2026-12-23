@@ -32,80 +32,64 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use chrono::NaiveDate;
-use engine::contract::{self, LinesRequest};
-use engine::morning::{self, MorningRequest, TryRequest};
-use engine::scorecard::{self, ScoreRequest};
+use engine::contract::{self, LinesRequest, LinesResponse};
+use engine::morning::{self, MorningAnswer, MorningRequest, TryAnswer, TryRequest};
+use engine::scorecard::{self, ScoreAnswer, ScoreRequest};
 use engine::service::Engine;
 use engine::snapshot::Inputs;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::json;
 
+use crate::answer::{Answer, Refusal, WithBuild};
 use crate::server::Config;
 
-fn error(status: StatusCode, message: &str) -> Response {
-    (status, Json(json!({"error": message}))).into_response()
+fn unavailable(why: &str) -> Refusal {
+    Refusal::new(StatusCode::SERVICE_UNAVAILABLE, why)
 }
 
-/// Why a call can't be answered: a status and a message.
-type Unanswered = (StatusCode, String);
-
-fn unanswered((status, message): Unanswered) -> Response {
-    error(status, &message)
+fn bad(why: &str) -> Refusal {
+    Refusal::new(StatusCode::BAD_REQUEST, why)
 }
 
 /// The engine, or why there is none to answer from.
-fn engine_of(config: &Config) -> Result<&Arc<Engine>, Unanswered> {
-    config.engine.as_ref().ok_or_else(|| {
-        (StatusCode::SERVICE_UNAVAILABLE, "the engine is off: no DATABASE_URL on this service".to_string())
-    })
+fn engine_of(config: &Config) -> Result<&Arc<Engine>, Refusal> {
+    config.engine.as_ref().ok_or_else(|| unavailable("the engine is off: no DATABASE_URL on this service"))
 }
 
-fn current(config: &Config) -> Result<Arc<contract::State>, Unanswered> {
+fn current(config: &Config) -> Result<Arc<contract::State>, Refusal> {
     let engine = engine_of(config)?;
     engine.current().ok_or_else(|| {
         let why = engine.problem().unwrap_or_else(|| "no state built yet".into());
-        (StatusCode::SERVICE_UNAVAILABLE, format!("the engine has no state: {why}"))
+        unavailable(&format!("the engine has no state: {why}"))
     })
 }
 
-pub async fn lines(State(config): State<Config>, Json(req): Json<LinesRequest>) -> Response {
-    let state = match current(&config) {
-        Ok(s) => s,
-        Err(u) => return unanswered(u),
-    };
-    match contract::lines(&state, &req) {
-        Ok(answer) => Json(answer).into_response(),
-        Err(refused) => error(StatusCode::BAD_REQUEST, &refused.reason),
-    }
+pub async fn lines(State(config): State<Config>, Json(req): Json<LinesRequest>) -> Answer<LinesResponse> {
+    let state = current(&config)?;
+    contract::lines(&state, &req).map(Json).map_err(|refused| bad(&refused.reason))
 }
 
-pub async fn explain(State(config): State<Config>, Path(player_id): Path<i64>) -> Response {
-    let state = match current(&config) {
-        Ok(s) => s,
-        Err(u) => return unanswered(u),
-    };
+pub async fn explain(State(config): State<Config>, Path(player_id): Path<i64>) -> Result<Response, Refusal> {
+    let state = current(&config)?;
     match contract::explain(&state, player_id) {
-        Some(answer) => Json(answer).into_response(),
-        None => error(StatusCode::NOT_FOUND, "no projection: not on a team's roster and no preseason projection"),
+        Some(answer) => Ok(Json(answer).into_response()),
+        None => {
+            let why = "no projection: not on a team's roster and no preseason projection";
+            Err(Refusal::new(StatusCode::NOT_FOUND, why))
+        }
     }
 }
 
 /// The state answered from, and the engine's last comparison with the stored snapshot.
-pub async fn state(State(config): State<Config>) -> Response {
-    let engine = match engine_of(&config) {
-        Ok(e) => e,
-        Err(u) => return unanswered(u),
-    };
-    let Some(state) = engine.current() else {
-        let why = engine.problem().unwrap_or_else(|| "no state built yet".into());
-        return error(StatusCode::SERVICE_UNAVAILABLE, &format!("the engine has no state: {why}"));
-    };
-    Json(json!({
+pub async fn state(State(config): State<Config>) -> Result<Response, Refusal> {
+    let engine = engine_of(&config)?;
+    let state = current(&config)?;
+    Ok(Json(json!({
         "state": contract::state_info(&state),
         "shadow": engine.shadow(),
         "problem": engine.problem(),
     }))
-    .into_response()
+    .into_response())
 }
 
 #[derive(Deserialize)]
@@ -113,36 +97,27 @@ pub struct Since {
     since: u64,
 }
 
-pub async fn changes(State(config): State<Config>, Query(q): Query<Since>) -> Response {
-    let engine = match engine_of(&config) {
-        Ok(e) => e,
-        Err(u) => return unanswered(u),
-    };
+pub async fn changes(State(config): State<Config>, Query(q): Query<Since>) -> Result<Response, Refusal> {
+    let engine = engine_of(&config)?;
     // `since` first: states are published in rising order, so the current one read after it is
     // never older than it, even when a new state lands between the two reads
     let from = engine.state(q.since);
-    let state = match current(&config) {
-        Ok(s) => s,
-        Err(u) => return unanswered(u),
-    };
+    let state = current(&config)?;
     match from {
-        Some(from) => Json(contract::changes(&from, &state)).into_response(),
-        None => error(StatusCode::GONE, "that state is no longer kept: ask for the current one's lines"),
+        Some(from) => Ok(Json(contract::changes(&from, &state)).into_response()),
+        None => Err(Refusal::new(StatusCode::GONE, "that state is no longer kept: ask for the current one's lines")),
     }
 }
 
 /// Every player's row as `nba.player_projections` stores it, from the state answering, with that
 /// state: what the backend prices a board from on a matched morning.
-pub async fn rows(State(config): State<Config>) -> Response {
-    let state = match current(&config) {
-        Ok(s) => s,
-        Err(u) => return unanswered(u),
-    };
-    Json(json!({
+pub async fn rows(State(config): State<Config>) -> Result<Response, Refusal> {
+    let state = current(&config)?;
+    Ok(Json(json!({
         "state": state.reference(),
         "rows": state.sorted_rows(),
     }))
-    .into_response()
+    .into_response())
 }
 
 /// A batch of events from gofer: `{"trigger": "event", "events": [{"id", "kind", "keys", "at"}]}`,
@@ -159,59 +134,52 @@ pub struct Rerun {
 
 /// Rebuild from what the tables hold now, and answer once the new state is published: 200 with what
 /// was done, 503 when the database could not be read (gofer keeps the events and asks again).
-pub async fn rerun(State(config): State<Config>, body: axum::body::Bytes) -> Response {
+pub async fn rerun(State(config): State<Config>, body: axum::body::Bytes) -> Result<Response, Refusal> {
     // gofer's clock runs send an empty body (with its JSON content type)
     let req = if body.iter().all(u8::is_ascii_whitespace) {
         Rerun { trigger: Some("clock".into()), events: Vec::new() }
     } else {
-        match serde_json::from_slice::<Rerun>(&body) {
-            Ok(req) => req,
-            Err(e) => return error(StatusCode::BAD_REQUEST, &format!("not a batch of events: {e}")),
-        }
+        serde_json::from_slice::<Rerun>(&body).map_err(|e| bad(&format!("not a batch of events: {e}")))?
     };
     let mut kinds: Vec<&str> = req.events.iter().filter_map(|e| e.get("kind").and_then(|k| k.as_str())).collect();
     kinds.sort_unstable();
     kinds.dedup();
     let Some(engine) = config.engine.as_ref() else {
-        return Json(json!({"skipped": "engine off", "events": req.events.len()})).into_response();
+        return Ok(Json(json!({"skipped": "engine off", "events": req.events.len()})).into_response());
     };
-    let started = std::time::Instant::now();
-    match engine.refresh().await {
-        Ok(done) => {
-            let ms = started.elapsed().as_secs_f64() * 1000.0;
-            tracing::info!(
-                event = "engine_rerun_request",
-                trigger = req.trigger.as_deref().unwrap_or(""),
-                events = req.events.len(),
-                kinds = ?kinds,
-                refreshed = ?done,
-                ms,
-            );
-            let state = engine.current().map(|s| s.reference());
-            Json(json!({"refreshed": done, "state": state, "events": req.events.len(), "ms": ms})).into_response()
-        }
-        Err(why) => error(StatusCode::SERVICE_UNAVAILABLE, &why),
-    }
+    let started = Instant::now();
+    let done = engine.refresh().await.map_err(|why| unavailable(&why))?;
+    let ms = started.elapsed().as_secs_f64() * 1000.0;
+    tracing::info!(
+        event = "engine_rerun_request",
+        trigger = req.trigger.as_deref().unwrap_or(""),
+        events = req.events.len(),
+        kinds = ?kinds,
+        refreshed = ?done,
+        ms,
+    );
+    let state = engine.current().map(|s| s.reference());
+    Ok(Json(json!({"refreshed": done, "state": state, "events": req.events.len(), "ms": ms})).into_response())
 }
 
 /// The reads of a morning built to order, and how long they took: 503 when the engine is off or
 /// the tables can't be read.
-async fn read(config: &Config, season: &str, as_of: NaiveDate, analyst: bool) -> Result<(Inputs, f64), Unanswered> {
+async fn read(config: &Config, season: &str, as_of: NaiveDate, analyst: bool) -> Result<(Inputs, f64), Refusal> {
     let engine = engine_of(config)?;
     let started = Instant::now();
-    let inputs = engine.read(season, as_of, analyst).await.map_err(|why| (StatusCode::SERVICE_UNAVAILABLE, why))?;
+    let inputs = engine.read(season, as_of, analyst).await.map_err(|why| unavailable(&why))?;
     Ok((inputs, started.elapsed().as_secs_f64() * 1000.0))
 }
 
 /// A build worked out on a CPU of its own, as a solve is, and how long it took.
-async fn built<T, F>(config: &Config, work: F) -> Result<(T, f64), Unanswered>
+async fn built<T, F>(config: &Config, work: F) -> Result<(T, f64), Refusal>
 where
     T: Send + 'static,
     F: FnOnce(&Engine) -> T + Send + 'static,
 {
     let engine = engine_of(config)?.clone();
     let Ok(permit) = config.permits.clone().acquire_owned().await else {
-        return Err((StatusCode::SERVICE_UNAVAILABLE, "shutting down".to_string()));
+        return Err(unavailable("shutting down"));
     };
     let started = Instant::now();
     let answer = tokio::task::spawn_blocking(move || {
@@ -221,38 +189,22 @@ where
     .await
     .map_err(|e| {
         tracing::error!(event = "engine_build_failed", error = %e);
-        (StatusCode::INTERNAL_SERVER_ERROR, "the build failed".to_string())
+        Refusal::new(StatusCode::INTERNAL_SERVER_ERROR, "the build failed")
     })?;
     Ok((answer, started.elapsed().as_secs_f64() * 1000.0))
 }
 
-/// An answer with how long its read and its build took.
-fn timed<T: Serialize>(answer: &T, read_ms: f64, build_ms: f64) -> Response {
-    let mut body = serde_json::to_value(answer).expect("an answer serializes");
-    body["read_ms"] = json!(read_ms);
-    body["build_ms"] = json!(build_ms);
-    Json(body).into_response()
-}
-
 /// A morning built to order: every player's row for the day named, on the notes asked for.
-pub async fn morning(State(config): State<Config>, req: Result<Json<MorningRequest>, JsonRejection>) -> Response {
-    let req = match req {
-        Ok(Json(req)) => req,
-        Err(e) => return error(StatusCode::BAD_REQUEST, &e.body_text()),
-    };
-    if let Err(refused) = req.check() {
-        return error(StatusCode::BAD_REQUEST, &refused.0);
-    }
-    let (inputs, read_ms) = match read(&config, &req.season, req.as_of, req.reads_analyst()).await {
-        Ok(done) => done,
-        Err(u) => return unanswered(u),
-    };
+pub async fn morning(
+    State(config): State<Config>,
+    req: Result<Json<MorningRequest>, JsonRejection>,
+) -> Answer<WithBuild<MorningAnswer>> {
+    let Json(req) = req.map_err(|e| bad(&e.body_text()))?;
+    req.check().map_err(|refused| bad(&refused.0))?;
+    let (inputs, read_ms) = read(&config, &req.season, req.as_of, req.reads_analyst()).await?;
     let (kinds, reading) = (req.notes.clone(), req.reading);
     let work = move |engine: &Engine| morning::morning(&inputs, &engine.coefficients, &kinds, reading);
-    let (answer, build_ms) = match built(&config, work).await {
-        Ok(done) => done,
-        Err(u) => return unanswered(u),
-    };
+    let (answer, build_ms) = built(&config, work).await?;
     // every build of a morning prices the same players
     let rows = answer.builds.hand.as_ref().or(answer.builds.analyst.as_ref()).map_or(0, |b| b.rows.len());
     tracing::info!(
@@ -269,29 +221,21 @@ pub async fn morning(State(config): State<Config>, req: Result<Json<MorningReque
         read_ms,
         build_ms,
     );
-    timed(&answer, read_ms, build_ms)
+    Ok(Json(WithBuild { answer, read_ms, build_ms }))
 }
 
 /// One player as he stands and as a note would leave him: both sides null when the model does not
 /// project him, which is an answer, not a failure.
-pub async fn morning_try(State(config): State<Config>, req: Result<Json<TryRequest>, JsonRejection>) -> Response {
-    let req = match req {
-        Ok(Json(req)) => req,
-        Err(e) => return error(StatusCode::BAD_REQUEST, &e.body_text()),
-    };
-    if let Err(refused) = req.check() {
-        return error(StatusCode::BAD_REQUEST, &refused.0);
-    }
-    let (inputs, read_ms) = match read(&config, &req.season, req.as_of, req.analyst_notes).await {
-        Ok(done) => done,
-        Err(u) => return unanswered(u),
-    };
+pub async fn morning_try(
+    State(config): State<Config>,
+    req: Result<Json<TryRequest>, JsonRejection>,
+) -> Answer<WithBuild<TryAnswer>> {
+    let Json(req) = req.map_err(|e| bad(&e.body_text()))?;
+    req.check().map_err(|refused| bad(&refused.0))?;
+    let (inputs, read_ms) = read(&config, &req.season, req.as_of, req.analyst_notes).await?;
     let (player_id, note) = (req.player_id, req.note.clone());
     let work = move |engine: &Engine| morning::tried(&inputs, &engine.coefficients, player_id, note.as_ref());
-    let (answer, build_ms) = match built(&config, work).await {
-        Ok(done) => done,
-        Err(u) => return unanswered(u),
-    };
+    let (answer, build_ms) = built(&config, work).await?;
     tracing::info!(
         event = "engine_note_tried",
         as_of = %answer.as_of,
@@ -302,21 +246,15 @@ pub async fn morning_try(State(config): State<Config>, req: Result<Json<TryReque
         read_ms,
         build_ms,
     );
-    timed(&answer, read_ms, build_ms)
+    Ok(Json(WithBuild { answer, read_ms, build_ms }))
 }
 
 /// A stored morning's rows against one night's box scores: how far off they were. Sums over a few
 /// hundred players, so it runs on the request's own thread with no permit.
-pub async fn morning_score(req: Result<Json<ScoreRequest>, JsonRejection>) -> Response {
-    let req = match req {
-        Ok(Json(req)) => req,
-        Err(e) => return error(StatusCode::BAD_REQUEST, &e.body_text()),
-    };
+pub async fn morning_score(req: Result<Json<ScoreRequest>, JsonRejection>) -> Answer<ScoreAnswer> {
+    let Json(req) = req.map_err(|e| bad(&e.body_text()))?;
     let started = Instant::now();
-    let answer = match scorecard::score(&req) {
-        Ok(answer) => answer,
-        Err(refused) => return error(StatusCode::BAD_REQUEST, &refused.reason),
-    };
+    let answer = scorecard::score(&req).map_err(|refused| bad(&refused.reason))?;
     let ms = started.elapsed().as_secs_f64() * 1000.0;
     tracing::info!(
         event = "engine_morning_scored",
@@ -326,5 +264,5 @@ pub async fn morning_score(req: Result<Json<ScoreRequest>, JsonRejection>) -> Re
         played = answer.played,
         ms,
     );
-    Json(answer).into_response()
+    Ok(Json(answer))
 }

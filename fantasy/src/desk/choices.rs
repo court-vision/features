@@ -7,6 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::autoslot::{best_day_staging, fill_open_spots, idle_today, plan_days, unstage_held, whole_lineup};
@@ -18,7 +19,7 @@ use crate::week::board::{normalize, Staged};
 use crate::week::grid::Mode;
 
 /// Everything staged on the desk, none of it on ESPN yet.
-#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, JsonSchema)]
 #[serde(default)]
 pub struct Choices {
     /// Each day's staged moves (day index -> player -> slot). A held day's names every player.
@@ -44,7 +45,7 @@ impl Choices {
 }
 
 /// A free agent picked up: kept in the tray, or previewed under the pointer.
-#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq, JsonSchema)]
 #[serde(default)]
 pub struct AddPick {
     pub player: i64,
@@ -57,53 +58,33 @@ pub struct AddPick {
 }
 
 /// One press on the desk.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[schemars(rename = "DeskAct")]
 #[serde(tag = "do", rename_all = "snake_case")]
 pub enum Act {
     /// Lineup moves on a day: a drag, the move menu.
-    Move {
-        day: usize,
-        moves: Vec<(i64, i64)>,
-    },
+    Move { day: usize, moves: Vec<(i64, i64)> },
     /// One player's move taken back.
-    Unmove {
-        day: usize,
-        player: i64,
-    },
+    Unmove { day: usize, player: i64 },
     /// Everything staged on a day let go.
-    Clear {
-        day: usize,
-    },
-    /// One of today's moves staged, or taken back, and every one that fits staged together.
-    Row {
-        id: String,
-    },
-    Unrow {
-        id: String,
-    },
+    Clear { day: usize },
+    /// One of today's moves staged, by its row's id.
+    Row { id: String },
+    /// One of today's moves taken back.
+    Unrow { id: String },
+    /// Every one of today's moves that fits staged together.
     Rows,
     /// Plan these days, and hold them. `today` is the backend's own fill of today's lineup, which knows
     /// ESPN's locks; without it today is left alone.
-    Autoslot {
-        days: Vec<usize>,
-        today: Option<Vec<(i64, i64)>>,
-    },
-    Drop {
-        player: i64,
-    },
-    Undrop {
-        player: i64,
-    },
+    Autoslot { days: Vec<usize>, today: Option<Vec<(i64, i64)>> },
+    /// A drop staged.
+    Drop { player: i64 },
+    /// A staged drop taken back.
+    Undrop { player: i64 },
     /// Keep an add in the tray, or let the one there go.
-    Add {
-        pick: Option<AddPick>,
-    },
+    Add { pick: Option<AddPick> },
     /// What a send made: those days' moves, those drops (the one an add rode on among them), the add.
-    Sent {
-        days: Vec<usize>,
-        drops: Vec<i64>,
-        add: bool,
-    },
+    Sent { days: Vec<usize>, drops: Vec<i64>, add: bool },
     /// Let go of everything.
     Reset,
 }

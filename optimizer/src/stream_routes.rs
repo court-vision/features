@@ -23,47 +23,34 @@ use std::time::Instant;
 use axum::extract::rejection::JsonRejection;
 use axum::extract::State;
 use axum::http::StatusCode;
-use axum::response::{IntoResponse, Response};
 use axum::Json;
 use engine::contract;
 use fantasy::price::{EngineSource, Source};
-use fantasy::stream::{answer, season_prices, SeasonRequest, StreamRequest, BAD};
+use fantasy::stream::{answer, season_prices, SeasonAnswer, SeasonRequest, StreamAnswer, StreamRequest, BAD};
 use fantasy::Refused;
-use serde_json::{json, Value};
 
-use crate::board_routes::{error, to_json};
+use crate::answer::{Answer, EngineState, Refusal, WithEngine};
 use crate::server::Config;
 
 const EVENT: &str = "streamers_rank";
 
-/// The engine state the values were priced from, or null.
-pub(crate) fn engine_json(state: Option<&contract::State>) -> Value {
-    match state {
-        Some(s) => json!({"version": s.version, "as_of": s.as_of, "built_at": s.built_at, "stored_run": s.stored_run}),
-        None => Value::Null,
-    }
-}
-
-/// One question priced on the engine's current state off the async threads: the answer with
-/// `engine` and `ms`, the state's version and day, the time it took and waited for a permit; or the
-/// error response (boxed: it is large).
-pub(crate) struct Run {
-    pub body: Value,
-    pub ms: f64,
+/// One question priced on the engine's current state, and how long it waited for a CPU.
+pub(crate) struct Run<A> {
+    pub body: WithEngine<A, Option<EngineState>>,
     pub waited_ms: f64,
-    pub state: Option<u64>,
-    pub as_of: Option<String>,
 }
 
-pub(crate) async fn run<R, F>(config: &Config, req: R, event: &str, what: &str, f: F) -> Result<Run, Box<Response>>
+/// One question priced on the engine's current state (or on none) off the async threads.
+pub(crate) async fn run<R, A, F>(config: &Config, req: R, event: &str, what: &str, f: F) -> Result<Run<A>, Refusal>
 where
     R: Send + 'static,
-    F: FnOnce(&R, Option<&dyn Source>) -> Result<Value, Refused> + Send + 'static,
+    A: Send + 'static,
+    F: FnOnce(&R, Option<&dyn Source>) -> Result<A, Refused> + Send + 'static,
 {
     let state: Option<Arc<contract::State>> = config.engine.as_ref().and_then(|e| e.current());
     let queued = Instant::now();
     let Ok(permit) = config.permits.clone().acquire_owned().await else {
-        return Err(Box::new(error(StatusCode::SERVICE_UNAVAILABLE, "shutting down", None)));
+        return Err(Refusal::coded(StatusCode::SERVICE_UNAVAILABLE, "shutting down", None));
     };
     let waited_ms = queued.elapsed().as_secs_f64() * 1000.0;
     let started = Instant::now();
@@ -76,77 +63,61 @@ where
     .await;
     let ms = started.elapsed().as_secs_f64() * 1000.0;
     match result {
-        Ok(Ok(mut body)) => {
-            body["engine"] = engine_json(state.as_deref());
-            body["ms"] = json!(ms);
-            Ok(Run {
-                body,
-                ms,
-                waited_ms,
-                state: state.as_ref().map(|s| s.version),
-                as_of: state.as_ref().map(|s| s.as_of.to_string()),
-            })
+        Ok(Ok(answer)) => {
+            let engine = state.as_deref().map(EngineState::from);
+            Ok(Run { body: WithEngine { answer, engine, ms }, waited_ms })
         }
         Ok(Err(refused)) => {
             tracing::warn!(event = format!("{event}_refused"), code = %refused.code, reason = %refused.message);
-            Err(Box::new(error(StatusCode::BAD_REQUEST, &refused.message, Some(&refused.code))))
+            Err(Refusal::coded(StatusCode::BAD_REQUEST, &refused.message, Some(&refused.code)))
         }
         Err(e) => {
             tracing::error!(event = format!("{event}_failed"), error = %e);
-            Err(Box::new(error(StatusCode::INTERNAL_SERVER_ERROR, &format!("{what} failed"), None)))
+            Err(Refusal::coded(StatusCode::INTERNAL_SERVER_ERROR, &format!("{what} failed"), None))
         }
     }
 }
 
-pub async fn streamers_rank(State(config): State<Config>, req: Result<Json<StreamRequest>, JsonRejection>) -> Response {
-    let req = match req {
-        Ok(Json(req)) => req,
-        Err(e) => return error(StatusCode::BAD_REQUEST, &e.body_text(), Some(BAD)),
-    };
+/// An answer priced with or without the engine: `engine` is null when it has no state.
+pub(crate) type MaybePriced<A> = Answer<WithEngine<A, Option<EngineState>>>;
+
+pub async fn streamers_rank(
+    State(config): State<Config>,
+    req: Result<Json<StreamRequest>, JsonRejection>,
+) -> MaybePriced<StreamAnswer> {
+    let Json(req) = req.map_err(Refusal::unreadable(BAD))?;
     let players = req.players.len();
-    match run(&config, req, EVENT, "the streamer list", |req, source| answer(req, source).and_then(to_json)).await {
-        Ok(r) => {
-            let projected = r.body["priced"].as_u64().unwrap_or(0);
-            let swapped = !r.body["swap"].is_null();
-            tracing::info!(
-                event = EVENT,
-                ms = r.ms,
-                waited_ms = r.waited_ms,
-                players,
-                projected,
-                swapped,
-                state = r.state,
-                as_of = r.as_of
-            );
-            Json(r.body).into_response()
-        }
-        Err(response) => *response,
-    }
+    let Run { body, waited_ms } = run(&config, req, EVENT, "the streamer list", answer).await?;
+    tracing::info!(
+        event = EVENT,
+        ms = body.ms,
+        waited_ms,
+        players,
+        projected = body.answer.priced,
+        swapped = body.answer.swap.is_some(),
+        state = body.engine.as_ref().map(|s| s.version),
+        as_of = body.engine.as_ref().map(|s| s.as_of.to_string())
+    );
+    Ok(Json(body))
 }
 
 const SEASON_EVENT: &str = "players_season";
 
-pub async fn players_season(State(config): State<Config>, req: Result<Json<SeasonRequest>, JsonRejection>) -> Response {
-    let req = match req {
-        Ok(Json(req)) => req,
-        Err(e) => return error(StatusCode::BAD_REQUEST, &e.body_text(), Some(BAD)),
-    };
+pub async fn players_season(
+    State(config): State<Config>,
+    req: Result<Json<SeasonRequest>, JsonRejection>,
+) -> MaybePriced<SeasonAnswer> {
+    let Json(req) = req.map_err(Refusal::unreadable(BAD))?;
     let players = req.players.len();
-    let priced = |req: &SeasonRequest, source: Option<&dyn Source>| season_prices(req, source).and_then(to_json);
-    match run(&config, req, SEASON_EVENT, "the season prices", priced).await {
-        Ok(r) => {
-            let projected = r.body["priced"].as_u64().unwrap_or(0);
-            tracing::info!(
-                event = SEASON_EVENT,
-                ms = r.ms,
-                waited_ms = r.waited_ms,
-                players,
-                projected,
-                state = r.state,
-                as_of = r.as_of
-            );
-            Json(r.body).into_response()
-        }
-        Err(response) => *response,
-    }
+    let Run { body, waited_ms } = run(&config, req, SEASON_EVENT, "the season prices", season_prices).await?;
+    tracing::info!(
+        event = SEASON_EVENT,
+        ms = body.ms,
+        waited_ms,
+        players,
+        projected = body.answer.priced,
+        state = body.engine.as_ref().map(|s| s.version),
+        as_of = body.engine.as_ref().map(|s| s.as_of.to_string())
+    );
+    Ok(Json(body))
 }

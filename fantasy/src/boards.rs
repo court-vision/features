@@ -28,6 +28,7 @@
 use std::collections::BTreeMap;
 
 use chrono::{Duration, NaiveDate};
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::valuation::{
@@ -68,7 +69,7 @@ const BAD: &str = "BOARD_BAD_REQUEST";
 
 /// One fantasy week of the season calendar: its number, its first day, and the NBA teams that play
 /// on each of its days (the All-Star week is two weeks long).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct CalendarWeek {
     pub number: i64,
     pub start: NaiveDate,
@@ -76,7 +77,8 @@ pub struct CalendarWeek {
 }
 
 /// The standard league's scoring, from cv-core's vocabulary (`scoring_vocab`).
-#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize, JsonSchema)]
+#[schemars(rename = "StandardScoring")]
 pub struct Scoring {
     /// ESPN's default points weights, in cv-core's order: the points board, and the volume the
     /// category board seeds its cohort on.
@@ -84,13 +86,13 @@ pub struct Scoring {
     /// The standard nine categories, each with the makes and attempts of a rate.
     pub categories: Vec<Category>,
     /// How many regular-season games one fantasy-playoff game counts as; snapped to the steps a
-    /// drafter can pick (`PLAYOFF_WEIGHTS`). None is the default.
+    /// drafter can pick. None is the default.
     #[serde(default)]
     pub playoff_weight: Option<f64>,
 }
 
 /// One player's preseason projection (`nba.player_projections`, source `cv`).
-#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize, JsonSchema)]
 pub struct ProjectionIn {
     pub player_id: i64,
     /// Per game, by canonical key.
@@ -107,7 +109,7 @@ pub struct ProjectionIn {
 }
 
 /// One player's season so far (his newest `nba.player_season_stats` row of the season).
-#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize, JsonSchema)]
 pub struct SeasonIn {
     pub player_id: i64,
     pub gp: i64,
@@ -121,7 +123,7 @@ pub struct SeasonIn {
 }
 
 /// One player's row of the morning's live projection, as stored.
-#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize, JsonSchema)]
 pub struct LiveRowIn {
     pub player_id: i64,
     /// The team the projection placed him on (`raw.team`).
@@ -136,14 +138,14 @@ pub struct LiveRowIn {
 }
 
 /// The morning's live projection.
-#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize, JsonSchema)]
 pub struct LiveIn {
     pub as_of: NaiveDate,
     pub rows: Vec<LiveRowIn>,
 }
 
 /// `POST /v1/boards/daily`: both standard boards, as the Draft lab would show them right now.
-#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize, JsonSchema)]
 pub struct DailyRequest {
     pub season: String,
     /// The fantasy day (ESPN's, 3 AM ET).
@@ -166,7 +168,7 @@ pub struct DailyRequest {
 }
 
 /// One player as the projections editor holds him.
-#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize, JsonSchema)]
 pub struct StandardIn {
     pub player_id: i64,
     pub line: BTreeMap<String, f64>,
@@ -182,7 +184,7 @@ pub struct StandardIn {
 }
 
 /// `POST /v1/boards/standard`: the editor's pool on both standard boards.
-#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize, JsonSchema)]
 pub struct StandardRequest {
     pub calendar: Vec<CalendarWeek>,
     pub scoring: Scoring,
@@ -192,7 +194,8 @@ pub struct StandardRequest {
 // ---- the answers -------------------------------------------------------------------------------
 
 /// One player's place on one board.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+#[schemars(rename = "BoardPlace")]
 pub struct Place {
     pub rank: usize,
     /// The per-game number the board shows: fantasy points, or the 9-cat index.
@@ -204,7 +207,7 @@ pub struct Place {
 }
 
 /// One player on both boards.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
 pub struct BoardRow {
     pub player_id: i64,
     /// live | projection | season: where his line came from.
@@ -217,7 +220,8 @@ pub struct BoardRow {
 }
 
 /// How the pool was built.
-#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, JsonSchema)]
+#[schemars(rename = "PoolCounts")]
 pub struct Counts {
     pub pool: usize,
     pub live: usize,
@@ -225,7 +229,8 @@ pub struct Counts {
     pub season_only: usize,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+/// The standard league's two boards, points and nine categories, as of today.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
 pub struct DailyAnswer {
     pub season: String,
     /// The fantasy day games are counted from.
@@ -244,8 +249,8 @@ pub struct DailyAnswer {
     pub players: Vec<BoardRow>,
 }
 
-/// One projection's place in the standard league, both formats (the backend's `StandardRank`).
-#[derive(Clone, Debug, PartialEq, Serialize)]
+/// One projection's place in the standard league, both formats.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
 pub struct StandardRank {
     pub player_id: i64,
     pub points_rank: usize,
@@ -258,7 +263,8 @@ pub struct StandardRank {
     pub games: f64,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+/// Where each player sent ranks in the standard league, on both boards.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
 pub struct StandardAnswer {
     pub league_size: i64,
     pub rounds: i64,

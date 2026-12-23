@@ -5,13 +5,14 @@
 
 use chrono::{Datelike, NaiveDate, NaiveTime, TimeZone, Timelike};
 use chrono_tz::Tz;
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::grid::{CellState, GridCell, Incoming, SeatGroup, WeekGrid};
 use super::source::{DayKind, StatLine, WeekSource};
 
 /// Who the layout is for: the team as our app names it, and the reader's time zone.
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(default)]
 pub struct TerminalAsk {
     pub team_id: i64,
@@ -20,7 +21,9 @@ pub struct TerminalAsk {
     pub tz: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+/// A player, by name and id.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+#[schemars(rename = "TerminalPlayer")]
 #[serde(rename_all = "camelCase")]
 pub struct Who {
     pub name: String,
@@ -28,14 +31,18 @@ pub struct Who {
     pub espn_id: Option<i64>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+/// A player's game, in words.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+#[schemars(rename = "TerminalGame")]
 pub struct Game {
     /// none, out, dnp, live, final or pre.
     pub state: String,
     pub text: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+/// One lineup spot on a day.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+#[schemars(rename = "TerminalSeat")]
 pub struct Seat {
     pub slot: String,
     pub active: bool,
@@ -46,13 +53,17 @@ pub struct Seat {
     pub notes: Vec<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+/// One side's points on a day.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+#[schemars(rename = "TerminalPoints")]
 pub struct Points {
     pub actual: Option<f64>,
     pub projected: Option<f64>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+/// One day: both sides' points and your lineup.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+#[schemars(rename = "TerminalDay")]
 #[serde(rename_all = "camelCase")]
 pub struct Day {
     pub key: String,
@@ -68,19 +79,24 @@ pub struct Day {
     pub dime: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+/// A side's name and its score now.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+#[schemars(rename = "TerminalSide")]
 pub struct Side {
     pub name: String,
     pub now: Option<f64>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+/// Both sides' projected finals.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+#[schemars(rename = "TerminalPair")]
 pub struct Pair {
     pub you: Option<f64>,
     pub opp: Option<f64>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+/// A player the terminal can look up by name.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ShellPlayer {
     pub name: String,
@@ -93,7 +109,9 @@ pub struct ShellPlayer {
     pub r#where: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+/// A player's game tonight, on either side.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+#[schemars(rename = "TerminalTonight")]
 #[serde(rename_all = "camelCase")]
 pub struct Tonight {
     pub espn_id: i64,
@@ -102,7 +120,8 @@ pub struct Tonight {
     pub label: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+/// The week laid out for the terminal.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct TeamWeek {
     pub team_id: i64,

@@ -3,6 +3,7 @@
 
 use std::collections::BTreeSet;
 
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::check_days;
@@ -25,7 +26,8 @@ const TRIED: usize = 5;
 const OFFERED: usize = 7;
 const SHOWN: usize = 6;
 
-#[derive(Clone, Debug, Default, Deserialize)]
+/// Free agents to weigh against what is staged on the Week desk.
+#[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct PoolRequest {
     pub week: Facts,
@@ -36,7 +38,8 @@ pub struct PoolRequest {
     pub ask: PoolAsk,
 }
 
-#[derive(Clone, Copy, Debug, Default, Deserialize)]
+/// What to weigh the free agents for.
+#[derive(Clone, Copy, Debug, Default, Deserialize, JsonSchema)]
 #[serde(tag = "ask", rename_all = "snake_case")]
 pub enum PoolAsk {
     /// Everyone, by what he adds to the week.
@@ -50,7 +53,8 @@ pub enum PoolAsk {
     Replace { player: i64, from: Option<usize> },
 }
 
-#[derive(Clone, Debug, Default, Serialize, PartialEq)]
+/// The free agents weighed, and what each does to the week.
+#[derive(Clone, Debug, Default, Serialize, PartialEq, JsonSchema)]
 pub struct PoolAnswer {
     /// The day searched, when one was asked for: never one already played.
     pub day: Option<usize>,
@@ -62,11 +66,12 @@ pub struct PoolAnswer {
     pub priced: bool,
     /// Best first.
     pub rows: Vec<PoolRow>,
-    /// `Drops`: each player he could replace.
+    /// When asked for one player's `drops`: each player he could replace.
     pub drops: Vec<Gain>,
 }
 
-#[derive(Clone, Debug, Serialize, PartialEq)]
+/// One free agent weighed.
+#[derive(Clone, Debug, Serialize, PartialEq, JsonSchema)]
 pub struct PoolRow {
     pub player: i64,
     pub worth: Worth,

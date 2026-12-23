@@ -21,14 +21,14 @@
 use std::collections::HashMap;
 
 use chrono::{Duration, NaiveDate};
-use fantasy::moves::{positions, roster_limit, worth};
+use fantasy::moves::{roster_limit, worth, MovePlayer};
 use fantasy::price::{Player, Priced};
 use fantasy::request::LeagueRequest;
 use fantasy::seat::active_slots;
 use fantasy::values::{final_matchup, window_days, window_range, WindowIn};
 use fantasy::{r1, Refused};
-use serde::Deserialize;
-use serde_json::{json, Value};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
 
 use crate::trade_find::{self, py_sum, Pickup, TradePlayer, TradeRequest, TradeResult, TradeRoster};
 
@@ -52,10 +52,73 @@ fn default_valued() -> usize {
     VALUED
 }
 
+/// The trades both sides gain from over a window, best for you first, and each side's own pickups.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+pub struct FoundTrades {
+    /// The day a trade counts from.
+    pub from_day: NaiveDate,
+    /// The window's first and last day from then on.
+    pub start: Option<NaiveDate>,
+    pub end: Option<NaiveDate>,
+    pub days: i64,
+    pub trades: Vec<FoundTrade>,
+    /// The pickups that gain you the most without a trade.
+    pub free_agent_moves: Vec<FreeAgentMove>,
+    /// The same for the teams searched.
+    pub partner_free_agent_moves: Vec<PartnerFreeAgentMove>,
+    /// Trades looked at, those of them valued in full, and those both sides gain from.
+    pub tried: usize,
+    pub valued: usize,
+    pub both_gain: usize,
+    /// Whether every trade worth valuing was valued.
+    pub complete: bool,
+    pub lineups_valued: usize,
+}
+
+/// A trade both sides gain from. The gains are points over the window, and a week of it.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+pub struct FoundTrade {
+    /// The players each side gives, such as `2-for-1`.
+    pub kind: String,
+    pub partner_league_team_id: i64,
+    pub partner_name: String,
+    pub give: Vec<MovePlayer>,
+    pub get: Vec<MovePlayer>,
+    /// Whom you pick up into a spot the trade opens, and drop to fit it.
+    pub add: Vec<MovePlayer>,
+    pub drop: Vec<MovePlayer>,
+    /// The same for the partner.
+    pub partner_adds: Vec<MovePlayer>,
+    pub partner_drops: Vec<MovePlayer>,
+    pub you_gain: f64,
+    pub them_gain: f64,
+    pub you_gain_week: f64,
+    pub them_gain_week: f64,
+}
+
+/// A pickup that gains a team points over the window.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+pub struct FreeAgentMove {
+    pub add: MovePlayer,
+    /// Null when there is a spot open for him.
+    pub drop: Option<MovePlayer>,
+    pub gain: f64,
+    pub gain_week: f64,
+}
+
+/// A pickup another team would gain from.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+pub struct PartnerFreeAgentMove {
+    pub partner_league_team_id: i64,
+    pub partner_name: String,
+    #[serde(flatten)]
+    pub pickup: FreeAgentMove,
+}
+
 /// The search: your protected players by ESPN id (never offered or dropped), one partner to search
 /// alone, the day the trade counts from, how many to keep and value in full. Left out of the body,
 /// it is the same as `{}`.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
 pub struct SearchIn {
     #[serde(default)]
     pub protected: Vec<i64>,
@@ -289,84 +352,66 @@ fn build(priced: &Priced, inp: &Inputs, mine: i64, search: &SearchIn) -> Built {
     Built { request, players, raw }
 }
 
-/// A player in a found trade: his points per game, his worth over the rest of the season and over
-/// the window (every game he plays counted).
-fn player_row(p: &Player, key: i64, inp: &Inputs, raw: &HashMap<i64, f64>) -> Value {
-    json!({
-        "name": p.name,
-        "espn_id": p.espn_id,
-        "player_id": p.player_id,
-        "nba_team": p.team,
-        "positions": positions(&p.slots),
-        "slot": p.slot,
-        "per_game": r1(p.per_game),
-        "season_value": p.espn_id.map(|id| r1(inp.value.get(&id).copied().unwrap_or(0.0))),
-        "window_value": r1(raw.get(&key).copied().unwrap_or(0.0)),
-        "projected": p.projected,
-    })
+/// A player in a found trade, with his worth over the window (every game he plays counted).
+fn player_row(p: &Player, key: i64, inp: &Inputs, raw: &HashMap<i64, f64>) -> MovePlayer {
+    MovePlayer {
+        window_value: Some(r1(raw.get(&key).copied().unwrap_or(0.0))),
+        ..fantasy::moves::player_row(p, &inp.value)
+    }
 }
 
 /// The search in rows (Python's `trades_response`).
-fn rows(req: &LeagueRequest, inp: &Inputs, built: &Built, found: &TradeResult) -> Value {
+fn rows(req: &LeagueRequest, inp: &Inputs, built: &Built, found: &TradeResult) -> FoundTrades {
     let names: HashMap<i64, &str> = req.rosters.iter().map(|r| (r.league_team_id, r.team_name.as_str())).collect();
+    let name = |team: i64| names.get(&team).copied().unwrap_or("").to_string();
     let row = |n: usize| player_row(&built.players[n], built.request.players[n].key, inp, &built.raw);
-    let many = |ns: &[usize]| Value::Array(ns.iter().map(|&n| row(n)).collect());
-    let pickup = |m: &Pickup| {
-        json!({
-            "add": row(m.add),
-            "drop": m.drop.map(&row),
-            "gain": r1(m.gain),
-            "gain_week": r1(m.gain * inp.per_week),
-        })
+    let many = |ns: &[usize]| ns.iter().map(|&n| row(n)).collect::<Vec<_>>();
+    let pickup = |m: &Pickup| FreeAgentMove {
+        add: row(m.add),
+        drop: m.drop.map(&row),
+        gain: r1(m.gain),
+        gain_week: r1(m.gain * inp.per_week),
     };
-    let trades: Vec<Value> = found
-        .trades
-        .iter()
-        .map(|t| {
-            json!({
-                "kind": format!("{}-for-{}", t.give.len(), t.get.len()),
-                "partner_league_team_id": t.partner,
-                "partner_name": names.get(&t.partner).copied().unwrap_or(""),
-                "give": many(&t.give),
-                "get": many(&t.get),
-                "add": many(&t.add),
-                "drop": many(&t.drop),
-                "partner_adds": many(&t.partner_adds),
-                "partner_drops": many(&t.partner_drops),
-                "you_gain": r1(t.you),
-                "them_gain": r1(t.them),
-                "you_gain_week": r1(t.you * inp.per_week),
-                "them_gain_week": r1(t.them * inp.per_week),
+    FoundTrades {
+        from_day: inp.from_day,
+        start: inp.window.first().map(|d| d.0),
+        end: inp.window.last().map(|d| d.0),
+        days: inp.span,
+        trades: found
+            .trades
+            .iter()
+            .map(|t| FoundTrade {
+                kind: format!("{}-for-{}", t.give.len(), t.get.len()),
+                partner_league_team_id: t.partner,
+                partner_name: name(t.partner),
+                give: many(&t.give),
+                get: many(&t.get),
+                add: many(&t.add),
+                drop: many(&t.drop),
+                partner_adds: many(&t.partner_adds),
+                partner_drops: many(&t.partner_drops),
+                you_gain: r1(t.you),
+                them_gain: r1(t.them),
+                you_gain_week: r1(t.you * inp.per_week),
+                them_gain_week: r1(t.them * inp.per_week),
             })
-        })
-        .collect();
-    let theirs: Vec<Value> = found
-        .partner_free_agent_moves
-        .iter()
-        .map(|m| {
-            let mut v = pickup(m);
-            let obj = v.as_object_mut().expect("a pickup row is an object");
-            let mut out = serde_json::Map::new();
-            out.insert("partner_league_team_id".into(), json!(m.league_team_id));
-            out.insert("partner_name".into(), json!(names.get(&m.league_team_id).copied().unwrap_or("")));
-            out.append(obj);
-            Value::Object(out)
-        })
-        .collect();
-    json!({
-        "from_day": inp.from_day,
-        "start": inp.window.first().map(|d| d.0),
-        "end": inp.window.last().map(|d| d.0),
-        "days": inp.span,
-        "trades": trades,
-        "free_agent_moves": found.free_agent_moves.iter().map(pickup).collect::<Vec<_>>(),
-        "partner_free_agent_moves": theirs,
-        "tried": found.tried,
-        "valued": found.valued,
-        "both_gain": found.both_gain,
-        "complete": found.complete,
-        "lineups_valued": found.lineups_valued,
-    })
+            .collect(),
+        free_agent_moves: found.free_agent_moves.iter().map(pickup).collect(),
+        partner_free_agent_moves: found
+            .partner_free_agent_moves
+            .iter()
+            .map(|m| PartnerFreeAgentMove {
+                partner_league_team_id: m.league_team_id,
+                partner_name: name(m.league_team_id),
+                pickup: pickup(m),
+            })
+            .collect(),
+        tried: found.tried,
+        valued: found.valued,
+        both_gain: found.both_gain,
+        complete: found.complete,
+        lineups_valued: found.lineups_valued,
+    }
 }
 
 /// The request the search runs on, for the parity tests.
@@ -399,7 +444,7 @@ pub fn find_trades(
     priced: &Priced,
     window: &WindowIn,
     search: &SearchIn,
-) -> Result<Value, Refused> {
+) -> Result<FoundTrades, Refused> {
     let (mine, first, last) = resolve(req, window, search)?;
     let inp = inputs(req, priced, first, last, search.from_day);
     let built = build(priced, &inp, mine, search);

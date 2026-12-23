@@ -24,6 +24,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::NaiveDate;
 use engine::pyfloat;
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::draft::{bad, build_pool, check, format_of, DraftRequest, Live, PersonIn, MAX_PICKS, MAX_TEAMS};
@@ -44,7 +45,8 @@ fn snake() -> String {
 }
 
 /// One recorded pick.
-#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize, JsonSchema)]
+#[schemars(rename = "RecapPickIn")]
 pub struct PickIn {
     pub overall_pick: i64,
     /// The seat that made it; None in a room that never learned its pick order.
@@ -63,7 +65,7 @@ pub struct PickIn {
 }
 
 /// `POST /v1/draft/recap`.
-#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize, JsonSchema)]
 pub struct RecapRequest {
     /// The room's facts as its board reads them; `room.my_slot` is my seat.
     pub board: DraftRequest,
@@ -76,44 +78,63 @@ pub struct RecapRequest {
     pub grade_basis: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+/// One pick, against the pool's board and the market's.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+#[schemars(rename = "RecapPick")]
 pub struct PickOut {
     pub overall_pick: i64,
     pub player_id: Option<i64>,
     /// The team the pool valued him on.
     pub team: Option<String>,
+    /// What our board says he is worth; None when nothing values him.
     pub value: Option<f64>,
     pub cv_rank: Option<i64>,
+    /// ESPN's rank.
     pub market_rank: Option<i64>,
     pub adp: Option<f64>,
+    /// Our rank less the pick's number: below zero when he lasted past it.
     pub surplus_cv: Option<i64>,
+    /// The same of his ADP.
     pub surplus_market: Option<f64>,
+    /// His value less that of the player our board ranks at this pick. None in an auction.
     pub value_over_slot: Option<f64>,
+    /// ESPN's auction value for him.
     pub market_value: Option<f64>,
+    /// ESPN's rank less the pick's number.
     pub surplus_espn: Option<i64>,
+    /// ESPN's auction value for him less that of the player ESPN ranks at this pick. None in an auction.
     pub market_value_over_slot: Option<f64>,
+    /// ESPN's auction value for him less what was bid. Only in an auction.
     pub market_value_over_bid: Option<f64>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+/// One seat's draft, summed over its picks.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+#[schemars(rename = "RecapSeat")]
 pub struct SeatOut {
     pub slot: i64,
     pub espn_team_id: Option<i64>,
     pub is_me: bool,
     pub picks: usize,
+    /// Its picks that nothing values.
     pub unscored: usize,
     pub total_value: f64,
     pub value_over_slot: Option<f64>,
+    /// A to F, on where the seat stands among this room's.
     pub grade: Option<&'static str>,
+    /// Its place on what it is graded by, best first; ties share the average place.
     pub position: f64,
+    /// The number of its best pick, by what it is graded by.
     pub best_pick: Option<i64>,
     pub worst_pick: Option<i64>,
     pub market_value_over_slot: Option<f64>,
     pub market_value_over_bid: Option<f64>,
+    /// Its picks that ESPN has no auction value for.
     pub unpriced: usize,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+/// One category of a seat's roster, ranked among the seats.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
 pub struct CategoryLine {
     pub key: String,
     pub label: String,
@@ -122,7 +143,8 @@ pub struct CategoryLine {
     pub roto_points: f64,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+/// A seat's categories against one other seat.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
 pub struct H2HCell {
     pub opponent_slot: i64,
     pub won: usize,
@@ -130,19 +152,25 @@ pub struct H2HCell {
     pub tied: usize,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+/// Where one seat's roster stands among the others.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, JsonSchema)]
+#[schemars(rename = "RecapStanding")]
 pub struct StandingOut {
     pub slot: i64,
+    /// Empty in a points league, as `h2h` is.
     pub categories: Vec<CategoryLine>,
     pub roto_points: Option<f64>,
     pub roto_rank: Option<f64>,
+    /// What its players are worth over the season. Only in a points league, as `value_rank` is.
     pub season_value: Option<f64>,
     pub value_rank: Option<f64>,
+    /// The categories it wins in an average matchup; a tie counts half.
     pub expected_wins: Option<f64>,
     pub h2h: Vec<H2HCell>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+/// A finished draft graded: every pick, every seat, and the season the rosters project to.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
 pub struct RecapAnswer {
     /// In pick order.
     pub picks: Vec<PickOut>,
@@ -151,7 +179,9 @@ pub struct RecapAnswer {
     pub standings: Vec<StandingOut>,
     /// The quantity a seat's grade ranks on, by name.
     pub graded_by: &'static str,
+    /// The picks that nothing values.
     pub unscored: usize,
+    /// The picks that name no seat.
     pub unattributed: usize,
     /// The morning of the live projection that priced the pool; None before opening night and on
     /// the blend.

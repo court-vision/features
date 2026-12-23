@@ -16,44 +16,31 @@
 
 use axum::extract::rejection::JsonRejection;
 use axum::extract::State;
-use axum::http::StatusCode;
-use axum::response::{IntoResponse, Response};
 use axum::Json;
-use fantasy::matchup::{answer, MatchupRequest, BAD};
-use fantasy::price::Source;
+use fantasy::matchup::{answer, MatchupAnswer, MatchupRequest, BAD};
 
-use crate::board_routes::{error, to_json};
+use crate::answer::Refusal;
 use crate::server::Config;
-use crate::stream_routes::run;
+use crate::stream_routes::{run, MaybePriced, Run};
 
 const EVENT: &str = "matchup_whatif";
 
 pub async fn matchup_whatif(
     State(config): State<Config>,
     req: Result<Json<MatchupRequest>, JsonRejection>,
-) -> Response {
-    let req = match req {
-        Ok(Json(req)) => req,
-        Err(e) => return error(StatusCode::BAD_REQUEST, &e.body_text(), Some(BAD)),
-    };
+) -> MaybePriced<MatchupAnswer> {
+    let Json(req) = req.map_err(Refusal::unreadable(BAD))?;
     let moves = req.moves.len();
-    let priced = |req: &MatchupRequest, source: Option<&dyn Source>| answer(req, source).and_then(to_json);
-    match run(&config, req, EVENT, "the what-if", priced).await {
-        Ok(r) => {
-            let players = r.body["players"].as_u64().unwrap_or(0);
-            let projected = r.body["priced"].as_u64().unwrap_or(0);
-            tracing::info!(
-                event = EVENT,
-                ms = r.ms,
-                waited_ms = r.waited_ms,
-                players,
-                projected,
-                moves,
-                state = r.state,
-                as_of = r.as_of
-            );
-            Json(r.body).into_response()
-        }
-        Err(response) => *response,
-    }
+    let Run { body, waited_ms } = run(&config, req, EVENT, "the what-if", answer).await?;
+    tracing::info!(
+        event = EVENT,
+        ms = body.ms,
+        waited_ms,
+        players = body.answer.players,
+        projected = body.answer.priced,
+        moves,
+        state = body.engine.as_ref().map(|s| s.version),
+        as_of = body.engine.as_ref().map(|s| s.as_of.to_string())
+    );
+    Ok(Json(body))
 }

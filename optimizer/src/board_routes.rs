@@ -18,33 +18,24 @@ use std::time::Instant;
 use axum::extract::rejection::JsonRejection;
 use axum::extract::State;
 use axum::http::StatusCode;
-use axum::response::{IntoResponse, Response};
 use axum::Json;
-use fantasy::boards::{daily, standard, DailyRequest, StandardRequest};
+use fantasy::boards::{daily, standard, DailyAnswer, DailyRequest, StandardAnswer, StandardRequest};
 use fantasy::Refused;
-use serde_json::{json, Value};
 
+use crate::answer::{Answer, Refusal, WithMs};
 use crate::server::Config;
 
 const BAD: &str = "BOARD_BAD_REQUEST";
 
-pub(crate) fn error(status: StatusCode, message: &str, code: Option<&str>) -> Response {
-    (status, Json(json!({"error": message, "code": code}))).into_response()
-}
-
-/// A body that isn't the request answers 400 like any other request the data platform never sends.
-fn unreadable(rejection: JsonRejection) -> Response {
-    error(StatusCode::BAD_REQUEST, &rejection.body_text(), Some(BAD))
-}
-
 /// One board (or ledger) question worked out on a CPU of its own, as a solve is.
-pub(crate) async fn respond<F>(config: Config, event: &'static str, players: usize, work: F) -> Response
+pub(crate) async fn respond<A, F>(config: Config, event: &'static str, players: usize, work: F) -> Answer<WithMs<A>>
 where
-    F: FnOnce() -> Result<Value, Refused> + Send + 'static,
+    A: Send + 'static,
+    F: FnOnce() -> Result<A, Refused> + Send + 'static,
 {
     let queued = Instant::now();
     let Ok(permit) = config.permits.clone().acquire_owned().await else {
-        return error(StatusCode::SERVICE_UNAVAILABLE, "shutting down", None);
+        return Err(Refusal::coded(StatusCode::SERVICE_UNAVAILABLE, "shutting down", None));
     };
     let waited_ms = queued.elapsed().as_secs_f64() * 1000.0;
     let started = Instant::now();
@@ -55,46 +46,38 @@ where
     .await;
     let ms = started.elapsed().as_secs_f64() * 1000.0;
     match result {
-        Ok(Ok(mut body)) => {
+        Ok(Ok(answer)) => {
             tracing::info!(event, ms, waited_ms, players);
-            body["ms"] = json!(ms);
-            Json(body).into_response()
+            Ok(Json(WithMs { answer, ms }))
         }
         Ok(Err(refused)) => {
             tracing::warn!(event = format!("{event}_refused"), code = %refused.code, reason = %refused.message);
             // The caller's own question, which the backend hands back to it, and not a body it got wrong.
             let asked = refused.code == fantasy::week::BAD_ASK;
             let status = if asked { StatusCode::UNPROCESSABLE_ENTITY } else { StatusCode::BAD_REQUEST };
-            error(status, &refused.message, Some(&refused.code))
+            Err(Refusal::coded(status, &refused.message, Some(&refused.code)))
         }
         Err(e) => {
             tracing::error!(event = format!("{event}_failed"), error = %e);
-            error(StatusCode::INTERNAL_SERVER_ERROR, &format!("{event} failed"), None)
+            Err(Refusal::coded(StatusCode::INTERNAL_SERVER_ERROR, &format!("{event} failed"), None))
         }
     }
 }
 
-pub(crate) fn to_json<T: serde::Serialize>(answer: T) -> Result<Value, Refused> {
-    serde_json::to_value(answer).map_err(|e| Refused::new(BAD, format!("the answer would not serialize: {e}")))
-}
-
-pub async fn daily_boards(State(config): State<Config>, req: Result<Json<DailyRequest>, JsonRejection>) -> Response {
-    let req = match req {
-        Ok(Json(req)) => req,
-        Err(e) => return unreadable(e),
-    };
+pub async fn daily_boards(
+    State(config): State<Config>,
+    req: Result<Json<DailyRequest>, JsonRejection>,
+) -> Answer<WithMs<DailyAnswer>> {
+    let Json(req) = req.map_err(Refusal::unreadable(BAD))?;
     let players = req.projections.len();
-    respond(config, "boards_daily", players, move || daily(&req).and_then(to_json)).await
+    respond(config, "boards_daily", players, move || daily(&req)).await
 }
 
 pub async fn standard_ranks(
     State(config): State<Config>,
     req: Result<Json<StandardRequest>, JsonRejection>,
-) -> Response {
-    let req = match req {
-        Ok(Json(req)) => req,
-        Err(e) => return unreadable(e),
-    };
+) -> Answer<WithMs<StandardAnswer>> {
+    let Json(req) = req.map_err(Refusal::unreadable(BAD))?;
     let players = req.players.len();
-    respond(config, "boards_standard", players, move || standard(&req).and_then(to_json)).await
+    respond(config, "boards_standard", players, move || standard(&req)).await
 }

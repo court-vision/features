@@ -7,6 +7,7 @@
 
 use std::collections::HashSet;
 
+use schemars::JsonSchema;
 use serde::Deserialize;
 
 use super::choices::AddPick;
@@ -14,7 +15,8 @@ use crate::lineup_rules::{stage_moves, unstage_moves, validate, MoveError};
 use crate::week::board::{LineupState, Staged, IR_SLOT_ID};
 
 /// One of today's moves as the backend gives it (`DailyAction`), the fields staging reads.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, JsonSchema)]
+#[schemars(rename = "TodayRow")]
 #[serde(default)]
 pub struct Row {
     pub id: String,
@@ -27,20 +29,26 @@ pub struct Row {
     pub blocked_reason: Option<String>,
 }
 
-#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+/// Who is picked up, and who is dropped for him.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, JsonSchema)]
+#[schemars(rename = "TodayRowAdd")]
 #[serde(default)]
 pub struct RowAdd {
     pub pickup: RowPlayer,
     pub drop_player_id: Option<i64>,
 }
 
-#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+/// The player picked up.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, JsonSchema)]
+#[schemars(rename = "TodayRowPlayer")]
 #[serde(default)]
 pub struct RowPlayer {
     pub player_id: i64,
 }
 
-#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+/// A player and the slot he goes to.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, JsonSchema)]
+#[schemars(rename = "TodayRowMove")]
 #[serde(default)]
 pub struct RowMove {
     pub player_id: i64,

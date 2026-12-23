@@ -12,19 +12,18 @@
 
 use axum::extract::rejection::JsonRejection;
 use axum::extract::State;
-use axum::http::StatusCode;
-use axum::response::Response;
 use axum::Json;
-use fantasy::ledger::{score, LedgerRequest};
+use fantasy::ledger::{score, LedgerAnswer, LedgerRequest};
 
-use crate::board_routes::{error, respond, to_json};
+use crate::answer::{Answer, Refusal, WithMs};
+use crate::board_routes::respond;
 use crate::server::Config;
 
-pub async fn ledger_score(State(config): State<Config>, req: Result<Json<LedgerRequest>, JsonRejection>) -> Response {
-    let req = match req {
-        Ok(Json(req)) => req,
-        Err(e) => return error(StatusCode::BAD_REQUEST, &e.body_text(), Some("LEDGER_BAD_REQUEST")),
-    };
+pub async fn ledger_score(
+    State(config): State<Config>,
+    req: Result<Json<LedgerRequest>, JsonRejection>,
+) -> Answer<WithMs<LedgerAnswer>> {
+    let Json(req) = req.map_err(Refusal::unreadable("LEDGER_BAD_REQUEST"))?;
     let moves = req.moves.len();
-    respond(config, "ledger_score", moves, move || score(&req).and_then(to_json)).await
+    respond(config, "ledger_score", moves, move || score(&req)).await
 }

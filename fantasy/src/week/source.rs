@@ -3,14 +3,17 @@
 //! over the games left. Ported from the Week desk's `lib/week-source.ts` (`sourceFromApi`) and
 //! `lib/availability.ts` (`withVerdicts`).
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
+use schemars::{json_schema, JsonSchema, Schema, SchemaGenerator};
 use serde::{Deserialize, Serialize};
 
 use super::board::{is_active_slot, LineupPlayer, LineupState, BENCH_SLOT_ID, IR_SLOT_ID};
 use super::facts::{DailyMatchup, DailyTeam, DayEntry, Facts, Matchup, MatchupPlayer, Verdict, WeeklyMatchup};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// Whether a day is over, today, or still to come.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum DayKind {
     Past,
@@ -18,7 +21,8 @@ pub enum DayKind {
     Future,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// One day of the week.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct WeekDay {
     pub index: usize,
     /// YYYY-MM-DD
@@ -28,7 +32,8 @@ pub struct WeekDay {
     pub kind: DayKind,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// Where a game stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum GameStatus {
     Scheduled,
@@ -37,7 +42,8 @@ pub enum GameStatus {
 }
 
 /// One game's box score (final or so far).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[schemars(rename = "BoxScore")]
 pub struct StatLine {
     pub min: Option<f64>,
     pub pts: f64,
@@ -54,7 +60,7 @@ pub struct StatLine {
 }
 
 /// Our verdict on a player's game, with what decided it.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Ruling {
     pub verdict: String,
@@ -64,7 +70,8 @@ pub struct Ruling {
     pub changed_at: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// A player's game on one day.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct DayGame {
     /// "@ LAL" / "vs HOU", when known.
     pub opp: Option<String>,
@@ -101,7 +108,8 @@ impl DayGame {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// One player over the week.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SourcePlayer {
     /// The provider's id (ESPN's).
@@ -131,7 +139,8 @@ pub fn avg_on(p: &SourcePlayer, day: usize) -> f64 {
     p.day_avg.as_ref().and_then(|d| d.get(day).copied().flatten()).unwrap_or(p.avg)
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// One of the opponent's players over the week.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SourceOpponent {
     pub id: i64,
@@ -147,25 +156,72 @@ pub struct SourceOpponent {
     pub injury: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// A side's name and its score so far.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[schemars(rename = "SourceSide")]
 pub struct Side {
     pub name: String,
     pub current: Option<f64>,
 }
 
+/// One thing for each side of the matchup: yours and your opponent's.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct PerSide<T> {
     pub you: T,
     pub opp: T,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// What a `PerSide` of this is called in the contract: a generic type has no name of its own there.
+trait EachSide: JsonSchema {
+    const NAME: &'static str;
+}
+
+impl EachSide for f64 {
+    const NAME: &'static str = "PointsPerSide";
+}
+
+impl EachSide for u32 {
+    const NAME: &'static str = "CountPerSide";
+}
+
+impl EachSide for bool {
+    const NAME: &'static str = "FlagPerSide";
+}
+
+impl EachSide for Vec<Option<f64>> {
+    const NAME: &'static str = "DailyPointsPerSide";
+}
+
+impl EachSide for Vec<Option<Stood>> {
+    const NAME: &'static str = "DailyLineupsPerSide";
+}
+
+impl<T: EachSide> JsonSchema for PerSide<T> {
+    fn schema_name() -> Cow<'static, str> {
+        T::NAME.into()
+    }
+
+    fn json_schema(types: &mut SchemaGenerator) -> Schema {
+        let side = types.subschema_for::<T>();
+        json_schema!({
+            "description": "One thing for each side of the matchup: yours and your opponent's.",
+            "type": "object",
+            "properties": {"you": side, "opp": side},
+            "required": ["you", "opp"],
+        })
+    }
+}
+
+/// Players on a finished day's lineup who have left the roster since, by side.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[schemars(rename = "GonePlayers")]
 pub struct Gone {
     pub mine: Vec<SourcePlayer>,
     pub opp: Vec<SourceOpponent>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// One of the league's categories.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct MatchupCategory {
     pub key: String,
@@ -174,7 +230,8 @@ pub struct MatchupCategory {
     pub is_rate: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// One category's totals in the matchup so far.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct WeekCategory {
     pub key: String,
     pub you: f64,
@@ -199,7 +256,8 @@ fn entry_of(day: &DailyMatchup, side: Which, id: i64) -> Option<&DayEntry> {
 /// A finished day's lineup as it stood: (player id, slot id) pairs.
 pub type Stood = Vec<(i64, i64)>;
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// The week's players and days: who is on each roster each day, and each player's game each day.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct WeekSource {
     pub period: i64,

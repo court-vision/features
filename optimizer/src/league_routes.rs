@@ -27,38 +27,41 @@ use std::time::Instant;
 use axum::extract::rejection::JsonRejection;
 use axum::extract::State;
 use axum::http::StatusCode;
-use axum::response::{IntoResponse, Response};
 use axum::Json;
 use engine::contract;
-use fantasy::moves::{move_test, MoveIn};
-use fantasy::price::{price, EngineSource};
-use fantasy::projection::project;
+use fantasy::moves::{move_test, MoveIn, MoveTest};
+use fantasy::price::{price, EngineSource, Priced};
+use fantasy::projection::{project, LeagueProjection};
 use fantasy::request::LeagueRequest;
-use fantasy::values::{price_league, WindowIn};
+use fantasy::values::{price_league, LeagueValues, WindowIn};
 use fantasy::Refused;
-use serde::Deserialize;
-use serde_json::{json, Value};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
 
-use crate::league_line::{line_request, LineIn};
-use crate::league_trades::{find_trades, SearchIn};
+use crate::answer::{Answer, EngineState, Refusal, WithEngine};
+use crate::league_line::{line_request, LineIn, ShownPlayer};
+use crate::league_trades::{find_trades, FoundTrades, SearchIn};
 use crate::server::{solve_line, Config};
-use crate::stream_line;
+use crate::stream_line::{self, MatchupLine};
 
-#[derive(Deserialize)]
+/// Every player in a league priced over a window.
+#[derive(Deserialize, JsonSchema)]
 pub struct ValuesRequest {
     league: LeagueRequest,
     #[serde(default)]
     window: WindowIn,
 }
 
-#[derive(Deserialize)]
+/// A move to test against a league.
+#[derive(Deserialize, JsonSchema)]
 pub struct MoveRequest {
     league: LeagueRequest,
     #[serde(rename = "move")]
     mv: MoveIn,
 }
 
-#[derive(Deserialize)]
+/// A search for the trades both sides gain from.
+#[derive(Deserialize, JsonSchema)]
 pub struct TradesRequest {
     league: LeagueRequest,
     #[serde(default)]
@@ -67,75 +70,77 @@ pub struct TradesRequest {
     search: SearchIn,
 }
 
-#[derive(Deserialize)]
+/// The streaming line over a window of a league.
+#[derive(Deserialize, JsonSchema)]
 pub struct LineAsk {
     league: LeagueRequest,
     line: LineIn,
 }
 
-enum Ask {
-    Projection(LeagueRequest),
-    Values(ValuesRequest),
-    Move(MoveRequest),
-    Trades(TradesRequest),
+/// The streaming line of a window's matchups.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct LeagueLine {
+    pub matchups: Vec<MatchupLine>,
+    /// The plans it took.
+    pub solves: usize,
+    /// Your players, in the roster's order.
+    pub players: Vec<ShownPlayer>,
 }
 
-impl Ask {
-    fn event(&self) -> &'static str {
-        match self {
-            Ask::Projection(_) => "league_projection",
-            Ask::Values(_) => "league_values",
-            Ask::Move(_) => "league_move",
-            Ask::Trades(_) => "league_trades",
-        }
-    }
+/// A question asked of one league.
+trait Ask: Send + Sync + 'static {
+    fn league(&self) -> &LeagueRequest;
+}
 
+impl Ask for LeagueRequest {
     fn league(&self) -> &LeagueRequest {
-        match self {
-            Ask::Projection(req) => req,
-            Ask::Values(v) => &v.league,
-            Ask::Move(m) => &m.league,
-            Ask::Trades(t) => &t.league,
-        }
-    }
-
-    fn answer(&self, state: &contract::State) -> Result<Value, Refused> {
-        let league = self.league();
-        let priced = price(league, &EngineSource { state })?;
-        match self {
-            Ask::Projection(_) => Ok(project(league, &priced, None)),
-            Ask::Values(v) => price_league(league, &priced, &v.window),
-            Ask::Move(m) => move_test(league, &priced, &m.mv),
-            Ask::Trades(t) => find_trades(league, &priced, &t.window, &t.search),
-        }
+        self
     }
 }
 
-fn error(status: StatusCode, message: &str, code: Option<&str>) -> Response {
-    (status, Json(json!({"error": message, "code": code}))).into_response()
+impl Ask for ValuesRequest {
+    fn league(&self) -> &LeagueRequest {
+        &self.league
+    }
 }
 
-/// The newest state the engine built, or why there is none (a 503 sends the backend to its Python).
-fn current(config: &Config) -> Result<Arc<contract::State>, String> {
+impl Ask for MoveRequest {
+    fn league(&self) -> &LeagueRequest {
+        &self.league
+    }
+}
+
+impl Ask for TradesRequest {
+    fn league(&self) -> &LeagueRequest {
+        &self.league
+    }
+}
+
+const BAD: &str = "LEAGUE_BAD_REQUEST";
+
+/// The newest state the engine built; a 503 that says why when there is none.
+fn current(config: &Config) -> Result<Arc<contract::State>, Refusal> {
+    let refused = |why: &str| Refusal::coded(StatusCode::SERVICE_UNAVAILABLE, why, None);
     let Some(engine) = config.engine.as_ref() else {
-        return Err("the engine is off: no DATABASE_URL on this service".into());
+        return Err(refused("the engine is off: no DATABASE_URL on this service"));
     };
     engine.current().ok_or_else(|| {
         let why = engine.problem().unwrap_or_else(|| "no state built yet".into());
-        format!("the engine has no state: {why}")
+        refused(&format!("the engine has no state: {why}"))
     })
 }
 
 /// The answer to one ask, worked out on a CPU of its own as a solve is.
-async fn respond(config: Config, ask: Ask) -> Response {
-    let event = ask.event();
-    let state = match current(&config) {
-        Ok(s) => s,
-        Err(why) => return error(StatusCode::SERVICE_UNAVAILABLE, &why, None),
-    };
+async fn respond<Q, A, F>(config: Config, event: &'static str, ask: Q, work: F) -> Answer<WithEngine<A>>
+where
+    Q: Ask,
+    A: Send + 'static,
+    F: FnOnce(&Q, &Priced) -> Result<A, Refused> + Send + 'static,
+{
+    let state = current(&config)?;
     let queued = Instant::now();
     let Ok(permit) = config.permits.clone().acquire_owned().await else {
-        return error(StatusCode::SERVICE_UNAVAILABLE, "shutting down", None);
+        return Err(Refusal::coded(StatusCode::SERVICE_UNAVAILABLE, "shutting down", None));
     };
     let waited_ms = queued.elapsed().as_secs_f64() * 1000.0;
     let started = Instant::now();
@@ -143,13 +148,14 @@ async fn respond(config: Config, ask: Ask) -> Response {
     let job = (ask.clone(), state.clone());
     let result = tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        job.0.answer(&job.1)
+        let priced = price(job.0.league(), &EngineSource { state: &job.1 })?;
+        work(&job.0, &priced)
     })
     .await;
     let ms = started.elapsed().as_secs_f64() * 1000.0;
     let league = ask.league();
     match result {
-        Ok(Ok(mut body)) => {
+        Ok(Ok(answer)) => {
             tracing::info!(
                 event,
                 ms,
@@ -160,87 +166,71 @@ async fn respond(config: Config, ask: Ask) -> Response {
                 state = state.version,
                 as_of = %state.as_of
             );
-            body["engine"] = engine_json(&state);
-            body["ms"] = json!(ms);
-            Json(body).into_response()
+            Ok(Json(WithEngine { answer, engine: EngineState::from(&*state), ms }))
         }
-        Ok(Err(refused)) => refusal(event, refused),
+        Ok(Err(refused)) => Err(refusal(event, refused)),
         Err(e) => {
             tracing::error!(event = format!("{event}_failed"), error = %e);
-            error(StatusCode::INTERNAL_SERVER_ERROR, "the league math failed", None)
+            Err(Refusal::coded(StatusCode::INTERNAL_SERVER_ERROR, "the league math failed", None))
         }
     }
-}
-
-/// The engine state an answer was priced from.
-fn engine_json(state: &contract::State) -> Value {
-    json!({
-        "version": state.version,
-        "as_of": state.as_of,
-        "built_at": state.built_at,
-        "stored_run": state.stored_run,
-    })
 }
 
 /// A request the backend never sends answers 400; a window or move the league can't take, 422 with
 /// its code.
-fn refusal(event: &str, refused: Refused) -> Response {
+fn refusal(event: &str, refused: Refused) -> Refusal {
     tracing::warn!(event = format!("{event}_refused"), code = %refused.code, reason = %refused.message);
-    let status =
-        if refused.code == "LEAGUE_BAD_REQUEST" { StatusCode::BAD_REQUEST } else { StatusCode::UNPROCESSABLE_ENTITY };
-    error(status, &refused.message, Some(&refused.code))
+    let status = if refused.code == BAD { StatusCode::BAD_REQUEST } else { StatusCode::UNPROCESSABLE_ENTITY };
+    Refusal::coded(status, &refused.message, Some(&refused.code))
 }
 
-/// A body that isn't the request answers 400 `LEAGUE_BAD_REQUEST` like any other request the backend
-/// never sends (axum's own rejection would be a plain-text 422, which reads as a refused move).
-fn unreadable(rejection: JsonRejection) -> Response {
-    error(StatusCode::BAD_REQUEST, &rejection.body_text(), Some("LEAGUE_BAD_REQUEST"))
+pub async fn projection(
+    State(config): State<Config>,
+    req: Result<Json<LeagueRequest>, JsonRejection>,
+) -> Answer<WithEngine<LeagueProjection>> {
+    let Json(req) = req.map_err(Refusal::unreadable(BAD))?;
+    respond(config, "league_projection", req, |league, priced| Ok(project(league, priced, None))).await
 }
 
-pub async fn projection(State(config): State<Config>, req: Result<Json<LeagueRequest>, JsonRejection>) -> Response {
-    match req {
-        Ok(Json(req)) => respond(config, Ask::Projection(req)).await,
-        Err(e) => unreadable(e),
-    }
+pub async fn values(
+    State(config): State<Config>,
+    req: Result<Json<ValuesRequest>, JsonRejection>,
+) -> Answer<WithEngine<LeagueValues>> {
+    let Json(req) = req.map_err(Refusal::unreadable(BAD))?;
+    respond(config, "league_values", req, |ask, priced| price_league(&ask.league, priced, &ask.window)).await
 }
 
-pub async fn values(State(config): State<Config>, req: Result<Json<ValuesRequest>, JsonRejection>) -> Response {
-    match req {
-        Ok(Json(req)) => respond(config, Ask::Values(req)).await,
-        Err(e) => unreadable(e),
-    }
+pub async fn move_tested(
+    State(config): State<Config>,
+    req: Result<Json<MoveRequest>, JsonRejection>,
+) -> Answer<WithEngine<MoveTest>> {
+    let Json(req) = req.map_err(Refusal::unreadable(BAD))?;
+    respond(config, "league_move", req, |ask, priced| move_test(&ask.league, priced, &ask.mv)).await
 }
 
-pub async fn move_tested(State(config): State<Config>, req: Result<Json<MoveRequest>, JsonRejection>) -> Response {
-    match req {
-        Ok(Json(req)) => respond(config, Ask::Move(req)).await,
-        Err(e) => unreadable(e),
-    }
-}
-
-pub async fn trades(State(config): State<Config>, req: Result<Json<TradesRequest>, JsonRejection>) -> Response {
-    match req {
-        Ok(Json(req)) => respond(config, Ask::Trades(req)).await,
-        Err(e) => unreadable(e),
-    }
+pub async fn trades(
+    State(config): State<Config>,
+    req: Result<Json<TradesRequest>, JsonRejection>,
+) -> Answer<WithEngine<FoundTrades>> {
+    let Json(req) = req.map_err(Refusal::unreadable(BAD))?;
+    respond(config, "league_trades", req, |ask, priced| find_trades(&ask.league, priced, &ask.window, &ask.search))
+        .await
 }
 
 /// The streaming line: the league priced and the line's request built on a CPU of its own, then
 /// every matchup and lane count solved side by side as `/v1/stream/line` solves them (each solve
 /// takes its own CPU, so the pricing's is let go first).
-pub async fn line(State(config): State<Config>, req: Result<Json<LineAsk>, JsonRejection>) -> Response {
+pub async fn line(
+    State(config): State<Config>,
+    req: Result<Json<LineAsk>, JsonRejection>,
+) -> Answer<WithEngine<LeagueLine>> {
     const EVENT: &str = "league_line";
-    let ask = match req {
-        Ok(Json(ask)) => Arc::new(ask),
-        Err(e) => return unreadable(e),
-    };
-    let state = match current(&config) {
-        Ok(s) => s,
-        Err(why) => return error(StatusCode::SERVICE_UNAVAILABLE, &why, None),
-    };
+    let Json(ask) = req.map_err(Refusal::unreadable(BAD))?;
+    let ask = Arc::new(ask);
+    let state = current(&config)?;
     let queued = Instant::now();
     let Ok(permit) = config.permits.clone().acquire_owned().await else {
-        return error(StatusCode::SERVICE_UNAVAILABLE, "shutting down", None);
+        return Err(Refusal::coded(StatusCode::SERVICE_UNAVAILABLE, "shutting down", None));
     };
     let waited_ms = queued.elapsed().as_secs_f64() * 1000.0;
     let started = Instant::now();
@@ -250,24 +240,21 @@ pub async fn line(State(config): State<Config>, req: Result<Json<LineAsk>, JsonR
         let (ask, state) = job;
         let priced = price(&ask.league, &EngineSource { state: &state })?;
         let (request, shown) = line_request(&ask.league, &priced, &ask.line)?;
-        stream_line::check(&request).map_err(|e| Refused::new("LEAGUE_BAD_REQUEST", e.0))?;
+        stream_line::check(&request).map_err(|e| Refused::new(BAD, e.0))?;
         Ok::<_, Refused>((request, shown))
     })
     .await;
     let (request, shown) = match built {
         Ok(Ok(built)) => built,
-        Ok(Err(refused)) => return refusal(EVENT, refused),
+        Ok(Err(refused)) => return Err(refusal(EVENT, refused)),
         Err(e) => {
             tracing::error!(event = "league_line_failed", error = %e);
-            return error(StatusCode::INTERNAL_SERVER_ERROR, "the league math failed", None);
+            return Err(Refusal::coded(StatusCode::INTERNAL_SERVER_ERROR, "the league math failed", None));
         }
     };
     let priced_ms = started.elapsed().as_secs_f64() * 1000.0;
     let request = Arc::new(request);
-    let (lines, solves) = match solve_line(&config, request.clone()).await {
-        Ok(done) => done,
-        Err(failure) => return failure.respond(EVENT),
-    };
+    let (matchups, solves) = solve_line(&config, request.clone()).await.map_err(|failure| failure.refusal(EVENT))?;
     let ms = started.elapsed().as_secs_f64() * 1000.0;
     tracing::info!(
         event = EVENT,
@@ -282,12 +269,6 @@ pub async fn line(State(config): State<Config>, req: Result<Json<LineAsk>, JsonR
         state = state.version,
         as_of = %state.as_of
     );
-    Json(json!({
-        "matchups": lines,
-        "solves": solves,
-        "players": shown,
-        "engine": engine_json(&state),
-        "ms": ms,
-    }))
-    .into_response()
+    let answer = LeagueLine { matchups, solves, players: shown };
+    Ok(Json(WithEngine { answer, engine: EngineState::from(&*state), ms }))
 }

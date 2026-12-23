@@ -12,38 +12,38 @@
 use axum::extract::rejection::JsonRejection;
 use axum::extract::State;
 use axum::http::StatusCode;
-use axum::response::Response;
 use axum::Json;
-use fantasy::desk::pool::{self, PoolRequest};
-use fantasy::desk::view::{self, DeskRequest};
+use fantasy::desk::pool::{self, PoolAnswer, PoolRequest};
+use fantasy::desk::view::{self, DeskRequest, DeskView};
 use fantasy::week::facts::Facts;
 use fantasy::week::{check_facts, BAD};
 
-use crate::board_routes::{error, respond, to_json};
+use crate::answer::{Answer, Refusal, WithMs};
+use crate::board_routes::respond;
 use crate::server::Config;
 
-pub async fn desk(State(config): State<Config>, req: Result<Json<DeskRequest>, JsonRejection>) -> Response {
-    let req = match req {
-        Ok(Json(req)) => req,
-        Err(e) => return error(StatusCode::BAD_REQUEST, &e.body_text(), Some(BAD)),
-    };
+pub async fn desk(
+    State(config): State<Config>,
+    req: Result<Json<DeskRequest>, JsonRejection>,
+) -> Answer<WithMs<DeskView>> {
+    let Json(req) = req.map_err(Refusal::unreadable(BAD))?;
     if let Err(refused) = check_facts(&req.week) {
-        return error(StatusCode::BAD_REQUEST, &refused.message, Some(&refused.code));
+        return Err(Refusal::coded(StatusCode::BAD_REQUEST, &refused.message, Some(&refused.code)));
     }
     let players = rostered(&req.week);
-    respond(config, "desk", players, move || view::view(&req).and_then(to_json)).await
+    respond(config, "desk", players, move || view::view(&req)).await
 }
 
-pub async fn market(State(config): State<Config>, req: Result<Json<PoolRequest>, JsonRejection>) -> Response {
-    let req = match req {
-        Ok(Json(req)) => req,
-        Err(e) => return error(StatusCode::BAD_REQUEST, &e.body_text(), Some(BAD)),
-    };
+pub async fn market(
+    State(config): State<Config>,
+    req: Result<Json<PoolRequest>, JsonRejection>,
+) -> Answer<WithMs<PoolAnswer>> {
+    let Json(req) = req.map_err(Refusal::unreadable(BAD))?;
     if let Err(refused) = check_facts(&req.week) {
-        return error(StatusCode::BAD_REQUEST, &refused.message, Some(&refused.code));
+        return Err(Refusal::coded(StatusCode::BAD_REQUEST, &refused.message, Some(&refused.code)));
     }
     let players = req.pool.len();
-    respond(config, "desk_pool", players, move || pool::answer(&req).and_then(to_json)).await
+    respond(config, "desk_pool", players, move || pool::answer(&req)).await
 }
 
 fn rostered(week: &Facts) -> usize {

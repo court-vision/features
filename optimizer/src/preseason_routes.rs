@@ -15,25 +15,21 @@
 
 use axum::extract::rejection::JsonRejection;
 use axum::extract::State;
-use axum::http::StatusCode;
-use axum::response::Response;
 use axum::Json;
-use engine::preseason::{answer, PreseasonRequest};
+use engine::preseason::{answer, PreseasonAnswer, PreseasonRequest};
 use fantasy::Refused;
 
-use crate::board_routes::{error, respond, to_json};
+use crate::answer::{Answer, Refusal, WithMs};
+use crate::board_routes::respond;
 use crate::server::Config;
 
 pub const BAD: &str = "PRESEASON_BAD_REQUEST";
 
-pub async fn preseason(State(config): State<Config>, req: Result<Json<PreseasonRequest>, JsonRejection>) -> Response {
-    let req = match req {
-        Ok(Json(req)) => req,
-        Err(e) => return error(StatusCode::BAD_REQUEST, &e.body_text(), Some(BAD)),
-    };
+pub async fn preseason(
+    State(config): State<Config>,
+    req: Result<Json<PreseasonRequest>, JsonRejection>,
+) -> Answer<WithMs<PreseasonAnswer>> {
+    let Json(req) = req.map_err(Refusal::unreadable(BAD))?;
     let players = req.roster.len();
-    respond(config, "preseason", players, move || {
-        answer(&req).map_err(|refused| Refused::new(BAD, refused.0)).and_then(to_json)
-    })
-    .await
+    respond(config, "preseason", players, move || answer(&req).map_err(|refused| Refused::new(BAD, refused.0))).await
 }

@@ -15,30 +15,23 @@ use std::time::Instant;
 
 use axum::extract::rejection::JsonRejection;
 use axum::http::StatusCode;
-use axum::response::{IntoResponse, Response};
 use axum::Json;
-use engine::game_chance::{answer, check, ChanceRequest};
-use serde_json::json;
+use engine::game_chance::{answer, check, ChanceAnswer, ChanceRequest};
 
-use crate::board_routes::error;
+use crate::answer::{Answer, Refusal, WithMs};
 
 const EVENT: &str = "game_chance";
 pub const BAD: &str = "GAME_CHANCE_BAD_REQUEST";
 
-pub async fn game_chance(req: Result<Json<ChanceRequest>, JsonRejection>) -> Response {
-    let req = match req {
-        Ok(Json(req)) => req,
-        Err(e) => return error(StatusCode::BAD_REQUEST, &e.body_text(), Some(BAD)),
-    };
+pub async fn game_chance(req: Result<Json<ChanceRequest>, JsonRejection>) -> Answer<WithMs<ChanceAnswer>> {
+    let Json(req) = req.map_err(Refusal::unreadable(BAD))?;
     if let Err(why) = check(&req) {
-        return error(StatusCode::BAD_REQUEST, &why, Some(BAD));
+        return Err(Refusal::coded(StatusCode::BAD_REQUEST, &why, Some(BAD)));
     }
     let started = Instant::now();
     let answered = answer(&req);
     let ms = started.elapsed().as_secs_f64() * 1000.0;
     let unread = answered.chances.iter().filter(|c| c.is_none()).count();
     tracing::info!(event = EVENT, ms, moments = req.moments.len(), unread, expected_margin = answered.expected_margin);
-    let mut body = json!(answered);
-    body["ms"] = json!(ms);
-    Json(body).into_response()
+    Ok(Json(WithMs { answer: answered, ms }))
 }

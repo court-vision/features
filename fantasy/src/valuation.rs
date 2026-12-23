@@ -33,6 +33,7 @@ use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
 use engine::pyfloat;
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::Refused;
@@ -137,7 +138,7 @@ impl StatLine {
 
 /// One of a league's categories as the request names it: a counting stat, or a rate with the makes
 /// and attempts it is made of.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Category {
     pub key: String,
     #[serde(default = "yes")]

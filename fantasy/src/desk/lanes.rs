@@ -7,13 +7,15 @@
 
 use std::collections::BTreeMap;
 
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::week::board::UTIL_SLOT_ID;
 use crate::week::grid::Incoming;
 use crate::week::source::{DayGame, DayKind, GameStatus, SourcePlayer, WeekDay};
 
-#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+/// A player in a lane.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, JsonSchema)]
 #[serde(default)]
 pub struct LanePlayer {
     pub player_id: i64,
@@ -22,8 +24,9 @@ pub struct LanePlayer {
     pub nba_player_id: Option<i64>,
 }
 
-/// One lane as the backend stores it (`StreamLane`), the fields its row and its preview read.
-#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+/// One lane as the backend stores it: the fields its row and its preview read.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, JsonSchema)]
+#[schemars(rename = "StreamLane")]
 #[serde(default)]
 pub struct Lane {
     pub id: i64,
@@ -48,7 +51,8 @@ pub fn room_refusal(open: &[Lane], player: i64) -> Option<String> {
     full.then(|| format!("You're streaming {MOST} spots already: stop a lane to stream this one."))
 }
 
-#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+/// What a lane did on one day.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, JsonSchema)]
 #[serde(default)]
 pub struct LaneEvent {
     pub id: i64,
@@ -60,13 +64,15 @@ pub struct LaneEvent {
     pub detail: Option<String>,
 }
 
-#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+/// What a lane plans for the days ahead.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, JsonSchema)]
 #[serde(default)]
 pub struct LaneProjection {
     pub days: Vec<LaneDay>,
 }
 
-#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+/// Who a lane plans to hold on one day.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, JsonSchema)]
 #[serde(default)]
 pub struct LaneDay {
     pub nba_date: String,
@@ -76,7 +82,8 @@ pub struct LaneDay {
     pub value: f64,
 }
 
-#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+/// How a lane's day went, or is planned to.
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum LaneState {
     /// A switch that went through.
@@ -94,7 +101,7 @@ pub enum LaneState {
 }
 
 /// One day of a lane in the week.
-#[derive(Clone, Debug, Serialize, PartialEq)]
+#[derive(Clone, Debug, Serialize, PartialEq, JsonSchema)]
 pub struct LaneCell {
     /// Who holds the spot that day.
     pub player: LanePlayer,
@@ -110,7 +117,8 @@ pub struct LaneCell {
     pub detail: Option<String>,
 }
 
-#[derive(Clone, Debug, Serialize, PartialEq)]
+/// A switch that didn't go through.
+#[derive(Clone, Debug, Serialize, PartialEq, JsonSchema)]
 pub struct LaneFailure {
     pub add: Option<String>,
     pub status: Option<String>,

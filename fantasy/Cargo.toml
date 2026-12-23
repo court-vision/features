@@ -11,6 +11,8 @@ engine = { path = "../engine" }
 chrono = { version = "0.4", default-features = false, features = ["std", "serde"] }
 # The terminal's layout prints tip times in the reader's zone.
 chrono-tz = "0.10"
+# Reads a type's shape off its serde attributes, for the service's contract (optimizer/src/contract.rs).
+schemars = { version = "1.2", features = ["chrono04"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 

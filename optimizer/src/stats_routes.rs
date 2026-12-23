@@ -14,22 +14,18 @@
 
 use axum::extract::rejection::JsonRejection;
 use axum::extract::State;
-use axum::http::StatusCode;
-use axum::response::Response;
 use axum::Json;
-use fantasy::stats::{scores, StatsRequest};
+use fantasy::stats::{scores, StatsAnswer, StatsRequest};
 
-use crate::board_routes::{error, respond, to_json};
+use crate::answer::{Answer, Refusal, WithMs};
+use crate::board_routes::respond;
 use crate::server::Config;
 
 pub async fn stats_categories(
     State(config): State<Config>,
     req: Result<Json<StatsRequest>, JsonRejection>,
-) -> Response {
-    let req = match req {
-        Ok(Json(req)) => req,
-        Err(e) => return error(StatusCode::BAD_REQUEST, &e.body_text(), Some("STATS_BAD_REQUEST")),
-    };
+) -> Answer<WithMs<StatsAnswer>> {
+    let Json(req) = req.map_err(Refusal::unreadable("STATS_BAD_REQUEST"))?;
     let rows = req.rows.len();
-    respond(config, "stats_categories", rows, move || scores(&req).and_then(to_json)).await
+    respond(config, "stats_categories", rows, move || scores(&req)).await
 }

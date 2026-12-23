@@ -10,6 +10,7 @@
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet, VecDeque};
 
+use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::week::board::slot_name;
@@ -19,7 +20,8 @@ use crate::week::source::{
 };
 
 /// One player in a day's duel.
-#[derive(Clone, Debug, Serialize, PartialEq)]
+#[derive(Clone, Debug, Serialize, PartialEq, JsonSchema)]
+#[schemars(rename = "DuelPlayer")]
 #[serde(rename_all = "camelCase")]
 pub struct Fighter {
     pub id: i64,
@@ -42,7 +44,8 @@ pub struct Fighter {
     pub outgoing: bool,
 }
 
-#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+/// Who is ahead.
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum Leader {
     You,
@@ -50,7 +53,8 @@ pub enum Leader {
     Tie,
 }
 
-#[derive(Clone, Debug, Serialize, PartialEq)]
+/// One spot on a day, side against side.
+#[derive(Clone, Debug, Serialize, PartialEq, JsonSchema)]
 pub struct DuelRow {
     pub key: String,
     pub slot: String,
@@ -61,7 +65,9 @@ pub struct DuelRow {
     pub edge: Option<Leader>,
 }
 
-#[derive(Clone, Debug, Serialize, PartialEq)]
+/// One side's day in the matchup.
+#[derive(Clone, Debug, Serialize, PartialEq, JsonSchema)]
+#[schemars(rename = "DuelSideDay")]
 #[serde(rename_all = "camelCase")]
 pub struct SideDay {
     /// Points so far today, the final of a finished day, none ahead.
@@ -77,7 +83,7 @@ pub struct SideDay {
 }
 
 /// One day of the matchup.
-#[derive(Clone, Debug, Serialize, PartialEq)]
+#[derive(Clone, Debug, Serialize, PartialEq, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct DuelDay {
     pub day: usize,
@@ -307,7 +313,7 @@ fn duel_day(source: &WeekSource, grid: &WeekGrid, players: &HashMap<i64, &Source
 }
 
 /// One stat, side against side.
-#[derive(Clone, Debug, Serialize, PartialEq)]
+#[derive(Clone, Debug, Serialize, PartialEq, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct StatBar {
     pub key: String,
@@ -436,7 +442,7 @@ pub fn week_bars(source: &WeekSource, grid: &WeekGrid, days: &[DuelDay]) -> Vec<
 }
 
 /// What one player has scored for his side this week.
-#[derive(Clone, Debug, Serialize, PartialEq)]
+#[derive(Clone, Debug, Serialize, PartialEq, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct WeekScorer {
     pub id: i64,
@@ -455,7 +461,8 @@ pub struct WeekScorer {
     pub gone: bool,
 }
 
-#[derive(Clone, Debug, Serialize, PartialEq)]
+/// One side's players over the matchup so far.
+#[derive(Clone, Debug, Serialize, PartialEq, JsonSchema)]
 pub struct WeekSide {
     /// Best first: counted points, then bench points, then name.
     pub players: Vec<WeekScorer>,
@@ -464,7 +471,7 @@ pub struct WeekSide {
 }
 
 /// The matchup so far, player by player.
-#[derive(Clone, Debug, Serialize, PartialEq)]
+#[derive(Clone, Debug, Serialize, PartialEq, JsonSchema)]
 pub struct WeekSummary {
     pub you: WeekSide,
     pub opp: WeekSide,

@@ -166,7 +166,7 @@ fn league(name: &str) {
         let mut search: SearchIn = serde_json::from_value(case["search"].clone()).unwrap();
         search.valued = optimizer::league_trades::VALUED;
         let started = std::time::Instant::now();
-        let got = find_trades(&req, &priced, &window, &search).unwrap();
+        let got = serde_json::to_value(find_trades(&req, &priced, &window, &search).unwrap()).unwrap();
         eprintln!(
             "{name} trades {i}: {} trades, {} valued, {:.1} ms",
             got["trades"].as_array().unwrap().len(),

@@ -15,6 +15,7 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::lineup::{best_lineup_value, is_active, seat_list, slot_mask, DayPlayer, EPS};
@@ -29,45 +30,61 @@ pub const MAX_SEATS: i64 = 64;
 /// No projection comes near this many points; past it a value's UNITs stop being a usable coefficient.
 pub const MAX_VALUE: f64 = 1e6;
 
-/// A player who could hold a spot (the backend's `Streamer`).
-#[derive(Clone, Debug, Deserialize, Serialize)]
+/// A player who could hold a spot.
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[schemars(rename = "PlanStreamer")]
 pub struct Streamer {
     pub player_id: i64,
+    /// What he is worth on each day if he plays: 0 with no game, or out.
     pub values: Vec<f64>,
+    /// The active slots he may fill.
     pub eligible: Vec<i64>,
+    /// The first day he can take a spot (waivers clearing); 0 for a spot's player now.
     #[serde(default)]
     pub available_from: i64,
+    /// His default position, for the position limits.
     #[serde(default)]
     pub position: Option<i64>,
+    /// The days he may not be added.
     #[serde(default)]
     pub no_add: Vec<i64>,
+    /// The days he may not leave his spot; a free agent's are ignored.
     #[serde(default)]
     pub kept: Vec<i64>,
 }
 
-/// A player in the rest of the roster on one day (the backend's `DayPlayer`).
-#[derive(Clone, Debug, Deserialize, Serialize)]
+/// A player in the rest of the roster on one day.
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 pub struct RestPlayer {
     pub player_id: i64,
     pub value: f64,
     pub eligible: Vec<i64>,
 }
 
-/// `plan_streams`'s arguments. Mappings travel as lists of pairs, in the order the backend's dicts
-/// hold them, because that order sets the order of the model's rows.
-#[derive(Clone, Debug, Deserialize, Serialize)]
+/// Several streamed roster spots to plan together over the days left. Mappings travel as lists of
+/// pairs, because their order sets the order of the model's rows.
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 pub struct PlanRequest {
+    /// Each spot's player now.
     pub holders: Vec<Streamer>,
+    /// The free agents who could take one.
     pub candidates: Vec<Streamer>,
+    /// The rest of the roster on each day.
     pub rest_by_day: Vec<Vec<RestPlayer>>,
+    /// Each lineup slot and how many the league has.
     pub slot_counts: Vec<(i64, i64)>,
+    /// The adds left; None: no limit.
     pub adds: Option<i64>,
+    /// The adds each day allows; None: no limit.
     #[serde(default)]
     pub day_limits: Option<Vec<Option<i64>>>,
+    /// Days before a player the plan drops can hold a spot again.
     #[serde(default = "default_rehold")]
     pub rehold_after: i64,
+    /// For each position with a limit, the players the spots may hold at it on each day.
     #[serde(default)]
     pub position_room: Option<Vec<(i64, Vec<i64>)>>,
+    /// Seconds before a plan is returned as found.
     #[serde(default = "default_time_limit")]
     pub time_limit: f64,
 }
@@ -80,15 +97,21 @@ fn default_time_limit() -> f64 {
     TIME_LIMIT_S
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+/// One player holding a spot, from day `start` up to `end` (not included).
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, JsonSchema)]
+#[schemars(rename = "PlanStretch")]
 pub struct Stretch {
     pub player_id: i64,
     pub start: usize,
     pub end: usize,
+    /// What he adds to each day's best lineup with the other spots' players in it, summed. Two spots
+    /// competing for one seat can each be worth less than their players are together.
     pub value: f64,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+/// A spot changing hands: `drop_id` out, `add_id` in, from `day` on.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, JsonSchema)]
+#[schemars(rename = "PlanSwitch")]
 pub struct Switch {
     pub day: usize,
     pub spot: usize,
@@ -96,20 +119,32 @@ pub struct Switch {
     pub add_id: i64,
 }
 
-/// The backend's `MultiStreamPlan`, field for field (`considered` sorted).
-#[derive(Clone, Debug, Deserialize, Serialize)]
+/// Who should hold each streamed spot on each day.
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[schemars(rename = "StreamPlan")]
 pub struct Plan {
+    /// Each spot's player now.
     pub holder_ids: Vec<i64>,
+    /// `spots[k][d]`: who holds spot k on day d.
     pub spots: Vec<Vec<i64>>,
+    /// Per spot, its players as runs in day order.
     pub stretches: Vec<Vec<Stretch>>,
+    /// What the spots' players add to each day's best lineup.
     pub day_values: Vec<f64>,
+    /// Their sum.
     pub value: f64,
+    /// The same with the spots' players now kept every day.
     pub hold_value: f64,
     pub adds: usize,
+    /// In day order.
     pub switches: Vec<Switch>,
+    /// Proven best; false is the best found in the time limit.
     pub optimal: bool,
+    /// `marginals[k][d]`: the stretches' values, day by day.
     pub marginals: Vec<Vec<f64>>,
+    /// Per spot, what its player now would add if kept every day, the other spots as planned.
     pub hold_values: Vec<f64>,
+    /// The free agents who could add to a day in a spot, by id.
     pub considered: Vec<i64>,
 }
 

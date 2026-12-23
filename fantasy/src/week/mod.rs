@@ -17,6 +17,7 @@ pub mod terminal;
 
 use std::collections::{BTreeMap, HashSet};
 
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::Refused;
@@ -34,7 +35,7 @@ pub const BAD_ASK: &str = "WEEK_BAD_ASK";
 
 /// The desk's what-ifs, kept apart from the facts so a caller holding the facts can ask again with
 /// new ones. All empty: the week as ESPN holds it.
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(default)]
 pub struct WeekAsk {
     /// The day the roster column describes; default: today (the last day once the period is over).
@@ -52,16 +53,17 @@ pub struct WeekAsk {
 }
 
 /// One team's week: its facts and the what-ifs asked of them.
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(default)]
 pub struct WeekRequest {
     pub facts: Facts,
     pub ask: WeekAsk,
-    /// Also lay the week out for the terminal (`TeamWeek`).
+    /// Also lay the week out for the terminal.
     pub terminal: Option<TerminalAsk>,
 }
 
-#[derive(Clone, Debug, Serialize)]
+/// The matchup's week, worked out.
+#[derive(Clone, Debug, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct WeekAnswer {
     pub source: WeekSource,

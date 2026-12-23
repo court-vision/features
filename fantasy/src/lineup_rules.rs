@@ -20,6 +20,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::week::board::{
@@ -52,7 +53,8 @@ impl Move {
 
 /// What a move does: bench to a starting slot, anything to the bench, or the rest (one starting slot
 /// to another, and IR). In the order moves are sent.
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord, JsonSchema)]
+#[schemars(rename = "LineupMoveRole")]
 #[serde(rename_all = "lowercase")]
 pub enum Role {
     Start,

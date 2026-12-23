@@ -15,13 +15,15 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::odds::erf;
 use crate::valuation::Category;
 
 /// A side's totals so far, as the matchup read holds them.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[schemars(rename = "SideTotals")]
 pub struct Base {
     /// Each category's total so far (a rate as a fraction).
     pub totals: BTreeMap<String, f64>,
@@ -31,7 +33,8 @@ pub struct Base {
 }
 
 /// Categories won, lost and level.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(rename = "CategoryRecord")]
 pub struct Record {
     pub wins: i64,
     pub losses: i64,
