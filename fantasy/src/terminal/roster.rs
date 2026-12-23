@@ -109,7 +109,7 @@ fn yours(read: &Read) -> Vec<Row> {
                 r#where: "roster".into(),
             }),
             days: games.collect(),
-            left: left(&p.games),
+            left: left(&r.cells),
             worth: Some(worth(p)),
             season: p.season,
             health: health(p.injury.as_deref()),
@@ -138,14 +138,17 @@ fn to_play(g: &Option<DayGame>) -> bool {
     g.as_ref().is_some_and(|g| g.status != GameStatus::Final && !g.out)
 }
 
-fn left(games: &[Option<DayGame>]) -> usize {
-    games.iter().filter(|g| to_play(g)).count()
+/// The games he has left on your roster: none on the days after he leaves it.
+fn left(days: &[GridCell]) -> usize {
+    days.iter().filter(|c| matches!(c.state, CellState::Upcoming | CellState::Live)).count()
 }
 
-/// Our verdict's reason on his next game: "Left Knee; Soreness".
+/// Our verdict's reason on his next game: "Left Knee; Soreness". The box score's is a code
+/// ("INACTIVE_INJURY"), so it gives none.
 fn reason(games: &[Option<DayGame>]) -> Option<String> {
     let next = games.iter().flatten().find(|g| g.status != GameStatus::Final)?;
-    next.ruling.as_ref()?.reason.clone().filter(|r| !r.is_empty())
+    let ruling = next.ruling.as_ref().filter(|r| r.decided_by.as_deref() != Some("nba_boxscore"))?;
+    ruling.reason.clone().filter(|r| !r.is_empty())
 }
 
 fn notes(read: &Read, id: i64, later: bool) -> Vec<String> {
@@ -222,7 +225,7 @@ fn theirs(read: &Read) -> Vec<Row> {
                 r#where: "opp".into(),
             }),
             days: o.games.iter().enumerate().map(cell).collect(),
-            left: left(&o.games),
+            left: o.games.iter().filter(|g| to_play(g)).count(),
             worth: Some(o.avg),
             season: None,
             health: health(o.injury.as_deref()),
