@@ -13,7 +13,8 @@
 //!   place among every player priced.
 //!
 //! The tiers set each roster against the rest of the league: its best player's window value against
-//! the other rosters' best, its second against their second, down the roster.
+//! the other rosters' best, its second against their second, down the roster. `tracks` splits the
+//! same window by where the points come from.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -26,6 +27,7 @@ use crate::price::{Player, Priced};
 use crate::projection::{incomplete_weeks, matchup_weeks, median};
 use crate::request::LeagueRequest;
 use crate::seat::{active_slots, is_starting, seat_day};
+use crate::tracks;
 use crate::{r1, round, Refused};
 
 pub const DEFAULT_WINDOW: &str = "this_week";
@@ -253,6 +255,13 @@ pub fn price_league(req: &LeagueRequest, priced: &Priced, window: &WindowIn) -> 
         .zip(&rostered)
         .map(|(r, ps)| (r.league_team_id, ps.iter().map(|p| p.value).collect()))
         .collect();
+    let tiers = tiers(&by_team, req.mine);
+    let starters = tracks::starters(&slots);
+    // a roster with nobody on it is not one to be measured against
+    let measured: Vec<_> = priced.rosters.iter().zip(&rostered).filter(|(r, _)| !r.players.is_empty()).collect();
+    let sums: Vec<_> = measured.iter().map(|(r, ps)| tracks::sums(&r.players, ps, starters)).collect();
+    let mine = measured.iter().position(|(r, _)| Some(r.league_team_id) == req.mine);
+    let playoff_teams = req.playoff_teams.max(0) as usize;
     let incomplete_in: Vec<i64> = window_weeks.iter().copied().filter(|w| incomplete.contains(w)).collect();
     Ok(json!({
         "window": {
@@ -271,13 +280,31 @@ pub fn price_league(req: &LeagueRequest, priced: &Priced, window: &WindowIn) -> 
         "season_end": season.last().map(|d| d.0.to_string()),
         "rostered": rostered,
         "free_agents": prices[at..].to_vec(),
-        "tiers": tiers(&by_team, req.mine),
+        "starters": starters,
+        "tracks": mine.map(|m| tracks::tracks(&sums, m, playoff_teams)).unwrap_or_default(),
+        "edge": tracks::edge(&tiers, starters),
+        "tiers": tiers,
     }))
+}
+
+/// The league's Nth-best players: every roster's Nth-best window value, and yours among them.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Tier {
+    pub tier: usize,
+    pub you: Option<f64>,
+    pub rank: Option<usize>,
+    pub average: f64,
+    /// Yours less the league's average, as both are shown.
+    pub vs_average: Option<f64>,
+    pub median: f64,
+    pub best: f64,
+    pub worst: f64,
+    pub teams: usize,
 }
 
 /// Each roster's Nth-best window value against the league's Nth best, N = 1 down to the deepest
 /// roster: where `mine` ranks, the league's average and median, best and worst.
-pub fn tiers(values: &[(i64, Vec<f64>)], mine: Option<i64>) -> Vec<Value> {
+pub fn tiers(values: &[(i64, Vec<f64>)], mine: Option<i64>) -> Vec<Tier> {
     let by_team: Vec<(i64, Vec<f64>)> = values
         .iter()
         .map(|(t, vs)| {
@@ -293,17 +320,18 @@ pub fn tiers(values: &[(i64, Vec<f64>)], mine: Option<i64>) -> Vec<Value> {
             let mut ordered: Vec<f64> = at_k.iter().map(|x| x.1).collect();
             ordered.sort_by(|a, b| b.partial_cmp(a).unwrap_or(std::cmp::Ordering::Equal));
             let you = mine.and_then(|m| at_k.iter().find(|x| x.0 == m).map(|x| x.1));
-            let average = engine::pyfloat::sum(ordered.iter().copied()) / ordered.len() as f64;
-            json!({
-                "tier": k + 1,
-                "you": you.map(r1),
-                "rank": you.map(|y| 1 + ordered.iter().filter(|&&v| v > y).count()),
-                "average": r1(average),
-                "median": r1(median(&ordered)),
-                "best": r1(ordered[0]),
-                "worst": r1(ordered[ordered.len() - 1]),
-                "teams": ordered.len(),
-            })
+            let average = r1(engine::pyfloat::sum(ordered.iter().copied()) / ordered.len() as f64);
+            Tier {
+                tier: k + 1,
+                you: you.map(r1),
+                rank: you.map(|y| 1 + ordered.iter().filter(|&&v| v > y).count()),
+                average,
+                vs_average: you.map(|y| r1(r1(y) - average)),
+                median: r1(median(&ordered)),
+                best: r1(ordered[0]),
+                worst: r1(ordered[ordered.len() - 1]),
+                teams: ordered.len(),
+            }
         })
         .collect()
 }

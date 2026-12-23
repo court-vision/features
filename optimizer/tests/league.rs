@@ -10,7 +10,6 @@ use chrono::{NaiveDate, NaiveDateTime, NaiveTime};
 use http_body_util::BodyExt;
 use indexmap::IndexMap;
 use serde_json::{json, Value};
-use tokio::sync::Semaphore;
 use tower::ServiceExt;
 
 use engine::coefficients::bundled;
@@ -91,7 +90,7 @@ fn engine() -> Arc<Engine> {
 }
 
 fn app(engine: Option<Arc<Engine>>) -> axum::Router {
-    router(Config { token: Some("t".into()), permits: Arc::new(Semaphore::new(2)), engine })
+    router(Config::new(Some("t".into()), 2, engine))
 }
 
 async fn call(app: axum::Router, path: &str, body: Value) -> (StatusCode, Value) {

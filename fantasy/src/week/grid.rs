@@ -226,11 +226,12 @@ pub struct WeekGrid {
 /// The daily lineups' row id for a player leaving the roster.
 pub const DROP_ROW_ID: i64 = -1;
 
-/// JavaScript's `Math.round(n * 10) / 10`: halves round up, toward +infinity.
+/// JavaScript's `Math.round(n * 10) / 10`: halves round up, toward +infinity. Never `-0.0`, which
+/// Rust's sum of no numbers is.
 pub fn round1(n: f64) -> f64 {
     let x = n * 10.0;
     let f = x.floor();
-    (if x - f >= 0.5 { f + 1.0 } else { f }) / 10.0
+    (if x - f >= 0.5 { f + 1.0 } else { f }) / 10.0 + 0.0
 }
 
 /// The roster column's day until one is picked: today (the last day once the period is over, the

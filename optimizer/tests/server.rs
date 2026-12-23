@@ -1,12 +1,12 @@
 //! The HTTP side: the token, the answers, and the Go generator's route.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use http_body_util::BodyExt;
 use serde_json::{json, Value};
-use tokio::sync::Semaphore;
 use tower::ServiceExt;
 
 use optimizer::server::{router, Config};
@@ -14,7 +14,7 @@ use optimizer::stream_line::{matchup_line, LineRequest};
 use optimizer::trade_find::{find_trades, TradeRequest};
 
 fn app(token: Option<&str>) -> axum::Router {
-    router(Config { token: token.map(String::from), permits: Arc::new(Semaphore::new(2)), engine: None })
+    router(Config::new(token.map(String::from), 2, None))
 }
 
 async fn call(app: axum::Router, method: &str, path: &str, token: Option<&str>, body: Value) -> (StatusCode, Value) {
@@ -106,6 +106,29 @@ async fn a_bad_request_is_refused_with_the_planners_reason() {
         let (status, body) = call(app(Some("t0ken")), "POST", "/v1/stream/plan", Some("t0ken"), req).await;
         assert_eq!((status, body["error"].as_str()), (StatusCode::BAD_REQUEST, Some(reason)));
     }
+}
+
+/// Long plans take every CPU they may have for seconds: a quick question is answered meanwhile, and
+/// the next plan waits its turn.
+#[tokio::test]
+async fn a_quick_question_never_waits_behind_the_plans() {
+    let config = Config::new(Some("t".into()), 4, None);
+    assert_eq!((config.permits.available_permits(), config.plans.available_permits()), (4, 3));
+    assert_eq!(Config::new(None, 1, None).plans.available_permits(), 1);
+
+    let solving = config.plans.clone().acquire_many_owned(3).await.unwrap();
+    let plan = tokio::spawn(call(router(config.clone()), "POST", "/v1/stream/plan", Some("t"), plan_request()));
+    let pool = json!({
+        "categories": [{"key": "pts", "higher_is_better": true, "numerator": null, "denominator": null}],
+        "rows": [{"id": 1, "line": {"pts": 26.0}, "tiebreak": 58.0}, {"id": 2, "line": {"pts": 20.0}, "tiebreak": 30.0}],
+    });
+    let quick = call(router(config), "POST", "/v1/stats/categories", Some("t"), pool);
+    let (status, answer) = tokio::time::timeout(Duration::from_secs(10), quick).await.expect("no wait");
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert!(!plan.is_finished());
+
+    drop(solving);
+    assert_eq!(plan.await.unwrap().0, StatusCode::OK);
 }
 
 /// Two matchups of two days: a weak player against a free agent who plays every day, and a waiver
@@ -306,7 +329,7 @@ async fn the_engine_is_off_without_a_database() {
 #[tokio::test]
 async fn an_engine_without_a_state_says_why() {
     let engine = Arc::new(engine::service::Engine::new(engine::coefficients::bundled().unwrap()));
-    let app = router(Config { token: Some("t".into()), permits: Arc::new(Semaphore::new(2)), engine: Some(engine) });
+    let app = router(Config::new(Some("t".into()), 2, Some(engine)));
     let (status, answer) = call(app, "GET", "/v1/state", Some("t"), Value::Null).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     assert!(answer["error"].as_str().unwrap().contains("no state built yet"));
@@ -316,7 +339,7 @@ async fn an_engine_without_a_state_says_why() {
 #[tokio::test]
 async fn a_rerun_that_cannot_read_is_refused_for_a_retry() {
     let engine = Arc::new(engine::service::Engine::new(engine::coefficients::bundled().unwrap()));
-    let app = router(Config { token: Some("t".into()), permits: Arc::new(Semaphore::new(2)), engine: Some(engine) });
+    let app = router(Config::new(Some("t".into()), 2, Some(engine)));
     let (status, answer) = call(app, "POST", "/v1/rerun", Some("t"), json!({"trigger": "event", "events": []})).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     assert!(answer["error"].as_str().unwrap().contains("reads no database"));
@@ -395,8 +418,7 @@ async fn a_morning_built_to_order_needs_a_request_it_can_read_and_a_database() {
     ));
     for (engine, why) in [(by_hand, "reads no database"), (unreachable, "database unreachable")] {
         for (path, body) in asks {
-            let config =
-                Config { token: Some("t".into()), permits: Arc::new(Semaphore::new(2)), engine: Some(engine.clone()) };
+            let config = Config::new(Some("t".into()), 2, Some(engine.clone()));
             let (status, answer) = call(router(config), "POST", path, Some("t"), body.clone()).await;
             assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{path}");
             assert!(answer["error"].as_str().unwrap().contains(why), "{path}: {answer}");

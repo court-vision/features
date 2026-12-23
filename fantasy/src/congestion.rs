@@ -43,7 +43,7 @@ pub const NO_SCHEDULE: &str = "no schedule sampled";
 pub const NO_TEAM: &str = "no team on file";
 
 /// Which ESPN positions can fill a lineup slot.
-fn slot_members(slot: &str) -> &'static [&'static str] {
+pub(crate) fn slot_members(slot: &str) -> &'static [&'static str] {
     match slot {
         "PG" => &["PG"],
         "SG" => &["SG"],

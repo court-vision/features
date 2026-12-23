@@ -356,7 +356,7 @@ fn priced<'a>(p: &'a FreeAgent, req: &StreamRequest, source: Option<&dyn Source>
     let (live_week, live_day) = match &values {
         Some(v) => {
             let by_day: BTreeMap<i64, f64> = p.game_days.iter().copied().zip(v.iter().copied()).collect();
-            (Some(round(v.iter().sum(), 2)), by_day.get(&on_day).copied())
+            (Some(round(crate::sum(v.iter().copied()), 2)), by_day.get(&on_day).copied())
         }
         None => (None, None),
     };

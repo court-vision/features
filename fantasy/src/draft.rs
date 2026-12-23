@@ -21,6 +21,7 @@
 //!   currency, each term returned beside the score. It orders the pick cards and the "my team"
 //!   board.
 //! - **The cards**: the five best picks, each term with the sentence the room shows.
+//! - **My roster** (`draft_lineup`): my players in the league's slots, what is open, the caps.
 //!
 //! The backend lays the answer out in rows (names, ESPN ids, the stored boards' moves) and sorts
 //! them. Pure: the request and the live rows are the only inputs.
@@ -40,6 +41,7 @@ use crate::boards::{
     SEASON_PRIOR_GAMES,
 };
 use crate::congestion::{self, active_slots, ESPN_POSITIONS};
+use crate::draft_lineup::{self, Drafted, Lineup, Who};
 use crate::fit::{build_fit_model, draftable_tier_size, FitModel, Need, Scores};
 use crate::playoffs::{playoff_schedule, playoff_window, Schedule};
 use crate::valuation::{
@@ -236,6 +238,9 @@ pub struct RoomIn {
     /// Drafted by me.
     #[serde(default)]
     pub mine: Vec<i64>,
+    /// My picks of players the database doesn't know yet, by pick number: they fill a slot too.
+    #[serde(default)]
+    pub unlisted: Vec<i64>,
     /// Seat -> the players it has drafted, every seat.
     #[serde(default)]
     pub seats: BTreeMap<i64, Vec<i64>>,
@@ -499,6 +504,8 @@ pub struct DraftAnswer {
     pub rank_source: String,
     /// None in a points league.
     pub fit: Option<FitOut>,
+    /// My players in the league's lineup.
+    pub lineup: Lineup,
     pub congestion: CongestionOut,
     pub playoffs: Option<PlayoffsOut>,
     pub playoff_weight: f64,
@@ -1554,7 +1561,24 @@ pub fn board(req: &DraftRequest, live: Option<&Live>) -> Result<DraftAnswer, Ref
             games_mean: round(s.mean_games(), 1),
         }
     });
+    let values: BTreeMap<i64, f64> = candidates.iter().map(|c| (c.id, c.value)).collect();
+    let drafted: Vec<Drafted> = mine
+        .iter()
+        .map(|id| Drafted {
+            who: Who { player_id: Some(*id), pick: None },
+            value: values.get(id).copied().unwrap_or(0.0),
+            slots: slots_of(*id),
+            primary: primary_of(*id),
+        })
+        .chain(room.unlisted.iter().map(|pick| Drafted {
+            who: Who { player_id: None, pick: Some(*pick) },
+            value: 0.0,
+            slots: None,
+            primary: None,
+        }))
+        .collect();
     Ok(DraftAnswer {
+        lineup: draft_lineup::lineup(&league.roster_slots, &league.position_limits, &drafted),
         market_only,
         recommendations,
         rank_source: rank_source.to_string(),
