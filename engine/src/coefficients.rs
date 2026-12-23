@@ -81,11 +81,59 @@ pub struct Coefficients {
     pub role_shares: Vec<(f64, f64)>,
     /// What the injury reports say of a next game no status puts in doubt (`model::word_chance`).
     pub words: Words,
+    /// A player's chances on the second night of a back-to-back (`model::second_night_share`).
+    pub second_nights: SecondNights,
     /// Prior weight of each per-minute volume, in minutes, indexed as the line.
     pub volume_weights: [f64; 12],
     /// Prior weight of each shooting percentage, in attempts (`FG2`, `FG3`, `FT`).
     pub shooting_weights: [f64; 3],
     pub version: String,
+}
+
+/// Above this a fitted second night's share is a mistake, not a bench's night.
+const MAX_SECOND_NIGHT_SHARE: f64 = 2.0;
+
+/// A player's chances on the second night of a back-to-back, over another night's. Empty in a file from
+/// before it: every night alike.
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct SecondNights {
+    /// Recent minutes a game, rising: where the shares are fitted.
+    #[serde(default)]
+    pub minutes: Vec<f64>,
+    #[serde(default)]
+    pub shares: Vec<f64>,
+    /// How much lower for a regular ten years older.
+    #[serde(default)]
+    pub age: f64,
+    /// How much lower for a regular who is not back yet.
+    #[serde(default)]
+    pub out: f64,
+    /// The second nights of his own it takes to count as much as those.
+    #[serde(default)]
+    pub own: f64,
+}
+
+impl SecondNights {
+    fn check(&self) -> Result<(), String> {
+        if self.minutes.len() != self.shares.len() || !self.minutes.windows(2).all(|w| w[0] < w[1]) {
+            return Err(format!(
+                "coefficients: second_nights minutes {:?} do not rise with a share each",
+                self.minutes
+            ));
+        }
+        if !self.shares.iter().all(|v| *v > 0.0 && *v <= MAX_SECOND_NIGHT_SHARE) {
+            return Err(format!("coefficients: second_nights shares {:?} are not shares", self.shares));
+        }
+        for (name, slope) in [("age", self.age), ("out", self.out)] {
+            if !(slope > -1.0 && slope < 1.0) {
+                return Err(format!("coefficients: second_nights {name} {slope} is not a part of a share"));
+            }
+        }
+        if !(self.own.is_finite() && self.own > 0.0) {
+            return Err(format!("coefficients: second_nights own {} is not above 0", self.own));
+        }
+        Ok(())
+    }
 }
 
 /// The share of his minutes a player is short of when he comes back from an absence. Empty in a file
@@ -199,6 +247,8 @@ struct GamesDoc {
     role: Option<RoleDoc>,
     #[serde(default)]
     words: Option<Words>,
+    #[serde(default)]
+    second_nights: Option<SecondNights>,
 }
 
 #[derive(Deserialize)]
@@ -315,6 +365,9 @@ impl Coefficients {
         if let Some(words) = &g.words {
             words.check()?;
         }
+        if let Some(second) = &g.second_nights {
+            second.check()?;
+        }
         if let Some(returning) = &doc.minutes.returning {
             returning.check()?;
         }
@@ -377,6 +430,7 @@ impl Coefficients {
             near_rates_half_life: half,
             role_shares: role.minutes.into_iter().zip(role.shares).collect(),
             words: g.words.unwrap_or_default(),
+            second_nights: g.second_nights.unwrap_or_default(),
             volume_weights,
             shooting_weights,
             version: doc.version.unwrap_or_else(|| "unversioned".to_string()),
@@ -513,6 +567,30 @@ mod tests {
         d["games"].as_object_mut().unwrap().remove("words");
         let c = Coefficients::from_json(&d).unwrap();
         assert!(c.role_shares.is_empty() && c.words.cleared.is_empty());
+    }
+
+    #[test]
+    fn a_second_nights_share_is_read_and_one_that_cannot_be_is_refused() {
+        let c = Coefficients::from_json(&doc()).unwrap();
+        let second = &c.second_nights;
+        assert_eq!(second.minutes.len(), second.shares.len());
+        assert!(second.shares[0] > 1.0 && *second.shares.last().unwrap() < 1.0 && second.own > 0.0);
+        for (key, bad) in [
+            ("minutes", serde_json::json!([5.0, 20.0])),
+            ("shares", serde_json::json!([1.1, 1.0, 1.0, 1.0, 1.0, 0.0])),
+            ("shares", serde_json::json!([2.1, 1.0, 1.0, 1.0, 1.0, 0.9])),
+            ("age", 1.0.into()),
+            ("out", (-1.0).into()),
+            ("own", 0.0.into()),
+        ] {
+            let mut d = doc();
+            d["games"]["second_nights"][key] = bad;
+            assert!(Coefficients::from_json(&d).unwrap_err().contains("second_nights"), "{key}");
+        }
+        // a file from before it reads every night alike
+        let mut d = doc();
+        d["games"].as_object_mut().unwrap().remove("second_nights");
+        assert!(Coefficients::from_json(&d).unwrap().second_nights.minutes.is_empty());
     }
 
     #[test]

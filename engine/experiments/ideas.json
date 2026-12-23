@@ -45,14 +45,6 @@
     "needs": "The engine does not know who a game is against yet."
   },
   {
-    "id": "back-to-backs",
-    "name": "A lower chance to play on back-to-backs",
-    "why": "Healthy players in the rotation play about 89% of second nights, and 83% from 33 on.",
-    "kind": "new",
-    "aim": "chance",
-    "needs": "The chance to play does not look at the days between games yet."
-  },
-  {
     "id": "recent-form",
     "name": "Let a hot or cold stretch move his numbers a little",
     "why": "About a quarter of what he did above or below his usual per minute lately carries on, and it is gone within 40 games.",
@@ -126,6 +118,27 @@
         "games.role.shares.3": 1.0,
         "games.role.shares.4": 1.0,
         "games.role.shares.5": 1.0
+      }
+    ]
+  },
+  {
+    "id": "part-back-to-backs",
+    "name": "A lower chance for a regular on the second night of a back-to-back",
+    "why": "Regulars sit some second nights, older ones and those who have sat before the most, and the bench plays more. Without it, the same chance as any other night.",
+    "kind": "live",
+    "since": "2026-12-23",
+    "aim": "chance",
+    "try": [
+      {
+        "games.second_nights.shares.0": 1.0,
+        "games.second_nights.shares.1": 1.0,
+        "games.second_nights.shares.2": 1.0,
+        "games.second_nights.shares.3": 1.0,
+        "games.second_nights.shares.4": 1.0,
+        "games.second_nights.shares.5": 1.0,
+        "games.second_nights.age": 0.0,
+        "games.second_nights.out": 0.0,
+        "games.second_nights.own": 1000000000.0
       }
     ]
   },

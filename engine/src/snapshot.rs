@@ -254,7 +254,8 @@ pub fn stored_rates_on(season: &StatLine, near: Option<&StoredNear>, as_of: Naiv
     }
 }
 
-/// `games_ahead` as runs of alike games: a healthy player on a healthy team is one run.
+/// `games_ahead` as runs of alike games. A regular's second nights are runs of one game, their chance being
+/// lower; the rest of a healthy player's games on a healthy team are alike.
 pub fn compress(games: &[GameAhead]) -> Vec<Run> {
     let mut runs: Vec<Vec<&GameAhead>> = Vec::new();
     for game in games {

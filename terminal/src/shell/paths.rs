@@ -53,7 +53,7 @@ pub const DESK_DIRS: [DeskDir; 7] = [
     DeskDir {
         name: "dev",
         href: "/developer",
-        note: "the API and the query builder",
+        note: "the API, the query builder, the CLI docs",
     },
 ];
 
@@ -511,7 +511,7 @@ fn fit(name: &str, q: &str) -> Option<u8> {
 }
 
 /// What everyone calls a player where his name doesn't say it (`jok` and `bron` are in theirs).
-const CALLED: [(&str, &str); 21] = [
+pub(crate) const CALLED: [(&str, &str); 21] = [
     ("ad", "Anthony Davis"),
     ("beard", "James Harden"),
     ("dame", "Damian Lillard"),

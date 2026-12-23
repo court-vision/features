@@ -3211,3 +3211,138 @@ fn help_reads_whole_on_a_narrow_screen() {
         "{all}"
     );
 }
+
+#[test]
+fn a_line_put_on_the_prompt_waits_there() {
+    let mut t = term();
+    t.host.answer("plan", |_| {
+        Ok(
+            json!({ "id": 3, "kind": "drop", "said": [], "plan": { "kind": "lineup", "team": "Paint Beasts", "day": "Tue 12/22", "rows": [] } }),
+        )
+    });
+    t.keys("stats joker");
+    assert!(t.shell.put("drop wemby\r", false));
+    t.flush();
+    assert!(
+        t.cursor_row().1.ends_with("❯ drop wemby"),
+        "{:?}",
+        t.cursor_row()
+    );
+    assert!(t.host.calls_of("plan").is_empty(), "it is only typed");
+    t.keys("\r");
+    assert_eq!(t.cursor_row().1, "  Send to ESPN? [y/N]");
+    // A line that starts with a y never answers a question.
+    assert!(!t.shell.put("yes", false));
+    t.flush();
+    assert_eq!(t.cursor_row().1, "  Send to ESPN? [y/N]");
+    assert!(t.host.calls_of("send").is_empty());
+    // What was being typed gives way, and ⌃Y has it.
+    t.run("n").keys("news wemby");
+    assert!(t.shell.put("ls", false));
+    t.keys(" \x19");
+    assert!(
+        t.cursor_row().1.ends_with("❯ ls news wemby"),
+        "{:?}",
+        t.cursor_row()
+    );
+}
+
+#[test]
+fn a_line_that_needs_a_team_takes_the_prompt_into_one() {
+    let on_dev = |teams: Value| -> WorldIn {
+        serde_json::from_value(json!({
+            "teams": teams,
+            "signedIn": true,
+            "user": "u1",
+            "page": { "label": "Developer", "path": ["dev"], "pending": false },
+        }))
+        .unwrap()
+    };
+    let both = json!([{ "id": 7, "name": "Paint Beasts" }, { "id": 9, "name": "Minomjep" }]);
+    let mut t = Term::new();
+    t.host.answer("week", |_| Ok(week()));
+    // Put there before your teams are read, it waits for them.
+    t.shell.set_world(on_dev(Value::Null));
+    assert!(t.shell.put("fa C 5", true));
+    t.flush();
+    assert!(t.cursor_row().1.ends_with("/dev ❯ fa C 5"));
+    t.shell.set_world(on_dev(both.clone()));
+    t.flush();
+    assert!(
+        t.cursor_row().1.ends_with("/week/paint-beasts ❯ fa C 5"),
+        "{:?}",
+        t.cursor_row()
+    );
+    // In a team already, the prompt stays there; a line that needs none leaves it where it is.
+    t.keys("\x03");
+    t.run("cd /week/minomjep");
+    assert!(t.shell.put("fa C 5", true));
+    t.flush();
+    assert!(t.cursor_row().1.ends_with("/week/minomjep ❯ fa C 5"));
+    t.keys("\x03");
+    t.run("cd /dev");
+    assert!(t.shell.put("stats wemby", false));
+    t.flush();
+    assert!(t.cursor_row().1.ends_with("/dev ❯ stats wemby"));
+    // No team to go into: the command says what it needs.
+    t.keys("\x03");
+    t.shell.set_world(on_dev(json!([])));
+    assert!(t.shell.put("fa C 5", true));
+    t.flush();
+    assert!(t.cursor_row().1.ends_with("/dev ❯ fa C 5"));
+}
+
+#[test]
+fn help_says_where_the_docs_are() {
+    let mut t = term();
+    t.run("help");
+    let all = t.all();
+    let last = "  every command, with examples: cv.test/developer?view=cli";
+    assert!(all.contains(last), "{all}");
+    t.run("clear").run("help tail");
+    let all = t.all();
+    let page = "  examples: cv.test/developer?view=cli&c=tail";
+    assert!(all.contains(page), "{all}");
+    // A name that is only a filter has the page on pipes.
+    t.run("help grep");
+    let all = t.all();
+    let page = "  examples: cv.test/developer?view=cli&g=pipes";
+    assert!(all.contains(page), "{all}");
+    let links = t.host.out.borrow();
+    assert!(links.contains("https://cv.test/developer?view=cli&g=pipes"));
+}
+
+#[test]
+fn the_docs_get_every_command() {
+    let docs = super::reference();
+    let commands = docs["commands"].as_array().unwrap();
+    let named = |name: &str| {
+        let found = commands.iter().find(|c| c["name"] == name);
+        found.unwrap_or_else(|| panic!("no {name}")).clone()
+    };
+    let everywhere = super::cmds::commands("cli");
+    assert_eq!(commands.len(), everywhere.len());
+    for (name, _, about) in everywhere {
+        assert_eq!(named(name)["about"], about);
+    }
+    // What it only stands for, and what asks before it sends.
+    for (name, stands, writes) in [
+        ("fa", json!([]), false),
+        ("add", json!([]), true),
+        ("mv", json!([]), true),
+        ("rm", json!(["drop"]), true),
+        ("chmod", json!(["protect", "unprotect"]), true),
+        ("top", json!(["matchup"]), false),
+        ("git", json!(["today"]), false),
+        ("login", json!([]), false),
+    ] {
+        assert_eq!(named(name)["stands"], stands, "{name}");
+        assert_eq!(named(name)["writes"], writes, "{name}");
+    }
+    assert_eq!(named("fa")["flags"][0][0], "--pos");
+    assert_eq!(named("tail")["flags"][0][0], "--scoring");
+    assert_eq!(named("add")["flags"][0][0], "--dry");
+    assert_eq!(named("roster")["words"][0][0], "them");
+    assert_eq!(docs["filters"].as_array().unwrap().len(), 5);
+    assert_eq!(docs["plays"][1]["words"][0], "threes");
+}

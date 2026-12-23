@@ -323,6 +323,9 @@ pub fn ideas(text: &str) -> Result<Vec<Idea>, String> {
     let ideas: Vec<Idea> = serde_json::from_str(text).map_err(|e| format!("ideas: {e}"))?;
     let mut seen = HashSet::new();
     for idea in &ideas {
+        if idea.grid.values().any(Vec::is_empty) {
+            return Err(format!("ideas: {} has a number with no values to try", idea.id));
+        }
         let variants = idea.models();
         if !seen.insert(&idea.id) {
             return Err(format!("ideas: {} is there twice", idea.id));
@@ -431,6 +434,9 @@ mod tests {
         let vast: std::collections::HashMap<String, Vec<usize>> =
             (0..12).map(|i| (format!("z{i}"), (0..10).collect())).collect();
         assert!(refused(json!([idea(json!({"grid": vast}))])).contains("1000000000000 models"));
+        assert!(
+            refused(json!([idea(json!({"grid": {"y": [1, 2], "z": []}, "try": [{"w": 9}]}))])).contains("no values")
+        );
         assert!(refused(json!([idea(json!({"values": [1]}))])).contains("unknown field"));
     }
 
