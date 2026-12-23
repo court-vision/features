@@ -131,6 +131,7 @@ mod tests {
                         chance_bins: Vec::new(),
                         groups: Vec::new(),
                     },
+                    by_average: Vec::new(),
                     decided: (days_ahead == 0).then_some(Decided { picks: 3, picked, calls: 0, right: 0.0 }),
                 });
             }

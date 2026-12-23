@@ -208,6 +208,16 @@ impl Shown {
         }
     }
 
+    /// The smallest share worth telling. Brier's score is a squared miss as it stands, so the same
+    /// change is twice the share of it.
+    pub(crate) fn matters(self) -> f64 {
+        if self == Shown::Low {
+            2.0 * MATTERS
+        } else {
+            MATTERS
+        }
+    }
+
     /// How much better `idea` is than `base`, as a share of the base as shown: below 0 is worse.
     pub fn gain(self, base: f64, idea: f64) -> f64 {
         let change = self.read(idea) / self.read(base) - 1.0;
@@ -252,7 +262,8 @@ pub enum Reads {
 /// a board is some twenty comparisons, and many ideas go through it.
 pub const CLEAR: f64 = 3.0;
 const MAYBE: f64 = 2.0;
-/// A smaller change than this is none, however sure: nobody would see it in a price.
+/// A typical miss that changes by a smaller share than this has not changed, however sure it is:
+/// nobody would see it in a price.
 pub const MATTERS: f64 = 0.0005;
 
 impl Compared {
@@ -262,10 +273,10 @@ impl Compared {
         4 * same_way >= 3 * self.seasons
     }
 
-    pub fn reads(&self) -> Reads {
+    pub fn reads(&self, shown: Shown) -> Reads {
         let size = self.gain.abs();
         let (clear, maybe) = (size >= CLEAR * self.noise && self.seasons_agree(), size >= MAYBE * self.noise);
-        match (size >= MATTERS, clear, maybe, self.gain > 0.0) {
+        match (size >= shown.matters(), clear, maybe, self.gain > 0.0) {
             (true, true, _, true) => Reads::Better,
             (true, true, _, false) => Reads::Worse,
             (true, false, true, true) => Reads::MaybeBetter,
@@ -356,7 +367,7 @@ mod tests {
         let found = compare(&base, &idea, Measure::Points).unwrap();
         // 40 of 800 squared points gone, one a player in every stretch: nothing strays from it
         assert!((found.gain - (1.0 - 0.95f64.sqrt())).abs() < 1e-12 && found.noise.abs() < 1e-12);
-        assert_eq!((found.better, found.seasons, found.reads()), (2, 2, Reads::Better));
+        assert_eq!((found.better, found.seasons, found.reads(Shown::Miss)), (2, 2, Reads::Better));
         assert!((found.base - 20f64.sqrt()).abs() < 1e-12 && (found.idea - 19f64.sqrt()).abs() < 1e-12);
         // the same nights in another order, one fewer, or other players: not a comparison
         assert!(compare(&base, &idea[..2], Measure::Points).is_err());
@@ -383,24 +394,26 @@ mod tests {
         let base = [night("a", 1, 10, 100.0), night("a", 2, 10, 100.0), night("a", 3, 10, 100.0)];
         let idea = [night("a", 1, 10, 60.0), night("a", 2, 10, 135.0), night("a", 3, 10, 95.0)];
         let found = compare(&base, &idea, Measure::Points).unwrap();
-        assert!(found.gain > 0.0 && found.reads() == Reads::Same, "{found:?}");
-        assert_eq!(compare(&base, &base, Measure::Points).unwrap().reads(), Reads::Same);
+        assert!(found.gain > 0.0 && found.reads(Shown::Miss) == Reads::Same, "{found:?}");
+        assert_eq!(compare(&base, &base, Measure::Points).unwrap().reads(Shown::Miss), Reads::Same);
         // the nights of one stretch say nothing of how a stretch strays
         let alone = compare(&base[..1], &idea[..1], Measure::Points).unwrap();
-        assert!(alone.noise.is_infinite() && alone.reads() == Reads::Same);
+        assert!(alone.noise.is_infinite() && alone.reads(Shown::Miss) == Reads::Same);
     }
 
     #[test]
     fn it_takes_three_times_the_noise_three_seasons_in_four_and_a_change_worth_having() {
         let found =
             |gain: f64, noise: f64, better: usize| Compared { base: 1.0, idea: 1.0, gain, noise, better, seasons: 8 };
-        assert_eq!(found(0.03, 0.01, 6).reads(), Reads::Better);
-        assert_eq!(found(0.03, 0.01, 5).reads(), Reads::MaybeBetter, "two seasons carried it");
-        assert_eq!(found(0.029, 0.01, 8).reads(), Reads::MaybeBetter);
-        assert_eq!(found(0.019, 0.01, 8).reads(), Reads::Same);
-        assert_eq!(found(-0.03, 0.01, 2).reads(), Reads::Worse);
-        assert_eq!(found(-0.03, 0.01, 3).reads(), Reads::MaybeWorse);
-        assert_eq!(found(-0.0004, 0.00001, 0).reads(), Reads::Same, "sure, and nothing");
+        assert_eq!(found(0.03, 0.01, 6).reads(Shown::Miss), Reads::Better);
+        assert_eq!(found(0.03, 0.01, 5).reads(Shown::Miss), Reads::MaybeBetter, "two seasons carried it");
+        assert_eq!(found(0.029, 0.01, 8).reads(Shown::Miss), Reads::MaybeBetter);
+        assert_eq!(found(0.019, 0.01, 8).reads(Shown::Miss), Reads::Same);
+        assert_eq!(found(-0.03, 0.01, 2).reads(Shown::Miss), Reads::Worse);
+        assert_eq!(found(-0.03, 0.01, 3).reads(Shown::Miss), Reads::MaybeWorse);
+        assert_eq!(found(-0.0004, 0.00001, 0).reads(Shown::Miss), Reads::Same, "sure, and nothing");
+        assert_eq!(found(-0.0008, 0.00001, 0).reads(Shown::Miss), Reads::Worse);
+        assert_eq!(found(-0.0008, 0.00001, 0).reads(Shown::Low), Reads::Same, "a squared miss moves twice as far");
     }
 
     #[test]

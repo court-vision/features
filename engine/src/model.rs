@@ -620,12 +620,43 @@ fn between(points: impl Iterator<Item = (f64, f64)>, x: f64) -> f64 {
     last.map_or(0.0, |(_, level)| level)
 }
 
-/// A player's chances as a share of a regular's, by the minutes he has been playing (`Role::newest`):
+/// A player's chances as a share of a regular's, by the minutes he has been playing (`BenchShare`):
 /// straight lines between the fitted points, level past either end. 1 for a player with no game yet.
 pub fn play_share(minutes: Option<f64>, coeffs: &Coefficients) -> f64 {
     match minutes {
         Some(minutes) if !coeffs.role_shares.is_empty() => between(coeffs.role_shares.iter().copied(), minutes),
         _ => 1.0,
+    }
+}
+
+/// `play_share` in each of his team's remaining games. Whether he is in the rotation tonight is read
+/// off his newest games when there is a near memory, and off the season's further out, the near
+/// share's part halving every `half_life` games.
+#[derive(Clone, Copy, Debug)]
+pub struct BenchShare {
+    season: f64,
+    near: Option<f64>,
+    half_life: f64,
+}
+
+impl BenchShare {
+    /// A regular's, and that of a player with no game yet.
+    pub const FULL: BenchShare = BenchShare { season: 1.0, near: None, half_life: 0.0 };
+
+    pub fn of(role: Option<&Role>, coeffs: &Coefficients) -> BenchShare {
+        BenchShare {
+            season: play_share(role.map(|role| role.base), coeffs),
+            near: role.and_then(|role| role.near).map(|near| play_share(Some(near.base), coeffs)),
+            half_life: coeffs.near_memory_half_life,
+        }
+    }
+
+    /// In his team's `game`-th remaining game (0: the next).
+    pub fn at(&self, game: usize) -> f64 {
+        match self.near {
+            Some(near) => self.season + (near - self.season) * pyfloat::pow(0.5, game as f64 / self.half_life),
+            None => self.season,
+        }
     }
 }
 
@@ -698,7 +729,7 @@ pub fn play_chances(
     as_of: Option<NaiveDate>,
     status: Option<&[(NaiveDate, Option<f64>)]>,
     word: Option<&Word>,
-    share: f64,
+    share: BenchShare,
 ) -> Vec<f64> {
     if known.is_some_and(|k| k.out_for_season) {
         return vec![0.0; days.len()];
@@ -720,13 +751,15 @@ pub fn play_chances(
     let mut follow = first.is_some() && !pre;
     if first.is_none() && shift == 0 && !known.is_some_and(|k| k.out_now) {
         if let Some(said) = word_chance(b, word, coeffs) {
-            first = Some(pyfloat::min(said, MAX_PLAY_CHANCE) * share);
+            first = Some(pyfloat::min(said, MAX_PLAY_CHANCE) * share.at(0));
             follow = b > 0;
         }
     }
     let half_life = coeffs.words.half_life;
     let gap = match first {
-        Some(first) if follow && half_life != 0.0 => first - pyfloat::min(curve[1] * lean, MAX_PLAY_CHANCE) * share,
+        Some(first) if follow && half_life != 0.0 => {
+            first - pyfloat::min(curve[1] * lean, MAX_PLAY_CHANCE) * share.at(0)
+        }
         _ => 0.0,
     };
     days.iter()
@@ -739,11 +772,11 @@ pub fn play_chances(
             } else if let Some(chance) = fitted.get(&i) {
                 pyfloat::min(*chance, MAX_PLAY_CHANCE)
             } else if back_on.is_some() {
-                once_back(b, lean, coeffs, share)
+                once_back(b, lean, coeffs, share.at(i))
             } else if let (1, Some(first)) = (k, first) {
                 first
             } else {
-                let chance = pyfloat::min(curve[(k - shift).min(HORIZON)] * lean, MAX_PLAY_CHANCE) * share;
+                let chance = pyfloat::min(curve[(k - shift).min(HORIZON)] * lean, MAX_PLAY_CHANCE) * share.at(i);
                 if gap == 0.0 {
                     return chance;
                 }
@@ -838,20 +871,18 @@ pub struct Role {
 
 impl Role {
     /// His games as his team's `game`-th remaining game reads them (0: the next; `None`: the
-    /// season's): the near memory, its share halving every `near_memory_half_life` games.
+    /// season's): the near memory, its share halving every `near_memory_half_life` games and smaller
+    /// the more he usually plays. A regular's minutes come back to his usual ones, where one off the
+    /// bench is in the rotation or out of it.
     pub fn recent(&self, coeffs: &Coefficients, game: Option<usize>) -> Recent {
         let season = Recent { base: self.base, weight: self.weight, seen: self.seen, here: self.here };
         match (game, &self.near) {
             (Some(game), Some(near)) => {
-                near.beside(&season, pyfloat::pow(0.5, game as f64 / coeffs.near_memory_half_life))
+                let his = coeffs.near_memory_regular.map_or(1.0, |from| clamp(1.0 - self.usual() / from, 0.0, 1.0));
+                near.beside(&season, his * pyfloat::pow(0.5, game as f64 / coeffs.near_memory_half_life))
             }
             _ => season,
         }
-    }
-
-    /// His minutes of late, by the shortest memory there is: whether he is in the rotation now.
-    pub fn newest(&self) -> f64 {
-        self.near.map_or(self.base, |near| near.base)
     }
 
     /// The minutes he usually plays: his recent ones, with the projection's worth five games more.
@@ -1425,7 +1456,7 @@ pub fn outlooks(
     for (&pid, state) in &morning.players {
         let days = days_of(morning, state);
         let (role, lean) = (role_of(state, coeffs), play_lean(state, coeffs));
-        let share = play_share(role.as_ref().map(|role| role.newest()), coeffs);
+        let share = BenchShare::of(role.as_ref(), coeffs);
         let chances = play_chances(
             state.streak,
             state.pre,
@@ -1443,7 +1474,7 @@ pub fn outlooks(
             role.as_ref(),
             &chances,
             games_missed(state.streak, state.pre, known.get(&pid)),
-            once_back(absence_bucket(state.streak, state.pre, known.get(&pid)), lean, coeffs, share),
+            once_back(absence_bucket(state.streak, state.pre, known.get(&pid)), lean, coeffs, share.at(0)),
             coeffs,
         );
         let team = state.team.as_deref().unwrap_or("");
@@ -1533,7 +1564,7 @@ fn regulars_absent<'a>(
                         Some(morning.as_of),
                         statuses.get(&m.player_id).map(Vec::as_slice),
                         words.get(&m.player_id),
-                        1.0,
+                        BenchShare::FULL,
                     );
                     (m, chances.iter().map(|c| 1.0 - c).collect())
                 })
@@ -1836,6 +1867,7 @@ mod chance_tests {
         let days: Vec<NaiveDate> = (10..14).map(|n| NaiveDate::from_ymd_opt(2026, 11, n).unwrap()).collect();
         let c = coeffs();
         let as_of = Some(days[0]);
+        let share = BenchShare { season: share, ..BenchShare::FULL };
         let out =
             play_chances(streak, false, &days, 1.0, &c, known.as_ref(), as_of, status.as_deref(), word.as_ref(), share);
         out.iter().map(|v| pyfloat::round(*v, 6)).collect()
@@ -1962,6 +1994,18 @@ mod near_memory_tests {
     }
 
     #[test]
+    fn a_regular_leans_on_them_less() {
+        let live = coeffs(None);
+        let gap = |regular: Option<f64>| {
+            let c = Coefficients { near_memory_regular: regular, ..coeffs(Some(1.5)) };
+            minutes(&c, None, Some(0)) - minutes(&live, None, Some(0))
+        };
+        // he usually plays about 23
+        assert!(gap(None) > gap(Some(46.0)) && gap(Some(46.0)) > gap(Some(30.0)) && gap(Some(30.0)) > 0.1);
+        assert!(gap(Some(20.0)).abs() < 1e-9, "a regular by that count has the season's memory alone");
+    }
+
+    #[test]
     fn the_newest_games_are_read_with_who_was_missing_from_them() {
         // with the same teammate still out his thirty minutes stand; with him back they are partly his
         let near = coeffs(Some(1.5));
@@ -1971,10 +2015,26 @@ mod near_memory_tests {
     }
 
     #[test]
-    fn whether_he_is_in_the_rotation_is_read_off_the_newest_games() {
-        let newest = |c: &Coefficients| role_of(&state(), c).unwrap().newest();
-        assert_eq!(newest(&coeffs(None)), role_of(&state(), &coeffs(None)).unwrap().base);
-        assert!(newest(&coeffs(Some(1.5))) > newest(&coeffs(None)) + 1.0);
+    fn whether_he_is_in_the_rotation_tonight_is_read_off_the_newest_games() {
+        let share = |near: Option<f64>, game: usize| {
+            let mut c = coeffs(near);
+            c.role_shares = vec![(20.0, 0.5), (30.0, 1.0)];
+            BenchShare::of(role_of(&state(), &c).as_ref(), &c).at(game)
+        };
+        let season = share(None, 0);
+        assert!(season > 0.5 && share(None, 40) == season);
+        assert!(share(Some(1.5), 0) > season + 0.1);
+        // half of that is left five games on, and none by the end of a season
+        assert!((share(Some(1.5), 5) - (season + share(Some(1.5), 0)) / 2.0).abs() < 1e-12);
+        assert!(share(Some(1.5), 80) - season < 1e-4);
+        // the chances read it game by game
+        let mut c = coeffs(Some(1.5));
+        c.role_shares = vec![(20.0, 0.5), (30.0, 1.0)];
+        let days: Vec<NaiveDate> = (1..29).map(|n| NaiveDate::from_ymd_opt(2026, 12, n).unwrap()).collect();
+        c.plays = vec![vec![0.8; HORIZON + 1]; c.plays.len()];
+        let of = |share| play_chances(0, false, &days, 1.0, &c, None, Some(days[0]), None, None, share);
+        let (his, regular) = (of(BenchShare::of(role_of(&state(), &c).as_ref(), &c)), of(BenchShare::FULL));
+        assert!(his[0] > his[10] && his[10] > his[27] && regular.iter().all(|chance| *chance == 0.8));
     }
 
     #[test]

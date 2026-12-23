@@ -10,7 +10,8 @@
 //!   itself in the morning;
 //! - points and minutes a game and games played, over the rest of the season;
 //! - the night's pickups and its close calls (`replay::picks`);
-//! - and the morning's points once more for each group of players, to see who an idea is for.
+//! - and the morning's points once more for each group of players, to see who an idea is for. A
+//!   group is something the facts say of a player, so both sides of a comparison have the same ones.
 
 use std::collections::BTreeMap;
 
@@ -52,7 +53,8 @@ impl Replayed {
     }
 }
 
-fn shown(figure: Figure) -> Shown {
+/// How a figure is shown, and which way is better.
+pub(crate) fn shown(figure: Figure) -> Shown {
     match figure {
         Figure::Points | Figure::Minutes | Figure::PointsAtHisMinutes | Figure::Games => Shown::Miss,
         Figure::Chance => Shown::Low,
@@ -95,9 +97,11 @@ impl Board {
                 add(Figure::CloseCalls, decided.calls, decided.right);
             }
             if when == When::Tonight {
-                for (i, group) in score.groups.iter().enumerate() {
-                    let tally = out.groups.entry((i, group.by, group.key)).or_default();
-                    tally.add(season, at, group.points.n, group.points.squared);
+                let averages = night.by_average.iter().map(|(key, points)| ("average_minutes", *key, points));
+                // not by the minutes said: an idea moves players from one of those groups to the next
+                let others = score.groups.iter().filter(|g| g.by != "minutes").map(|g| (g.by, g.key, &g.points));
+                for (i, (by, key, points)) in averages.chain(others).enumerate() {
+                    out.groups.entry((i, by, key)).or_default().add(season, at, points.n, points.squared);
                 }
             }
         }
@@ -149,7 +153,7 @@ impl Board {
             .iter()
             .filter_map(|(&(when, figure), tally)| {
                 let held = hold(tally, idea.figures.get(&(when, figure))?, shown(figure))?;
-                Some(Mark { when, figure, held, reads: held.reads() })
+                Some(Mark { when, figure, held, reads: held.reads(shown(figure)) })
             })
             .collect()
     }
@@ -159,7 +163,7 @@ impl Board {
             .iter()
             .filter_map(|(key, tally)| {
                 let held = hold(tally, idea.groups.get(key)?, Shown::Miss)?;
-                Some(GroupMark { by: key.1.into(), key: key.2.into(), held, reads: held.reads() })
+                Some(GroupMark { by: key.1.into(), key: key.2.into(), held, reads: held.reads(Shown::Miss) })
             })
             .collect()
     }

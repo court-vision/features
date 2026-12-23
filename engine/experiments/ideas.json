@@ -11,6 +11,18 @@
     }
   },
   {
+    "id": "recent-minutes-bench",
+    "name": "Lean minutes on his last few games, less so for regulars",
+    "why": "The first form of this helped players off the bench and hurt the ones who play 30 minutes. A regular's minutes come back to his usual ones after an odd night, so the more he usually plays the less his last games count.",
+    "kind": "new",
+    "aim": "points",
+    "grid": {
+      "minutes.near_memory": [1.0, 1.5],
+      "minutes.near_memory_half_life": [10.0, 20.0],
+      "minutes.near_memory_regular": [40.0, 50.0, 70.0]
+    }
+  },
+  {
     "id": "shorter-memory",
     "name": "Lean minutes on his last few games, for every game ahead",
     "why": "The simpler form of the same idea: one memory, shorter or longer, however far ahead the game is.",

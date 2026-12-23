@@ -218,8 +218,8 @@ fn print_nights(nights: &[Night]) {
     }
 }
 
-fn reads(found: &Compared) -> &'static str {
-    match found.reads() {
+fn told(reads: Reads) -> &'static str {
+    match reads {
         Reads::Better => "better",
         Reads::MaybeBetter => "maybe better",
         Reads::Same => "no clear difference",
@@ -229,7 +229,7 @@ fn reads(found: &Compared) -> &'static str {
 }
 
 /// How a figure of the idea's stands beside the base's.
-fn beside(name: &str, found: &Compared) -> String {
+fn beside(name: &str, found: &Compared, reads: Reads) -> String {
     format!(
         "    {name:<34}{:>8.4} -> {:>8.4}  {:>+7.2}% (noise {:.2}%)  better in {} of {}  {}",
         found.base,
@@ -238,7 +238,7 @@ fn beside(name: &str, found: &Compared) -> String {
         100.0 * found.noise,
         found.better,
         found.seasons,
-        reads(found),
+        told(reads),
     )
 }
 
@@ -251,7 +251,8 @@ fn print_compared(base: &[Night], idea: &[Night]) -> Result<(), String> {
         println!("  {named}");
         let base = base.get(&days).ok_or_else(|| format!("{named}: the other run has no such nights"))?;
         for measure in MEASURES {
-            println!("{}", beside(measure.name(), &compare(base, &idea, measure)?));
+            let found = compare(base, &idea, measure)?;
+            println!("{}", beside(measure.name(), &found, found.reads(measure.shown())));
         }
     }
     Ok(())
@@ -345,12 +346,12 @@ fn print_tried(idea: &Idea, found: &Tried) {
                 Figure::Pickups => "points of a pickup",
                 Figure::CloseCalls => "close calls right",
             };
-            println!("{}", beside(name, &mark.held));
+            println!("{}", beside(name, &mark.held, mark.reads));
         }
     }
     println!("  tonight's points, by group");
     for mark in &found.groups {
-        println!("{}", beside(&format!("{} {}", mark.by, mark.key), &mark.held));
+        println!("{}", beside(&format!("{} {}", mark.by, mark.key), &mark.held, mark.reads));
     }
 }
 

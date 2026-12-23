@@ -21,7 +21,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::coefficients::{self, Coefficients};
-use crate::replay::report::{Compared, Reads};
+use crate::replay::board::shown;
+use crate::replay::report::{Compared, Reads, MATTERS};
 
 const IDEAS: &str = include_str!("../experiments/ideas.json");
 const LOG: &str = include_str!("../experiments/log.jsonl");
@@ -29,7 +30,7 @@ const EARLIER: &str = include_str!("../experiments/earlier.json");
 
 /// The numbers the engine reads when the coefficients have them, and does without when they do not.
 /// An idea may set one that is not there; any other path must name a number that is.
-pub const OPTIONAL: [&str; 2] = ["minutes.near_memory", "minutes.near_memory_half_life"];
+pub const OPTIONAL: [&str; 3] = ["minutes.near_memory", "minutes.near_memory_half_life", "minutes.near_memory_regular"];
 
 /// The most models one idea may be run as.
 pub const MOST_VARIANTS: usize = 24;
@@ -208,23 +209,31 @@ pub struct GroupMark {
 #[serde(rename_all = "snake_case")]
 #[schemars(rename = "IdeaVerdict")]
 pub enum Verdict {
-    /// Better at something and worse at nothing.
+    /// Better at something, and worse at nothing by more than `TOLERATED`.
     Better,
-    /// Better at one thing and worse at another.
+    /// Better at one thing and worse at another, and neither is small beside the other.
     Mixed,
     /// Nothing that could be told from luck, or that mattered.
     Same,
     Worse,
 }
 
+/// How much worse one thing may get, in typical misses, beside a larger gain: what the gate for going
+/// live allows (0.2%). A gain this small does not make up for a larger loss either.
+pub const TOLERATED: f64 = 0.002;
+
 impl Verdict {
     pub fn of(board: &[Mark]) -> Verdict {
-        let any = |reads: Reads| board.iter().any(|mark| mark.reads == reads);
-        match (any(Reads::Better), any(Reads::Worse)) {
-            (true, false) => Verdict::Better,
-            (true, true) => Verdict::Mixed,
-            (false, true) => Verdict::Worse,
-            (false, false) => Verdict::Same,
+        // the largest change of a kind, in typical misses
+        let most = |reads: Reads| {
+            let sizes = board.iter().filter(|mark| mark.reads == reads);
+            sizes.map(|mark| mark.held.gain.abs() * MATTERS / shown(mark.figure).matters()).fold(0.0, f64::max)
+        };
+        match (most(Reads::Better), most(Reads::Worse)) {
+            (0.0, 0.0) => Verdict::Same,
+            (up, down) if down == 0.0 || down < TOLERATED && up >= TOLERATED => Verdict::Better,
+            (up, down) if up == 0.0 || up < TOLERATED && down >= TOLERATED => Verdict::Worse,
+            _ => Verdict::Mixed,
         }
     }
 }
@@ -287,6 +296,8 @@ pub struct Earlier {
 /// Nothing to say: the whole list is the answer.
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+// a message of no fields says so: schemars leaves the key out, and the type registry asks for it
+#[schemars(extend("properties" = {}))]
 pub struct ExperimentsRequest {}
 
 /// Every idea and every run.
@@ -452,14 +463,23 @@ mod tests {
 
     #[test]
     fn a_verdict_is_the_whole_boards() {
-        let mark = |reads: Reads| {
-            let held = Compared { base: 1.0, idea: 1.0, gain: 0.0, noise: 0.0, better: 0, seasons: 1 };
-            Mark { when: When::Tonight, figure: Figure::Points, held, reads }
+        let mark = |figure: Figure, gain: f64, reads: Reads| {
+            let held = Compared { base: 1.0, idea: 1.0, gain, noise: 0.0, better: 0, seasons: 1 };
+            Mark { when: When::Tonight, figure, held, reads }
         };
-        let of = |reads: &[Reads]| Verdict::of(&reads.iter().map(|r| mark(*r)).collect::<Vec<_>>());
-        assert_eq!(of(&[Reads::Better, Reads::Same, Reads::MaybeWorse]), Verdict::Better);
-        assert_eq!(of(&[Reads::Better, Reads::Worse]), Verdict::Mixed);
-        assert_eq!(of(&[Reads::MaybeBetter, Reads::Same]), Verdict::Same);
-        assert_eq!(of(&[Reads::Worse, Reads::MaybeBetter]), Verdict::Worse);
+        let of = |marks: &[(f64, Reads)]| {
+            Verdict::of(&marks.iter().map(|(gain, reads)| mark(Figure::Points, *gain, *reads)).collect::<Vec<_>>())
+        };
+        assert_eq!(of(&[(0.001, Reads::Better), (0.0, Reads::Same), (-0.01, Reads::MaybeWorse)]), Verdict::Better);
+        assert_eq!(of(&[(0.004, Reads::Better), (-0.003, Reads::Worse)]), Verdict::Mixed);
+        assert_eq!(of(&[(0.01, Reads::MaybeBetter), (0.0, Reads::Same)]), Verdict::Same);
+        assert_eq!(of(&[(-0.001, Reads::Worse), (0.01, Reads::MaybeBetter)]), Verdict::Worse);
+        // a small loss beside a larger gain is what the gate allows, and the other way round is no gain
+        assert_eq!(of(&[(0.004, Reads::Better), (-0.0015, Reads::Worse)]), Verdict::Better);
+        assert_eq!(of(&[(0.0015, Reads::Better), (-0.004, Reads::Worse)]), Verdict::Worse);
+        assert_eq!(of(&[(0.0015, Reads::Better), (-0.001, Reads::Worse)]), Verdict::Mixed, "both are small");
+        // a chance's score is a squared miss: 0.3% of it is 0.15% of a typical one
+        let chance = mark(Figure::Chance, -0.003, Reads::Worse);
+        assert_eq!(Verdict::of(&[mark(Figure::Minutes, 0.004, Reads::Better), chance]), Verdict::Better);
     }
 }

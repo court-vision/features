@@ -31,7 +31,8 @@ use crate::coefficients::Coefficients;
 use crate::contract::{weigh, weight_line};
 use crate::load::StatusTable;
 use crate::model::{BoxLine, Line};
-use crate::scorecard::{score, Average, Miss, Said, Score, ScoreRequest, Stood, Stored, SEASONED};
+use crate::scorecard::{self, minutes_group, score, Average, Miss, Said, Score, ScoreRequest, Stood, Stored};
+use crate::scorecard::{MINUTES, SEASONED};
 use crate::snapshot::{build, build_reading, build_rows, Inputs, Row, StatLine, StoredLine};
 
 pub mod board;
@@ -73,6 +74,11 @@ pub struct Scored {
     pub players: usize,
     pub played: usize,
     pub score: Score,
+    /// The points again by the minutes each player had averaged, on the morning's own night alone.
+    /// The scorecard's split is by the minutes a row says, and two models don't put the same players
+    /// in one of those.
+    #[serde(skip)]
+    pub by_average: Vec<(&'static str, Miss)>,
     /// What its prices would have picked: on the morning's own night alone.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub decided: Option<Decided>,
@@ -241,10 +247,22 @@ fn score_morning(facts: &Facts, inputs: &Inputs, rows: &[Row], settings: &Settin
             players: answer.players,
             played: answer.played,
             score: answer.score,
+            by_average: if days == 0 { by_average(&answer.nights, &facts.before) } else { Vec::new() },
             decided: (days == 0).then(|| picks::decided(&answer.nights, &facts.places)),
         });
     }
     Ok(Run { nights, rest: rest_of(facts, rows).into_iter().collect() })
+}
+
+/// The points missed on a night, for the players who had averaged about the same minutes by then.
+fn by_average(night: &[scorecard::Night], before: &HashMap<i64, Average>) -> Vec<(&'static str, Miss)> {
+    let mut out: Vec<(&'static str, Miss)> = MINUTES.iter().map(|key| (*key, Miss::default())).collect();
+    for p in night {
+        let (Some(had), Some(average)) = (p.had_points, before.get(&p.player_id)) else { continue };
+        let group = minutes_group(average.line.min);
+        out.iter_mut().filter(|(key, _)| *key == group).for_each(|(_, miss)| miss.add(p.points, had));
+    }
+    out
 }
 
 /// A morning's rows held to the rest of its season: `None` when it is not one of those scored on it.
@@ -387,7 +405,7 @@ mod tests {
         for n in (0..days).step_by(2) {
             lines.push(line(1, "SAS", n, 34.0, 26.0 + (n % 4) as f64));
             lines.push(line(2, "OKC", n, 33.0, 30.0));
-            lines.push(line(3, if n < 6 { "SAS" } else { "OKC" }, n, 20.0, 9.0));
+            lines.push(line(3, if n < 6 { "SAS" } else { "OKC" }, n, 21.0, 9.0));
         }
         let games = (0..days).step_by(2).map(|n| (day(n), "SAS".into(), "OKC".into())).collect();
         let prior = |minutes, pts| Prior { minutes, games: Some(70.0), per_game: line(0, "", 0, 0.0, pts).stats };
@@ -438,6 +456,26 @@ mod tests {
     }
 
     #[test]
+    fn two_models_split_a_night_the_same_way() {
+        let base = bundled().unwrap();
+        // player 3 averages 21 minutes and was projected for 18: the more of that, the lower his line
+        let mut idea = base.clone();
+        idea.near_prior_games = Some(500.0);
+        let runs = run(&[base, idea], &settings(&[0]), 2);
+        let last = |nights: &[Scored]| nights.last().unwrap().clone();
+        let (was, is) = (last(&runs[0]), last(&runs[1]));
+        assert_ne!(was.score.minutes.said, is.score.minutes.said);
+        for night in [&was, &is] {
+            let of: Vec<_> = night.by_average.iter().map(|(key, points)| (*key, points.n)).collect();
+            assert_eq!(of, [("30_up", 2), ("20_to_30", 1), ("10_to_20", 0), ("under_10", 0)]);
+        }
+        let said = |night: &Scored| night.score.groups.iter().find(|g| g.key == "20_to_30").unwrap().points.n;
+        assert_ne!(said(&was), said(&is), "by the minutes said he is in one group, then the other");
+        // ahead of a night there is no split
+        assert!(run(&[bundled().unwrap()], &settings(&[4]), 2)[0].iter().all(|night| night.by_average.is_empty()));
+    }
+
+    #[test]
     fn a_season_that_is_over_is_scored_on_the_rest_of_it_once_a_week() {
         let season = season_of(40);
         let settings = Settings { rest: true, ..settings(&[0]) };
@@ -454,7 +492,7 @@ mod tests {
         assert_eq!(found.iter().map(|r| r.as_of).collect::<Vec<_>>(), [0, 7, 14, 21, 28, 35].map(day));
         // a week in, 16 games are ahead, and nobody has the five behind him to say how many he plays
         assert_eq!((found[1].points.n, found[1].games.n), (3, 0));
-        assert!((found[1].points.had - (27.0 + 30.0 + 9.0)).abs() < 1e-9 && found[1].minutes.had == 34.0 + 33.0 + 20.0);
+        assert!((found[1].points.had - (27.0 + 30.0 + 9.0)).abs() < 1e-9 && found[1].minutes.had == 34.0 + 33.0 + 21.0);
         // at the end two are left, too few to judge a game by, and all three players play both
         assert_eq!((found[5].points.n, found[5].games.n, found[5].games.had), (0, 3, 6.0));
         // one with games still to play says nothing yet

@@ -214,12 +214,12 @@ pub struct ScoreAnswer {
     pub nights: Vec<Night>,
 }
 
-const MINUTES: [&str; 4] = ["30_up", "20_to_30", "10_to_20", "under_10"];
+pub(crate) const MINUTES: [&str; 4] = ["30_up", "20_to_30", "10_to_20", "under_10"];
 const AGES: [&str; 4] = ["22_under", "23_to_24", "25_to_29", "30_up"];
 const GAMES: [&str; 3] = ["under_5", "5_to_19", "20_up"];
 const MISSED: [&str; 3] = ["none", "1_to_4", "5_up"];
 
-fn minutes_group(minutes: f64) -> &'static str {
+pub(crate) fn minutes_group(minutes: f64) -> &'static str {
     MINUTES[[30.0, 20.0, 10.0].iter().position(|from| minutes >= *from).unwrap_or(3)]
 }
 

@@ -289,10 +289,14 @@ cargo run --release --bin replay -- try 2019-20..2026-27 --preseason $C --weight
 Every idea goes on the same scoreboard (`replay::board`): points, minutes, points at his real minutes and the
 chance to play, for tonight, 7 days ahead and 28; points, minutes and games over the rest of the season; what
 the night's three best pickups came to; how many close start-or-sit calls it had right; and tonight's points
-once more by group of players. Its values are picked on what it aims for, and each season is scored on the
-values the *other* seasons pick, so a lucky value earns nothing (`replay::trial`). `--log` adds the run to the
-log, and a run is kept whichever way it went: the point is not to try the same thing twice. `POST
-/v1/experiments` tells the list and the log, and the data platform's Model page shows them. `earlier.json` is
+once more by group of players. Tonight is scored twice, as that morning had it and as the lineups lock with
+the day's injury report out: a rule that reads who is out can be right in one and wrong in the other. An
+idea's values are picked on what it aims for, and each season is scored on the values the *other* seasons
+pick, so a lucky value earns nothing (`replay::trial`). The verdict reads the whole board: better at
+something, and worse at nothing by more than 0.2%, which is what the gate for going live allows
+(`experiments::TOLERATED`). `--log` adds the run to the log, and a run is kept whichever way it went: the
+point is not to try the same thing twice. `POST /v1/experiments` tells the list and the log, and the data
+platform's Ideas page shows them, so a new run is there once the build that has it is live. `earlier.json` is
 what was measured before the scoreboard, on the next game alone.
 
 - A new idea that is code goes into the engine switched off: a coefficient the live file leaves out

@@ -260,7 +260,7 @@ pub async fn morning_try(
 
 /// The ideas for the model, and every run of each on past seasons.
 pub async fn experiments(req: Result<Json<ExperimentsRequest>, JsonRejection>) -> Answer<ExperimentsAnswer> {
-    req.map_err(|e| bad(&e.body_text()))?;
+    let Json(_) = req.map_err(|e| bad(&e.body_text()))?;
     Ok(Json(engine::experiments::bundled().clone()))
 }
 
