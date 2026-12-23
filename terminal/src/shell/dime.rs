@@ -659,7 +659,7 @@ impl Clock {
 }
 
 /// Seconds since 1970 of an ISO 8601 instant with a zone (`Z` or `±hh:mm`); a time with none is UTC.
-fn epoch_seconds(iso: &str) -> Option<i64> {
+pub(super) fn epoch_seconds(iso: &str) -> Option<i64> {
     let (date, time) = iso.split_once(['T', ' '])?;
     let mut d = date.split('-').map(|x| x.parse::<i64>().ok());
     let (y, mo, da) = (d.next()??, d.next()??, d.next()??);

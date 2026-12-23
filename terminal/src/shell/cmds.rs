@@ -1,6 +1,6 @@
 //! The shell's commands. Where you are (`cd`, `ls`, `pwd`) moves only the prompt and `nav` moves
 //! the app (James, 2026-12-21); players (`stats`, `view`, `open`); the writes (`writes.rs`); `dime`
-//! (`dime.rs`); and the shell's own (`help`, `history`, `clear`). A command prints through its
+//! (`dime.rs`); `plays` (`plays.rs`); and the shell's own (`help`, `history`, `clear`). A command prints through its
 //! [`Cx`]; what it reads, it asks the host for.
 
 use std::rc::Rc;
@@ -19,11 +19,11 @@ use super::paths::{
 use super::print::{
     acc, bold, dim, down, err, live, mid, note, plain, up, warn, Block, Doc, Seg, Table,
 };
-use super::{dime, writes, Cx, Failure};
+use super::{dime, plays, writes, Cx, Failure};
 use crate::data::{GameLog, PlayerStats, ViewInput};
 
 /// Each command: its name, what Tab completes after it, and its line in `help`.
-pub(crate) const TABLE: [(&str, ArgKind, &str); 18] = [
+pub(crate) const TABLE: [(&str, ArgKind, &str); 19] = [
     (
         "cd",
         ArgKind::Path,
@@ -82,6 +82,11 @@ pub(crate) const TABLE: [(&str, ArgKind, &str); 18] = [
         ArgKind::None,
         "ask Dime about where the prompt is (and the page behind it); -c follows up",
     ),
+    (
+        "plays",
+        ArgKind::Plays,
+        "a game's plays as they happen: your matchup's in a team, else tonight's",
+    ),
     ("help", ArgKind::Command, "the commands, or one of them"),
     ("history", ArgKind::None, "the lines you ran"),
     ("clear", ArgKind::None, "clear the screen (⌃L)"),
@@ -105,7 +110,7 @@ pub(crate) fn commands(home: &str) -> Vec<(&'static str, ArgKind, &'static str)>
 }
 
 /// What follows each command's name in `help`, in the order of [`TABLE`].
-const USAGE: [&str; 18] = [
+const USAGE: [&str; 19] = [
     " [place | .. | - | ~]",
     " [place | @macro]",
     "",
@@ -120,6 +125,7 @@ const USAGE: [&str; 18] = [
     " <player> [-y | --dry]",
     "",
     " [-c] \"question\"",
+    " [team | player] [-n 20] [--once]",
     " [command]",
     "",
     "",
@@ -147,6 +153,7 @@ pub(crate) async fn run(cx: Cx, cmd: usize, args: Vec<String>, rest: String) {
         "swap" | "start" | "bench" | "add" | "drop" => writes::run(&cx, TABLE[cmd].0, &args).await,
         "macros" => macros(&cx),
         "dime" => dime::run(&cx, &rest).await,
+        "plays" => plays::run(&cx, &args).await,
         "help" => help(&cx, &args),
         "history" => history(&cx),
         _ => {}
@@ -1134,6 +1141,9 @@ fn help(cx: &Cx, args: &[String]) {
         t = t.row(vec![vec![bold(*name), plain(usage)], vec![dim(*about)]]);
     }
     let mut doc = vec![Block::Table(t)];
+    if one.is_some_and(|i| TABLE[i].0 == "plays") {
+        doc.extend(plays::help_doc());
+    }
     if one.is_none() {
         let keys = if cx.home() == "cli" {
             "⇥ completes commands, places and names (any letters of one), ⇥ again walks the choices · → takes the gray guess from your history · ↑↓ history · ⌃L clears · ⌃D quits"

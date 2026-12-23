@@ -23,6 +23,13 @@ use crate::shell::{Failure, Fut, Host, Init, Shell};
 
 type Answered = Result<Value, Failure>;
 
+/// How long a stream that broke waits before it is asked for again, as the live wire asks its
+/// readers to, and the most it waits once that keeps failing.
+const AGAIN: Duration = Duration::from_secs(2);
+const AGAIN_MOST: Duration = Duration::from_secs(60);
+/// How often a stream that waits looks whether it was stopped.
+const HEARS: Duration = Duration::from_millis(100);
+
 /// What reaches the shell's thread.
 pub enum Msg {
     /// What was typed, as a terminal sends it.
@@ -34,7 +41,7 @@ pub enum Msg {
     Wake(u64),
     /// A call's answer.
     Answer(u64, Answered),
-    /// One event of a stream (Dime's answer).
+    /// One event of a stream (Dime's answer, plays).
     Event(u32, Value),
     /// Your teams, read again.
     Teams(Result<Vec<Value>, String>),
@@ -165,31 +172,63 @@ impl Native {
         answer
     }
 
+    /// A stream the shell reads until it ends or is stopped: the word to stop it, and the answer
+    /// its call waits for.
+    fn streamed(&self, stream: u32) -> (u64, Arc<AtomicBool>, Fut<Answered>) {
+        let (id, answer) = self.slot();
+        let stop = Arc::new(AtomicBool::new(false));
+        self.streams.borrow_mut().insert(stream, (id, stop.clone()));
+        (id, stop, answer)
+    }
+
     fn turn(&self, args: &Value) -> Fut<Answered> {
         let (Some(ask), Some(stream)) = (calls::turn(args), args["stream"].as_u64()) else {
             return now(Err(Failure::new("dime's question didn't read")));
         };
         let stream = stream as u32;
-        let (id, answer) = self.slot();
-        let stop = Arc::new(AtomicBool::new(false));
-        self.streams.borrow_mut().insert(stream, (id, stop.clone()));
+        let (id, stop, answer) = self.streamed(stream);
         let (api, to) = (self.api.clone(), self.to.clone());
         std::thread::spawn(move || {
             let tell = |event: Value| to.send(Msg::Event(stream, event)).is_ok();
             tell(json!({ "event": "_sent" }));
-            let ended = api.stream(
-                &ask,
-                || {
-                    tell(json!({ "event": "_open" }));
-                },
-                |event| !stop.load(Ordering::Relaxed) && tell(event),
-            );
+            let opened = || {
+                tell(json!({ "event": "_open" }));
+            };
+            let ended = api.stream(&ask, &stop, opened, tell);
             let _ = to.send(Msg::Answer(id, ended.map(|()| Value::Null)));
         });
         answer
     }
 
-    fn stop_turn(&self, args: &Value) {
+    /// Some games' plays off the live wire, until the shell stops them. The wire ends a stream
+    /// every ten minutes or so, and a network drops one: it is asked for again, and the shell
+    /// reads its games anew each time it is up.
+    fn plays(&self, args: &Value) -> Fut<Answered> {
+        let (Some(ask), Some(stream)) = (calls::plays(args), args["stream"].as_u64()) else {
+            return now(Err(Failure::new("the games to follow didn't read")));
+        };
+        let wire = match self.api.wire() {
+            Ok(w) => w,
+            Err(why) => {
+                return now(Err(Failure {
+                    code: "NO_STREAM".into(),
+                    ..Failure::new(why)
+                }))
+            }
+        };
+        let stream = stream as u32;
+        let (_, stop, answer) = self.streamed(stream);
+        let to = self.to.clone();
+        std::thread::spawn(move || {
+            follow(&wire, &ask, &stop, AGAIN, |event| {
+                to.send(Msg::Event(stream, event)).is_ok()
+            });
+        });
+        answer
+    }
+
+    /// Ends a stream (⌃C): its call is answered now, and its thread stops at the next line it reads.
+    fn stop_stream(&self, args: &Value) {
         let stream = args["stream"].as_u64().unwrap_or(0) as u32;
         if let Some((id, stop)) = self.streams.borrow_mut().remove(&stream) {
             stop.store(true, Ordering::Relaxed);
@@ -208,6 +247,35 @@ impl Native {
         let url = page?;
         browser::open(&url);
         Ok(json!({ "url": url }))
+    }
+}
+
+/// Holds a stream on the live wire until it is stopped or nobody listens, telling of each time it
+/// is up, each event, and each time it is lost.
+fn follow(wire: &Api, ask: &Ask, stop: &AtomicBool, again: Duration, tell: impl Fn(Value) -> bool) {
+    let mut wait = again;
+    loop {
+        let up = Cell::new(false);
+        let opened = || {
+            up.set(true);
+            tell(json!({ "event": "_up" }));
+        };
+        let _ = wire.stream(ask, stop, opened, &tell);
+        if stop.load(Ordering::Relaxed) || !tell(json!({ "event": "_lost" })) {
+            return;
+        }
+        wait = if up.get() {
+            again
+        } else {
+            (wait * 2).min(AGAIN_MOST)
+        };
+        let until = Instant::now() + wait;
+        while Instant::now() < until {
+            if stop.load(Ordering::Relaxed) {
+                return;
+            }
+            std::thread::sleep(until.saturating_duration_since(Instant::now()).min(HEARS));
+        }
     }
 }
 
@@ -265,8 +333,9 @@ impl Host for Native {
             "nav" => now(self.show(calls::page(&self.api.app(), &args))),
             "open" => now(self.show(calls::sheet(&self.api.app(), &args))),
             "dime_turn" => self.turn(&args),
-            "dime_stop" => {
-                self.stop_turn(&args);
+            "plays" => self.plays(&args),
+            "dime_stop" | "plays_stop" => {
+                self.stop_stream(&args);
                 now(Ok(Value::Null))
             }
             _ => self.ask(kind, &args),
@@ -583,6 +652,47 @@ pub fn line(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    /// The wire ends every stream after a while: it is held again, and ⌃C lets it go for good.
+    #[test]
+    fn a_stream_of_plays_is_held_again_until_it_is_stopped() {
+        let wire = TcpListener::bind("127.0.0.1:0").unwrap();
+        let api = Api::new(&format!("http://{}", wire.local_addr().unwrap())).unwrap();
+        let asked = std::thread::spawn(move || {
+            let answer = |status: &str, body: &str| {
+                let (mut s, _) = wire.accept().unwrap();
+                let mut head = [0; 2048];
+                let n = s.read(&mut head).unwrap();
+                write!(s, "HTTP/1.1 {status}\r\nConnection: close\r\n\r\n{body}").unwrap();
+                String::from_utf8_lossy(&head[..n]).into_owned()
+            };
+            let first = answer(
+                "200 OK",
+                "retry: 2000\n\n: ping\n\nevent: plays\ndata: {\"rev\":41}\n\n",
+            );
+            answer("503 Service Unavailable", "too many");
+            answer("200 OK", "event: plays\ndata: {\"rev\":42}\n\n");
+            first
+        });
+        let ask = calls::plays(&json!({ "games": ["0022600400"], "stream": 1 })).unwrap();
+        let (stop, told) = (AtomicBool::new(false), RefCell::new(vec![]));
+        follow(&api, &ask, &stop, Duration::from_millis(5), |event| {
+            stop.store(event["data"]["rev"] == 42, Ordering::Relaxed);
+            told.borrow_mut().push(event);
+            true
+        });
+        let head = asked.join().unwrap();
+        assert!(head.starts_with("GET /v1/live/stream?topics=plays%3A0022600400 "));
+        assert!(!head.to_lowercase().contains("authorization"));
+        let plays = |rev: i64| json!({ "event": "plays", "data": { "rev": rev } });
+        let (up, lost) = (json!({ "event": "_up" }), json!({ "event": "_lost" }));
+        assert_eq!(
+            *told.borrow(),
+            [up.clone(), plays(41), lost.clone(), lost, up, plays(42)]
+        );
+    }
 
     fn ready(answer: &mut Fut<Answered>) -> bool {
         let mut cx = Context::from_waker(Waker::noop());

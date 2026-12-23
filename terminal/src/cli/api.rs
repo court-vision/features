@@ -1,7 +1,8 @@
 //! Court Vision's API, asked over HTTP: an answer in its envelope (`{status, message, data}`), an
-//! error in ours, and Dime's answer as server-sent events.
+//! error in ours, and what is streamed (Dime's answer, the live wire's plays) as server-sent events.
 
 use std::io::{BufRead, BufReader};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use serde_json::Value;
@@ -14,12 +15,14 @@ use crate::shell::Failure;
 const API: &str = "https://api.courtvision.dev";
 /// The app itself, for the pages `nav` and `open` open.
 const APP: &str = "https://www.courtvision.dev";
+/// The live wire, which pushes the plays of tonight's games (gofer's `live-wire`).
+const WIRE: &str = "https://live-wire-production.up.railway.app";
 
 /// An answer that stalls ends as an error. A team's week reads ESPN first, a send writes to it.
 const ANSWER: Duration = Duration::from_secs(60);
 const CONNECT: Duration = Duration::from_secs(15);
-/// Dime's stream says something at least every 15 seconds (a keepalive), so a minute of nothing is
-/// a dropped connection.
+/// A stream says something at least every 20 seconds (a keepalive), so a minute of nothing is a
+/// dropped connection.
 const QUIET: Duration = Duration::from_secs(60);
 
 /// Why the API didn't answer with what was asked.
@@ -144,10 +147,24 @@ impl Api {
     /// An API by its address. A token is never sent in the clear, so only one on this computer may
     /// go without https.
     pub fn new(base: &str) -> Result<Api, String> {
+        Api::at(base, "CV_API")
+    }
+
+    /// The live wire `CV_WIRE` names, or this API's. It knows no accounts, so it gets no token.
+    pub fn wire(&self) -> Result<Api, String> {
+        match std::env::var("CV_WIRE") {
+            Ok(wire) if !wire.trim().is_empty() => Api::at(&wire, "CV_WIRE"),
+            _ if loopback(&self.base) => Api::at("http://localhost:8083", "CV_WIRE"),
+            _ => Api::at(WIRE, "CV_WIRE"),
+        }
+    }
+
+    /// `named` is the variable that gives the address, for the words when it is no good.
+    fn at(base: &str, named: &str) -> Result<Api, String> {
         let base = base.trim().trim_end_matches('/').to_string();
         let safe = base.starts_with("https://") || (base.starts_with("http://") && loopback(&base));
         if !safe {
-            return Err(format!("CV_API has to be an https address, not {base}"));
+            return Err(format!("{named} has to be an https address, not {base}"));
         }
         let config = || {
             Agent::config_builder()
@@ -244,12 +261,14 @@ impl Api {
         envelope(status, &text)
     }
 
-    /// Asks for a stream of server-sent events, handing each to `on` (false stops the reading).
-    /// `opened` runs once the answer began. Ends well only after the stream's `done`; an error once
-    /// it has begun is a cut stream, whose turn goes on without us.
+    /// Asks for a stream of server-sent events, handing each to `on` (false stops the reading, and
+    /// so does `stop`, heard at the next line, a keepalive's too). `opened` runs once the answer
+    /// began. Ends well only when stopped or after the stream's `done`; an error once it has begun
+    /// is a cut stream: a turn of Dime's goes on without us, the live wire is asked again.
     pub fn stream(
         &self,
         ask: &Ask,
+        stop: &AtomicBool,
         opened: impl FnOnce(),
         mut on: impl FnMut(Value) -> bool,
     ) -> Result<(), Failure> {
@@ -271,6 +290,9 @@ impl Api {
         };
         let mut events = Events::default();
         for line in BufReader::new(sent.into_body().into_reader()).split(b'\n') {
+            if stop.load(Ordering::Relaxed) {
+                return Ok(());
+            }
             let line = line.map_err(|e| cut(e.to_string()))?;
             let Some(event) = events.line(&String::from_utf8_lossy(&line)) else {
                 continue;

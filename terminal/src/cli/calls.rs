@@ -111,6 +111,22 @@ pub fn call(kind: &str, a: &Value, zone: &str) -> Option<Call> {
                 .query("limit", 12),
             Answer::Field("players"),
         ),
+        "games" => {
+            let night = a["date"].as_str().map_or_else(tonight, str::to_string);
+            (Ask::get(format!("/v1/games/{night}")), Answer::Data)
+        }
+        "team_games" => (
+            Ask::get(format!("/v1/teams/{}/schedule", a["team"].as_str()?))
+                .query("limit", WHOLE_SEASON),
+            Answer::OrNull,
+        ),
+        "game_plays" => {
+            let (night, id) = (a["date"].as_str()?, a["gameId"].as_str()?);
+            (
+                Ask::get(format!("/v1/games/{night}/{id}/plays")),
+                Answer::OrNull,
+            )
+        }
         "dime_new" => {
             let body = team.map_or(json!({}), |id| json!({ "team_id": id }));
             (
@@ -126,6 +142,39 @@ pub fn call(kind: &str, a: &Value, zone: &str) -> Option<Call> {
         ask: Ask { signed, ..ask },
         answer,
     })
+}
+
+/// More games than a team plays: the schedule route's most.
+const WHOLE_SEASON: u32 = 200;
+
+/// Tonight's date as the NBA's games have it: until 6 AM Eastern it is still last night's (the
+/// API's `nba_date_et`).
+fn tonight() -> String {
+    night_of(jiff::Timestamp::now())
+}
+
+fn night_of(at: jiff::Timestamp) -> String {
+    // A computer without the world's time zones is an hour off half the year.
+    let eastern = jiff::tz::TimeZone::get("America/New_York")
+        .unwrap_or_else(|_| jiff::tz::TimeZone::fixed(jiff::tz::offset(-5)));
+    let there = at.to_zoned_datetime(eastern);
+    let day = there.date();
+    let night = if there.hour() < 6 {
+        day.yesterday().unwrap_or(day)
+    } else {
+        day
+    };
+    night.to_string()
+}
+
+/// The live wire's stream of some games' plays.
+pub fn plays(a: &Value) -> Option<Ask> {
+    let games = a["games"].as_array()?.iter();
+    let topics: Option<Vec<String>> = games
+        .map(|id| Some(format!("plays:{}", id.as_str()?)))
+        .collect();
+    let topics = topics.filter(|t| !t.is_empty())?.join(",");
+    Some(Ask::get("/v1/live/stream").query("topics", topics))
 }
 
 /// One of Dime's turns: the question, and where it was asked from.
@@ -333,6 +382,21 @@ mod tests {
             "GET /v1/players/stats?espn_id=5104157",
         );
         is(
+            "games",
+            json!({ "date": "2026-12-22" }),
+            "GET /v1/games/2026-12-22?",
+        );
+        is(
+            "team_games",
+            json!({ "team": "SAS" }),
+            "GET /v1/teams/SAS/schedule?limit=200",
+        );
+        is(
+            "game_plays",
+            json!({ "date": "2026-12-22", "gameId": "0022600400" }),
+            "GET /v1/games/2026-12-22/0022600400/plays?",
+        );
+        is(
             "search",
             json!({ "q": "wemb" }),
             "GET /v1/players/search?q=wemb&limit=12",
@@ -462,5 +526,30 @@ mod tests {
                 json!({ "id": 40, "name": "Team 40", "note": "YAHOO · PTS?" }),
             ]
         );
+    }
+
+    #[test]
+    fn a_night_lasts_until_six_in_the_east() {
+        let at = |t: &str| night_of(t.parse().unwrap());
+        assert_eq!(at("2026-12-23T03:30:00Z"), "2026-12-22");
+        assert_eq!(at("2026-12-23T10:59:00Z"), "2026-12-22");
+        assert_eq!(at("2026-12-23T11:00:00Z"), "2026-12-23");
+        // Summer time.
+        assert_eq!(at("2027-04-01T10:00:00Z"), "2027-04-01");
+    }
+
+    #[test]
+    fn plays_are_asked_of_the_wire_by_game() {
+        let ask = plays(&json!({ "games": ["0022600400", "0022600401"], "stream": 3 })).unwrap();
+        assert_eq!(
+            (ask.path.as_str(), ask.query[0].1.as_str(), ask.signed),
+            (
+                "/v1/live/stream",
+                "plays:0022600400,plays:0022600401",
+                false
+            )
+        );
+        assert_eq!(plays(&json!({ "games": [], "stream": 3 })), None);
+        assert_eq!(plays(&json!({ "games": [null], "stream": 3 })), None);
     }
 }

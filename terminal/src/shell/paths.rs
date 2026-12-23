@@ -715,7 +715,8 @@ pub struct Completion {
 }
 
 /// What each command takes, for Tab: a path, one player (any the desk shows), your players (one or
-/// two, with macros and flags), an add (a free agent, then `drop` and one of yours), a command.
+/// two, with macros and flags), an add (a free agent, then `drop` and one of yours), a command,
+/// whose plays (a player, an NBA team).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ArgKind {
     Path,
@@ -723,6 +724,7 @@ pub enum ArgKind {
     Roster,
     Add,
     Command,
+    Plays,
     None,
 }
 
@@ -977,6 +979,7 @@ pub fn complete(c: &CompleteIn) -> Option<Completion> {
 
     match kind {
         ArgKind::None => None,
+        ArgKind::Plays => super::plays::complete(c, arg_start, word_start),
         ArgKind::Command => {
             if arg.contains(char::is_whitespace) {
                 return None;
