@@ -416,9 +416,10 @@ pub(crate) async fn ask_chips(cx: &Cx, chips: &[Proposed]) {
             "Dime proposed {what}: nobody to ask here, so they wait on the AI desk"
         ))]);
     }
-    cx.on_interrupt(Interrupt::Cancel);
     let teams = cx.teams().await;
     for (i, c) in chips.iter().enumerate() {
+        // A send before holds ⌃C for itself; each plan is asked with ⌃C ending the job again.
+        cx.on_interrupt(Interrupt::Cancel);
         let head = if k > 1 {
             format!("  ◆ {} of {k} · ", i + 1)
         } else {

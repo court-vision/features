@@ -2104,3 +2104,35 @@ fn a_no_at_one_of_dimes_moves_asks_the_next_and_ctrl_c_stops_them() {
     assert_eq!(forgot, vec![json!(91), json!(92)]);
     assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯");
 }
+
+#[test]
+fn ctrl_c_stops_the_next_of_dimes_moves_after_one_was_sent() {
+    let mut t = term();
+    t.host.answer("plan", |args| {
+        Ok(chip_plan(args["op"]["proposal"].as_i64().unwrap()))
+    });
+    t.host.answer("send", |_| {
+        Ok(json!({ "ok": true, "message": "", "ms": 400 }))
+    });
+    answer_with(
+        &mut t,
+        vec![
+            chip(
+                95,
+                "lineup",
+                "proposed",
+                "Start Victor Wembanyama at C on Tue",
+            ),
+            chip(96, "lineup", "proposed", "Bench Tyrese Maxey on Thu"),
+        ],
+    );
+    // The send holds ⌃C; the next plan, still waiting, must not.
+    t.host.hold("plan");
+    t.run("y");
+    assert_eq!(t.host.calls_of("send").len(), 1);
+    assert!(t.all().contains("◆ 2 of 2 · Bench Tyrese Maxey on Thu"));
+    t.keys("\x03");
+    let s = t.screen();
+    assert!(!s.iter().any(|r| r.contains("planning…")), "{s:?}");
+    assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯");
+}
