@@ -653,7 +653,7 @@ fn seat_row(cx: &Cx, seat: &Seat) -> Vec<Vec<Seg>> {
 /// Prints why when it names none, or several.
 pub(crate) async fn name_player(cx: &Cx, cmd: &str, q: &str) -> Option<ShellPlayer> {
     if q.is_empty() {
-        cx.print(vec![err(cmd, format!("name a player: {cmd} wemby"))]);
+        cx.print(vec![err(cmd, format!("name a player: {cmd} wembanyama"))]);
         return None;
     }
     if q.starts_with('@') {
