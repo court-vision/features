@@ -216,13 +216,24 @@ fn first_of(night: &Night, players: &[ShellPlayer]) -> usize {
     best.map_or(0, |(i, _)| i)
 }
 
-/// The night, and which of its games was asked for; the player named, if one was.
+/// What was asked for.
+struct Found {
+    night: Night,
+    /// Its place in the night.
+    at: usize,
+    /// It is tonight, and not every game is over: the night is followed.
+    going: bool,
+    /// The player named, if one was: his team, his id and his name.
+    him: Option<(String, i64, String)>,
+}
+
+/// The night, and which of its games was asked for.
 async fn find(
     cx: &Cx,
     name: &str,
     day: Option<&str>,
     players: &[ShellPlayer],
-) -> Result<(Night, usize, Option<(String, i64, String)>), String> {
+) -> Result<Found, String> {
     let mut him = None;
     let pair = if name.is_empty() {
         None
@@ -238,18 +249,26 @@ async fn find(
         him = p.nba_id.map(|id| (team.code.to_string(), id, p.name));
         Some((team, None))
     };
+    let tonight = night(cx, None).await?;
     let date = match (day, pair) {
         (Some(word), _) => Some(dated(cx, word).await?),
         (None, None) => None,
         // Tonight's, else the last they played.
         (None, Some((team, against))) => {
-            Some(game_for(cx, team, against).await?.0.game_date).filter(|d| !d.is_empty())
+            Some(game_for(cx, &tonight, team, against).await?.0.game_date)
         }
+    }
+    .filter(|d| !d.is_empty() && *d != tonight.date);
+    // Only tonight's is followed: a night to come has nothing to say yet, and a game put off stays
+    // to tip for good.
+    let going = date.is_none() && tonight.games.iter().any(|g| g.status != "final");
+    let when = || match &date {
+        Some(d) => format!("on {}", day_text(d)),
+        None => "tonight".into(),
     };
-    let all = night(cx, date.as_deref()).await?;
-    let when = || match (&date, day) {
-        (Some(d), Some(_)) => format!("on {}", day_text(d)),
-        _ => "tonight".into(),
+    let all = match &date {
+        Some(d) => night(cx, Some(d)).await?,
+        None => tonight,
     };
     if all.games.is_empty() {
         let hint = if day.is_none() {
@@ -274,7 +293,12 @@ async fn find(
                 })?
         }
     };
-    Ok((all, at, him))
+    Ok(Found {
+        night: all,
+        at,
+        going,
+        him,
+    })
 }
 
 async fn game(cx: &Cx, name: &str, day: Option<&str>) {
@@ -293,20 +317,15 @@ async fn game(cx: &Cx, name: &str, day: Option<&str>) {
         None => Default::default(),
     };
     cx.live(vec![note("finding the game…")]);
-    let (all, at, him) = match find(cx, name, day, &players).await {
+    let Found {
+        night: all,
+        at,
+        going,
+        him,
+    } = match find(cx, name, day, &players).await {
         Ok(found) => found,
         Err(why) => return fail(why),
     };
-    // A night to come, or one with a game put off, isn't followed: only tonight's is.
-    let going = all.games.iter().any(|g| g.status != "final");
-    let follow = going
-        && match day {
-            None if name.is_empty() => true,
-            _ => match night(cx, None).await {
-                Ok(tonight) => tonight.date == all.date,
-                Err(why) => return fail(why),
-            },
-        };
     if let Some((_, id, name)) = &him {
         let name = name.clone();
         let side = Side::Asked;
@@ -321,11 +340,11 @@ async fn game(cx: &Cx, name: &str, day: Option<&str>) {
         },
     });
     let ids: Vec<String> = all.games.iter().filter_map(|g| g.game_id.clone()).collect();
-    let mut view = GameView::new(all, at, follow, people, look);
+    let mut view = GameView::new(all, at, going, people, look);
     if let Some((team, id, _)) = &him {
         view.point(team, *id);
     }
-    show(cx, view, follow.then_some(ids)).await;
+    show(cx, view, going.then_some(ids)).await;
 }
 
 /// The view on the screen until it is closed: it is handed what it asks for and what is pushed.

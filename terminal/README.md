@@ -37,7 +37,8 @@ cv logout
   there is nobody to ask, it sends only with `-y`.
 - **`nav` and `open`** print the address and open it in your browser (over SSH they only print it).
 - **`plays`** needs no sign-in outside a team's folder. It follows the live wire until the games end
-  or ⌃C; into a pipe it prints what has happened so far.
+  or ⌃C; into a pipe it prints what has happened so far. Words after the name keep only some kinds of
+  play: `plays spurs rebounds`, `plays wembanyama threes blocks`, `plays steals`.
 - `CV_API` points it at another API (https, or one on this computer), `CV_WIRE` at another live wire
   and `CV_APP` at another app; each API has a sign-in of its own. `NO_COLOR` turns the colors off.
 

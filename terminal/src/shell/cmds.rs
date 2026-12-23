@@ -177,7 +177,7 @@ const USAGE: [&str; 26] = [
     " [day] [--pos C] [--n 15] [--waivers | --free]",
     "",
     " [day | 12/25]",
-    " [team | player] [-n 20] [--once]",
+    " [team | player] [threes blocks] [-n 20]",
     " [player | --league]",
     " <player>",
     " <player> | [game] [team | player] [day]",

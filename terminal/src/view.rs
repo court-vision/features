@@ -765,7 +765,7 @@ fn even_rows(n: usize, fit: u16) -> usize {
 
 /// Lays cells out left to right, `gap` columns apart, in as few rows as fit in `width`, with
 /// the rows kept about even (no lone cell on the last row when the rows above could share).
-fn wrap(cells: Vec<Vec<Span<'static>>>, width: u16, gap: u16) -> Vec<Line<'static>> {
+pub(crate) fn wrap(cells: Vec<Vec<Span<'static>>>, width: u16, gap: u16) -> Vec<Line<'static>> {
     let widths: Vec<usize> = cells
         .iter()
         .map(|c| c.iter().map(Span::width).sum())

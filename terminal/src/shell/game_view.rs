@@ -23,14 +23,14 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use super::dime::epoch_seconds;
 use super::plays::{
-    clock_text, day_text, hang, lay, lines_of, now, period_name, team_of, Change, Game, Keep, Laid,
-    Line, Look, Night, People, Person, Play, Plays, Side, KEPT,
+    clock_text, day_text, hang, lay, lines_of, now, period_name, said, team_of, Change, Game, Keep,
+    Kind, Laid, Line, Look, Night, People, Person, Plays, Side, KEPT,
 };
 use super::print::{self, dim, plain, Seg};
 use crate::data::{PlayerStats, ViewInput};
 use crate::view::{
-    fit_sides, middle, num, too_small, Flow, Key, Screen, StatsView, ACCENT, FORM, MUTED, SOFT,
-    TEXT, UP,
+    fit_sides, middle, num, too_small, wrap, Flow, Key, Screen, StatsView, ACCENT, FORM, MUTED,
+    SOFT, TEXT, UP,
 };
 
 /// A live game's own read is asked for again once a push finds it this many seconds old.
@@ -635,7 +635,9 @@ pub(super) struct GameView {
     turned: bool,
     /// The player each box's cursor is on (None: the first).
     on: [Option<i64>; 2],
-    scoring: bool,
+    /// The kinds of play listed (none: every play), and whether their line is open to pick from.
+    kinds: Vec<Kind>,
+    picking: bool,
     who: Who,
     /// The play the cursor is on (None: the newest, whichever it is).
     play: Option<i64>,
@@ -696,7 +698,8 @@ impl GameView {
             sort: Col::Fpts,
             turned: false,
             on: [None, None],
-            scoring: false,
+            kinds: vec![],
+            picking: false,
             who: Who::All,
             play: None,
             top: Cell::new(None),
@@ -1111,7 +1114,8 @@ impl GameView {
             .unwrap_or(0)
     }
 
-    fn takes(&self, p: &Play) -> bool {
+    /// Which plays are listed; `kinds` of whoever is picked.
+    fn keep(&self, kinds: Vec<Kind>) -> Keep {
         let people: People = match &self.who {
             Who::Player(id, name) => {
                 let person = Person {
@@ -1126,16 +1130,15 @@ impl GameView {
             }
             _ => People::new(),
         };
-        let keep = Keep {
-            scoring: self.scoring,
+        Keep {
+            kinds,
+            team: match self.who {
+                Who::Team(side) => Some(self.held().team(side).into()),
+                _ => None,
+            },
             theirs_only: matches!(self.who, Who::Whose(_) | Who::Player(..)),
             people,
-        };
-        let team = match self.who {
-            Who::Team(side) => Some(self.held().team(side)),
-            _ => None,
-        };
-        keep.takes(p) && team.is_none_or(|t| p.team.as_deref() == Some(t))
+        }
     }
 
     /// The plays listed, newest first, under their periods. A period's points, and who a basket put
@@ -1166,7 +1169,8 @@ impl GameView {
                 leader = ahead;
             }
         }
-        let kept = all.iter().filter(|p| self.takes(p));
+        let keep = self.keep(self.kinds.clone());
+        let kept = all.iter().filter(|p| keep.takes(p));
         let lines = lines_of(0, false, kept.map(|p| (p.clone(), false)).collect());
         let mut items: Vec<Item> = vec![];
         let mut under = None;
@@ -1290,6 +1294,10 @@ impl GameView {
     fn listed_anew(&mut self) {
         self.play = None;
         self.top.set(None);
+        self.show_plays();
+    }
+
+    fn show_plays(&mut self) {
         if self.seen.get() & Pane::Plays.bit() == 0 {
             self.focus = Pane::Plays;
         }
@@ -1313,7 +1321,8 @@ impl GameView {
             Pane::Margin => {}
         };
         match key {
-            Key::Esc | Key::Char('q') => return Flow::Quit,
+            Key::Char('q') => return Flow::Quit,
+            Key::Esc if !self.picking => return Flow::Quit,
             Key::Tab => self.cycle(false),
             Key::BackTab => self.cycle(true),
             Key::Char('[') => self.game_by(true),
@@ -1339,7 +1348,21 @@ impl GameView {
                 self.on = [None, None];
             }
             Key::Char('f') => {
-                self.scoring = !self.scoring;
+                self.picking = !self.picking;
+                if self.picking {
+                    self.show_plays();
+                }
+            }
+            Key::Esc => self.picking = false,
+            Key::Char('0') => {
+                self.kinds.clear();
+                self.listed_anew();
+            }
+            Key::Char(c @ '1'..='9') => {
+                let picked = Kind::ALL[c as usize - '1' as usize];
+                let is = |k: &Kind| self.kinds.contains(k) != (*k == picked);
+                self.kinds = Kind::ALL.into_iter().filter(is).collect();
+                self.picking = true;
                 self.listed_anew();
             }
             Key::Char('t') => self.next_who(),
@@ -2065,8 +2088,8 @@ impl GameView {
     fn narrowed(&self) -> Option<String> {
         let h = self.held();
         let mut says: Vec<String> = vec![];
-        if self.scoring {
-            says.push("scoring".into());
+        if !self.kinds.is_empty() {
+            says.push(said(&self.kinds, "and"));
         }
         match &self.who {
             Who::All => {}
@@ -2078,13 +2101,47 @@ impl GameView {
         (!says.is_empty()).then(|| says.join(" · "))
     }
 
+    /// The kinds of play to pick from, by number, with how many there are of whoever is picked: with
+    /// one player picked they read as his line.
+    fn picker(&self, width: u16) -> Vec<Row<'static>> {
+        let plays = &self.held().plays.plays;
+        let cells = Kind::ALL.into_iter().enumerate().map(|(i, k)| {
+            let keep = self.keep(vec![k]);
+            let n = plays.iter().filter(|p| keep.takes(p)).count();
+            let style = if self.kinds.contains(&k) {
+                Style::new()
+                    .fg(ACCENT)
+                    .add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
+            } else if n == 0 {
+                Style::new().fg(MUTED)
+            } else {
+                Style::new().fg(SOFT)
+            };
+            vec![
+                Span::styled(format!("{} ", i + 1), Style::new().fg(MUTED)),
+                Span::styled(k.word(), style),
+                Span::styled(format!(" {n}"), Style::new().fg(MUTED)),
+            ]
+        });
+        let mut rows = wrap(cells.collect(), width.saturating_sub(2), 3);
+        for r in &mut rows {
+            r.spans.insert(0, Span::raw(" "));
+        }
+        rows
+    }
+
     fn draw_plays(&self, f: &mut Frame, area: Rect) {
         let h = self.held();
         let items = self.items();
         // The rows each takes, and those on screen: they hold their place while plays come in over
         // them, and follow the cursor.
         let width = area.width.saturating_sub(2);
-        let room = area.height.saturating_sub(2) as usize;
+        let picker = if self.picking {
+            self.picker(width)
+        } else {
+            vec![]
+        };
+        let room = (area.height.saturating_sub(2) as usize).saturating_sub(picker.len());
         let cursor = items
             .iter()
             .position(|i| matches!(i, Item::Line { id, .. } if self.play.is_none_or(|p| p == *id)));
@@ -2140,8 +2197,11 @@ impl GameView {
             vec![]
         };
         let block = self.frame(Pane::Plays, title, right, area.width);
-        let inner = block.inner(area);
+        let [picks, inner] =
+            Layout::vertical([Constraint::Length(picker.len() as u16), Constraint::Fill(1)])
+                .areas(block.inner(area));
         f.render_widget(block, area);
+        f.render_widget(Paragraph::new(picker), picks);
         if items.is_empty() {
             let read = &h.plays_read;
             let why = if h.to_tip() {
@@ -2151,7 +2211,7 @@ impl GameView {
             } else if !read.done {
                 "reading the plays…".into()
             } else if self.narrowed().is_some() && !h.plays.plays.is_empty() {
-                "none yet".into()
+                self.keep(self.kinds.clone()).none()
             } else if h.over() {
                 "no plays are kept of this game".into()
             } else {
@@ -2405,7 +2465,7 @@ impl GameView {
             ],
             Pane::Plays => vec![
                 ("↑↓", "play"),
-                ("f", if self.scoring { "all" } else { "scoring" }),
+                ("f", "which"),
                 ("t", "whose"),
                 ("p", "his plays"),
                 ("⏎", "his season"),

@@ -607,7 +607,10 @@ fn build(input: &GridInput, part: Part) -> WeekGrid {
         }
     }
     let pool: Vec<&SourcePlayer> = roster.iter().copied().chain(incomers.iter().copied()).collect();
-    let in_ids: HashSet<i64> = incomers.iter().map(|p| p.id).collect();
+    // Whether this is a previewed free agent's own entry. He can be on the roster too: dropped after
+    // tonight's games began, he is on today's still, and back among the free agents. Then he has two
+    // entries, and each day belongs to one of them.
+    let coming = |p: &SourcePlayer| incoming.iter().any(|x| std::ptr::eq(&x.player, p));
     let roster_on = |day: usize| -> Vec<&SourcePlayer> {
         match stood_on(day) {
             Some(stood) => roster.iter().copied().filter(|p| stood.contains_key(&p.id)).collect(),
@@ -622,6 +625,7 @@ fn build(input: &GridInput, part: Part) -> WeekGrid {
     let pool_on = |day: usize| -> Vec<&SourcePlayer> {
         let mut out = roster_on(day);
         if let Some(x) = in_on(day) {
+            out.retain(|p| p.id != x.player.id);
             out.push(&x.player);
         }
         out
@@ -636,9 +640,15 @@ fn build(input: &GridInput, part: Part) -> WeekGrid {
         .filter_map(|id| roster.iter().copied().find(|p| p.id == id))
         .collect();
     let out_ids: HashSet<i64> = outgoing.iter().map(|p| p.id).collect();
-    // A previewed free agent on a day he isn't on the roster (outside his stretch).
-    let off_roster =
-        |p: &SourcePlayer, day: usize| in_ids.contains(&p.id) && in_on(day).map(|x| x.player.id) != Some(p.id);
+    // A player on a day he isn't on the roster: a previewed free agent outside his stretch, or one of
+    // yours who has left, or whose day the previewed free agent's own entry has.
+    let off_roster = |p: &SourcePlayer, day: usize| {
+        let here = in_on(day).map(|x| x.player.id) == Some(p.id);
+        if coming(p) {
+            return !here;
+        }
+        kind(day) != DayKind::Past && (here || gone_ids.contains(&p.id) || !rostered(p.id, day))
+    };
     // Today, a player whose game has started can't be moved.
     let mut locked_today: HashSet<i64> = HashSet::new();
     if let Some(t) = today_index {
@@ -727,9 +737,7 @@ fn build(input: &GridInput, part: Part) -> WeekGrid {
 
     let cell_for = |p: &SourcePlayer, d: &WeekDay| -> GridCell {
         let g = game_on(p, d.index);
-        let off_day = d.kind != DayKind::Past
-            && (gone_ids.contains(&p.id) || (!in_ids.contains(&p.id) && !rostered(p.id, d.index)));
-        let Some(g) = g.filter(|_| !off_roster(p, d.index) && !off_day) else { return GridCell::none() };
+        let Some(g) = g.filter(|_| !off_roster(p, d.index)) else { return GridCell::none() };
         let base = |state: CellState, value: Option<f64>, counts: bool, tag: Option<CellTag>| {
             let seen = GridCell { state, value, counts, tag, ..GridCell::none() };
             if part == Part::Totals {
@@ -838,7 +846,7 @@ fn build(input: &GridInput, part: Part) -> WeekGrid {
         |p: &SourcePlayer| GridRow { later: Some(true), ..row_for(p, RowKind::Player, None, "—".to_string()) };
 
     // ---- rows, in the selected day's slot order ----
-    let by_id: HashMap<i64, &SourcePlayer> = pool.iter().map(|p| (p.id, *p)).collect();
+    let by_id: HashMap<i64, &SourcePlayer> = pool.iter().rev().map(|p| (p.id, *p)).collect();
     let mut rows: Vec<GridRow> = Vec::new();
     let has_row = |rows: &[GridRow], id: i64| rows.iter().any(|r| r.player_id == Some(id));
     if let Some(view_stood) = stood_on(view_day) {
@@ -915,7 +923,7 @@ fn build(input: &GridInput, part: Part) -> WeekGrid {
             for k in 0..s.count.max(0) as usize {
                 rows.push(match here.get(k) {
                     Some(p) => {
-                        let row_kind = if in_ids.contains(&p.id) { RowKind::Incoming } else { RowKind::Player };
+                        let row_kind = if coming(p) { RowKind::Incoming } else { RowKind::Player };
                         row_for(p, row_kind, Some(s.slot_id), slot_name(s.slot_id))
                     }
                     None => open_row(s.slot_id, k, n),
@@ -978,6 +986,13 @@ fn build(input: &GridInput, part: Part) -> WeekGrid {
     }
 
     // ---- totals ----
+    let player_of = |r: &GridRow| {
+        let id = r.player_id?;
+        if r.kind == RowKind::Incoming {
+            return incomers.iter().copied().find(|p| p.id == id);
+        }
+        by_id.get(&id).copied()
+    };
     let you: Vec<DayTotal> = days
         .iter()
         .map(|d| {
@@ -985,7 +1000,7 @@ fn build(input: &GridInput, part: Part) -> WeekGrid {
             let mut projected = 0.0;
             let mut starts = 0;
             for r in &rows {
-                let Some(p) = r.player_id.and_then(|id| by_id.get(&id)) else { continue };
+                let Some(p) = player_of(r) else { continue };
                 let c = &r.cells[d.index];
                 if !c.counts {
                     continue;
@@ -1213,7 +1228,7 @@ fn build(input: &GridInput, part: Part) -> WeekGrid {
                         player_id: p.id,
                         cell: cell_for(p, d),
                         staged,
-                        incoming: in_ids.contains(&p.id),
+                        incoming: coming(p),
                         shifted: Some(shifted_by_day[d.index].contains(&p.id)),
                         outgoing: None,
                         dropped: None,
