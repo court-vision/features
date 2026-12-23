@@ -45,6 +45,8 @@ use crate::congestion::{self, active_slots, ESPN_POSITIONS};
 use crate::draft_lineup::{self, Drafted, Lineup, Who};
 use crate::fit::{build_fit_model, draftable_tier_size, FitModel, Need, Scores};
 use crate::playoffs::{playoff_schedule, playoff_window, Schedule};
+use crate::scoring::CATEGORY_VALUE_SCALE;
+use crate::stats::category_value;
 use crate::valuation::{
     check_categories, check_weights, value_pool, Category, Format, LeagueModel, ProjectedPlayer, StatLine, Valued,
     Weights, DEFAULT_GAMES, DEFAULT_LEAGUE_SIZE, DEFAULT_ROSTER_SIZE,
@@ -63,9 +65,6 @@ const DEFAULT_STARTERS: usize = 10;
 const AVAILABILITY_MIN_THRESHOLD: i64 = 3;
 /// How old the engine's state may be and still price a board (`live_projection.FRESH_DAYS`).
 pub const FRESH_DAYS: i64 = 2;
-/// The category index: `max(0, 25 + 5 x z_sum)`.
-const CATEGORY_VALUE_OFFSET: f64 = 25.0;
-const CATEGORY_VALUE_SCALE: f64 = 5.0;
 /// The most seats a lineup may carry and the most teams a room may seat.
 const MAX_SEATS: i64 = 64;
 pub(crate) const MAX_TEAMS: i64 = 64;
@@ -919,10 +918,6 @@ struct Terms<'a, 'c> {
     congestion: f64,
     congestion_detail: String,
     score: f64,
-}
-
-fn category_value(z_sum: f64) -> f64 {
-    pyfloat::max(0.0, round(CATEGORY_VALUE_OFFSET + CATEGORY_VALUE_SCALE * z_sum, VALUE_DECIMALS))
 }
 
 fn descending(a: f64, b: f64) -> Ordering {

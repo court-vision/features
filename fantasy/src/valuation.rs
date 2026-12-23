@@ -36,6 +36,7 @@ use engine::pyfloat;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::stats::category_value;
 use crate::Refused;
 
 /// Per-game variance over mean on 2025-26 game logs (counting), and variance per attempt of makes
@@ -72,9 +73,6 @@ pub const NBA_SEASON_GAMES: f64 = 82.0;
 pub const DEFAULT_PLAYOFF_WEIGHT: f64 = 2.0;
 /// Fewer expected games than this in the scored season and he is not coming back.
 const FILL_MIN_GAMES: f64 = 0.5;
-/// The category index: `max(0, OFFSET + SCALE x z_sum)`, a points-like scale.
-const CATEGORY_VALUE_OFFSET: f64 = 25.0;
-const CATEGORY_VALUE_SCALE: f64 = 5.0;
 
 const VALUE_DECIMALS: usize = 1;
 const Z_DECIMALS: usize = 3;
@@ -669,7 +667,8 @@ fn fills(players: &[ProjectedPlayer], model: &LeagueModel, missed: &[f64], scale
     )
 }
 
-fn clean(x: f64, decimals: usize) -> f64 {
+/// Python's `round(x, digits) or 0.0`: a figure never reads as negative zero.
+pub(crate) fn clean(x: f64, decimals: usize) -> f64 {
     let r = pyfloat::round(x, decimals);
     if r == 0.0 {
         0.0
@@ -743,8 +742,7 @@ fn value_categories(players: &[ProjectedPlayer], model: &LeagueModel) -> Vec<Val
                 .map(|(c, v)| (c.key.clone(), clean(*v, Z_DECIMALS)))
                 .collect();
             let z_sum = clean(scores.sums[i], Z_DECIMALS);
-            let index =
-                pyfloat::max(0.0, pyfloat::round(CATEGORY_VALUE_OFFSET + CATEGORY_VALUE_SCALE * z_sum, VALUE_DECIMALS));
+            let index = category_value(z_sum);
             Valued {
                 id: p.id,
                 value: index,

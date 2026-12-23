@@ -89,7 +89,7 @@ pub struct PlanRequest {
     pub time_limit: f64,
 }
 
-fn default_rehold() -> i64 {
+pub(crate) fn default_rehold() -> i64 {
     2
 }
 

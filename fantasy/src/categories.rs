@@ -18,7 +18,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::odds::erf;
+use crate::scoring::phi_normal;
 use crate::valuation::Category;
 
 /// A side's totals so far, as the matchup read holds them.
@@ -172,10 +172,6 @@ pub fn races(categories: &[Category], base: &[Base; 2], fin: [&BTreeMap<String, 
     out
 }
 
-fn phi(z: f64) -> f64 {
-    0.5 * (1.0 + erf(z / std::f64::consts::SQRT_2))
-}
-
 /// One race's end: (the chance it is won, the chance it ends level).
 type Outcome = (f64, f64);
 
@@ -192,10 +188,10 @@ fn outcome(diff: f64, var: f64, higher_is_better: bool, whole: bool) -> Outcome 
     }
     let sd = var.sqrt();
     if !whole {
-        return (phi(diff / sd), 0.0);
+        return (phi_normal(diff / sd), 0.0);
     }
-    let win = phi((diff - 0.5) / sd);
-    (win, (phi((diff + 0.5) / sd) - win).max(0.0))
+    let win = phi_normal((diff - 0.5) / sd);
+    (win, (phi_normal((diff + 0.5) / sd) - win).max(0.0))
 }
 
 /// How much of a side's week is still to come: the middle of its counting categories' shares still

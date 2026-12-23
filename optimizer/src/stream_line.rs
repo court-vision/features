@@ -32,10 +32,6 @@ pub const MIN_GAIN: f64 = 1.0;
 pub const MAX_MATCHUPS: usize = 32;
 pub const MOST_LANES: i64 = 16;
 
-fn default_rehold() -> i64 {
-    2
-}
-
 fn default_max_lanes() -> i64 {
     MAX_LANES
 }
@@ -85,7 +81,7 @@ pub struct LineRequest {
     pub free_agents: Vec<LineFreeAgent>,
     pub matchups: Vec<LineMatchup>,
     pub slot_counts: Vec<(i64, i64)>,
-    #[serde(default = "default_rehold")]
+    #[serde(default = "crate::stream_plan::default_rehold")]
     pub rehold_after: i64,
     #[serde(default = "default_max_lanes")]
     pub max_lanes: i64,
