@@ -30,7 +30,8 @@
 //! The Week desk (`desk_routes`) is the whole desk on top of it (`fantasy::desk`): what a press leaves
 //! staged, what every move left would do, the tray, and the market's free agents.
 //! The terminal's macros (`terminal_routes`) name players on the same week as ESPN holds it
-//! (`fantasy::terminal`): the best free agents, the cheapest drop, who is out, idle or benched.
+//! (`fantasy::terminal`): the best free agents, the cheapest drop, who is out, idle or benched. Its
+//! writes are planned there too: what a swap, start, bench, drop or add would do, and the write.
 
 pub mod board_routes;
 pub mod day_routes;

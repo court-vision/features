@@ -19,12 +19,13 @@ use std::collections::{BTreeMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
+use crate::desk::market::FreeAgent;
 use crate::Refused;
 use board::{normalize, LineupState, Staged};
 use facts::Facts;
 use grid::{build_week_grid, default_view_day, DayBoard, GridInput, Incoming, Leave, Mode, WeekGrid};
 use source::{source_from_facts, WeekSource};
-use terminal::{team_week, TeamWeek, TerminalAsk};
+use terminal::{market_player, team_week, TeamWeek, TerminalAsk};
 
 /// The code a request the backend never sends is refused with.
 pub const BAD: &str = "WEEK_BAD_REQUEST";
@@ -59,7 +60,14 @@ pub struct WeekRequest {
     pub ask: WeekAsk,
     /// Also lay the week out for the terminal (`TeamWeek`).
     pub terminal: Option<TerminalAsk>,
+    /// The market's free agents for the week: with `market`, the terminal's layout names them among its
+    /// players (`marketReady`), for an `add` to name.
+    pub pool: Vec<FreeAgent>,
+    pub market: bool,
 }
+
+/// The most free agents a week names: the market's search lists 150.
+pub const MAX_POOL: usize = 500;
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -116,6 +124,9 @@ pub fn check(req: &WeekRequest) -> Result<(), Refused> {
     let n = req.facts.week.days.len();
     let ask = &req.ask;
     check_facts(&req.facts)?;
+    if req.pool.len() > MAX_POOL {
+        return Err(Refused::new(BAD, format!("more than {MAX_POOL} free agents")));
+    }
     let bad = |what: &str| Err(Refused::new(BAD_ASK, format!("{what} names a day the week doesn't have")));
     // An empty week's own view is day 0 (what its answer names), so a desk may send that back.
     if ask.view_day.is_some_and(|d| d >= n.max(1)) {
@@ -172,6 +183,13 @@ pub fn answer(req: &WeekRequest) -> Result<WeekAnswer, Refused> {
         mode: ask.mode,
         held: &held,
     });
-    let terminal = req.terminal.as_ref().map(|t| team_week(&source, &grid, &ask.incoming, t));
+    let terminal = req.terminal.as_ref().map(|t| {
+        let mut week = team_week(&source, &grid, &ask.incoming, t);
+        if req.market {
+            week.players.extend(req.pool.iter().map(market_player));
+            week.market_ready = true;
+        }
+        week
+    });
     Ok(WeekAnswer { source, grid, terminal })
 }
