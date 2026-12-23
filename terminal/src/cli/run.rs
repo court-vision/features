@@ -87,7 +87,7 @@ struct Native {
     out: RefCell<String>,
     spawned: RefCell<Vec<Fut<()>>>,
     waiting: RefCell<HashMap<u64, Rc<RefCell<Slot>>>>,
-    /// The sleeps the shell asked for, and when each ends.
+    /// The sleeps (and the cat's beats) the shell asked for, and when each ends.
     timers: RefCell<Vec<(Instant, u64)>>,
     /// The streams being read: each one's call, and the word to stop it.
     streams: RefCell<HashMap<u32, (u64, Arc<AtomicBool>)>>,
@@ -308,8 +308,8 @@ impl Host for Native {
                 now(Ok(Value::Null))
             }
             // The page's own: its head, its data, its keyboard. There is no page here.
-            "cwd" | "mode" | "blur" | "dime_settle" => now(Ok(Value::Null)),
-            "sleep" => {
+            "cwd" | "mode" | "moving" | "blur" | "dime_settle" => now(Ok(Value::Null)),
+            "sleep" | "beat" => {
                 let (id, answer) = self.slot();
                 let ms = args["ms"].as_u64().unwrap_or(0);
                 let end = Instant::now() + Duration::from_millis(ms);
@@ -600,6 +600,7 @@ pub fn shell(api: &Api, store: &Store, account: Option<&Account>) -> Result<End,
     screen::read_keys(&l.host.to);
     l.world(None);
     l.host.read_teams();
+    l.shell.greet();
     let end = l.run();
     drop(raw);
     Ok(end)

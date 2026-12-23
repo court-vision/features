@@ -397,7 +397,7 @@ pub(crate) async fn run(cx: Cx, first: String, filters: Vec<Filter>) {
         return;
     }
     let caught = cx.catching(false, true);
-    cx.live(vec![note("reading…")]);
+    cx.wait("reading…");
     cmds::run_line(caught.clone(), first).await;
     cx.live(vec![]);
     let mut doc = caught.caught();

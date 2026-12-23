@@ -364,7 +364,7 @@ pub(super) async fn command(cx: &Cx, args: &[String]) {
     if cx.batch() {
         return cx.print(pipe::output(cx, &line).await);
     }
-    cx.live(vec![note(format!("{line}…"))]);
+    cx.wait(format!("{line}…"));
     let first = pipe::output(cx, &line).await;
     if first.iter().all(|b| matches!(b, Block::Err(_))) {
         return cx.land(first);

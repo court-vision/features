@@ -108,6 +108,8 @@ impl Host for FakeHost {
         }
         let answer = match self.answers.borrow().get(kind) {
             Some(f) => f(&args),
+            // Nothing moves on its own here: a test of the cat counts its beats.
+            None if kind == "beat" => Err(Failure::new("this screen keeps still")),
             None => Ok(Value::Null),
         };
         Box::pin(async move { answer })

@@ -351,7 +351,7 @@ async fn write(cx: &Cx, cmd: &str, words: &[String], spot: Option<&str>) {
             // An add names a free agent: they are read the first time one is named.
             let mut fa = pick(cx, at, &line.main, 1, &pool(&week, Where::Fa), "free agent").await;
             if matches!(&fa, Err(m) if m.many.is_empty()) && !week.market_ready {
-                cx.live(vec![note("reading free agents…")]);
+                cx.wait("reading free agents…");
                 match cx.market(team.id).await {
                     Ok(w) => week = w,
                     Err(e) => return cx.land(vec![err(cmd, e)]),
@@ -375,7 +375,7 @@ async fn write(cx: &Cx, cmd: &str, words: &[String], spot: Option<&str>) {
         Ok(op) => op,
         Err(m) => return failed(cx, cmd, m),
     };
-    cx.live(vec![note("planning…")]);
+    cx.wait("planning…");
     let plan = match cx
         .get::<Planned>("plan", json!({ "teamId": team.id, "day": day, "op": op }))
         .await
@@ -479,7 +479,7 @@ pub(crate) async fn ask_chips(cx: &Cx, chips: &[Proposed]) {
             )]);
             continue;
         };
-        cx.live(vec![note("planning…")]);
+        cx.wait("planning…");
         let op = json!({ "kind": "chip", "proposal": c.proposal });
         let plan = match cx
             .get::<Planned>("plan", json!({ "teamId": team.id, "day": null, "op": op }))
@@ -505,7 +505,7 @@ pub(crate) async fn ask_chips(cx: &Cx, chips: &[Proposed]) {
 
 /// The scheduled pickup a `cancel` names, by the player it is for.
 async fn waiting(cx: &Cx, team: &ShellTeam, segs: &[Segment]) -> Result<i64, Miss> {
-    cx.live(vec![note("reading the scheduled pickups…")]);
+    cx.wait("reading the scheduled pickups…");
     let args = json!({ "teamId": team.id, "what": "pickups", "query": {} });
     let read = cx.get::<PickupsRead>("terminal", args).await;
     let rows = read.map_err(|f| Miss::new(f.message))?.waiting;
@@ -556,7 +556,7 @@ fn failed(cx: &Cx, cmd: &str, m: Miss) {
 /// The send: ⌃C can't stop it once it is out.
 async fn send(cx: &Cx, team: &ShellTeam, id: i64, done: &str) {
     cx.on_interrupt(Interrupt::Hold);
-    cx.live(vec![note("sending…")]);
+    cx.wait("sending…");
     // An answer says sent or not made; no answer (the call failed, or its answer didn't read)
     // says neither, and the plan may have gone out: the team's lineup on ESPN is the record.
     let sent = match cx

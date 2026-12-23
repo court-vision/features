@@ -47,7 +47,7 @@ pub(super) async fn read<T: DeserializeOwned>(
     query: Value,
     reading: &str,
 ) -> Option<T> {
-    cx.live(vec![note(format!("reading {reading}…"))]);
+    cx.wait(format!("reading {reading}…"));
     let args = json!({ "teamId": team.map(|t| t.id), "what": what, "query": query });
     let answer = cx.get::<T>("terminal", args).await;
     cx.live(vec![]);
