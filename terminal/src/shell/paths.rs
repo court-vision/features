@@ -1097,9 +1097,32 @@ fn next_in_write(
     listed(line.len(), next)
 }
 
+/// `diff`'s second player, once the first stands on the line (a comma after him, or his whole
+/// name): where what Tab puts starts, what goes before the name, and where the name typed starts.
+/// Tab parts two whole names by a comma, so names of any length stay whole.
+fn second_name(
+    line: &str,
+    arg: usize,
+    players: &[ShellPlayer],
+) -> Option<(usize, &'static str, usize)> {
+    let begins = |at: usize| at + line[at..].len() - line[at..].trim_start().len();
+    if let Some(i) = line[arg..].rfind(',') {
+        let at = begins(arg + i + 1);
+        return Some((at, "", at));
+    }
+    let words = words_at(line, arg);
+    let ends = words.iter().map(|(at, w)| at + w.len());
+    let first = ends.filter(|end| *end < line.len()).rfind(|end| {
+        let name = fold(&line[arg..*end]);
+        players.iter().any(|p| fold(&p.name) == name)
+    })?;
+    Some((first, ", ", begins(first)))
+}
+
 /// The player's name being typed at the end of the line, where the command takes any player there
 /// is: what Tab looks up in the player directory when `players` names nobody. Two letters at least,
-/// as the commands themselves ask. A write names only your players and the free agents, so none.
+/// as the commands themselves ask, and no digit (`view 12/25` is a night). A write names only your
+/// players and the free agents, so none. `players` are those who may stand on the line already.
 pub fn name_typed(c: &CompleteIn) -> Option<String> {
     let body = c.line.trim_start();
     let lead = c.line.len() - body.len();
@@ -1110,13 +1133,17 @@ pub fn name_typed(c: &CompleteIn) -> Option<String> {
     let arg = lead + space + (after.len() - after.trim_start().len());
     let word = arg + c.line[arg..].rfind(' ').map_or(0, |i| i + 1);
     let from = match kind {
+        ArgKind::Player if name == "diff" => {
+            second_name(c.line, arg, c.players).map_or(arg, |(_, _, from)| from)
+        }
         ArgKind::Player => arg,
         ArgKind::View => super::game::name_start(c.line, arg),
         ArgKind::Plays => super::plays::name_start(c.line, arg, word)?,
         _ => return None,
     };
     let q = c.line[from..].trim_start_matches(['"', '\'']).trim();
-    let names = !q.starts_with(['@', '-']) && q.chars().count() >= 2;
+    let other = q.starts_with(['@', '-']) || q.contains(|c: char| c.is_ascii_digit());
+    let names = !other && q.chars().count() >= 2;
     names.then(|| fold(q))
 }
 
@@ -1239,13 +1266,22 @@ pub fn complete(c: &CompleteIn) -> Option<Completion> {
             if arg.starts_with('@') {
                 return macro_completion(arg, arg_start, c.macro_picks);
             }
-            let q = arg.trim_start_matches(['"', '\'']);
+            let (start, lead, from) = match name == "diff" {
+                true => second_name(line, arg_start, c.players),
+                false => None,
+            }
+            .unwrap_or((arg_start, "", arg_start));
+            let q = line[from..].trim_start_matches(['"', '\'']);
             let hits = if q.trim().is_empty() {
                 all_players(c.players)
             } else {
                 tab_players(c.players, q)
             };
-            listed(arg_start, pick_players(hits, ""))
+            let mut picks = pick_players(hits, "");
+            for p in &mut picks {
+                p.value.insert_str(0, lead);
+            }
+            listed(start, picks)
         }
         ArgKind::Path => {
             // `ls @out` lists a macro: Tab names the macros (its players are for the commands that take one).

@@ -13,8 +13,11 @@ use super::{Failure, Fut, Host, Init, Shell};
 
 type Answer = Box<dyn Fn(&Value) -> Result<Value, Failure>>;
 
+/// A call that waits for the test's answer.
+type Held = Rc<RefCell<Slot>>;
+
 #[derive(Default)]
-struct Slot {
+pub struct Slot {
     value: Option<Result<Value, Failure>>,
 }
 
@@ -26,7 +29,7 @@ pub struct FakeHost {
     tasks: RefCell<Vec<Fut<()>>>,
     /// Calls that wait until the test answers them.
     holding: RefCell<HashSet<String>>,
-    held: RefCell<HashMap<String, Rc<RefCell<Slot>>>>,
+    held: RefCell<HashMap<String, Held>>,
 }
 
 impl FakeHost {
@@ -45,6 +48,15 @@ impl FakeHost {
         if let Some(slot) = self.held.borrow_mut().remove(kind) {
             slot.borrow_mut().value = Some(answer);
         }
+    }
+
+    /// The waiting call of this kind, for [`FakeHost::settle_held`]: the next one waits beside it.
+    pub fn take_held(&self, kind: &str) -> Held {
+        self.held.borrow_mut().remove(kind).expect("a call waits")
+    }
+
+    pub fn settle_held(&self, held: &Held, answer: Result<Value, Failure>) {
+        held.borrow_mut().value = Some(answer);
     }
 
     /// Polls every task until none moves (every task is polled each round: wakes don't matter).

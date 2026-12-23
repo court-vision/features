@@ -299,6 +299,24 @@ pub(crate) struct LetGo {
     pub was: Option<i64>,
 }
 
+/// A Tab that waits on an answer: the line and what stood before the caret, and whether it was ⇧⇥.
+#[derive(Clone)]
+struct Waiting {
+    line: String,
+    before: String,
+    back: bool,
+}
+
+impl Waiting {
+    fn on(line: &str, before: &str, back: bool) -> Waiting {
+        Waiting {
+            line: line.into(),
+            before: before.into(),
+            back,
+        }
+    }
+}
+
 pub(crate) struct State {
     cols: u16,
     rows: u16,
@@ -337,7 +355,7 @@ pub(crate) struct State {
     dime_last: HashMap<String, i64>,
     /// A line whose Tab waits on an answer (the free agents, a macro), and whether it was ⇧⇥: Tab
     /// runs again, the same way, when it comes.
-    tab_when_ready: Option<(String, bool)>,
+    tab_when_ready: Option<Waiting>,
     /// A macro's players, by its word and the day, for Tab (dropped after each command).
     macro_tab: HashMap<String, Vec<Candidate>>,
     /// Counts the times `macro_tab` was forgotten, so a late answer can tell it is stale.
@@ -862,7 +880,7 @@ impl Shell {
                 .update(|st| st.cwd_week().filter(|w| !w.market_ready).map(|w| w.team_id));
             if let Some(team) = want {
                 self.core
-                    .update(|st| st.tab_when_ready = Some((line.clone(), back)));
+                    .update(|st| st.tab_when_ready = Some(Waiting::on(&line, &before, back)));
                 self.read_market(team);
             }
         }
@@ -873,7 +891,7 @@ impl Shell {
                 .update(|st| st.macro_tab.contains_key(&st.macro_key(&word)));
             if !known && self.core.update(|st| st.cwd_week().is_some()) {
                 self.core
-                    .update(|st| st.tab_when_ready = Some((line.clone(), back)));
+                    .update(|st| st.tab_when_ready = Some(Waiting::on(&line, &before, back)));
                 self.read_macro_tab(word);
                 return;
             }
@@ -881,7 +899,7 @@ impl Shell {
         // A name nobody here has: the player directory knows every player there is.
         if let Some(name) = self.core.update(|st| st.unknown_name(&before)) {
             let asked = self.core.update(|st| {
-                st.tab_when_ready = Some((line.clone(), back));
+                st.tab_when_ready = Some(Waiting::on(&line, &before, back));
                 st.name_tab.contains_key(&name)
             });
             if !asked {
@@ -1489,7 +1507,9 @@ impl State {
         if self.offered_here(before).1.is_some() {
             return None;
         }
-        let name = self.at_caret(before, &[], paths::name_typed).1?;
+        let name = self
+            .at_caret(before, &self.found(""), paths::name_typed)
+            .1?;
         let goes_on = |p: &ShellPlayer| {
             let rest = name.strip_prefix(&paths::fold(&p.name));
             rest.is_some_and(|r| !r.starts_with(char::is_alphanumeric))
@@ -1505,26 +1525,28 @@ impl State {
         if here.is_some() {
             return (from, here);
         }
-        let Some(name) = self.at_caret(before, &[], paths::name_typed).1 else {
+        let Some(name) = self.at_caret(before, &self.found(""), paths::name_typed).1 else {
             return (from, None);
         };
-        // Those found for this name first, then for the ones before it: after `plays victor
-        // wembanyama` and a space come the plays to see of him.
-        let own = self.name_tab.get(&name).into_iter();
-        let found: Vec<ShellPlayer> = own
-            .chain(self.name_tab.values())
-            .flatten()
-            .flatten()
-            .cloned()
-            .collect();
-        self.at_caret(before, &found, paths::complete)
+        self.at_caret(before, &self.found(&name), paths::complete)
+    }
+
+    /// Everyone the directory found, those for `name` first, then the week's: once a player stands
+    /// on the line, Tab goes on from him (`plays victor wembanyama` and a space: what to see).
+    fn found(&self, name: &str) -> Vec<ShellPlayer> {
+        let own = self.name_tab.get(name).into_iter();
+        let found = own.chain(self.name_tab.values()).flatten().flatten();
+        let week = self.cwd_week();
+        let here = week.iter().flat_map(|w| &w.players);
+        found.chain(here).cloned().collect()
     }
 
     /// Tab on the line as it stands.
     fn complete(&mut self, line: &str, before: &str, back: bool) {
         let (from, c) = self.offered(before);
         let Some(mut c) = c else {
-            if self.tab_when_ready.as_ref().map(|w| w.0.as_str()) != Some(line) {
+            let same = |w: &Waiting| w.line == line && w.before == before;
+            if !self.tab_when_ready.as_ref().is_some_and(same) {
                 self.tab_when_ready = None;
             }
             return;
@@ -1556,14 +1578,18 @@ impl State {
     /// A Tab that waited (on the free agents, a macro's players) runs once its answer is in, if the
     /// line still stands as it was.
     fn retab(&mut self) {
-        let Some((want, back)) = self.tab_when_ready.clone() else {
+        let Some(Waiting { line, before, back }) = self.tab_when_ready.clone() else {
             return;
         };
-        if self.job.is_some() || self.menu.is_some() || self.line.text() != want {
+        let moved = self.line.text() != line || self.line.before() != before;
+        if self.job.is_some() || self.menu.is_some() || moved {
             return;
         }
-        let before = self.line.before();
-        self.complete(&want, &before, back);
+        // Another answer than the one it waits on: the name is still being looked for.
+        if self.unknown_name(&before).is_some() {
+            return;
+        }
+        self.complete(&line, &before, back);
         self.frame();
     }
 

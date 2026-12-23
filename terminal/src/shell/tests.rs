@@ -606,12 +606,36 @@ fn tab_looks_past_the_week_only_for_a_name_it_lacks() {
         "bron",
         "cd bron",
         "plays -n",
+        "view 12/25",
     ] {
         t.keys("\x15").keys(line).keys("\t").keys("\x1b");
     }
     assert_eq!(t.host.calls_of("search"), Vec::<Value>::new());
     t.keys("\x15").keys("stats lebr").keys("\t");
     assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯ stats LeBron James");
+}
+
+#[test]
+fn tab_finds_both_players_of_a_diff() {
+    let mut t = term();
+    directory(&t);
+    t.run("cd /scout");
+    for (typed, whole) in [
+        ("diff wemban", "diff Victor Wembanyama"),
+        // On with the second, a comma put between them.
+        (" lebr", "diff Victor Wembanyama, LeBron James"),
+        ("\x15diff wemby, lebr", "diff wemby, LeBron James"),
+    ] {
+        t.keys(typed).keys("\t");
+        assert_eq!(t.cursor_row().1, format!("/scout ❯ {whole}"));
+    }
+    // The first on the week, the second not.
+    t.keys("\x15").run("cd /week/paint-beasts");
+    t.keys("diff Victor Wembanyama lebr").keys("\t");
+    assert_eq!(
+        t.cursor_row().1,
+        "/week/paint-beasts ❯ diff Victor Wembanyama, LeBron James"
+    );
 }
 
 #[test]
@@ -633,6 +657,32 @@ fn a_name_looked_up_lands_only_on_the_line_it_was_for() {
     t.host.release("search", lebron());
     t.flush();
     assert_eq!(t.cursor_row().1, "/scout ❯ stats james");
+    // The caret moved off the name: nothing is put where it stands now, and the next Tab there
+    // has the answer.
+    t.host.hold("search");
+    t.keys("\x15").keys("stats lebro").keys("\t").keys("\x1b[H");
+    t.host.release("search", lebron());
+    t.flush();
+    assert_eq!(t.cursor_row().1, "/scout ❯ stats lebro");
+    assert!(!t.screen().iter().any(|r| r.contains(" of ")));
+    t.keys("\x1b[F").keys("\t");
+    assert_eq!(t.cursor_row().1, "/scout ❯ stats LeBron James");
+    // An answer for a name typed before leaves the one asked for since to its own.
+    t.host.hold("search");
+    t.keys("\x15").keys("stats lebron").keys("\t");
+    let first = t.host.take_held("search");
+    t.keys("\x15").keys("stats bron").keys("\t");
+    t.host.settle_held(&first, lebron());
+    t.flush();
+    assert_eq!(t.cursor_row().1, "/scout ❯ stats bron");
+    t.host.release(
+        "search",
+        Ok(json!([{ "id": 1642355, "name": "Bronny James" }, { "id": 2544, "name": "LeBron James" }])),
+    );
+    t.flush();
+    assert_eq!(t.cursor_row().1, "/scout ❯ stats Bronny James");
+    assert!(t.screen().iter().any(|r| r.contains("1 of 2")));
+    t.keys("\x1b");
     // A search that failed is asked again by the next Tab.
     t.host.answer("search", |_| {
         Err(Failure {
@@ -640,8 +690,8 @@ fn a_name_looked_up_lands_only_on_the_line_it_was_for() {
             ..Failure::default()
         })
     });
-    t.keys("\x15").keys("stats lebron").keys("\t");
-    assert_eq!(t.cursor_row().1, "/scout ❯ stats lebron");
+    t.keys("\x15").keys("stats lebron j").keys("\t");
+    assert_eq!(t.cursor_row().1, "/scout ❯ stats lebron j");
     t.host.answer("search", move |_| lebron());
     t.keys("\t");
     assert_eq!(t.cursor_row().1, "/scout ❯ stats LeBron James");
