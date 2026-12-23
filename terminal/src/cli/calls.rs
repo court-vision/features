@@ -153,6 +153,11 @@ impl Call {
             Answer::Week(true) if data["marketReady"] != true => Err(not_yet(
                 "free agents aren't in cv yet: the Week desk has them",
             )),
+            // What was asked can't be answered (`@out` with nobody out, a lineup ESPN won't read), in
+            // words for the person.
+            Answer::Data if data["error"].is_string() => {
+                Err(Failure::new(data["error"].as_str().unwrap_or_default()))
+            }
             // A send, or a plan let go, has nothing more to say than that it is done.
             Answer::Data if data.is_null() && self.ask.method == "GET" => Err(Failure::new(said)),
             _ => Ok(data),
@@ -347,6 +352,20 @@ mod tests {
         assert_eq!(
             c.ask.body,
             Some(json!({ "day": 2, "op": op, "tz": "America/Los_Angeles" }))
+        );
+    }
+
+    #[test]
+    fn a_macro_says_why_it_names_nobody() {
+        let c = call("macro", &json!({ "teamId": 21, "name": "out" }), TZ).unwrap();
+        let picks = json!({ "about": "out for good", "picks": [] });
+        assert_eq!(c.read(Ok((picks.clone(), String::new()))), Ok(picks));
+        let why = json!({ "error": "today's lineup can't be read from ESPN just now" });
+        assert_eq!(
+            c.read(Ok((why, "@out".into()))),
+            Err(Failure::new(
+                "today's lineup can't be read from ESPN just now"
+            ))
         );
     }
 
