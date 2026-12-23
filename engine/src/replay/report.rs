@@ -240,8 +240,11 @@ pub struct Compared {
     pub gain: f64,
     /// How far luck alone moves that share: one standard error.
     pub noise: f64,
-    /// The seasons it is better in, of how many.
+    /// The seasons it is better in.
     pub better: usize,
+    /// The seasons it is worse in. In one where it changes nothing it is neither.
+    pub worse: usize,
+    /// How many seasons both were scored on.
     pub seasons: usize,
 }
 
@@ -269,7 +272,7 @@ pub const MATTERS: f64 = 0.0005;
 impl Compared {
     /// The seasons it went the same way in: three in four of them, or a few carried it.
     fn seasons_agree(&self) -> bool {
-        let same_way = if self.gain > 0.0 { self.better } else { self.seasons - self.better };
+        let same_way = if self.gain > 0.0 { self.better } else { self.worse };
         4 * same_way >= 3 * self.seasons
     }
 
@@ -310,17 +313,21 @@ pub fn hold(base: &Tally, idea: &Tally, shown: Shown) -> Option<Compared> {
     let stretches = base.0.len() as f64;
     let noise = if stretches > 1.0 { (strays * stretches / (stretches - 1.0)).sqrt() / was } else { f64::INFINITY };
     let seasons = base.seasons();
-    let better = seasons.iter().filter(|season| {
-        let of = |tally: &Tally| tally.only(|s| s == **season).mean();
-        of(base).zip(of(idea)).is_some_and(|(was, is)| shown.gain(was, is) > 0.0)
-    });
+    let gains: Vec<f64> = seasons
+        .iter()
+        .filter_map(|season| {
+            let of = |tally: &Tally| tally.only(|s| s == *season).mean();
+            Some(shown.gain(of(base)?, of(idea)?))
+        })
+        .collect();
     Some(Compared {
         base: shown.read(was),
         idea: shown.read(is),
         gain: shown.gain(was, is),
         // a root moves by half the share its square does
         noise: if shown == Shown::Miss { noise / 2.0 } else { noise },
-        better: better.count(),
+        better: gains.iter().filter(|gain| **gain > 0.0).count(),
+        worse: gains.iter().filter(|gain| **gain < 0.0).count(),
         seasons: seasons.len(),
     })
 }
@@ -403,8 +410,15 @@ mod tests {
 
     #[test]
     fn it_takes_three_times_the_noise_three_seasons_in_four_and_a_change_worth_having() {
-        let found =
-            |gain: f64, noise: f64, better: usize| Compared { base: 1.0, idea: 1.0, gain, noise, better, seasons: 8 };
+        let found = |gain: f64, noise: f64, better: usize| Compared {
+            base: 1.0,
+            idea: 1.0,
+            gain,
+            noise,
+            better,
+            worse: 8 - better,
+            seasons: 8,
+        };
         assert_eq!(found(0.03, 0.01, 6).reads(Shown::Miss), Reads::Better);
         assert_eq!(found(0.03, 0.01, 5).reads(Shown::Miss), Reads::MaybeBetter, "two seasons carried it");
         assert_eq!(found(0.029, 0.01, 8).reads(Shown::Miss), Reads::MaybeBetter);
@@ -413,6 +427,9 @@ mod tests {
         assert_eq!(found(-0.03, 0.01, 3).reads(Shown::Miss), Reads::MaybeWorse);
         assert_eq!(found(-0.0004, 0.00001, 0).reads(Shown::Miss), Reads::Same, "sure, and nothing");
         assert_eq!(found(-0.0008, 0.00001, 0).reads(Shown::Miss), Reads::Worse);
+        // six seasons it changed nothing in are not six it was worse in
+        let few = Compared { worse: 2, ..found(-0.03, 0.01, 0) };
+        assert_eq!(few.reads(Shown::Miss), Reads::MaybeWorse);
         assert_eq!(found(-0.0008, 0.00001, 0).reads(Shown::Low), Reads::Same, "a squared miss moves twice as far");
     }
 

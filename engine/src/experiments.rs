@@ -465,7 +465,7 @@ mod tests {
     #[test]
     fn a_verdict_is_the_whole_boards() {
         let mark = |figure: Figure, gain: f64, reads: Reads| {
-            let held = Compared { base: 1.0, idea: 1.0, gain, noise: 0.0, better: 0, seasons: 1 };
+            let held = Compared { base: 1.0, idea: 1.0, gain, noise: 0.0, better: 0, worse: 0, seasons: 1 };
             Mark { when: When::Tonight, figure, held, reads }
         };
         let of = |marks: &[(f64, Reads)]| {

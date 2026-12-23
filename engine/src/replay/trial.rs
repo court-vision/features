@@ -50,8 +50,13 @@ fn short(value: f64) -> f64 {
 }
 
 fn shortened(held: Compared) -> Compared {
-    let Compared { base, idea, gain, noise, better, seasons } = held;
-    Compared { base: short(base), idea: short(idea), gain: short(gain), noise: short(noise), better, seasons }
+    Compared {
+        base: short(held.base),
+        idea: short(held.idea),
+        gain: short(held.gain),
+        noise: short(held.noise),
+        ..held
+    }
 }
 
 /// What the runs of an idea come to: `runs` are its variants' (`Idea::variants`), in order, over
@@ -170,7 +175,11 @@ mod tests {
         // the one being scored: there the others pick the first
         assert_eq!((found.values["z"], found.agreed), (2.0, 3));
         let (held, _) = mark(&found, When::Tonight, Figure::Points);
-        assert_eq!((held.gain, held.better, held.seasons), (0.0, 0, 4), "none of its own luck is counted");
+        assert_eq!(
+            (held.gain, held.better, held.worse, held.seasons),
+            (0.0, 0, 0, 4),
+            "none of its own luck is counted"
+        );
         assert_eq!((found.nights, found.lines, found.variants, found.verdict), (8, 80, 2, Verdict::Same));
     }
 
