@@ -22,6 +22,8 @@ pub mod print;
 
 mod cmds;
 mod dime;
+mod game;
+mod game_view;
 mod plays;
 mod team;
 mod writes;
@@ -40,7 +42,7 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::ansi::AnsiBackend;
 use crate::data::ViewInput;
-use crate::view::{Flow, Key, StatsView};
+use crate::view::{Flow, Key, Screen, StatsView};
 use data::{PageIn, TeamWeek, WorldIn};
 use input::{In, Reader};
 use line::Line;
@@ -217,11 +219,24 @@ struct Ask {
     waker: Option<Waker>,
 }
 
+/// A view on the whole screen. Its command holds it too, where what it reads changes what is drawn
+/// ([`Cx::redraw`]).
 struct ViewRun {
-    view: StatsView,
+    view: Rc<RefCell<dyn Screen>>,
     term: Terminal<AnsiBackend>,
+    /// Where its command listens: a key that asks for something is an event of it (`_key`).
+    stream: Option<u32>,
     done: bool,
     waker: Option<Waker>,
+}
+
+impl ViewRun {
+    /// Draws the view, and what changed on screen as codes.
+    fn draw(&mut self) -> String {
+        let view = self.view.borrow();
+        let Ok(_) = self.term.draw(|f| view.draw(f));
+        self.term.backend_mut().take()
+    }
 }
 
 #[derive(Default)]
@@ -483,9 +498,7 @@ impl Shell {
             if let Some(v) = st.job.as_mut().and_then(|j| j.view.as_mut()) {
                 v.term.backend_mut().resize(cols, rows);
                 let _ = v.term.resize(ratatui::layout::Rect::new(0, 0, cols, rows));
-                let view = &v.view;
-                let _ = v.term.draw(|f| view.draw(f));
-                let codes = v.term.backend_mut().take();
+                let codes = v.draw();
                 st.out.push_str(&codes);
                 return;
             }
@@ -1489,8 +1502,9 @@ impl State {
         let key = match k {
             In::Ctrl('c') => {
                 self.interrupted = true;
-                Some(Key::Esc)
+                None
             }
+            In::Enter => Some(Key::Enter),
             In::Left => Some(Key::Left),
             In::Right => Some(Key::Right),
             In::Up => Some(Key::Up),
@@ -1501,10 +1515,11 @@ impl State {
             In::End => Some(Key::End),
             In::Esc => Some(Key::Esc),
             In::Char(c) => Some(Key::Char(c)),
-            _ => None,
+            _ => return,
         };
-        let Some(key) = key else { return };
-        if v.view.key(key) == Flow::Quit {
+        // ⌃C closes a view from anywhere in it.
+        let flow = key.map_or(Flow::Quit, |k| v.view.borrow_mut().key(k));
+        if flow == Flow::Quit {
             v.done = true;
             if let Some(w) = v.waker.take() {
                 self.wake.push(w);
@@ -1513,10 +1528,13 @@ impl State {
             self.calls.push(("mode", json!({ "view": null })));
             return;
         }
-        let view = &v.view;
-        let _ = v.term.draw(|f| view.draw(f));
-        let codes = v.term.backend_mut().take();
+        let codes = v.draw();
         self.out.push_str(&codes);
+        let asks = v.stream.filter(|_| v.view.borrow().asks());
+        if let Some(q) = asks.and_then(|s| self.streams.get_mut(&s)) {
+            q.events.push_back(json!({ "event": "_key" }));
+            self.wake.extend(q.waker.take());
+        }
     }
 
     // ---- the live region ----
@@ -1972,8 +1990,16 @@ impl Cx {
         answer
     }
 
-    /// Runs the stats view full screen (the alternate screen, as a TUI does) until q.
+    /// Draws a player's season on the whole screen (the alternate screen) until a key closes it.
     pub async fn view(&self, input: ViewInput, title: &str) {
+        let mut view = StatsView::new(input);
+        view.credit = "ratatui".into();
+        self.show(Rc::new(RefCell::new(view)), title, None);
+        self.closed().await;
+    }
+
+    /// Gives a view the whole screen, until a key closes it ([`Cx::closed`]).
+    pub fn show(&self, view: Rc<RefCell<dyn Screen>>, title: &str, stream: Option<u32>) {
         self.core.update(|st| {
             if !self.mine(st) {
                 return;
@@ -1981,25 +2007,39 @@ impl Cx {
             let Ok(mut term) = Terminal::new(AnsiBackend::new(st.cols, st.rows));
             let Ok(()) = term.clear();
             let Ok(()) = term.hide_cursor();
-            let mut view = StatsView::new(input);
-            view.credit = "ratatui".into();
+            let mut run = ViewRun {
+                view,
+                term,
+                stream,
+                done: false,
+                waker: None,
+            };
             let e = st.erase();
             st.out.push_str(&e);
             st.out.push_str("\x1b[?1049h");
-            let _ = term.draw(|f| view.draw(f));
-            st.out.push_str(&term.backend_mut().take());
+            st.out.push_str(&run.draw());
             if let Some(j) = st.job.as_mut() {
                 j.live.clear();
                 j.printed = Mark::default();
-                j.view = Some(ViewRun {
-                    view,
-                    term,
-                    done: false,
-                    waker: None,
-                });
+                j.view = Some(run);
             }
             st.calls.push(("mode", json!({ "view": title })));
         });
+    }
+
+    /// Draws the view again: something it shows was read.
+    pub fn redraw(&self) {
+        self.core.update(|st| {
+            let job = st.job.as_mut().filter(|j| j.token == self.token);
+            if let Some(v) = job.and_then(|j| j.view.as_mut()).filter(|v| !v.done) {
+                let codes = v.draw();
+                st.out.push_str(&codes);
+            }
+        });
+    }
+
+    /// Once the view on screen is closed: the prompt's screen is back.
+    pub async fn closed(&self) {
         poll_fn(|cx| {
             let mut st = self.core.st.borrow_mut();
             let Some(v) = st

@@ -102,11 +102,11 @@ fn parse(args: &[String]) -> Result<Ask, String> {
 
 /// An NBA team: its code, where it is from, its name, and what else people write for it (other
 /// sites' codes among them).
-struct Team {
-    code: &'static str,
-    city: &'static str,
-    nick: &'static str,
-    also: &'static [&'static str],
+pub(super) struct Team {
+    pub(super) code: &'static str,
+    pub(super) city: &'static str,
+    pub(super) nick: &'static str,
+    pub(super) also: &'static [&'static str],
 }
 
 const fn team(
@@ -162,7 +162,7 @@ const TEAMS: [Team; 30] = [
 ];
 
 /// The NBA team a whole name names: its code, city, name, or both ("san antonio spurs").
-fn team_of(name: &str) -> Option<&'static Team> {
+pub(super) fn team_of(name: &str) -> Option<&'static Team> {
     let q = fold(name.trim());
     let q = q.strip_prefix("the ").unwrap_or(&q);
     let named = |t: &&Team| {
@@ -180,7 +180,7 @@ fn team_of(name: &str) -> Option<&'static Team> {
 }
 
 /// The two teams of a game: "sas@dal", "spurs at mavs", "sas dal".
-fn pair_of(name: &str) -> Option<(&'static Team, &'static Team)> {
+pub(super) fn pair_of(name: &str) -> Option<(&'static Team, &'static Team)> {
     let spaced = name.replace('@', " @ ");
     let mut words: Vec<&str> = spaced.split_whitespace().collect();
     if words.len() == 1 {
@@ -208,28 +208,32 @@ fn pair_of(name: &str) -> Option<(&'static Team, &'static Team)> {
 /// A night's games (`GET /v1/games/{date}`).
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
-struct Night {
-    date: String,
-    games: Vec<Game>,
+pub(super) struct Night {
+    pub(super) date: String,
+    pub(super) games: Vec<Game>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
-struct Game {
-    game_id: Option<String>,
-    game_date: String,
-    home_team: String,
-    away_team: String,
-    home_score: Option<i64>,
-    away_score: Option<i64>,
+pub(super) struct Game {
+    pub(super) game_id: Option<String>,
+    pub(super) game_date: String,
+    pub(super) home_team: String,
+    pub(super) away_team: String,
+    pub(super) home_score: Option<i64>,
+    pub(super) away_score: Option<i64>,
     /// `scheduled`, `in_progress` or `final`
-    status: String,
+    pub(super) status: String,
     /// "19:30"
-    start_time_et: Option<String>,
+    pub(super) start_time_et: Option<String>,
+    /// Where the clock stands ("PT07M23.00S"), once it has tipped.
+    pub(super) period: Option<i64>,
+    pub(super) game_clock: Option<String>,
+    pub(super) arena: Option<String>,
 }
 
 impl Game {
-    fn has(&self, team: &str) -> bool {
+    pub(super) fn has(&self, team: &str) -> bool {
         self.home_team == team || self.away_team == team
     }
 
@@ -257,28 +261,28 @@ struct Fixture {
 /// read here.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default)]
-struct Play {
+pub(super) struct Play {
     /// Names the play in its game; its place is `position`.
-    play_id: i64,
-    position: i64,
-    period: i64,
+    pub(super) play_id: i64,
+    pub(super) position: i64,
+    pub(super) period: i64,
     /// "PT07M23.00S"
-    clock: String,
-    kind: String,
-    team: Option<String>,
-    player_id: Option<i64>,
+    pub(super) clock: String,
+    pub(super) kind: String,
+    pub(super) team: Option<String>,
+    pub(super) player_id: Option<i64>,
     /// "V. Wembanyama"
-    player: Option<String>,
+    pub(super) player: Option<String>,
     /// "makes alley-oop dunk"
-    words: String,
+    pub(super) words: String,
     /// "4 pts, S. Castle assist"
-    note: Option<String>,
-    made: Option<bool>,
-    points: i64,
-    home_score: i64,
-    away_score: i64,
+    pub(super) note: Option<String>,
+    pub(super) made: Option<bool>,
+    pub(super) points: i64,
+    pub(super) home_score: i64,
+    pub(super) away_score: i64,
     /// Everyone in it, by NBA id: whose it is, the assister, the fouled.
-    players: Vec<i64>,
+    pub(super) players: Vec<i64>,
 }
 
 impl Play {
@@ -325,26 +329,26 @@ fn fills_in(shorter: &str, longer: &str) -> bool {
 /// A game's plays as held, oldest first. `rev` goes up by one with each change; 0 before the first.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default)]
-struct Plays {
-    rev: i64,
-    r#final: bool,
-    plays: Vec<Play>,
+pub(super) struct Plays {
+    pub(super) rev: i64,
+    pub(super) r#final: bool,
+    pub(super) plays: Vec<Play>,
 }
 
 /// One change to a game's plays (the live wire's `plays` event: typestry's `PlaysChange`).
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
-struct Change {
-    game_id: String,
-    rev: i64,
-    r#final: bool,
-    plays: Vec<Play>,
-    gone: Vec<i64>,
+pub(super) struct Change {
+    pub(super) game_id: String,
+    pub(super) rev: i64,
+    pub(super) r#final: bool,
+    pub(super) plays: Vec<Play>,
+    pub(super) gone: Vec<i64>,
 }
 
 /// What a change is to the plays held.
 #[derive(Debug, PartialEq)]
-enum Laid {
+pub(super) enum Laid {
     /// One they have already.
     Held,
     /// A change before it was missed: only a read of the whole game mends that.
@@ -352,7 +356,7 @@ enum Laid {
     Next(Plays),
 }
 
-fn lay(held: &Plays, change: &Change) -> Laid {
+pub(super) fn lay(held: &Plays, change: &Change) -> Laid {
     if change.rev <= held.rev {
         return Laid::Held;
     }
@@ -385,7 +389,7 @@ fn lay(held: &Plays, change: &Change) -> Laid {
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-enum Side {
+pub(super) enum Side {
     /// The player `plays` was asked for: his plays stand out in his game.
     Asked,
     Yours,
@@ -393,22 +397,25 @@ enum Side {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-struct Person {
-    name: String,
-    side: Side,
+pub(super) struct Person {
+    pub(super) name: String,
+    pub(super) side: Side,
 }
+
+/// The players who stand out, by NBA id.
+pub(super) type People = HashMap<i64, Person>;
 
 /// Which plays are printed.
 #[derive(Debug, Clone, Default)]
-struct Keep {
-    scoring: bool,
+pub(super) struct Keep {
+    pub(super) scoring: bool,
     /// Only plays with one of `people` in them.
-    theirs_only: bool,
-    people: HashMap<i64, Person>,
+    pub(super) theirs_only: bool,
+    pub(super) people: People,
 }
 
 impl Keep {
-    fn takes(&self, p: &Play) -> bool {
+    pub(super) fn takes(&self, p: &Play) -> bool {
         // The game's own end is said once, with the score.
         p.kind != "game"
             && (!self.scoring || p.points > 0)
@@ -425,7 +432,7 @@ impl Keep {
 
 /// A line to print.
 #[derive(Debug, Clone, PartialEq)]
-enum Line {
+pub(super) enum Line {
     /// Over a game's past plays: which one, and where it stands.
     Head(usize),
     Play {
@@ -830,7 +837,7 @@ impl Feed {
 
 /// The time, in seconds since 1970.
 #[cfg(not(test))]
-fn now() -> i64 {
+pub(super) fn now() -> i64 {
     #[cfg(target_arch = "wasm32")]
     let ms = js_sys::Date::now();
     #[cfg(not(target_arch = "wasm32"))]
@@ -841,7 +848,7 @@ fn now() -> i64 {
 }
 
 #[cfg(test)]
-use tests::now;
+pub(super) use tests::now;
 
 fn to_tip(g: &Followed) -> bool {
     g.game.status == "scheduled" && g.held.rev == 0 && !g.off
@@ -850,7 +857,7 @@ fn to_tip(g: &Followed) -> bool {
 /// Plays (and whether each is a correction) one to a line, with a side's substitutions in a row on
 /// one line, however the league orders the two sides'. Two times out are two lines: between them are
 /// the plays that aren't printed.
-fn lines_of(game: usize, headed: bool, plays: Vec<(Play, bool)>) -> Vec<Line> {
+pub(super) fn lines_of(game: usize, headed: bool, plays: Vec<(Play, bool)>) -> Vec<Line> {
     let mut out: Vec<Line> = vec![];
     // Where the lines of the substitutions in a row begin.
     let mut run: Option<usize> = None;
@@ -892,7 +899,7 @@ fn lines_of(game: usize, headed: bool, plays: Vec<(Play, bool)>) -> Vec<Line> {
 // ---------------------------------------------------------------------------
 
 /// "Q3", "OT", "2OT".
-fn period_name(n: i64) -> String {
+pub(super) fn period_name(n: i64) -> String {
     match n {
         ..=4 => format!("Q{n}"),
         5 => "OT".into(),
@@ -901,7 +908,7 @@ fn period_name(n: i64) -> String {
 }
 
 /// "PT07M23.00S" as "7:23"; anything else as given.
-fn clock_text(iso: &str) -> String {
+pub(super) fn clock_text(iso: &str) -> String {
     let parts = iso
         .strip_prefix("PT")
         .and_then(|t| t.strip_suffix('S'))
@@ -942,7 +949,7 @@ fn eastern(date: &str, hhmm: &str) -> Option<String> {
 }
 
 /// "2026-12-20" as "Dec 20".
-fn day_text(date: &str) -> String {
+pub(super) fn day_text(date: &str) -> String {
     const MONTHS: [&str; 12] = [
         "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
     ];
@@ -954,23 +961,23 @@ fn day_text(date: &str) -> String {
 }
 
 /// How the lines are laid out: the screen, the app's address for links, the viewer's clock.
-struct Look {
-    cols: u16,
-    origin: String,
-    clock: Clock,
+pub(super) struct Look {
+    pub(super) cols: u16,
+    pub(super) origin: String,
+    pub(super) clock: Clock,
 }
 
 impl Look {
     /// "7:30 PM ET"
-    fn tip(&self, g: &Game) -> Option<String> {
+    pub(super) fn tip(&self, g: &Game) -> Option<String> {
         let at = eastern(&g.game_date, g.start_time_et.as_deref()?)?;
         let when = self.clock.weekday_time(&at);
         when.split_once(' ').map(|(_, t)| t.to_string())
     }
 
-    fn name(&self, p: &Play, feed: &Feed) -> Option<Seg> {
+    fn name(&self, p: &Play, people: &People) -> Option<Seg> {
         let name = p.player.clone()?;
-        let mark = p.player_id.and_then(|id| feed.keep.people.get(&id));
+        let mark = p.player_id.and_then(|id| people.get(&id));
         let style = match mark.map(|m| m.side) {
             Some(Side::Asked | Side::Yours) => tone::acc().patch(tone::bold()),
             Some(Side::Theirs) => tone::bold(),
@@ -1045,9 +1052,9 @@ impl Look {
     }
 
     /// The words of a play: who, what, and what goes beside it.
-    fn words(&self, p: &Play, feed: &Feed) -> Vec<Seg> {
+    pub(super) fn words(&self, p: &Play, people: &People) -> Vec<Seg> {
         let mut segs = vec![];
-        if let Some(name) = self.name(p, feed) {
+        if let Some(name) = self.name(p, people) {
             segs.extend([name, plain(" ")]);
         }
         let quiet = matches!(p.kind.as_str(), "period" | "timeout" | "substitution");
@@ -1065,7 +1072,7 @@ impl Look {
                 .players
                 .iter()
                 .filter(|id| p.player_id != Some(**id))
-                .filter_map(|id| feed.keep.people.get(id))
+                .filter_map(|id| people.get(id))
                 .map(|m| (surname(&m.name), m.side))
                 .collect();
             let words: Vec<&str> = n.split(' ').collect();
@@ -1091,6 +1098,36 @@ impl Look {
             }
         }
         segs
+    }
+
+    /// A side's substitutions in a row: "in S. Castle · out D. Fox".
+    pub(super) fn subs(&self, plays: &[Play], people: &People) -> Vec<Seg> {
+        let mut body = vec![];
+        for (way, out) in [("in ", false), ("out ", true)] {
+            let who: Vec<&Play> = plays
+                .iter()
+                .filter(|p| p.words.ends_with("out") == out)
+                .collect();
+            if who.is_empty() {
+                continue;
+            }
+            if !body.is_empty() {
+                body.push(dim(" · "));
+            }
+            body.push(dim(way));
+            for (i, p) in who.into_iter().enumerate() {
+                if i > 0 {
+                    body.push(dim(", "));
+                }
+                if let Some(mut n) = self.name(p, people) {
+                    if n.style == tone::plain() {
+                        n.style = tone::dim();
+                    }
+                    body.push(n);
+                }
+            }
+        }
+        body
     }
 
     fn line(&self, line: &Line, feed: &Feed) -> Doc {
@@ -1124,7 +1161,7 @@ impl Look {
                 if *corrected {
                     body.push(warn("corrected: "));
                 }
-                body.extend(self.words(play, feed));
+                body.extend(self.words(play, &feed.keep.people));
                 body.extend(self.tail(play, feed, *game, *headed));
                 let quiet = matches!(play.kind.as_str(), "period" | "timeout");
                 hang(self.lead(play, feed, quiet), body, self.cols)
@@ -1134,31 +1171,7 @@ impl Look {
                 plays,
                 headed,
             } => {
-                let mut body = vec![];
-                for (way, out) in [("in ", false), ("out ", true)] {
-                    let who: Vec<&Play> = plays
-                        .iter()
-                        .filter(|p| p.words.ends_with("out") == out)
-                        .collect();
-                    if who.is_empty() {
-                        continue;
-                    }
-                    if !body.is_empty() {
-                        body.push(dim(" · "));
-                    }
-                    body.push(dim(way));
-                    for (i, p) in who.into_iter().enumerate() {
-                        if i > 0 {
-                            body.push(dim(", "));
-                        }
-                        if let Some(mut n) = self.name(p, feed) {
-                            if n.style == tone::plain() {
-                                n.style = tone::dim();
-                            }
-                            body.push(n);
-                        }
-                    }
-                }
+                let mut body = self.subs(plays, &feed.keep.people);
                 body.extend(self.tail(&plays[0], feed, *game, *headed));
                 hang(self.lead(&plays[0], feed, true), body, self.cols)
             }
@@ -1266,7 +1279,7 @@ impl Look {
 }
 
 /// "SAS 118 DAL 112", the side in front in bold.
-fn result(g: &Game, away: i64, home: i64) -> Vec<Seg> {
+pub(super) fn result(g: &Game, away: i64, home: i64) -> Vec<Seg> {
     let side = |team: &str, score: i64, ahead: bool| {
         let text = format!("{team} {score}");
         if ahead {
@@ -1301,7 +1314,7 @@ fn surname(full: &str) -> String {
 }
 
 /// Stands for a space where [`hang`] may not start a new row.
-const KEPT: char = '\u{a0}';
+pub(super) const KEPT: char = '\u{a0}';
 
 /// A name or a score, which stays on one row.
 fn whole(seg: Seg) -> Seg {
@@ -1313,7 +1326,7 @@ fn whole(seg: Seg) -> Seg {
 
 /// A row that starts with fixed columns: the words after them wrap under themselves, or on a
 /// narrow screen from the fourth cell.
-fn hang(lead: Vec<Seg>, body: Vec<Seg>, cols: u16) -> Doc {
+pub(super) fn hang(lead: Vec<Seg>, body: Vec<Seg>, cols: u16) -> Doc {
     // The words, each with the space before it. One set in several styles is still one word.
     let mut words: Vec<(Option<Seg>, Vec<Seg>)> = vec![];
     let mut gap: Option<Seg> = None;
@@ -1464,13 +1477,17 @@ pub(super) fn complete(c: &CompleteIn, arg: usize, word: usize) -> Option<Comple
 // ---------------------------------------------------------------------------
 
 /// The games of a night; None is tonight's, by the NBA's day.
-async fn night(cx: &Cx, date: Option<&str>) -> Result<Night, String> {
+pub(super) async fn night(cx: &Cx, date: Option<&str>) -> Result<Night, String> {
     let read: Result<Option<Night>, Failure> = cx.get("games", json!({ "date": date })).await;
     read.map(Option::unwrap_or_default).map_err(|f| f.message)
 }
 
 /// A team's game tonight, else the last it played; with `against`, the one between the two.
-async fn game_for(cx: &Cx, team: &Team, against: Option<&Team>) -> Result<(Game, bool), String> {
+pub(super) async fn game_for(
+    cx: &Cx,
+    team: &Team,
+    against: Option<&Team>,
+) -> Result<(Game, bool), String> {
     cx.live(vec![note(match against {
         Some(o) => format!("finding {} v {}…", team.code, o.code),
         None => format!("finding {}'s game…", team.code),
@@ -1600,7 +1617,7 @@ async fn pick(cx: &Cx, ask: &Ask) -> Option<Feed> {
 
 impl Cx {
     /// Hands one more event to the stream's reader, if it still reads.
-    fn push(&self, stream: u32, event: Value) {
+    pub(super) fn push(&self, stream: u32, event: Value) {
         self.core.update(|st| {
             let Some(q) = st.streams.get_mut(&stream) else {
                 return;
@@ -1612,7 +1629,7 @@ impl Cx {
     }
 
     /// Runs a call beside the command, its answer an event of the stream.
-    fn call_into(
+    pub(super) fn call_into(
         &self,
         stream: u32,
         kind: &'static str,
@@ -1743,7 +1760,7 @@ pub(crate) async fn run(cx: &Cx, args: &[String]) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::super::testing::Term;
     use super::*;
 
@@ -1753,11 +1770,11 @@ mod tests {
     const GAME: &str = "0022600400";
 
     thread_local! {
-        static NOW: Cell<&'static str> = const { Cell::new("2026-12-22T20:00:00-05:00") };
+        pub(in crate::shell) static NOW: Cell<&'static str> = const { Cell::new("2026-12-22T20:00:00-05:00") };
     }
 
     /// The tests' clock: half an hour after the games' time, until one moves it.
-    pub(super) fn now() -> i64 {
+    pub(in crate::shell) fn now() -> i64 {
         epoch_seconds(NOW.get()).unwrap()
     }
 

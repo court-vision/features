@@ -734,6 +734,7 @@ pub enum ArgKind {
     Add,
     Command,
     Plays,
+    View,
     None,
 }
 
@@ -1033,6 +1034,12 @@ pub fn complete(c: &CompleteIn) -> Option<Completion> {
         ArgKind::None => None,
         ArgKind::Words { .. } => word_completion(c, *kind, arg_start, word_start),
         ArgKind::Plays => super::plays::complete(c, arg_start, word_start),
+        ArgKind::View => {
+            if arg.starts_with('@') {
+                return macro_completion(arg, arg_start, c.macro_picks);
+            }
+            super::game::complete(c, arg_start, word_start)
+        }
         ArgKind::Command => {
             if arg.contains(char::is_whitespace) {
                 return None;

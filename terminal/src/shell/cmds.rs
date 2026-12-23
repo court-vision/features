@@ -20,8 +20,8 @@ use super::paths::{
 use super::print::{
     acc, bold, dim, down, err, live, mid, note, plain, up, warn, Block, Doc, Seg, Table,
 };
-use super::{dime, plays, team, writes, Cx, Failure};
-use crate::data::{GameLog, PlayerStats, ViewInput};
+use super::{dime, game, plays, team, writes, Cx, Failure};
+use crate::data::{GameLog, PlayerStats};
 
 /// Each command: its name, what Tab completes after it, and its line in `help`.
 pub(crate) const TABLE: [(&str, ArgKind, &str); 26] = [
@@ -108,8 +108,8 @@ pub(crate) const TABLE: [(&str, ArgKind, &str); 26] = [
     ),
     (
         "view",
-        ArgKind::Player,
-        "a player's season full screen: chart, sparklines, games · q closes",
+        ArgKind::View,
+        "full screen until q: a player's season, or a game live (view spurs, view game)",
     ),
     (
         "open",
@@ -180,7 +180,7 @@ const USAGE: [&str; 26] = [
     " [team | player] [-n 20] [--once]",
     " [player | --league]",
     " <player>",
-    " <player>",
+    " <player> | [game] [team | player] [day]",
     " <player>",
     " <player> <player> [-y | --dry]",
     " <player> [-y | --dry]",
@@ -218,7 +218,7 @@ pub(crate) async fn run(cx: Cx, cmd: usize, args: Vec<String>, rest: String) {
         "games" => team::games(&cx, &args).await,
         "news" => team::news(&cx, &args).await,
         "stats" => stats(&cx, &rest).await,
-        "view" => view(&cx, &rest).await,
+        "view" => game::run(&cx, &args).await,
         "open" => open(&cx, &rest).await,
         "swap" | "start" | "bench" | "add" | "drop" => writes::run(&cx, TABLE[cmd].0, &args).await,
         "macros" => macros(&cx),
@@ -830,7 +830,7 @@ fn where_note(p: &ShellPlayer) -> String {
 }
 
 /// A player's season as the API stores it; None (said) when it has none.
-async fn read_stats(cx: &Cx, p: &ShellPlayer) -> Option<PlayerStats> {
+pub(crate) async fn read_stats(cx: &Cx, p: &ShellPlayer) -> Option<PlayerStats> {
     let args = match (p.nba_id, p.espn_id) {
         (Some(n), _) => json!({ "nbaId": n }),
         (None, Some(e)) => json!({ "espnId": e }),
@@ -1032,35 +1032,6 @@ fn spark(s: &PlayerStats) -> Option<Block> {
     })
 }
 
-async fn view(cx: &Cx, rest: &str) {
-    let q = unquote(rest);
-    if cx.batch() {
-        return cx.print(vec![err(
-            "view",
-            format!("it draws on a whole screen, and there is none here: stats {q} prints him"),
-        )]);
-    }
-    let Some(p) = name_player(cx, "view", &q).await else {
-        return;
-    };
-    let Some(stats) = read_stats(cx, &p).await else {
-        return;
-    };
-    cx.view(
-        ViewInput {
-            stats,
-            pos: p.pos.clone(),
-        },
-        &p.name,
-    )
-    .await;
-    cx.print(vec![Block::Line(vec![
-        plain("  "),
-        cx.name(&Who::from(&p), Style::default()),
-        dim(" · his season, drawn with ratatui"),
-    ])]);
-}
-
 async fn open(cx: &Cx, rest: &str) {
     let q = unquote(rest);
     let Some(p) = name_player(cx, "open", &q).await else {
@@ -1213,6 +1184,9 @@ fn help(cx: &Cx, args: &[String]) {
     let mut doc = vec![Block::Table(t)];
     if one.is_some_and(|i| TABLE[i].0 == "plays") {
         doc.extend(plays::help_doc());
+    }
+    if one.is_some_and(|i| TABLE[i].0 == "view") {
+        doc.extend(game::help_doc());
     }
     if one.is_none() {
         let keys = if cx.home() == "cli" {

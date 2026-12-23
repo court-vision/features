@@ -20,7 +20,7 @@ pub mod view;
 mod web;
 
 pub use data::{PlayerStats, ViewInput};
-pub use view::{Flow, Key, StatsView};
+pub use view::{Flow, Key, Screen, StatsView};
 
 impl Key {
     /// A DOM `KeyboardEvent.key` (`ArrowLeft`, `Tab`, `q`…); None for keys a view doesn't use.
@@ -34,6 +34,7 @@ impl Key {
             "Tab" => Key::Tab,
             "Home" => Key::Home,
             "End" => Key::End,
+            "Enter" => Key::Enter,
             "Escape" => Key::Esc,
             k => {
                 let mut chars = k.chars();

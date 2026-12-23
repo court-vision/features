@@ -1088,7 +1088,7 @@ pub(crate) async fn games(cx: &Cx, args: &[String]) {
     let team = cx.cwd_team();
     // A day of the team's week is that day; any other night is the server's to read ("12/25").
     let when = match &team {
-        Some(t) => match night(cx, t, word).await {
+        Some(t) => match night(cx, t, "games", word).await {
             Ok(when) => when,
             Err(()) => return,
         },
@@ -1101,7 +1101,12 @@ pub(crate) async fn games(cx: &Cx, args: &[String]) {
 }
 
 /// The night asked for in a team: a day of its week by its date, else the word as typed.
-async fn night(cx: &Cx, team: &ShellTeam, word: Option<&str>) -> Result<Option<String>, ()> {
+pub(super) async fn night(
+    cx: &Cx,
+    team: &ShellTeam,
+    cmd: &str,
+    word: Option<&str>,
+) -> Result<Option<String>, ()> {
     let cwd = cx.cwd();
     let path = match word {
         Some(w) if fold(w).starts_with(|c: char| c.is_ascii_alphabetic()) => {
@@ -1111,7 +1116,7 @@ async fn night(cx: &Cx, team: &ShellTeam, word: Option<&str>) -> Result<Option<S
         None if cwd.len() < 3 => return Ok(None),
         None => cwd,
     };
-    let Some(week) = read_team(cx, team, "games").await else {
+    let Some(week) = read_team(cx, team, cmd).await else {
         return Err(());
     };
     let index = match cx.day_at(&path) {

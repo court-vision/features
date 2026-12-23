@@ -127,6 +127,14 @@ pub fn call(kind: &str, a: &Value, zone: &str) -> Option<Call> {
                 Answer::OrNull,
             )
         }
+        "game_detail" => {
+            let (night, id) = (a["date"].as_str()?, a["gameId"].as_str()?);
+            (Ask::get(format!("/v1/games/{night}/{id}")), Answer::OrNull)
+        }
+        "team_live" => (
+            Ask::get(format!("/v1/teams/{}/live-game", a["team"].as_str()?)),
+            Answer::OrNull,
+        ),
         "dime_new" => {
             let body = team.map_or(json!({}), |id| json!({ "team_id": id }));
             (
@@ -167,14 +175,17 @@ fn night_of(at: jiff::Timestamp) -> String {
     night.to_string()
 }
 
-/// The live wire's stream of some games' plays.
+/// The live wire's stream of some games' plays, and with `sheet` the night's scores and lines.
 pub fn plays(a: &Value) -> Option<Ask> {
     let games = a["games"].as_array()?.iter();
     let topics: Option<Vec<String>> = games
         .map(|id| Some(format!("plays:{}", id.as_str()?)))
         .collect();
-    let topics = topics.filter(|t| !t.is_empty())?.join(",");
-    Some(Ask::get("/v1/live/stream").query("topics", topics))
+    let mut topics = topics.filter(|t| !t.is_empty())?;
+    if a["sheet"] == true {
+        topics.insert(0, "sheet".into());
+    }
+    Some(Ask::get("/v1/live/stream").query("topics", topics.join(",")))
 }
 
 /// One of Dime's turns: the question, and where it was asked from.
