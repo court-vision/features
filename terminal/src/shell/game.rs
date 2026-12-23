@@ -26,7 +26,7 @@ use super::plays::{
     self, day_text, game_for, night, pair_of, result, team_of, Game, Look, Night, People, Person,
     Side,
 };
-use super::print::{bold, dim, err, mid, note, plain, Block, Doc, Table};
+use super::print::{bold, dim, err, mid, plain, Block, Doc, Table};
 use super::team::{day_of, finish_line, my_team, para, score_line};
 use super::Cx;
 use crate::data::ViewInput;
@@ -240,7 +240,7 @@ async fn whole(cx: &Cx, team: &ShellTeam, day: Option<String>) {
     if week.days.is_empty() {
         return fail(format!("{} has no matchup this week", team.name));
     }
-    cx.live(vec![note("reading tonight's games…")]);
+    cx.wait("reading tonight's games…");
     let tonight = match night(cx, None).await {
         Ok(night) => night,
         Err(why) => return fail(why),
@@ -421,7 +421,7 @@ async fn game(cx: &Cx, name: &str, day: Option<&str>) {
         None if in_team => return,
         None => Default::default(),
     };
-    cx.live(vec![note("finding the game…")]);
+    cx.wait("finding the game…");
     let Found {
         night: all,
         at,

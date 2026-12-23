@@ -1866,14 +1866,14 @@ async fn pick(cx: &Cx, ask: &Ask) -> Option<Feed> {
     }
     if !ask.names.is_empty() {
         let named = who(cx, &ask.names).await?;
-        cx.live(vec![note(match &named {
+        cx.wait(match &named {
             Named::Game(a, Some(b)) => format!("finding {} v {}…", a.code, b.code),
             Named::Game(a, None) => format!("finding {}'s game…", a.code),
             Named::Players(all) => match all.as_slice() {
                 [(_, _, team)] => format!("finding {}'s game…", team.code),
                 _ => "finding their games…".into(),
             },
-        })]);
+        });
         let tonight = match night(cx, None).await {
             Ok(n) => n,
             Err(why) => return fail(why),
@@ -1939,7 +1939,7 @@ async fn pick(cx: &Cx, ask: &Ask) -> Option<Feed> {
     } else if keep.kinds.is_empty() && !ask.all {
         keep.kinds.push(Kind::Scoring);
     }
-    cx.live(vec![note("reading tonight's games…")]);
+    cx.wait("reading tonight's games…");
     let tonight = match night(cx, None).await {
         Ok(n) => n,
         Err(why) => return fail(why),

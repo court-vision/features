@@ -15,6 +15,7 @@ use std::cell::RefCell;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+use super::cat::PATIENCE_MS;
 use super::paths::{path_text, Where};
 use super::print::{
     acc, app_link, bold, dim, down, err, live, mid, note, plain, Block, Doc, Mark, Seg, Table,
@@ -198,6 +199,12 @@ impl Run {
 
     pub fn live(&self) -> bool {
         matches!(self.phase, Phase::Starting | Phase::Streaming)
+    }
+
+    /// Dime is still at it, and hasn't said a word of the answer.
+    fn unanswered(&self) -> bool {
+        let said = |i: &Item| matches!(i, Item::Text(_) | Item::Block(_));
+        self.live() && !self.items.iter().any(said)
     }
 
     /// One more event of the answer's stream (`{event, data}`, as the AI desk reads it).
@@ -843,7 +850,9 @@ pub(crate) async fn run(cx: &Cx, rest: &str) {
     let run = RefCell::new(Run::new(follow, label.clone(), demo));
     let show = || {
         let (doc, settled) = render_live(&run.borrow(), &origin, &clock);
-        cx.live_until(doc, settled);
+        // The cat plays until the first word of the answer: from there on it is the words that move.
+        let waits = run.borrow().unanswered();
+        cx.live_for(doc, settled, waits.then_some(PATIENCE_MS));
     };
     let land = || {
         if matches!(run.borrow().phase, Phase::Failed | Phase::Cut) {

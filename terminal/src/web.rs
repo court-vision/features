@@ -90,6 +90,11 @@ impl WebShell {
         })
     }
 
+    /// The pane was opened: the cat greets whoever did, until they type.
+    pub fn greet(&self) {
+        self.shell.greet();
+    }
+
     /// What was typed or pasted (xterm's `onData`).
     pub fn input(&self, data: &str) {
         self.shell.input(data);
