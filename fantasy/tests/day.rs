@@ -7,22 +7,16 @@
 //! a player in two chains (9 of the 900 boards), the port sends him once, from where he stood to
 //! where he ends (`netted`), since ESPN's writer refuses a player in two moves.
 
-use std::io::Read;
-
 use fantasy::day::{answer, DayRequest};
-use flate2::read::GzDecoder;
 use serde_json::Value;
 
-fn load(name: &str) -> Value {
-    let path = format!("{}/tests/fixtures/{name}.json.gz", env!("CARGO_MANIFEST_DIR"));
-    let mut s = String::new();
-    GzDecoder::new(std::fs::File::open(&path).expect("fixture")).read_to_string(&mut s).expect("gzip");
-    serde_json::from_str(&s).expect("json")
-}
+mod answers;
+
+use answers::one;
 
 #[test]
 fn every_board_plans_as_python_does() {
-    let cases = load("day_boards");
+    let cases: Value = one("day_boards.json.gz");
     let cases = cases.as_array().expect("a list of boards");
     assert_eq!(cases.len(), 900);
     let mut wrong = Vec::new();

@@ -11,34 +11,13 @@
 //! worked by hand in `draft_rules.rs`, which is where a rule changed on purpose is stated.
 
 use std::collections::BTreeMap;
-use std::io::Read;
 
 use fantasy::draft::{board, DraftRequest, Live};
-use flate2::read::GzDecoder;
 use serde_json::{json, Value};
 
-fn load(name: &str) -> Value {
-    let path = format!("{}/tests/fixtures/{name}.json.gz", env!("CARGO_MANIFEST_DIR"));
-    let mut s = String::new();
-    GzDecoder::new(std::fs::File::open(&path).expect("fixture")).read_to_string(&mut s).expect("gzip");
-    serde_json::from_str(&s).expect("json")
-}
+mod answers;
 
-fn close(a: f64, b: f64) -> bool {
-    (a - b).abs() <= 1e-9 * a.abs().max(b.abs()).max(1.0)
-}
-
-/// The same JSON: numbers to the parity tolerance, everything else exactly.
-fn same(got: &Value, want: &Value) -> bool {
-    match (got, want) {
-        (Value::Number(a), Value::Number(b)) => close(a.as_f64().unwrap(), b.as_f64().unwrap()),
-        (Value::Array(a), Value::Array(b)) => a.len() == b.len() && a.iter().zip(b).all(|(x, y)| same(x, y)),
-        (Value::Object(a), Value::Object(b)) => {
-            a.len() == b.len() && a.iter().all(|(k, x)| b.get(k).is_some_and(|y| same(x, y)))
-        }
-        _ => got == want,
-    }
-}
+use answers::{one, same};
 
 struct Report {
     name: String,
@@ -98,7 +77,7 @@ fn playoff_of(row: &Value) -> Value {
 }
 
 fn check_room(name: &str) -> Value {
-    let case = load(name);
+    let case: Value = one(&format!("{name}.json.gz"));
     let req: DraftRequest = serde_json::from_value(case["request"].clone()).expect("request");
     let live: Option<Live> = serde_json::from_value(case["live"].clone()).expect("live rows");
     let answer = serde_json::to_value(board(&req, live.as_ref()).expect("an answer")).expect("json");
@@ -284,7 +263,7 @@ fn a_room_before_its_first_pick() {
 fn the_live_rows_are_left_out_of_a_board_that_counts_from_another_day() {
     // the route hands the board the engine's rows only where the state can price its day
     // (`live_from`); without them an in-season board stands on the blend
-    let case = load("draft_points_live");
+    let case: Value = one("draft_points_live.json.gz");
     let req: DraftRequest = serde_json::from_value(case["request"].clone()).expect("request");
     let blended = board(&req, None).expect("an answer");
     let season = blended.in_season.expect("in season");
@@ -295,7 +274,7 @@ fn the_live_rows_are_left_out_of_a_board_that_counts_from_another_day() {
 
 #[test]
 fn a_player_sent_twice_is_explained_by_the_row_that_priced_him() {
-    let case = load("draft_points_live");
+    let case: Value = one("draft_points_live.json.gz");
     let req: DraftRequest = serde_json::from_value(case["request"].clone()).expect("request");
     let mut live = case["live"].clone();
     let rows = live["rows"].as_array_mut().expect("live rows");
@@ -318,7 +297,7 @@ fn a_player_sent_twice_is_explained_by_the_row_that_priced_him() {
 
 #[test]
 fn a_request_the_backend_never_sends_is_refused() {
-    let case = load("draft_empty_room");
+    let case: Value = one("draft_empty_room.json.gz");
     let mut body = case["request"].clone();
     body["league"]["format"] = json!("auction");
     let req: DraftRequest = serde_json::from_value(body).expect("request");
@@ -335,7 +314,7 @@ fn a_request_the_backend_never_sends_is_refused() {
     assert_eq!(board(&req, None).unwrap_err().code, "DRAFT_BAD_REQUEST");
 
     // a category sent twice would be summed twice and kept once
-    let case = load("draft_categories_punts");
+    let case: Value = one("draft_categories_punts.json.gz");
     let mut body = case["request"].clone();
     let first = body["league"]["categories"][0].clone();
     body["league"]["categories"].as_array_mut().expect("categories").push(first);

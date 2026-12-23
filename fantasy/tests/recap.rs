@@ -8,35 +8,13 @@
 //! that has it), so `gen_draft.py` runs only against a checkout of that commit and nothing makes
 //! new cases: they pin these recaps as the Python built them.
 
-use std::io::Read;
-
 use fantasy::draft::Live;
 use fantasy::recap::{recap, RecapRequest};
-use flate2::read::GzDecoder;
 use serde_json::{json, Value};
 
-fn load(name: &str) -> Value {
-    let path = format!("{}/tests/fixtures/{name}.json.gz", env!("CARGO_MANIFEST_DIR"));
-    let mut s = String::new();
-    GzDecoder::new(std::fs::File::open(&path).expect("fixture")).read_to_string(&mut s).expect("gzip");
-    serde_json::from_str(&s).expect("json")
-}
+mod answers;
 
-fn close(a: f64, b: f64) -> bool {
-    (a - b).abs() <= 1e-9 * a.abs().max(b.abs()).max(1.0)
-}
-
-/// The same JSON: numbers to the parity tolerance, everything else exactly.
-fn same(got: &Value, want: &Value) -> bool {
-    match (got, want) {
-        (Value::Number(a), Value::Number(b)) => close(a.as_f64().unwrap(), b.as_f64().unwrap()),
-        (Value::Array(a), Value::Array(b)) => a.len() == b.len() && a.iter().zip(b).all(|(x, y)| same(x, y)),
-        (Value::Object(a), Value::Object(b)) => {
-            a.len() == b.len() && a.iter().all(|(k, x)| b.get(k).is_some_and(|y| same(x, y)))
-        }
-        _ => got == want,
-    }
-}
+use answers::{one, same};
 
 /// What the answer says of a pick, under the names the recap's rows carry.
 const PICK_FIELDS: [&str; 14] = [
@@ -58,7 +36,7 @@ const PICK_FIELDS: [&str; 14] = [
 
 /// Run one fixture; returns how many values were checked.
 fn check(name: &str) -> usize {
-    let case = load(name);
+    let case: Value = one(&format!("{name}.json.gz"));
     let req: RecapRequest = serde_json::from_value(case["request"].clone()).expect("the request reads");
     let live: Option<Live> = serde_json::from_value(case["live"].clone()).expect("the live rows read");
     let answer = recap(&req, live.as_ref()).unwrap_or_else(|e| panic!("{name}: refused: {}", e.message));
@@ -112,7 +90,7 @@ fn check(name: &str) -> usize {
 
 #[test]
 fn a_finished_points_draft_graded_on_our_board() {
-    let case = load("recap_points");
+    let case: Value = one("recap_points.json.gz");
     assert_eq!(case["expected"]["meta"]["graded_by"], json!("value_over_slot"));
     // ESPN's pricing of the same picks is worked out beside it
     assert!(case["expected"]["data"].as_array().unwrap().iter().any(|p| !p["market_value_over_slot"].is_null()));
@@ -121,7 +99,7 @@ fn a_finished_points_draft_graded_on_our_board() {
 
 #[test]
 fn a_category_room_following_an_espn_draft_graded_on_espn_s_board() {
-    let case = load("recap_categories_espn");
+    let case: Value = one("recap_categories_espn.json.gz");
     assert_eq!(case["expected"]["meta"]["graded_by"], json!("market_value_over_slot"));
     // nine categories, every seat against every other
     assert_eq!(case["expected"]["standings"][0]["categories"].as_array().unwrap().len(), 9);
@@ -131,7 +109,7 @@ fn a_category_room_following_an_espn_draft_graded_on_espn_s_board() {
 
 #[test]
 fn an_auction_prices_each_pick_against_its_bid() {
-    let case = load("recap_auction");
+    let case: Value = one("recap_auction.json.gz");
     assert_eq!(case["expected"]["meta"]["graded_by"], json!("market_value_over_bid"));
     assert!(case["expected"]["data"].as_array().unwrap().iter().all(|p| p["value_over_slot"].is_null()));
     assert!(check("recap_auction") > 1_400);
@@ -139,7 +117,7 @@ fn an_auction_prices_each_pick_against_its_bid() {
 
 #[test]
 fn a_roto_room_in_season_stands_on_the_live_projection() {
-    let case = load("recap_roto_live");
+    let case: Value = one("recap_roto_live.json.gz");
     assert!(!case["live"].is_null());
     // four seats, eight categories each ranked into roto points
     let standings = case["expected"]["standings"].as_array().unwrap();
@@ -150,7 +128,7 @@ fn a_roto_room_in_season_stands_on_the_live_projection() {
 
 #[test]
 fn an_auction_with_no_market_is_graded_on_our_value() {
-    let case = load("recap_no_market");
+    let case: Value = one("recap_no_market.json.gz");
     assert_eq!(case["expected"]["meta"]["graded_by"], json!("value"));
     assert!(case["expected"]["data"].as_array().unwrap().iter().all(|p| p["market_value"].is_null()));
     assert!(check("recap_no_market") > 700);
@@ -158,14 +136,14 @@ fn an_auction_with_no_market_is_graded_on_our_value() {
 
 #[test]
 fn a_room_with_no_pick_has_nothing_to_grade() {
-    let case = load("recap_empty");
+    let case: Value = one("recap_empty.json.gz");
     assert!(case["expected"]["data"].as_array().unwrap().is_empty());
     assert!(check("recap_empty") >= 7);
 }
 
 #[test]
 fn a_recap_the_backend_never_sends_is_refused() {
-    let case = load("recap_points");
+    let case: Value = one("recap_points.json.gz");
     let mut body = case["request"].clone();
     body["grade_basis"] = json!("vibes");
     let req: RecapRequest = serde_json::from_value(body).unwrap();
@@ -186,7 +164,7 @@ fn a_recap_the_backend_never_sends_is_refused() {
 #[test]
 fn a_recap_seats_no_more_than_a_league_holds() {
     // every pick in a seat of its own: the standings would compare each seat with every other
-    let case = load("recap_points");
+    let case: Value = one("recap_points.json.gz");
     let seats = |n: i64| {
         let mut body = case["request"].clone();
         body["picks"] = (1..=n).map(|k| json!({"overall_pick": k, "slot": k, "player_id": null})).collect();

@@ -4,63 +4,18 @@
 //! read. The port must give the same answer: every number the same within rounding, except what the
 //! season's runs draw (odds, projected wins), which differs from numpy's draws only by noise.
 
-use std::collections::{BTreeMap, HashMap};
-use std::io::Read;
-
-use chrono::NaiveDate;
 use fantasy::moves::{move_test, MoveIn};
-use fantasy::price::{price, Night, Projected, Source, Weights};
+use fantasy::price::price;
 use fantasy::projection::project;
 use fantasy::request::LeagueRequest;
 use fantasy::values::{final_matchup, price_league, window_range, WindowIn};
-use flate2::read::GzDecoder;
-use serde::Deserialize;
 use serde_json::Value;
 
-#[derive(Deserialize)]
-struct FixturePlayer {
-    team: String,
-    value: f64,
-    chance: BTreeMap<NaiveDate, f64>,
-}
+mod answers;
+mod prices;
 
-#[derive(Deserialize)]
-struct FixtureSource {
-    known_from: NaiveDate,
-    nights: BTreeMap<String, Vec<NaiveDate>>,
-    players: HashMap<i64, FixturePlayer>,
-}
-
-impl Source for FixtureSource {
-    fn known_from(&self) -> NaiveDate {
-        self.known_from
-    }
-
-    fn team_nights(&self, team: &str) -> &[NaiveDate] {
-        self.nights.get(team).map_or(&[][..], Vec::as_slice)
-    }
-
-    fn teams(&self) -> Vec<&str> {
-        self.nights.keys().map(String::as_str).collect()
-    }
-
-    fn projected(&self, player_id: i64, _weights: &Weights) -> Option<Projected> {
-        let p = self.players.get(&player_id)?;
-        let (value, chance) = (p.value, p.chance.clone());
-        Some(Projected {
-            team: Some(p.team.clone()),
-            on: Box::new(move |day| Night { value, chance: chance.get(&day).copied().unwrap_or(0.0) }),
-            per_game: value,
-        })
-    }
-}
-
-fn load(name: &str) -> Value {
-    let path = format!("{}/tests/fixtures/{name}.json.gz", env!("CARGO_MANIFEST_DIR"));
-    let mut s = String::new();
-    GzDecoder::new(std::fs::File::open(&path).unwrap()).read_to_string(&mut s).unwrap();
-    serde_json::from_str(&s).unwrap()
-}
+use answers::one;
+use prices::FixtureSource;
 
 /// How far a number may differ from the Python's, by what it is.
 fn tolerance(path: &str, key: &str) -> f64 {
@@ -140,7 +95,7 @@ fn check(name: &str, d: Diff) {
 }
 
 fn league(name: &str) {
-    let fx = load(name);
+    let fx: Value = one(&format!("{name}.json.gz"));
     let req: LeagueRequest = serde_json::from_value(fx["request"].clone()).unwrap();
     let source: FixtureSource = serde_json::from_value(fx["source"].clone()).unwrap();
     let started = std::time::Instant::now();

@@ -5,18 +5,13 @@
 //! same (exactly, apart from the last bit of a float).
 
 use std::collections::BTreeSet;
-use std::io::Read;
 
 use fantasy::ledger::{score, LedgerRequest};
-use flate2::read::GzDecoder;
 use serde_json::Value;
 
-fn load(name: &str) -> Value {
-    let path = format!("{}/tests/fixtures/{name}.json.gz", env!("CARGO_MANIFEST_DIR"));
-    let mut s = String::new();
-    GzDecoder::new(std::fs::File::open(&path).expect("fixture")).read_to_string(&mut s).expect("gzip");
-    serde_json::from_str(&s).expect("json")
-}
+mod answers;
+
+use answers::one;
 
 /// The same JSON: the same keys (a key missing on one side is a difference, even beside a null),
 /// numbers equal to 1e-9 relative (Python's `0` and Rust's `0.0` alike).
@@ -49,7 +44,7 @@ fn same(got: &Value, want: &Value, path: &str, wrong: &mut Vec<String>) {
 }
 
 fn check(name: &str) {
-    let case = load(name);
+    let case: Value = one(&format!("{name}.json.gz"));
     let req: LedgerRequest = serde_json::from_value(case["request"].clone()).expect("request");
     let answer = serde_json::to_value(score(&req).expect("an answer")).unwrap();
     let want = case["expected"].as_array().unwrap();
