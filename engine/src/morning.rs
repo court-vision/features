@@ -27,6 +27,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::coefficients::Coefficients;
 use crate::notes::{self, Note};
+use crate::replay::saved::Saved;
 use crate::snapshot::{
     build_reading, build_rows, build_trying, compress, projection_version, Build, Inputs, Row, Run, StatLine,
     StoredLine,
@@ -100,6 +101,9 @@ pub struct MorningRequest {
     /// Whether to answer with the season as the model reads it.
     #[serde(default)]
     pub reading: bool,
+    /// Whether to answer with everything the build read, to be stored beside its rows.
+    #[serde(default)]
+    pub inputs: bool,
 }
 
 impl MorningRequest {
@@ -260,6 +264,11 @@ pub struct MorningAnswer {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reading: Option<Reading>,
     pub builds: Builds,
+    /// Everything the builds read, when asked for: the engine's own document, to be stored whole
+    /// and handed back to a replay (`replay::saved`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "serde_json::Value")]
+    pub inputs: Option<Saved>,
 }
 
 /// One build, and the season it was built on.
@@ -306,6 +315,7 @@ pub fn morning(inputs: &Inputs, coeffs: &Coefficients, kinds: &[Notes], reading:
         },
         reading: season.as_ref().filter(|_| reading).map(Reading::of),
         builds,
+        inputs: None,
     }
 }
 
@@ -614,7 +624,7 @@ mod tests {
     #[test]
     fn a_day_outside_the_season_it_names_is_refused() {
         let morning = |season: &str, as_of: NaiveDate| {
-            MorningRequest { season: season.into(), as_of, notes: hand_alone(), reading: false }.check()
+            MorningRequest { season: season.into(), as_of, notes: hand_alone(), reading: false, inputs: false }.check()
         };
         let tried = |season: &str, as_of: NaiveDate| {
             TryRequest { season: season.into(), as_of, analyst_notes: false, player_id: 1, note: None }.check()

@@ -103,7 +103,7 @@ pub struct ScoreRequest {
 
 /// A measure summed over the lines it was read on: what was said, what happened, the size of each
 /// miss and its square.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[schemars(rename = "Misses")]
 pub struct Miss {
     pub n: usize,
@@ -124,7 +124,7 @@ impl Miss {
 }
 
 /// The chance to play summed: what was said, how many played, and the squared gaps.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[schemars(rename = "ChanceTotals")]
 pub struct Odds {
     pub n: usize,
