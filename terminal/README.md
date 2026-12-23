@@ -3,7 +3,7 @@
 The whole terminal: the shell that runs in the web app's terminal pane, drawn with
 [ratatui](https://ratatui.rs). It reads typed bytes the way a program reads stdin, keeps the line,
 the history and Tab, runs every command (`cd`, `ls`, `cat`, `today`, `matchup`, `roster`, `fa`, `games`,
-`news`, `plays`, `stats`, `view`, `swap`, `add`, `drop`, `dime`, the macros), and paints what they
+`news`, `plays`, `stats`, `view`, `swap`, `add`, `drop`, `auto`, `dime`, the macros), and paints what they
 print as escape codes. One crate, two homes:
 
 - **The web app's terminal pane.** Compiled to Wasm (`WebShell`), the shell writes into
@@ -70,7 +70,7 @@ looks.
 | `src/shell/print.rs` | output as ratatui buffers, then rows of escape codes, links included |
 | `src/shell/cmds.rs` | the commands, and `help` |
 | `src/shell/team.rs` | a team day to day: `today`, `matchup`, `roster`, `fa`, `games`, `news`, `pickups` |
-| `src/shell/writes.rs` | `swap`, `start`, `bench`, `add`, `drop`: the plan, `Send to ESPN? [y/N]`, the send |
+| `src/shell/writes.rs` | `swap`, `start`, `bench`, `add`, `drop`, `ir`, `auto`, `cancel`: the plan, `Send to ESPN? [y/N]`, the send |
 | `src/shell/dime.rs` | `dime`: Dime's answer as it streams |
 | `src/shell/watch.rs` | `matchup --watch`: the matchup redrawn as the live wire pushes box scores |
 | `src/shell/plays.rs` | `plays`: a game's plays (your matchup's, every game's) as the live wire pushes them |

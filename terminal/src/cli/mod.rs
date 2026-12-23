@@ -147,7 +147,9 @@ fn needs(name: &str, args: &[String]) -> Needs {
     match name {
         "help" | "macros" | "history" | "whoami" => Needs::Nothing,
         "view" => Needs::Keys,
-        "swap" | "start" | "bench" | "add" | "drop" if !has(&["-y", "--yes", "--dry"]) => {
+        "swap" | "start" | "bench" | "ir" | "auto" | "add" | "drop" | "cancel"
+            if !has(&["-y", "--yes", "--dry"]) =>
+        {
             Needs::Keys
         }
         // It stays up until ⌃C, which leaves the whole matchup printed.
@@ -191,6 +193,10 @@ mod tests {
         assert_eq!(of(&["add", "wemby"]), Needs::Keys);
         assert_eq!(of(&["add", "wemby", "-y"]), Needs::Teams);
         assert_eq!(of(&["drop", "wemby", "--dry"]), Needs::Teams);
+        for write in ["auto", "ir", "cancel"] {
+            assert_eq!(of(&[write, "wemby"]), Needs::Keys);
+            assert_eq!(of(&[write, "wemby", "-y"]), Needs::Teams);
+        }
         assert_eq!(of(&["view", "wemby"]), Needs::Keys);
         assert_eq!(of(&["matchup"]), Needs::Teams);
         assert_eq!(of(&["matchup", "--watch"]), Needs::Keys);
