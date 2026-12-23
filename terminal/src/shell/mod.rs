@@ -1660,6 +1660,8 @@ impl State {
                 if !view.typing() {
                     return;
                 }
+                // A line break or a tab still parts two words.
+                let text = text.replace(char::is_whitespace, " ");
                 for c in text.chars().filter(|c| !c.is_control()) {
                     view.key(Key::Char(c));
                 }

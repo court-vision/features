@@ -788,6 +788,15 @@ mod tests {
     }
 
     #[test]
+    fn a_search_is_pasted_with_its_words_apart() {
+        let mut t = tonight();
+        t.run("view spurs");
+        t.keys("/\x1b[200~spurs\r\n\tdunk\x1b[201~");
+        shown(&t, "Plays · \"spurs   dunk\"");
+        shown(&t, "makes alley-oop dunk");
+    }
+
+    #[test]
     fn a_player_named_has_the_cursor_and_stands_out() {
         let mut t = tonight();
         t.run("view game flagg");

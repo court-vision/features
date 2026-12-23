@@ -13,8 +13,8 @@ use super::plays::{team_of, Play};
 use super::print::Seg;
 use crate::view::{Key, MUTED, SOFT, TEXT};
 
-/// Where the words of a text are, the apostrophe in one included; what a hyphen joins is two
-/// ("step-back").
+/// Where the words of a text are, the apostrophe in one included, and an accent that is a character
+/// of its own; what a hyphen joins is two ("step-back").
 fn words_at(text: &str) -> Vec<Range<usize>> {
     let mut out: Vec<Range<usize>> = vec![];
     let mut on = false;
@@ -23,7 +23,7 @@ fn words_at(text: &str) -> Vec<Range<usize>> {
         if letter && !on {
             out.push(i..i);
         }
-        on = letter || (on && matches!(c, '\'' | '’'));
+        on = letter || (on && matches!(c, '\'' | '’' | '\u{300}'..='\u{36f}'));
         if let Some(word) = out.last_mut().filter(|_| on) {
             word.end = i + c.len_utf8();
         }
@@ -360,6 +360,8 @@ mod tests {
             ("nikola jokic", &["missed three", "board", "blocked"]),
             ("deaaron", &["dunk"]),
             ("De'Aaron", &["dunk"]),
+            // An accent typed as a character of its own is still inside its word.
+            ("vi\u{301}ctor", &["hook", "dunk", "step-back"]),
             // By team and by quarter.
             ("spurs q4", &["step-back"]),
             ("san antonio dunk", &["dunk"]),

@@ -706,6 +706,8 @@ impl MatchupView {
                         }
                     }
                 }
+                // The names in them are searched too.
+                self.relist();
             }
             "_retry" if i < self.days.len() => match (e["what"].as_str(), game) {
                 (Some("matchup"), _) => self.read_day(i),
@@ -2685,6 +2687,25 @@ pub(super) mod tests {
         keys(&mut v, "o/q");
         assert!(v.typing());
         assert!(!v.typed.open);
+    }
+
+    #[test]
+    fn a_name_the_box_scores_bring_is_found_as_they_come() {
+        let mut v = live();
+        let mut fed = play(5, "SAS", W, "2pt", 2, 70);
+        fed["note"] = json!("D. Vassell assist");
+        fed["players"] = json!([WEMBY, 99]);
+        let next =
+            json!({ "game_id": SAS_DAL, "rev": 41, "final": false, "plays": [fed], "gone": [] });
+        push(&mut v, "plays", next);
+        // Someone on neither lineup: his whole name is only in the box score.
+        keys(&mut v, "/devin");
+        assert_eq!(told(&v), [""; 0]);
+        let lines = json!({ "game": game(SAS_DAL, "SAS", "DAL", "in_progress"), "lines": [
+            { "player_id": 99, "player_name": "Devin Vassell", "team": "SAS", "pts": 6 },
+        ]});
+        v.event(&json!({ "event": "_lines", "day": 1, "game": SAS_DAL, "data": lines }));
+        assert_eq!(told(&v), ["SAS 5"]);
     }
 
     #[test]
