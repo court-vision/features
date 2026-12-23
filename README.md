@@ -39,7 +39,6 @@ here; see `terminal/README.md`.
 | `POST /v1/stream/plan` | `Authorization: Bearer $FEATURES_TOKEN` | `plan_streams`'s arguments in, its plan out. A refused input is a 400 with the planner's reason. |
 | `POST /v1/stream/line` | same | A window's players and free agents (each day's expected points, and a free agent's expected games) and its matchups in; each matchup's `matchup_line` out, every matchup and lane count solved side by side. |
 | `POST /v1/trades/find` | same | A league's rosters and free agents (each player's expected points on each window day he plays, and the seats he can fill) in; the trades both sides gain from, each side's own free-agent moves and the search's counts out, players named by their index in the request. |
-| `POST /generate-lineup` | none | 410 Gone: the lineup generator is retired |
 
 Every `/v1` route needs the shared token `FEATURES_TOKEN`, set on this service and on the api. Without
 it on this service, `/v1` answers 503: it never runs open. The api sends nothing without it either.
@@ -132,8 +131,7 @@ the calls to `matchup_line` among them, and more with protected and injured play
 under 1 and waiver claims. `trade_find.jsonl.gz` holds every call to `find_trades` in its own tests and
 48 seeded leagues of 4 to 12 teams, with the search's raw floats as Python added them up.
 `tests/corpus.rs`, `tests/line_corpus.rs` and `tests/trade_corpus.rs` replay every one and fail on any
-difference (`cargo run --release --example trade_bench` times the trade searches against Python's
-recorded times). Regenerate them from the backend whenever the Python planner, line or trade finder
+difference. Regenerate them from the backend whenever the Python planner, line or trade finder
 changes:
 
 ```bash

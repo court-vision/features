@@ -1,7 +1,7 @@
 //! What every full-screen view is ([`Screen`]), and the stats view: one player's season, drawn with
 //! ratatui. (The game view is the shell's own, `shell/game_view.rs`.) It knows nothing about where it runs:
-//! the web app's terminal pane feeds it DOM keys and writes its frames into xterm.js (src/web.rs),
-//! and the `cv` command line feeds it crossterm keys and draws to your terminal (src/bin/cv.rs).
+//! the shell gives it keys and writes its frames, in the web app's terminal pane (src/web.rs) and
+//! in the `cv` command line (src/cli/run.rs).
 //!
 //! It names colors by the terminal's palette (cyan, green, dark gray…), never by value, so the web
 //! pane's theme, or your terminal's, decides how it looks.
@@ -25,7 +25,7 @@ pub(crate) const UP: Color = Color::Green;
 pub(crate) const DOWN: Color = Color::Red;
 pub(crate) const FORM: Color = Color::Yellow;
 
-/// A key, by what it means rather than where it came from (a DOM event or crossterm).
+/// A key, by what it means rather than the bytes it came as (src/shell/input.rs).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Key {
     Left,

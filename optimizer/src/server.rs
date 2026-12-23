@@ -4,8 +4,7 @@
 //! the streamer list, the day's swap and a board's season prices (`stream_routes`), the matchup's
 //! what-if and win chance (`matchup_routes`), an NBA game's win chance as it ran (`game_routes`), the
 //! Draft lab's board, recap and mock seats (`draft_routes`), the stats rankings' category scores
-//! (`stats_routes`), the pricing engine's contract (`engine_routes`), and a 410 where the Go lineup
-//! generator answered.
+//! (`stats_routes`), and the pricing engine's contract (`engine_routes`).
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -125,12 +124,7 @@ pub fn routes() -> Routes {
 pub fn router(config: Config) -> Router {
     // the token is checked before a body is read
     let v1 = routes().router().route_layer(middleware::from_fn_with_state(config.clone(), require_token));
-    Router::new()
-        .route("/health", get(health))
-        .route("/generate-lineup", post(retired))
-        .merge(v1)
-        .layer(DefaultBodyLimit::max(BODY_LIMIT))
-        .with_state(config)
+    Router::new().route("/health", get(health)).merge(v1).layer(DefaultBodyLimit::max(BODY_LIMIT)).with_state(config)
 }
 
 async fn require_token(State(config): State<Config>, req: Request, next: Next) -> Response {
@@ -142,12 +136,6 @@ async fn require_token(State(config): State<Config>, req: Request, next: Next) -
 
 async fn health() -> Json<serde_json::Value> {
     Json(json!({"status": "ok", "version": version()}))
-}
-
-/// The Go lineup generator's route. Its code stays in the repo, unbuilt; its callers are to be
-/// deleted, and until then they get a clear answer instead of a timeout.
-async fn retired() -> Refusal {
-    Refusal::new(StatusCode::GONE, "The lineup generator is retired: the stream planner replaces it")
 }
 
 /// Why a /v1 request is refused, if it is: no token on the service, or not the one it sent.

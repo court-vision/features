@@ -1,7 +1,7 @@
 # The features service: Court Vision's optimizers in Rust (optimizer/), on HiGHS 1.15 built from
 # source, with the pricing engine (engine/) and the league math over it (fantasy/) linked in as
 # libraries. The Go lineup generator (lineup-generation/) stays in the repo as a relic and is not
-# built; the service answers its old route with 410 Gone.
+# built.
 FROM rust:1.97-slim-trixie AS builder
 
 # HiGHS is C++ built with cmake; bindgen needs libclang.

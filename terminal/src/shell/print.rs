@@ -305,12 +305,6 @@ pub struct Canvas {
     pub links: Vec<(u16, u16, u16, String)>,
 }
 
-impl Canvas {
-    pub fn height(&self) -> u16 {
-        self.buf.area.height
-    }
-}
-
 /// A place in a doc: a block, and how far into it. Into a line or prose that is a byte of its
 /// text (always where a row starts, so on a character's edge); into a table, a row (the heading
 /// counts as one). A drawing is whole: a place is its start or past its end.
