@@ -21,6 +21,7 @@ mod store;
 
 use std::process::ExitCode;
 
+use crate::shell::paths::fold;
 use api::Api;
 use run::Needs;
 use store::{Account, Store};
@@ -48,8 +49,8 @@ pub fn main() -> ExitCode {
 }
 
 fn start(args: &[String]) -> Result<u8, String> {
-    let first = args.first().map(String::as_str);
-    match first {
+    let (name, args) = command(args);
+    match args.first().map(String::as_str) {
         Some("--version" | "-V") => {
             println!("cv {}", env!("CARGO_PKG_VERSION"));
             return Ok(0);
@@ -75,7 +76,7 @@ fn start(args: &[String]) -> Result<u8, String> {
         account.clone_from(&store.account(api.base()));
         move |a: &Option<Account>| api.clone().with_token(a.as_ref().map(|a| a.token.clone()))
     };
-    match first {
+    match name.as_deref() {
         Some("login") => {
             sign_in::login(&api(&account), &store)?;
             return Ok(0);
@@ -112,6 +113,15 @@ fn start(args: &[String]) -> Result<u8, String> {
             _ => return Ok(end.code),
         }
     }
+}
+
+/// The command, named as the shell reads it (`LS` is `ls`, and `cv ls` is `ls` too), with its words.
+fn command(args: &[String]) -> (Option<String>, &[String]) {
+    let mut args = args;
+    while args.first().is_some_and(|a| fold(a) == "cv") {
+        args = &args[1..];
+    }
+    (args.first().map(|a| fold(a)), args)
 }
 
 /// The words your own shell split, as one line of cv's: a word with a space in it (a name, a
@@ -170,12 +180,19 @@ mod tests {
 
     #[test]
     fn a_line_takes_the_keys_only_to_ask() {
-        let of = |args: &[&str]| needs(args[0], &words(args));
+        let of = |args: &[&str]| {
+            let args = words(args);
+            let (name, args) = command(&args);
+            needs(&name.unwrap(), args)
+        };
         assert_eq!(of(&["ls"]), Needs::Teams);
         assert_eq!(of(&["add", "wemby"]), Needs::Keys);
         assert_eq!(of(&["add", "wemby", "-y"]), Needs::Teams);
         assert_eq!(of(&["drop", "wemby", "--dry"]), Needs::Teams);
         assert_eq!(of(&["view", "wemby"]), Needs::Keys);
+        // However it is written, as the shell runs it.
+        assert_eq!(of(&["VIEW", "wemby"]), Needs::Keys);
+        assert_eq!(of(&["cv", "Bench", "wemby"]), Needs::Keys);
         assert_eq!(of(&["help"]), Needs::Nothing);
     }
 }
