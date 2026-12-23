@@ -47,8 +47,11 @@ pub struct Config {
     /// The shared token every /v1 request must carry (`Authorization: Bearer <token>`). Unset, every
     /// /v1 request is refused: the service never runs open.
     pub token: Option<String>,
-    /// Solves run at once: one per CPU, so a burst queues instead of slowing every solve down.
+    /// Quick questions worked out at once, a few milliseconds each: one per CPU.
     pub permits: Arc<Semaphore>,
+    /// Plans and searches worked out at once, up to seconds each: one per CPU but the last, so a burst
+    /// queues instead of slowing every solve down, and a quick question never waits behind one.
+    pub plans: Arc<Semaphore>,
     /// The pricing engine, when the service has a database to read (`DATABASE_URL`).
     pub engine: Option<Arc<Engine>>,
 }
@@ -57,7 +60,12 @@ impl Config {
     pub fn from_env() -> Self {
         let token = std::env::var("FEATURES_TOKEN").ok().filter(|t| !t.is_empty());
         let cpus = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2);
-        Config { token, permits: Arc::new(Semaphore::new(cpus)), engine: None }
+        Self::new(token, cpus, None)
+    }
+
+    pub fn new(token: Option<String>, cpus: usize, engine: Option<Arc<Engine>>) -> Self {
+        let plans = cpus.saturating_sub(1).max(1);
+        Config { token, permits: Arc::new(Semaphore::new(cpus)), plans: Arc::new(Semaphore::new(plans)), engine }
     }
 }
 
@@ -152,7 +160,7 @@ fn refusal(config: &Config, headers: &HeaderMap) -> Option<Response> {
 
 async fn stream_plan(State(config): State<Config>, Json(req): Json<PlanRequest>) -> Response {
     let queued = Instant::now();
-    let Ok(permit) = config.permits.clone().acquire_owned().await else {
+    let Ok(permit) = config.plans.clone().acquire_owned().await else {
         return error(StatusCode::SERVICE_UNAVAILABLE, "shutting down");
     };
     let waited_ms = queued.elapsed().as_secs_f64() * 1000.0;
@@ -217,7 +225,7 @@ impl Failure {
 
 /// One plan, solved once a CPU is free. The permit goes with the solve, as in `stream_plan`.
 async fn solve(config: Config, job: PlanRequest) -> Result<Plan, Failure> {
-    let permit = config.permits.clone().acquire_owned().await.map_err(|_| Failure::Shutdown)?;
+    let permit = config.plans.clone().acquire_owned().await.map_err(|_| Failure::Shutdown)?;
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
         plan_streams(&job)
@@ -251,7 +259,7 @@ async fn line_matchup(config: Config, req: Arc<LineRequest>, m: usize) -> Result
     // permit is let go before the solves, which take their own
     let start = {
         let req = req.clone();
-        let permit = config.permits.clone().acquire_owned().await.map_err(|_| Failure::Shutdown)?;
+        let permit = config.plans.clone().acquire_owned().await.map_err(|_| Failure::Shutdown)?;
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
             stream_line::start(&req, m)
@@ -324,7 +332,7 @@ async fn trades(State(config): State<Config>, Json(req): Json<TradeRequest>) -> 
         return Failure::Refused(e.0).respond("trades_find");
     }
     let queued = Instant::now();
-    let Ok(permit) = config.permits.clone().acquire_owned().await else {
+    let Ok(permit) = config.plans.clone().acquire_owned().await else {
         return error(StatusCode::SERVICE_UNAVAILABLE, "shutting down");
     };
     let waited_ms = queued.elapsed().as_secs_f64() * 1000.0;

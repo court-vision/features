@@ -48,8 +48,9 @@ The wire format is the backend's (`services/optimizer_client.py`): mappings (`sl
 `position_room`) travel as lists of pairs in the dicts' own order, because that order sets the order
 of the model's rows, and with it the solver's path among equally good plans.
 
-Solves run on blocking threads, at most one per CPU at a time across every request (a burst queues
-rather than slowing every solve down). A plan logs one JSON line, `stream_plan` with `ms`, `waited_ms`,
+Solves and trade searches, up to seconds each, run on blocking threads, at most one per CPU but the last
+at a time across every request (a burst queues rather than slowing every solve down). Every other question
+takes milliseconds and has a queue of its own, one per CPU, so none waits behind a plan. A plan logs one JSON line, `stream_plan` with `ms`, `waited_ms`,
 `spots`, `candidates`, `days`, `optimal` and `adds`; a window logs `stream_line` with `ms`, `matchups`,
 `solves`, `players`, `free_agents` and `days`; a trade search logs `trades_find` with `ms`, `waited_ms`,
 `rosters`, `players`, `free_agents`, `days`, `tried`, `valued`, `lineups`, `kept` and `complete`.
