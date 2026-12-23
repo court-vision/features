@@ -534,7 +534,7 @@ async fn cat(cx: &Cx, args: &[String]) {
     let says_today = fold(arg.trim_end_matches('/').rsplit('/').next().unwrap_or("")) == "today";
     let (team, day) = match place {
         Ok(Place::Team(team)) => (team, None),
-        Ok(Place::Day { team, key, .. }) => (team, Some(key).filter(|_| !says_today)),
+        Ok(Place::Day { team, key, .. }) => (team, (!says_today).then_some(key)),
         Ok(_) => {
             let why = "that is no lineup: name a team, as ls ~ lists them, or a day of one";
             return cx.print(vec![err("cat", why)]);
