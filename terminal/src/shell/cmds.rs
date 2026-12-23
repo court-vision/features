@@ -15,7 +15,7 @@ use serde_json::json;
 use super::data::{DayKind, DayPts, Found, Me, Picks, Seat, TeamStanding, TeamWeek, Who};
 use super::paths::{
     fold, match_players, parse_macro, path_text, place_path, resolve_path, unquote, ArgKind, Macro,
-    Place, ShellPlayer, ShellTeam, Where, DESK_DIRS, MACROS, WEEK_DIR, WRITE_FLAGS,
+    Place, ShellPlayer, ShellTeam, DESK_DIRS, MACROS, WEEK_DIR, WRITE_FLAGS,
 };
 use super::print::{
     acc, bold, dim, down, err, live, mid, note, plain, up, warn, Block, Doc, Seg, Table,
@@ -914,14 +914,6 @@ pub(crate) async fn name_player(cx: &Cx, cmd: &str, q: &str) -> Option<ShellPlay
         }
     };
     cx.live(vec![]);
-    let as_player = |h: &Found| ShellPlayer {
-        name: h.name.clone(),
-        team: h.team.clone(),
-        pos: h.position.clone(),
-        nba_id: h.id,
-        espn_id: h.espn_id,
-        r#where: Where::Fa,
-    };
     if found.is_empty() {
         cx.print(vec![err(cmd, format!("no player named {q}"))]);
         return None;
@@ -932,9 +924,9 @@ pub(crate) async fn name_player(cx: &Cx, cmd: &str, q: &str) -> Option<ShellPlay
     } else {
         None
     }) {
-        Some(one) => Some(as_player(one)),
+        Some(one) => Some(one.player()),
         None => {
-            let many: Vec<ShellPlayer> = found.iter().map(as_player).collect();
+            let many: Vec<ShellPlayer> = found.iter().map(Found::player).collect();
             cx.print(many_doc(cmd, q, &many));
             None
         }
@@ -945,7 +937,10 @@ pub(crate) async fn name_player(cx: &Cx, cmd: &str, q: &str) -> Option<ShellPlay
 pub(crate) fn many_doc(cmd: &str, q: &str, players: &[ShellPlayer]) -> Doc {
     let mut t = Table::plain();
     for p in players.iter().take(8) {
-        t = t.row(vec![vec![plain(p.name.clone())], vec![dim(where_note(p))]]);
+        t = t.row(vec![
+            vec![plain(p.name.clone())],
+            vec![dim(paths::player_note(p))],
+        ]);
     }
     vec![
         err(
@@ -954,20 +949,6 @@ pub(crate) fn many_doc(cmd: &str, q: &str, players: &[ShellPlayer]) -> Doc {
         ),
         Block::Table(t),
     ]
-}
-
-fn where_note(p: &ShellPlayer) -> String {
-    let whose = match p.r#where {
-        Where::Roster => "yours",
-        Where::Opp => "theirs",
-        Where::Fa => "free agent",
-    };
-    [p.pos.clone(), p.team.clone(), Some(whose.to_string())]
-        .into_iter()
-        .flatten()
-        .filter(|s| !s.is_empty())
-        .collect::<Vec<_>>()
-        .join(" · ")
 }
 
 /// A player's season as the API stores it; None (said) when it has none.

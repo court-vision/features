@@ -4,7 +4,7 @@
 
 use serde::Deserialize;
 
-use super::paths::{ShellDay, ShellPlayer, TeamIn};
+use super::paths::{ShellDay, ShellPlayer, TeamIn, Where};
 
 /// Where the shell runs: your teams, the sample data or the real thing, and the page behind it.
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -351,6 +351,20 @@ pub struct Found {
     pub team: Option<String>,
     pub position: Option<String>,
     pub espn_id: Option<i64>,
+}
+
+impl Found {
+    /// The hit as a player the shell can name.
+    pub fn player(&self) -> ShellPlayer {
+        ShellPlayer {
+            name: self.name.clone(),
+            team: self.team.clone(),
+            pos: self.position.clone(),
+            nba_id: self.id,
+            espn_id: self.espn_id,
+            r#where: Where::Nba,
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------

@@ -1608,7 +1608,7 @@ pub(super) fn names<'a>(
 ) {
     let mine: Vec<ShellPlayer>;
     let players: Vec<Candidate> = if q.trim().is_empty() {
-        let of_matchup = |p: &&ShellPlayer| p.r#where != Where::Fa;
+        let of_matchup = |p: &&ShellPlayer| matches!(p.r#where, Where::Roster | Where::Opp);
         mine = c.players.iter().filter(of_matchup).cloned().collect();
         all_players(&mine)
     } else {
@@ -1638,6 +1638,28 @@ pub(super) fn player(p: &ShellPlayer) -> Candidate {
     }
 }
 
+/// Where the name at the caret's word starts: after the last flag (and the number `-n` takes), kind
+/// of play or comma. None while `-n` waits for its number.
+pub(super) fn name_start(line: &str, arg: usize, word: usize) -> Option<usize> {
+    let mut from = arg;
+    let mut at = arg;
+    let mut number = false;
+    for w in line[arg..word].split_inclusive(' ') {
+        let end = at + w.len();
+        let w = w.trim();
+        if w.starts_with('-')
+            || (number && !w.is_empty())
+            || Kind::of(w).is_some()
+            || w.ends_with(',')
+        {
+            from = end;
+        }
+        number = w == "-n";
+        at = end;
+    }
+    (!number).then_some(from)
+}
+
 /// What Tab offers after `plays`: the matchup's players and the NBA's teams, the kinds of play once
 /// a name stands, and the flags once `-` is typed. `arg` is where the words after the command
 /// start, `word` the one at the caret.
@@ -1657,25 +1679,8 @@ pub(super) fn complete(c: &CompleteIn, arg: usize, word: usize) -> Option<Comple
             });
         return listed(word, flags.collect());
     }
-    // The name starts after the last flag (and the number -n takes), kind of play or comma.
-    let mut from = arg;
-    let mut at = arg;
-    let mut number = false;
-    let mut kinds: Vec<Kind> = vec![];
-    for w in c.line[arg..word].split_inclusive(' ') {
-        let end = at + w.len();
-        let w = w.trim();
-        let kind = Kind::of(w);
-        kinds.extend(kind);
-        if w.starts_with('-') || (number && !w.is_empty()) || kind.is_some() || w.ends_with(',') {
-            from = end;
-        }
-        number = w == "-n";
-        at = end;
-    }
-    if number {
-        return None;
-    }
+    let from = name_start(c.line, arg, word)?;
+    let kinds: Vec<Kind> = c.line[arg..word].split(' ').filter_map(Kind::of).collect();
     let start = fold(typed);
     let kinds = Kind::ALL
         .into_iter()
@@ -1885,7 +1890,7 @@ async fn pick(cx: &Cx, ask: &Ask) -> Option<Feed> {
             let side = match p.r#where {
                 Where::Roster => Side::Yours,
                 Where::Opp => Side::Theirs,
-                Where::Fa => continue,
+                Where::Fa | Where::Nba => continue,
             };
             if let Some(id) = p.nba_id {
                 let name = p.name.clone();

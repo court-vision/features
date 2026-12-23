@@ -190,7 +190,7 @@ async fn matchup(cx: &Cx) -> Option<(People, Vec<ShellPlayer>)> {
         let side = match p.r#where {
             Where::Roster => Side::Yours,
             Where::Opp => Side::Theirs,
-            Where::Fa => continue,
+            Where::Fa | Where::Nba => continue,
         };
         if let Some(id) = p.nba_id {
             let name = p.name.clone();
@@ -471,6 +471,21 @@ fn answered(
 // Tab
 // ---------------------------------------------------------------------------
 
+/// The kind that starts what is typed after `view`, once a space follows it.
+fn kind_typed(typed: &str) -> Option<&'static str> {
+    let k = fold(typed.split_once(' ')?.0);
+    KINDS.iter().find(|(n, _)| *n == k).map(|(n, _)| *n)
+}
+
+/// Where the name after `view` starts: after the kind, if one is there.
+pub(super) fn name_start(line: &str, arg: usize) -> usize {
+    let typed = &line[arg..];
+    match kind_typed(typed) {
+        Some(k) => arg + typed.len() - typed[k.len()..].trim_start().len(),
+        None => arg,
+    }
+}
+
 /// What Tab offers after `view`: the two kinds, the players its week names and the NBA's teams;
 /// after `view player` every player of the week alone, and after a game's name another night.
 /// `arg` is where the words after the command start, `word` the one at the caret.
@@ -487,16 +502,8 @@ pub(super) fn complete(c: &CompleteIn, arg: usize, word: usize) -> Option<Comple
         };
         list.iter().filter(begins).map(of).collect()
     };
-    let typed = &c.line[arg..];
-    let kind = typed.split_once(' ').and_then(|(k, _)| {
-        let k = fold(k);
-        KINDS.iter().find(|(n, _)| *n == k).map(|(n, _)| *n)
-    });
-    // Where the name starts: after the kind, if one is there.
-    let from = match kind {
-        Some(k) => arg + typed.len() - typed[k.len()..].trim_start().len(),
-        None => arg,
-    };
+    let kind = kind_typed(&c.line[arg..]);
+    let from = name_start(c.line, arg);
     let q = fold(c.line[from..].trim_start_matches(['"', '\'']));
     if kind == Some("player") {
         let hits = if q.trim().is_empty() {

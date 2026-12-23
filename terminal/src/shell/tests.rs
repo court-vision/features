@@ -536,6 +536,167 @@ fn tab_completes_and_lists() {
     );
 }
 
+/// The player directory, as the API searches it: the letters anywhere in the name.
+fn directory(t: &Term) {
+    t.host.answer("search", |a| {
+        let q = a["q"].as_str().unwrap().to_lowercase();
+        let all = [
+            ("Bronny James", "LAL", 1642355),
+            ("LeBron James", "LAL", 2544),
+            ("Victor Wembanyama", "SAS", 1641705),
+        ];
+        let hits = all.iter().filter(|p| p.0.to_lowercase().contains(&q));
+        Ok(hits
+            .map(
+                |(name, team, id)| json!({ "id": id, "name": name, "team": team, "position": "F" }),
+            )
+            .collect())
+    });
+}
+
+#[test]
+fn tab_finds_any_player_outside_a_team() {
+    let mut t = term();
+    directory(&t);
+    t.run("cd /scout").keys("stats wemban").keys("\t");
+    assert_eq!(t.cursor_row().1, "/scout ❯ stats Victor Wembanyama");
+    assert_eq!(
+        t.host.calls_of("search"),
+        vec![json!({ "q": "wemban", "limit": 50 })]
+    );
+    // Several open the picker. No one's team is known here, so none is called a free agent.
+    t.keys("\x15").keys("open bron").keys("\t");
+    assert_eq!(t.cursor_row().1, "/scout ❯ open Bronny James");
+    let s = t.screen();
+    assert!(s.iter().any(|r| r.contains("LeBron James")), "{s:?}");
+    assert!(s.iter().any(|r| r.contains("1 of 2")), "{s:?}");
+    assert!(!s.iter().any(|r| r.contains("free agent")), "{s:?}");
+    t.keys("\t").keys("\r");
+    assert_eq!(t.cursor_row().1, "/scout ❯ open LeBron James");
+    // What everyone calls him is looked up by his name.
+    t.keys("\x15").keys("view player wemby").keys("\t");
+    assert_eq!(t.cursor_row().1, "/scout ❯ view player Victor Wembanyama");
+    // Once he is found, what comes after his name is offered.
+    t.keys("\x15").keys("plays wemban").keys("\t");
+    assert_eq!(t.cursor_row().1, "/scout ❯ plays Victor Wembanyama");
+    let asked = t.host.calls_of("search").len();
+    t.host.hold("search");
+    t.keys(" thr").keys("\t");
+    assert_eq!(t.cursor_row().1, "/scout ❯ plays Victor Wembanyama threes");
+    assert_eq!(
+        t.host.calls_of("search").len(),
+        asked,
+        "he is found already: nothing to wait for"
+    );
+}
+
+#[test]
+fn tab_looks_past_the_week_only_for_a_name_it_lacks() {
+    let mut t = term();
+    directory(&t);
+    // On the week: no search. One letter, a macro, a write or no name at all: none either.
+    for line in [
+        "stats vic",
+        "stats z",
+        "stats @zz",
+        "stats ",
+        "bench bron",
+        "add bron",
+        "drop bron",
+        "bron",
+        "cd bron",
+        "plays -n",
+        "view 12/25",
+    ] {
+        t.keys("\x15").keys(line).keys("\t").keys("\x1b");
+    }
+    assert_eq!(t.host.calls_of("search"), Vec::<Value>::new());
+    t.keys("\x15").keys("stats lebr").keys("\t");
+    assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯ stats LeBron James");
+}
+
+#[test]
+fn tab_finds_both_players_of_a_diff() {
+    let mut t = term();
+    directory(&t);
+    t.run("cd /scout");
+    for (typed, whole) in [
+        ("diff wemban", "diff Victor Wembanyama"),
+        // On with the second, a comma put between them.
+        (" lebr", "diff Victor Wembanyama, LeBron James"),
+        ("\x15diff wemby, lebr", "diff wemby, LeBron James"),
+    ] {
+        t.keys(typed).keys("\t");
+        assert_eq!(t.cursor_row().1, format!("/scout ❯ {whole}"));
+    }
+    // The first on the week, the second not.
+    t.keys("\x15").run("cd /week/paint-beasts");
+    t.keys("diff Victor Wembanyama lebr").keys("\t");
+    assert_eq!(
+        t.cursor_row().1,
+        "/week/paint-beasts ❯ diff Victor Wembanyama, LeBron James"
+    );
+}
+
+#[test]
+fn a_name_looked_up_lands_only_on_the_line_it_was_for() {
+    let lebron = || Ok(json!([{ "id": 2544, "name": "LeBron James", "team": "LAL" }]));
+    let mut t = term();
+    t.run("cd /scout");
+    // Tab again while it looks asks nothing more.
+    t.host.hold("search");
+    t.keys("stats lebr").keys("\t").keys("\t");
+    assert_eq!(t.host.calls_of("search").len(), 1);
+    assert_eq!(t.cursor_row().1, "/scout ❯ stats lebr");
+    t.host.release("search", lebron());
+    t.flush();
+    assert_eq!(t.cursor_row().1, "/scout ❯ stats LeBron James");
+    // Typed on meanwhile: the line stays as it was typed.
+    t.host.hold("search");
+    t.keys("\x15").keys("stats jam").keys("\t").keys("es");
+    t.host.release("search", lebron());
+    t.flush();
+    assert_eq!(t.cursor_row().1, "/scout ❯ stats james");
+    // The caret moved off the name: nothing is put where it stands now, and the next Tab there
+    // has the answer.
+    t.host.hold("search");
+    t.keys("\x15").keys("stats lebro").keys("\t").keys("\x1b[H");
+    t.host.release("search", lebron());
+    t.flush();
+    assert_eq!(t.cursor_row().1, "/scout ❯ stats lebro");
+    assert!(!t.screen().iter().any(|r| r.contains(" of ")));
+    t.keys("\x1b[F").keys("\t");
+    assert_eq!(t.cursor_row().1, "/scout ❯ stats LeBron James");
+    // An answer for a name typed before leaves the one asked for since to its own.
+    t.host.hold("search");
+    t.keys("\x15").keys("stats lebron").keys("\t");
+    let first = t.host.take_held("search");
+    t.keys("\x15").keys("stats bron").keys("\t");
+    t.host.settle_held(&first, lebron());
+    t.flush();
+    assert_eq!(t.cursor_row().1, "/scout ❯ stats bron");
+    t.host.release(
+        "search",
+        Ok(json!([{ "id": 1642355, "name": "Bronny James" }, { "id": 2544, "name": "LeBron James" }])),
+    );
+    t.flush();
+    assert_eq!(t.cursor_row().1, "/scout ❯ stats Bronny James");
+    assert!(t.screen().iter().any(|r| r.contains("1 of 2")));
+    t.keys("\x1b");
+    // A search that failed is asked again by the next Tab.
+    t.host.answer("search", |_| {
+        Err(Failure {
+            message: "down".into(),
+            ..Failure::default()
+        })
+    });
+    t.keys("\x15").keys("stats lebron j").keys("\t");
+    assert_eq!(t.cursor_row().1, "/scout ❯ stats lebron j");
+    t.host.answer("search", move |_| lebron());
+    t.keys("\t");
+    assert_eq!(t.cursor_row().1, "/scout ❯ stats LeBron James");
+}
+
 #[test]
 fn tab_builds_a_write_up_from_letters() {
     let mut t = term();
