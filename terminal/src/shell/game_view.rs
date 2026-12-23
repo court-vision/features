@@ -129,6 +129,13 @@ pub(super) struct Detail {
     lines_source: Option<String>,
 }
 
+impl Detail {
+    /// Whether it is the game's last word, whatever was pushed since.
+    pub(super) fn settled(&self) -> bool {
+        self.lines_source.as_deref() == Some("settled")
+    }
+}
+
 /// The night's sheet, whole or what changed of it (the live wire's `snapshot`, `lines`, `final`).
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
@@ -435,7 +442,7 @@ impl Held {
 
     /// The game's own read, with what was pushed since the stream came up over it.
     fn read(&mut self, d: Detail, pushing: bool) {
-        let settled = d.lines_source.as_deref() == Some("settled");
+        let settled = d.settled();
         let had = self.game.clone();
         if stage(&d.game.status) >= stage(&had.status)
             && (!pushing || settled || had.period.is_none())
@@ -968,8 +975,7 @@ impl GameView {
             };
             let h = &mut self.night[i];
             h.pushed.insert(l.player_id, l.clone());
-            let settled = |d: &Detail| d.lines_source.as_deref() == Some("settled");
-            if h.detail.as_ref().is_some_and(settled) {
+            if h.detail.as_ref().is_some_and(Detail::settled) {
                 continue;
             }
             let id = l.player_id;

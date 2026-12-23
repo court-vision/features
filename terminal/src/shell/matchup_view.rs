@@ -60,6 +60,8 @@ struct Tracked {
     log: Log,
     /// Its own read, for the lines, where nothing pushes them.
     lines: Reading,
+    /// Whose lines were pushed since that read was asked for: newer than what it brings.
+    newer: HashSet<i64>,
 }
 
 impl Tracked {
@@ -456,6 +458,7 @@ impl MatchupView {
     fn read_lines(&mut self, i: usize, g: usize) {
         let game = &mut self.days[i].games[g];
         if game.lines.ask() {
+            game.newer.clear();
             self.calls.push(Call::new(
                 "game_detail",
                 json!({ "date": game.game.game_date, "gameId": game.game.game_id }),
@@ -512,20 +515,26 @@ impl MatchupView {
         }
     }
 
+    /// Whom a player's day has him against. The sample's games are made up, so nobody there.
+    fn against(&self, m: &Man) -> Option<&'static str> {
+        against(m).filter(|_| !self.demo)
+    }
+
     /// A day's games with a player of the matchup's in them, by their place in the night.
     fn ours(&self, i: usize) -> Vec<usize> {
         let day = &self.days[i];
-        let mut teams: HashSet<&str> = day
-            .people(&self.rosters)
-            .keys()
-            .filter_map(|id| self.clubs.get(id).copied())
-            .collect();
-        // One traded or dropped since is known by who he played.
-        let away = watch::men(day.spots.as_ref()).filter(|(m, _)| {
-            let id = m.player.nba_id;
-            id.is_none_or(|id| !self.clubs.contains_key(&id))
-        });
-        teams.extend(away.filter_map(|(m, _)| against(m)));
+        // Known by who he plays that day: the team he is on now may not be the one he was on then.
+        let mut told: HashSet<i64> = HashSet::new();
+        let mut teams: HashSet<&str> = HashSet::new();
+        for (m, _) in watch::men(day.spots.as_ref()) {
+            if let Some(t) = self.against(m) {
+                teams.insert(t);
+                told.extend(m.player.nba_id);
+            }
+        }
+        let people = day.people(&self.rosters);
+        let rest = people.keys().filter(|id| !told.contains(id));
+        teams.extend(rest.filter_map(|id| self.clubs.get(id)));
         let has = |g: &Tracked| g.id().is_some() && teams.iter().any(|t| g.game.has(t));
         let games = day.games.iter().enumerate();
         games.filter(|(_, g)| has(g)).map(|(n, _)| n).collect()
@@ -678,8 +687,11 @@ impl MatchupView {
                 match answer::<Detail>(e) {
                     Ok(d) => {
                         let day = &mut self.days[i];
-                        day.lines
-                            .extend(d.lines.into_iter().map(|l| (l.player_id, l)));
+                        let settled = d.settled();
+                        let newer = &day.games[g].newer;
+                        let read = d.lines.into_iter().map(|l| (l.player_id, l));
+                        let read = read.filter(|(id, _)| settled || !newer.contains(id));
+                        day.lines.extend(read);
                         if day.games[g].lines.back() {
                             self.read_lines(i, g);
                         }
@@ -764,6 +776,13 @@ impl MatchupView {
         for l in ours {
             touched = true;
             let id = l.player_id;
+            if let Some(g) = day
+                .games
+                .iter_mut()
+                .find(|g| g.id() == l.game_id.as_deref())
+            {
+                g.newer.insert(id);
+            }
             let was = day.lines.get(&id);
             let cols = COLS.iter().filter(|c| **c != Col::Name && **c != Col::Fpts);
             let new = cols.filter(|c| was.is_none_or(|w| c.text(w) != c.text(&l)));
@@ -993,7 +1012,7 @@ impl MatchupView {
                     let has = |g: &Tracked| t.is_some_and(|t| g.game.has(t));
                     day.games.iter().position(has)
                 };
-                let game = in_it(club).or_else(|| in_it(against(m)));
+                let game = in_it(self.against(m)).or_else(|| in_it(club));
                 game.ok_or_else(|| (m.player.name.clone(), day.night.done || self.demo))
             }
             Pane::Plays => {
@@ -2020,8 +2039,8 @@ impl MatchupView {
             None => 0,
         };
         if let Some(c) = on {
-            // Each takes a row or more.
-            start = start.min(c).max((c + 1).saturating_sub(room));
+            // Each takes a row or more; where the picker leaves none, the cursor's holds the place.
+            start = start.min(c).max((c + 1).saturating_sub(room.max(1)));
             while start < c && (start..=c).map(|i| row(i).len()).sum::<usize>() > room {
                 start += 1;
             }
@@ -2708,6 +2727,64 @@ pub(super) mod tests {
         ]});
         v.event(&json!({ "event": "_games", "day": 0, "data": night }));
         assert_eq!(asked(&mut v), ["plays 0022600391", "lines 0022600391"]);
+    }
+
+    #[test]
+    fn one_traded_since_is_known_by_who_he_played() {
+        let mut v = open(Some(0), false);
+        asked(&mut v);
+        // Cunningham's team is Detroit's now; that Monday he played Houston for New York.
+        let mut night = tonight();
+        night["games"] = json!([
+            game("0022600390", "NYK", "HOU", "final"),
+            game("0022600391", "DET", "MIA", "final"),
+        ]);
+        v.event(&json!({ "event": "_games", "day": 0, "data": night }));
+        let mut day = matchup(0, 48.5);
+        day["day"]["rows"][0]["you"] = Value::Null;
+        day["day"]["rows"][0]["opp"] = Value::Null;
+        day["day"]["rows"][2]["you"] = Value::Null;
+        day["day"]["rows"][1]["opp"] = man("Cade Cunningham", CADE, "final", "@HOU final", None);
+        read(&mut v, 0, 1, day);
+        assert_eq!(asked(&mut v), ["plays 0022600390", "lines 0022600390"]);
+        keys(&mut v, "jlo");
+        assert!(matches!(&v.over, Some(Over::Game(g)) if g.game().home_team == "HOU"));
+    }
+
+    #[test]
+    fn a_push_is_newer_than_a_read_asked_for_before_it() {
+        let mut v = live();
+        push(&mut v, "_lost", Value::Null);
+        push(&mut v, "_beat", Value::Null);
+        assert!(asked(&mut v).contains(&format!("lines {SAS_DAL}")));
+        // The stream is back, and says more than the read that was on its way.
+        push(&mut v, "_up", Value::Null);
+        push(&mut v, "lines", sheet(WEMBY, 27));
+        let line = |id: i64, pts: i64| json!({ "player_id": id, "game_id": SAS_DAL, "pts": pts });
+        let read = |source: &str| {
+            json!({ "event": "_lines", "day": 1, "game": SAS_DAL, "data": {
+                "lines_source": source, "lines": [line(WEMBY, 24), line(FLAGG, 19)],
+            }})
+        };
+        v.event(&read("live"));
+        let pts = |v: &MatchupView, id: i64| v.day().lines[&id].pts;
+        assert_eq!((pts(&v, WEMBY), pts(&v, FLAGG)), (27.0, 19.0));
+        // What the game was settled at is the last word.
+        v.event(&read("settled"));
+        assert_eq!(pts(&v, WEMBY), 24.0);
+    }
+
+    #[test]
+    fn the_picker_can_take_all_the_room() {
+        let mut v = live();
+        log(&mut v, 1, SAS_DAL, sas_dal(41));
+        keys(&mut v, "\tf");
+        for key in ["", "G", "k", "g", "j", "G"] {
+            keys(&mut v, key);
+            for h in MIN_ROWS..24 {
+                screen(&v, MIN_COLS, h);
+            }
+        }
     }
 
     #[test]

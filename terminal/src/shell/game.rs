@@ -34,6 +34,9 @@ use crate::data::ViewInput;
 /// The one view that is about a team of yours: a day of the week follows it, not a name.
 const MATCHUP: &str = "matchup";
 
+/// The words that ask for a player's season, whatever else his name is.
+const PLAYER: [&str; 2] = ["player", "season"];
+
 /// The words that say which kind of view is meant, for a name that could be either.
 const KINDS: [(&str, &str); 3] = [
     (MATCHUP, "your whole matchup, live, with every game's plays"),
@@ -90,7 +93,7 @@ fn asked(args: &[String]) -> Asked {
     let (kind, rest) = match first.as_str() {
         "" => return Asked::Nothing,
         "game" | "games" => (Some("game"), &args[1..]),
-        "player" | "season" => (Some("player"), &args[1..]),
+        w if PLAYER.contains(&w) => (Some("player"), &args[1..]),
         MATCHUP => {
             let day = args[1..].join(" ");
             return Asked::Matchup((!day.is_empty()).then_some(day));
@@ -118,8 +121,11 @@ fn asked(args: &[String]) -> Asked {
 
 pub(crate) async fn run(cx: &Cx, args: &[String]) {
     let mut asked = asked(args);
-    // One of your teams by its own name is its matchup.
-    if let Asked::Player(name) = &asked {
+    // One of your teams by its own name is its matchup, unless a player was asked for.
+    let kind = args
+        .first()
+        .is_some_and(|w| PLAYER.contains(&fold(w).as_str()));
+    if let (Asked::Player(name), false) = (&asked, kind) {
         let mine = |t: &ShellTeam| fold(&t.name) == fold(name) || t.slug == fold(name);
         let teams = cx.st(|s| s.teams.clone()).unwrap_or_default();
         if let Some(t) = teams.into_iter().find(mine) {
@@ -972,6 +978,12 @@ mod tests {
         assert_eq!(day("view ~/paint-beasts/mon"), 0);
         assert_eq!(day("view matchup wed"), 2);
         assert_eq!(day("view matchup tomorrow"), 2);
+        // A player asked for as one is a player, whatever your teams are called.
+        for line in ["view player paint beasts", "view season paint beasts"] {
+            let mut t = matched();
+            t.run(line);
+            assert!(t.host.calls_of("terminal").is_empty(), "{}", t.all());
+        }
         // A day's folder is its day.
         let mut t = matched();
         t.run("cd mon").run("view matchup");
