@@ -1,7 +1,7 @@
 //! What a folder holds beside its folders: files (James, 2026-12-23). What a team has is a file
 //! (`matchup`, `roster`), and what you do is a command (`swap`, `add`): `ls` lists the files, `cat`
 //! prints one, and a file's name alone prints it too. A file is printed by the command that reads
-//! it, run in the file's folder, so `cat ~/minomjep/week/thu/fa` is `fa` as typed there. Something
+//! it, run in the file's folder, so `cat ~/paint-beasts/week/thu/fa` is `fa` as typed there. Something
 //! new to read belongs here before it is a command of its own.
 
 /// A file of a folder.

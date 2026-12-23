@@ -56,7 +56,7 @@ What a team has is a file, and a command is something you do.
 
 ```
 ~
-├── lvl-3-goblins/
+├── paint-beasts/
 │   ├── lineup  today  matchup  roster  fa  pickups  news  plays  log
 │   └── week/
 │       └── thu/            (lineup  matchup  fa  games)
@@ -66,7 +66,7 @@ What a team has is a file, and a command is something you do.
 ```
 
 `ls` lists a folder, `cat matchup` prints a file, and so does its name alone. A file is a name and
-the line that prints it (`src/shell/files.rs`), run in its folder, so `cat ~/minomjep/week/thu/fa` is
+the line that prints it (`src/shell/files.rs`), run in its folder, so `cat ~/paint-beasts/week/thu/fa` is
 `fa` as typed there. `help` is about the folder the prompt is in; `help --all` lists every command.
 So something new to look at is a file in the folder it is about, and a new command only something new
 to do.

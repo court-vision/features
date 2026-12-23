@@ -2,10 +2,10 @@
 //! name names, the macros, and what Tab offers for the word being typed.
 //!
 //! Your teams are folders at the top (James, 2026-12-23), and `~` is the top. What a team has is a
-//! file in its folder (`/lvl-3-goblins/roster`: `files.rs`), and its week a folder of days
-//! (`/lvl-3-goblins/week/thu`). The app's desks stand beside the teams (`/scout`), and `/bin` holds
+//! file in its folder (`/paint-beasts/roster`: `files.rs`), and its week a folder of days
+//! (`/paint-beasts/week/thu`). The app's desks stand beside the teams (`/scout`), and `/bin` holds
 //! the commands. `cd` moves only the prompt, and `nav` moves the page. Until then the teams were
-//! under `/week` (`/week/lvl-3-goblins/thu`): such a path still leads to the same place.
+//! under `/week` (`/week/paint-beasts/thu`): such a path still leads to the same place.
 
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
