@@ -239,6 +239,28 @@ fn positions_of(eligible: &[i64]) -> Option<String> {
     (!names.is_empty()).then(|| names.join("/"))
 }
 
+/// Who the shell can name on a team's week: yours (today's roster, then those arriving on a later
+/// day's), then theirs. The free agents are added once read.
+pub fn shell_players(source: &WeekSource) -> Vec<ShellPlayer> {
+    let mine = source.mine.iter().chain(&source.arriving).map(|p| ShellPlayer {
+        name: p.name.clone(),
+        team: Some(p.team.clone()),
+        pos: positions_of(&p.eligible),
+        nba_id: p.nba_id,
+        espn_id: Some(p.id),
+        r#where: "roster".into(),
+    });
+    let theirs = source.opponents.iter().map(|p| ShellPlayer {
+        name: p.name.clone(),
+        team: Some(p.team.clone()),
+        pos: None,
+        nba_id: p.nba_id,
+        espn_id: Some(p.id),
+        r#where: "opp".into(),
+    });
+    mine.chain(theirs).collect()
+}
+
 /// The terminal's layout of the week. `incoming` are the previewed free agents the grid seats.
 pub fn team_week(source: &WeekSource, grid: &WeekGrid, incoming: &[Incoming], ask: &TerminalAsk) -> TeamWeek {
     let tz: Tz = ask.tz.as_deref().and_then(|t| t.parse().ok()).unwrap_or(chrono_tz::America::New_York);
@@ -327,27 +349,7 @@ pub fn team_week(source: &WeekSource, grid: &WeekGrid, incoming: &[Incoming], as
         })
         .collect();
 
-    let mut players: Vec<ShellPlayer> = source
-        .mine
-        .iter()
-        .chain(&source.arriving)
-        .map(|p| ShellPlayer {
-            name: p.name.clone(),
-            team: Some(p.team.clone()),
-            pos: positions_of(&p.eligible),
-            nba_id: p.nba_id,
-            espn_id: Some(p.id),
-            r#where: "roster".into(),
-        })
-        .collect();
-    players.extend(source.opponents.iter().map(|p| ShellPlayer {
-        name: p.name.clone(),
-        team: Some(p.team.clone()),
-        pos: None,
-        nba_id: p.nba_id,
-        espn_id: Some(p.id),
-        r#where: "opp".into(),
-    }));
+    let players = shell_players(source);
 
     let tonight = match source.today_index {
         None => Vec::new(),

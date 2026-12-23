@@ -38,6 +38,7 @@ use crate::stats_routes;
 use crate::stream_line::{self, AfterLanes, LineRequest, MatchupLine, Stage};
 use crate::stream_plan::{plan_streams, Plan, PlanRequest};
 use crate::stream_routes;
+use crate::terminal_routes;
 use crate::trade_find::{self, TradeRequest};
 use crate::week_routes;
 
@@ -106,6 +107,7 @@ pub fn routes() -> Routes {
         .post("/v1/week", "team_week", week_routes::week)
         .post("/v1/desk", "week_desk", desk_routes::desk)
         .post("/v1/desk/pool", "week_desk_market", desk_routes::market)
+        .post("/v1/terminal/macro", "terminal_macro", terminal_routes::macro_picks)
         // no code calls these: a person looking into the engine or an optimizer does
         .unlisted("/v1/stream/line", post(line))
         .unlisted("/v1/trades/find", post(trades))

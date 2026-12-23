@@ -843,6 +843,62 @@ async fn a_press_on_the_week_desk_answers_with_the_desk_it_leaves() {
 }
 
 #[tokio::test]
+async fn the_terminal_s_macros_name_players_on_the_week_as_espn_holds_it() {
+    let entry = |id: i64, name: &str| {
+        json!({"player_id": id, "name": name, "team": "SAS", "position": "C", "has_game": true, "opponent": "vs LAL",
+               "game_time_et": "19:30", "injured": false})
+    };
+    let day = json!({"date": "2026-12-22", "day_type": "today", "day_of_week": "Tue", "day_index": 0,
+        "your_team": {"team_name": "Paint Beasts", "roster": [entry(1, "Victor Wembanyama"), entry(2, "Luke Kornet")]},
+        "opponent_team": {"team_name": "Rim Runners", "roster": []}});
+    let player = |id: i64, name: &str, slot: i64, points: f64| {
+        json!({"player_id": id, "name": name, "team": "SAS", "lineup_slot_id": slot, "eligible_slot_ids": [4, 11, 12, 13],
+               "has_game_today": true, "opponent": "LAL", "game_time_et": "19:30", "avg_points": points})
+    };
+    let board = json!({"nba_date": "2026-12-22", "first_game_time_et": "19:00", "can_write": true,
+        "slots": [{"slot_id": 4, "slot": "C", "count": 1}, {"slot_id": 12, "slot": "BE", "count": 2}],
+        "players": [player(1, "Victor Wembanyama", 12, 52.0), player(2, "Luke Kornet", 4, 14.0)]});
+    let agent = json!({"player_id": 77, "name": "Free Agent", "team": "SAS", "valid_positions": ["C", "UT"],
+        "game_days": [0], "games_remaining": 1, "avg_points_last_n": 20.0, "avg_points_season": 20.0});
+    let ask = |macro_ask: Value| {
+        let body = json!({
+            "week": {"week": {"matchup_period": 10, "days": [day]}, "boards": [board], "today_day": 0},
+            "desk": {"now": "2026-12-22T12:00:00", "protected": [2]},
+            "pool": [agent],
+            "ask": macro_ask,
+        });
+        call(app(Some("t")), "POST", "/v1/terminal/macro", Some("t"), body)
+    };
+
+    // Wemby sits on the bench with a game tonight, his tip in the reader's own zone.
+    let (status, bench) = ask(json!({"name": "bench", "tz": "America/Chicago"})).await;
+    assert_eq!(status, StatusCode::OK, "{bench}");
+    assert_eq!(bench["picks"][0]["player"]["name"], "Victor Wembanyama");
+    assert_eq!(bench["picks"][0]["note"], "BE · LAL 6:30P");
+    assert_eq!(bench["about"], "your bench players with a game Tue 12/22");
+
+    // The free agent takes the open bench spot: what he adds is the week with him less without.
+    let (_, fa) = ask(json!({"name": "fa", "n": 3})).await;
+    assert_eq!(
+        fa["picks"][0]["player"],
+        json!({"name": "Free Agent", "team": "SAS", "pos": "C", "nbaId": null,
+        "espnId": 77, "where": "fa"})
+    );
+    assert_eq!(fa["about"], "the top 1 free agents by what each adds to your week");
+
+    // Kornet is protected, so the drop is Wemby, the one left.
+    let (_, worst) = ask(json!({"name": "worst"})).await;
+    assert_eq!(worst["picks"][0]["player"]["espnId"], 1);
+    assert_eq!(worst["picks"][0]["note"], "52.0 a game, lowest of the 1 you can drop · not protected");
+
+    // A macro with no day to work on says why, and a day the week doesn't have is refused.
+    let (status, bad) = ask(json!({"name": "out", "day": 4})).await;
+    assert_eq!((status, &bad["code"]), (StatusCode::UNPROCESSABLE_ENTITY, &json!("WEEK_BAD_ASK")));
+    let (status, _) = ask(json!({"name": "best"})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
 async fn a_week_ask_is_held_to_the_weeks_days_and_a_leagues_board() {
     let ask = |facts: Value, ask: Value| async move {
         let (status, answer) =

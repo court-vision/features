@@ -1,0 +1,8 @@
+//! The terminal's answers over a team's week, worked out here so the shell (the web pane and the `cv`
+//! command line alike) only prints them. The terminal's step 2 moves them out of the browser: the
+//! week's layout (2a, `week::terminal`), the macros (2b, `macros`), and next the writes' plans.
+//!
+//! The terminal sends what it changes straight to ESPN, never to the Week desk's tray, so it works on
+//! the desk's week (`desk::state::Desk`) with nothing staged: the week as ESPN holds it.
+
+pub mod macros;

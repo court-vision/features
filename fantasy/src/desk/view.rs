@@ -478,7 +478,7 @@ fn staged_add(desk: &Desk) -> Option<TrayAdd> {
 
 /// A day a pickup can be scheduled for: one ahead that ESPN numbers, and not the one an add made now
 /// lands on already.
-fn schedulable(desk: &Desk, day: usize) -> bool {
+pub(crate) fn schedulable(desk: &Desk, day: usize) -> bool {
     let numbered = desk.raw.iter().flatten().any(|b| b.scoring_period_id.is_some());
     let ahead = desk.source.days.get(day).is_some_and(|d| d.kind == DayKind::Future);
     ahead && numbered && Some(day) != desk.adds_from

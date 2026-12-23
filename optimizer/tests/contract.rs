@@ -40,6 +40,7 @@ fn the_contract_holds_the_routes_other_services_call() {
         "/v1/stats/categories",
         "/v1/stream/plan",
         "/v1/streamers/rank",
+        "/v1/terminal/macro",
         "/v1/week",
     ];
     let document = document();
