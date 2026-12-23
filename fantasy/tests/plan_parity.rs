@@ -158,3 +158,63 @@ fn a_board_with_no_roster_version_plans_no_lineup_write() {
     assert_eq!(got.error.as_deref(), Some("ESPN hasn't opened today's lineup yet."));
     assert_eq!((got.plan, got.write), (None, None), "a write with no roster version");
 }
+
+/// A lineup Dime proposed is planned as the same lineup any command makes: on every case, each
+/// lineup a `swap`, `start` or `bench` planned, asked again as `set` with its own moves, plans the
+/// same moves and prints the same plan; its moves asked onto the board they came from change nothing.
+#[test]
+fn a_set_of_a_plans_moves_plans_the_same_lineup() {
+    let (mut same, mut nothing) = (0, 0);
+    for c in cases() {
+        let mut req = PlanRequest { week: c.facts, desk: c.desk, pool: c.pool, ask: c.asks[0].ask.clone() };
+        for a in c.asks {
+            if !matches!(a.ask.op, PlanOp::Swap { .. } | PlanOp::Start { .. } | PlanOp::Bench { .. }) {
+                continue;
+            }
+            req.ask = a.ask;
+            let got = answer(&req).expect("an answer");
+            let (Some(plan), Some(Write::Lineup { day, moves, .. })) = (got.plan, got.write) else {
+                continue;
+            };
+            let at = format!("{:?} on {:?}", req.ask.op, req.ask.day);
+            let wanted: Vec<[i64; 2]> = moves.iter().map(|m| [m.player_id, m.to_slot_id]).collect();
+            let mut set = req.clone();
+            set.ask.op = PlanOp::Set { moves: wanted };
+            let again = answer(&set).expect("an answer");
+            match (again.plan, again.write, again.error) {
+                (Some(got), Some(Write::Lineup { day: d, moves: m, .. }), None) => {
+                    assert_eq!((d, &m), (day, &moves), "{at}: the set's write");
+                    assert_eq!(got, plan, "{at}: the set's plan");
+                }
+                other => panic!("{at}: the set planned {other:?}"),
+            }
+            same += 1;
+            let back: Vec<[i64; 2]> = moves.iter().map(|m| [m.player_id, m.from_slot_id]).collect();
+            set.ask.op = PlanOp::Set { moves: back };
+            let shown = answer(&set).expect("an answer");
+            assert!(
+                shown.plan.is_none() && shown.write.is_none(),
+                "{at}: a set of the board as it stands planned a write"
+            );
+            assert_eq!(shown.error.as_deref(), Some("ESPN already shows this lineup: nothing to change"), "{at}");
+            nothing += 1;
+        }
+    }
+    eprintln!("{same} lineups planned again as a set, {nothing} refused as already shown");
+    assert!(same > 0);
+}
+
+#[test]
+fn a_set_names_players_on_the_days_board_once_each() {
+    let c = cases().into_iter().next().expect("a case");
+    let mut req = PlanRequest { week: c.facts, desk: c.desk, pool: c.pool, ask: c.asks[0].ask.clone() };
+    let refused = |req: &PlanRequest| {
+        let got = answer(req).expect("an answer");
+        assert!(got.plan.is_none() && got.write.is_none(), "planned {got:?}");
+        got.error.expect("why")
+    };
+    req.ask.op = PlanOp::Set { moves: vec![] };
+    assert_eq!(refused(&req), "name a move");
+    req.ask.op = PlanOp::Set { moves: vec![[987_654_321, 12]] };
+    assert_eq!(refused(&req), "#987654321 isn't on that day's roster");
+}
