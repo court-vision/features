@@ -660,3 +660,30 @@ pub struct NewsItem {
     pub url: Option<String>,
     pub players: Vec<NewsPlayer>,
 }
+
+/// `today`: the moves worth making today, as the Week desk lists them. Its fields are the backend's.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct TodayRead {
+    /// "Wed 12/23"
+    pub day: Option<String>,
+    pub moves: Vec<TodayMove>,
+    /// Bench players with a game today and no spot to play it in.
+    pub idle: Vec<String>,
+    /// Why no pickup is offered, when it is the league's adds.
+    pub adds_blocked: Option<String>,
+    /// The free agents couldn't be read, so no pickup was looked for.
+    pub no_pool: bool,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct TodayMove {
+    pub title: String,
+    pub detail: Option<String>,
+    /// The command that makes it (`start`, `swap`, `add`); None when no one command does.
+    pub write: Option<String>,
+    pub player: NewsPlayer,
+    /// Who he trades spots with, or who is dropped for him.
+    pub other: Option<NewsPlayer>,
+}

@@ -24,7 +24,7 @@ use super::{dime, team, writes, Cx, Failure};
 use crate::data::{GameLog, PlayerStats, ViewInput};
 
 /// Each command: its name, what Tab completes after it, and its line in `help`.
-pub(crate) const TABLE: [(&str, ArgKind, &str); 23] = [
+pub(crate) const TABLE: [(&str, ArgKind, &str); 24] = [
     (
         "cd",
         ArgKind::Path,
@@ -40,6 +40,11 @@ pub(crate) const TABLE: [(&str, ArgKind, &str); 23] = [
         "nav",
         ArgKind::Path,
         "open a place in the app: bare nav opens where the prompt is",
+    ),
+    (
+        "today",
+        ArgKind::None,
+        "the moves worth making today, and the command that makes each",
     ),
     (
         "matchup",
@@ -139,11 +144,12 @@ pub(crate) const TABLE: [(&str, ArgKind, &str); 23] = [
 ];
 
 /// What follows each command's name in `help`, in the order of [`TABLE`].
-const USAGE: [&str; 23] = [
+const USAGE: [&str; 24] = [
     " [place | .. | - | ~]",
     " [place | @macro]",
     "",
     " [place]",
+    "",
     " [day]",
     " [them]",
     " [day] [--pos C] [--n 15] [--waivers | --free]",
@@ -180,6 +186,7 @@ pub(crate) async fn run(cx: Cx, cmd: usize, args: Vec<String>, rest: String) {
             cx.print(vec![Block::Line(vec![plain(path_text(&cwd))])]);
         }
         "nav" => nav(&cx, &args).await,
+        "today" => team::today(&cx, &args).await,
         "matchup" => team::matchup(&cx, &args).await,
         "roster" => team::roster(&cx, &args).await,
         "fa" => team::free_agents(&cx, &args).await,

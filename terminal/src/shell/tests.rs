@@ -1499,10 +1499,64 @@ fn pickups_scheduled_and_lately() {
 }
 
 #[test]
+fn today_names_the_command_that_makes_each_move() {
+    let mut t = term();
+    t.host.answer("terminal", |_| {
+        Ok(json!({
+            "day": "Tue 12/22",
+            "moves": [
+                { "kind": "ir_in", "title": "Move Tyrese Maxey to IR", "detail": "OUT · frees PG", "write": null,
+                  "player": { "name": "Tyrese Maxey", "nba_id": 2, "espn_id": 3 }, "other": null },
+                { "kind": "start", "title": "Start Derrick White", "detail": "@ LAL · 9:30P · UT", "write": "swap",
+                  "player": { "name": "Derrick White" }, "other": { "name": "Josh Hart" } },
+                { "kind": "add_drop", "title": "Drop Walker Kessler, pick up Ausar Thompson", "detail": null,
+                  "write": "add", "player": { "name": "Ausar Thompson" }, "other": { "name": "Walker Kessler" } }
+            ],
+            "idle": ["Cam Thomas"], "adds_blocked": null, "no_pool": false
+        }))
+    });
+    t.run("today");
+    let all = t.all();
+    for row in [
+        "  Paint Beasts   today · Tue 12/22",
+        "  Move Tyrese Maxey to IR  OUT · frees PG",
+        "  Start Derrick White  @ LAL · 9:30P · UT",
+        "    ❯ swap derrick white josh hart",
+        "    ❯ add ausar thompson drop walker kessler",
+        "  a game today and no spot to play it: Cam Thomas",
+    ] {
+        assert!(all.contains(row), "{row}\n{all}");
+    }
+    assert_eq!(
+        all.matches("    ❯ ").count(),
+        2,
+        "nothing types to IR: {all}"
+    );
+    assert_eq!(
+        t.host.calls_of("terminal"),
+        vec![json!({ "teamId": 7, "what": "today", "query": {} })]
+    );
+
+    t.host.answer("terminal", |_| {
+        Ok(json!({ "day": "Tue 12/22", "adds_blocked": "Every add is used (7 of 7)" }))
+    });
+    t.run("today");
+    let all = t.all();
+    assert!(
+        all.contains("  nothing to do: your best lineup is in"),
+        "{all}"
+    );
+    assert!(
+        all.contains("  no pickup to offer: every add is used (7 of 7)"),
+        "{all}"
+    );
+}
+
+#[test]
 fn a_teams_command_outside_a_team_says_so() {
     let mut t = term();
     t.run("cd ~");
-    for cmd in ["matchup", "roster", "fa", "pickups"] {
+    for cmd in ["today", "matchup", "roster", "fa", "pickups"] {
         t.run(cmd);
         assert!(
             t.all().contains(&format!("{cmd}: that needs a team")),

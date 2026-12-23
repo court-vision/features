@@ -1,4 +1,4 @@
-//! A team day to day: `matchup`, `roster`, `fa`, `pickups`, and the NBA around it: `games`, `news`.
+//! A team day to day: `today`, `matchup`, `roster`, `fa`, `pickups`, and the NBA around it: `games`, `news`.
 //! Each is one read of the server (the host's `terminal` call), which works everything out; here it is
 //! worded and laid out for the width there is. They act on the team the prompt is in, and on its day
 //! folder unless the line names a day. `games` and `news` answer outside a team too.
@@ -11,7 +11,7 @@ use super::cmds::{name_player, num, pts, read_team, signed};
 use super::data::{
     Adds, Category, DayKind, DaySide, DayTag, FreeAgentsRead, Leader, Man, MatchDay, MatchRow,
     MatchupRead, NewsItem, NewsPlayer, NewsRead, NightGame, NightRead, PickupRow, PickupsRead,
-    RosterCell, RosterRead, RosterRow, SideScore, TeamWeek, WeekTag, Who,
+    RosterCell, RosterRead, RosterRow, SideScore, TeamWeek, TodayMove, TodayRead, WeekTag, Who,
 };
 use super::paths::{fold, Choice, ShellTeam};
 use super::print::{
@@ -159,6 +159,79 @@ fn remarks(parts: Vec<Vec<Seg>>) -> Vec<Seg> {
         out.extend(part);
     }
     out
+}
+
+// ---------------------------------------------------------------------------
+// today
+// ---------------------------------------------------------------------------
+
+pub(crate) async fn today(cx: &Cx, args: &[String]) {
+    let Some(team) = my_team(cx, "today") else {
+        return;
+    };
+    if let Some(w) = args.first() {
+        return unknown(cx, "today", w);
+    }
+    let reading = format!("{}'s moves for today", team.name);
+    if let Some(t) = read::<TodayRead>(cx, "today", Some(&team), json!({}), &reading).await {
+        cx.print(today_doc(&team.name, &t));
+    }
+}
+
+fn today_doc(team: &str, t: &TodayRead) -> Doc {
+    let day = t.day.as_ref().map(|d| format!(" · {d}"));
+    let mut doc = vec![para(vec![
+        bold(team),
+        dim(format!("   today{}", day.unwrap_or_default())),
+    ])];
+    if t.moves.is_empty() {
+        doc.push(note("nothing to do: your best lineup is in"));
+    }
+    for m in &t.moves {
+        let mut line = vec![plain(m.title.clone())];
+        if let Some(d) = &m.detail {
+            line.push(dim(format!("  {d}")));
+        }
+        doc.push(para(line));
+        if let Some(c) = command(m) {
+            doc.push(Block::Para {
+                segs: vec![dim("❯ "), acc(c)],
+                indent: 4,
+            });
+        }
+    }
+    if !t.idle.is_empty() {
+        let who = t.idle.join(", ");
+        doc.push(note(format!("a game today and no spot to play it: {who}")));
+    }
+    if let Some(why) = &t.adds_blocked {
+        doc.push(note(format!("no pickup to offer: {}", lower(why))));
+    } else if t.no_pool {
+        doc.push(para(vec![warn(
+            "the free agents couldn't be read, so no pickup was looked for",
+        )]));
+    }
+    doc
+}
+
+/// The line that makes a move, as it would be typed: "swap derrick white josh hart".
+fn command(m: &TodayMove) -> Option<String> {
+    let write = m.write.as_ref()?;
+    let who = m.player.name.to_lowercase();
+    Some(match (write.as_str(), &m.other) {
+        ("add", Some(o)) => format!("add {who} drop {}", o.name.to_lowercase()),
+        (_, Some(o)) => format!("{write} {who} {}", o.name.to_lowercase()),
+        (_, None) => format!("{write} {who}"),
+    })
+}
+
+/// "Every add is used" as the middle of a line.
+fn lower(s: &str) -> String {
+    let mut chars = s.chars();
+    chars
+        .next()
+        .map(|c| c.to_lowercase().chain(chars).collect())
+        .unwrap_or_default()
 }
 
 // ---------------------------------------------------------------------------

@@ -143,7 +143,7 @@ impl Failure {
 /// | `macro` | `{teamId, name, n, word, day}` | [`data::Picks`], or a failure saying why not |
 /// | `plan` | `{teamId, day, op}` | `{plan}` ([`data::Plan`]), or a failure saying why not |
 /// | `send` / `forget` | `{id, teamId}` / `{id}` | [`data::Sent`] / nothing |
-/// | `terminal` | `{teamId, what, query}` | what the server answers `matchup`, `fa`, `roster`, `games`, `pickups` or `news` with ([`data::MatchupRead`] and the like): `GET /v1/internal/terminal/{teamId}/{what}?query`, or with no team `GET /v1/terminal/{what}?query` (`games` and `news` only). The host adds the reader's zone (`tz`); an answer with no data is a failure with its message |
+/// | `terminal` | `{teamId, what, query}` | what the server answers `today`, `matchup`, `fa`, `roster`, `games`, `pickups` or `news` with ([`data::MatchupRead`] and the like): `GET /v1/internal/terminal/{teamId}/{what}?query`, or with no team `GET /v1/terminal/{what}?query` (`games` and `news` only). The host adds the reader's zone (`tz`); an answer with no data is a failure with its message |
 /// | `overview` | `{}` | `[`[`data::TeamStanding`]`]` |
 /// | `stats` | `{nbaId}` or `{espnId}` | the API's player stats, or null |
 /// | `search` | `{q}` | `[`[`data::Found`]`]` |
