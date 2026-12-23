@@ -124,8 +124,19 @@ pub struct Availability {
 }
 
 /// A player's standing verdicts, oldest first: each verdict's date, and the chance behind its status
-/// (fitted, else hand-set; `None` for a status with neither, out and available among them).
+/// (fitted, else hand-set; `None` for a status with neither).
 pub type Status = Vec<(NaiveDate, Option<f64>)>;
+
+/// What the injury reports say about a player's next game when no status puts it in doubt.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Word {
+    /// They had him out of (or doubtful for) his team's last game.
+    pub was_out: bool,
+    /// His team's report for its next game is in.
+    pub filed: bool,
+    /// They name him available for it.
+    pub available: bool,
+}
 
 /// A team's regular on the morning's roster.
 #[derive(Clone, Debug)]
@@ -582,6 +593,47 @@ pub fn status_games(
     at.into_iter().filter_map(|(i, chance)| chance.map(|c| (i, c))).collect()
 }
 
+/// A player's chances as a share of a regular's, by the minutes he has been playing (`Role::base`):
+/// straight lines between the fitted points, level past either end. 1 for a player with no game yet.
+pub fn play_share(minutes: Option<f64>, coeffs: &Coefficients) -> f64 {
+    let points = &coeffs.role_shares;
+    let (Some(minutes), Some(first)) = (minutes, points.first()) else { return 1.0 };
+    if minutes <= first.0 {
+        return first.1;
+    }
+    for pair in points.windows(2) {
+        let ((from, low), (to, high)) = (pair[0], pair[1]);
+        if minutes < to {
+            return low + (high - low) * (minutes - from) / (to - from);
+        }
+    }
+    points[points.len() - 1].1
+}
+
+/// A regular's chance to play his team's next game when no status puts it in doubt, by how many games
+/// he has just missed (`b`, his bucket) and what the injury reports have said: he is named available,
+/// his team filed and he is not on the report, he was out and it has not filed, or he missed the last
+/// game without ever being on one. `None` where they say nothing the curve does not.
+pub fn word_chance(b: usize, word: Option<&Word>, coeffs: &Coefficients) -> Option<f64> {
+    let word = word?;
+    if b >= PRE_DEBUT {
+        return None;
+    }
+    let words = &coeffs.words;
+    let by = if word.available {
+        &words.available
+    } else if b > 0 && !word.was_out {
+        &words.quiet
+    } else if word.filed {
+        &words.cleared
+    } else if b > 0 {
+        &words.carried
+    } else {
+        return None;
+    };
+    by.get(b).copied().flatten()
+}
+
 /// The chance he plays each of his team's remaining games (see the Python for the rules).
 #[allow(clippy::too_many_arguments)]
 pub fn play_chances(
@@ -593,6 +645,8 @@ pub fn play_chances(
     known: Option<&Availability>,
     as_of: Option<NaiveDate>,
     status: Option<&[(NaiveDate, Option<f64>)]>,
+    word: Option<&Word>,
+    share: f64,
 ) -> Vec<f64> {
     if known.is_some_and(|k| k.out_for_season) {
         return vec![0.0; days.len()];
@@ -618,8 +672,23 @@ pub fn play_chances(
         }
     }
     let curve = &coeffs.plays[b];
-    let once_back = pyfloat::min(coeffs.played_once_back[b] * lean, MAX_PLAY_CHANCE);
+    let once_back = pyfloat::min(coeffs.played_once_back[b] * lean, MAX_PLAY_CHANCE) * share;
     let fitted = status_games(status, days, as_of);
+    // the next game's chance where something nearer than the curve gives it, and how far the games
+    // after it follow
+    let mut first = fitted.get(&0).map(|chance| pyfloat::min(*chance, MAX_PLAY_CHANCE));
+    let mut follow = first.is_some() && !pre;
+    if first.is_none() && shift == 0 && !known.is_some_and(|k| k.out_now) {
+        if let Some(said) = word_chance(b, word, coeffs) {
+            first = Some(pyfloat::min(said, MAX_PLAY_CHANCE) * share);
+            follow = b > 0;
+        }
+    }
+    let half_life = coeffs.words.half_life;
+    let gap = match first {
+        Some(first) if follow && half_life != 0.0 => first - pyfloat::min(curve[1] * lean, MAX_PLAY_CHANCE) * share,
+        _ => 0.0,
+    };
     days.iter()
         .enumerate()
         .map(|(i, day)| {
@@ -631,8 +700,15 @@ pub fn play_chances(
                 pyfloat::min(*chance, MAX_PLAY_CHANCE)
             } else if back_on.is_some() {
                 once_back
+            } else if let (1, Some(first)) = (k, first) {
+                first
             } else {
-                pyfloat::min(curve[(k - shift).min(HORIZON)] * lean, MAX_PLAY_CHANCE)
+                let chance = pyfloat::min(curve[(k - shift).min(HORIZON)] * lean, MAX_PLAY_CHANCE) * share;
+                if gap == 0.0 {
+                    return chance;
+                }
+                let followed = chance + gap * 0.5f64.powf((k - 1) as f64 / half_life);
+                pyfloat::min(pyfloat::max(followed, 0.0), MAX_PLAY_CHANCE)
             }
         })
         .collect()
@@ -1146,6 +1222,7 @@ pub fn outlooks(
     coeffs: &Coefficients,
     known: &HashMap<i64, Availability>,
     statuses: &HashMap<i64, Status>,
+    words: &HashMap<i64, Word>,
 ) -> IndexMap<i64, Outlook> {
     // each team's regulars: the chance each misses each remaining game
     let mut team_missing: HashMap<&str, Vec<f64>> = HashMap::new();
@@ -1154,7 +1231,7 @@ pub fn outlooks(
     // each team's regulars in roster order, with the chance each misses each game
     let mut regulars: HashMap<&str, Vec<Regular>> = HashMap::new();
     let positions = &morning.positions;
-    for (team, absences) in regulars_absent(morning, coeffs, known, statuses) {
+    for (team, absences) in regulars_absent(morning, coeffs, known, statuses, words) {
         let days = morning.ahead.get(team).map_or(0, Vec::len);
         let mut total = vec![0.0; days];
         let mut usage = vec![0.0; days];
@@ -1185,6 +1262,8 @@ pub fn outlooks(
             known.get(&pid),
             Some(morning.as_of),
             statuses.get(&pid).map(Vec::as_slice),
+            words.get(&pid),
+            play_share(role_of(state, coeffs).map(|role| role.base), coeffs),
         );
         let team = state.team.as_deref().unwrap_or("");
         let mut missing = team_missing.get(team).cloned().unwrap_or_else(|| vec![0.0; days.len()]);
@@ -1247,12 +1326,13 @@ type TeamAbsences<'a> = (&'a str, Vec<(&'a Member, Vec<f64>)>);
 pub type Vacancies = HashMap<String, Vec<Vec<(i64, f64)>>>;
 
 /// Each team's regulars, in roster order, with the chance each misses each of the team's remaining
-/// games (`Morning::ahead`).
+/// games (`Morning::ahead`): read as regulars, with no lean and no share of their own.
 fn regulars_absent<'a>(
     morning: &'a Morning,
     coeffs: &Coefficients,
     known: &HashMap<i64, Availability>,
     statuses: &HashMap<i64, Status>,
+    words: &HashMap<i64, Word>,
 ) -> Vec<TeamAbsences<'a>> {
     morning
         .rosters
@@ -1271,6 +1351,8 @@ fn regulars_absent<'a>(
                         known.get(&m.player_id),
                         Some(morning.as_of),
                         statuses.get(&m.player_id).map(Vec::as_slice),
+                        words.get(&m.player_id),
+                        1.0,
                     );
                     (m, chances.iter().map(|c| 1.0 - c).collect())
                 })
@@ -1288,8 +1370,9 @@ pub fn vacancies(
     coeffs: &Coefficients,
     known: &HashMap<i64, Availability>,
     statuses: &HashMap<i64, Status>,
+    words: &HashMap<i64, Word>,
 ) -> Vacancies {
-    regulars_absent(morning, coeffs, known, statuses)
+    regulars_absent(morning, coeffs, known, statuses, words)
         .into_iter()
         .map(|(team, absences)| {
             let days = morning.ahead.get(team).map_or(0, Vec::len);
@@ -1480,8 +1563,8 @@ pub fn project_player(
 ///
 /// `known` is what is known about absences (the availability feed, and the games part of the
 /// season's notes); `notes` the role part of each player's season note in force; `statuses` each
-/// player's standing verdicts with the fitted chance behind each. A note that
-/// depends on a teammate reads that teammate's own chances, so it ends when he is expected back.
+/// player's standing verdicts with the fitted chance behind each; `words` what the injury reports say
+/// where none stands. A note that depends on a teammate reads that teammate's own chances, so it ends when he is expected back.
 /// One that names a player on another team depends on nothing.
 pub fn project(
     morning: &Morning,
@@ -1489,8 +1572,9 @@ pub fn project(
     known: &HashMap<i64, Availability>,
     notes: &HashMap<i64, RoleNote>,
     statuses: &HashMap<i64, Status>,
+    words: &HashMap<i64, Word>,
 ) -> IndexMap<i64, Projection> {
-    let looks = outlooks(morning, coeffs, known, statuses);
+    let looks = outlooks(morning, coeffs, known, statuses, words);
     let generic = generic_prior(morning);
     let level = league_level(morning, coeffs);
     let mut out = IndexMap::new();
@@ -1533,6 +1617,86 @@ mod status_tests {
         );
         assert!(status_games(Some(&[(day(9), Some(0.5)), (day(10), None)]), &days, Some(day(8))).is_empty());
         assert!(status_games(None, &days, Some(day(8))).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod chance_tests {
+    use super::*;
+
+    /// A curve of 0.9 for a healthy player and 0.5 for one who has missed games, a bench that plays
+    /// half as often, and words that say nothing twice.
+    fn coeffs() -> Coefficients {
+        let mut c = crate::coefficients::bundled().unwrap();
+        c.plays = (0..BUCKETS).map(|b| vec![if b == 0 { 0.9 } else { 0.5 }; HORIZON + 1]).collect();
+        c.played_once_back = vec![0.8; BUCKETS];
+        c.role_shares = vec![(4.0, 0.5), (12.0, 0.8), (20.0, 1.0)];
+        c.words.available = vec![Some(0.96); PRE_DEBUT];
+        c.words.cleared = vec![Some(0.98); PRE_DEBUT];
+        c.words.carried = (0..PRE_DEBUT).map(|b| (b > 0).then_some(0.1)).collect();
+        c.words.quiet = (0..PRE_DEBUT).map(|b| (b > 0).then_some(0.3)).collect();
+        c.words.half_life = 1.0;
+        c
+    }
+
+    fn chances(
+        streak: i64,
+        known: Option<Availability>,
+        status: Option<Status>,
+        word: Option<Word>,
+        share: f64,
+    ) -> Vec<f64> {
+        let days: Vec<NaiveDate> = (10..14).map(|n| NaiveDate::from_ymd_opt(2026, 11, n).unwrap()).collect();
+        let c = coeffs();
+        let as_of = Some(days[0]);
+        let out =
+            play_chances(streak, false, &days, 1.0, &c, known.as_ref(), as_of, status.as_deref(), word.as_ref(), share);
+        out.iter().map(|v| pyfloat::round(*v, 6)).collect()
+    }
+
+    #[test]
+    fn a_player_down_the_bench_has_a_share_of_a_regulars_chances() {
+        let c = coeffs();
+        let shares: Vec<f64> =
+            [2.0, 4.0, 8.0, 12.0, 16.0, 20.0, 34.0].iter().map(|m| play_share(Some(*m), &c)).collect();
+        assert!(
+            shares.iter().zip([0.5, 0.5, 0.65, 0.8, 0.9, 1.0, 1.0]).all(|(a, b)| (a - b).abs() < 1e-12),
+            "{shares:?}"
+        );
+        assert_eq!(play_share(None, &c), 1.0);
+        assert_eq!(chances(0, None, None, None, 0.5), [0.45; 4]);
+    }
+
+    #[test]
+    fn the_reports_word_sets_the_next_game_and_the_ones_after_a_miss_follow_it() {
+        let (out, filed) = (Word { was_out: true, ..Default::default() }, Word { filed: true, ..Default::default() });
+        // out of the last game: his team has not filed, or filed without him, or names him available
+        assert_eq!(chances(1, None, None, Some(out), 1.0), [0.1, 0.3, 0.4, 0.45]);
+        assert_eq!(chances(1, None, None, Some(Word { filed: true, ..out }), 1.0), [0.98, 0.74, 0.62, 0.56]);
+        assert_eq!(chances(1, None, None, Some(Word { available: true, ..out }), 1.0)[0], 0.96);
+        // no report ever said why he missed it, and it is a regular's chance his share is taken of
+        assert_eq!(chances(1, None, None, Some(filed), 0.5), [0.15, 0.2, 0.225, 0.2375]);
+        // healthy: his team's report without him says something of the next game alone
+        assert_eq!(chances(0, None, None, Some(filed), 1.0), [0.98, 0.9, 0.9, 0.9]);
+        assert_eq!(chances(0, None, None, Some(Word::default()), 1.0), [0.9; 4]);
+    }
+
+    #[test]
+    fn a_status_or_an_absence_that_is_known_goes_before_the_word() {
+        let word = Some(Word { was_out: true, ..Default::default() });
+        let day = NaiveDate::from_ymd_opt(2026, 11, 10).unwrap();
+        // the status, taken as it stands whatever his share, and the games after it follow
+        assert_eq!(chances(1, None, Some(vec![(day, Some(0.6))]), word, 0.5), [0.6, 0.425, 0.3375, 0.29375]);
+        assert_eq!(chances(0, None, Some(vec![(day, Some(0.5))]), None, 1.0), [0.5, 0.7, 0.8, 0.85]);
+        // ruled out of it: the curve of one more missed, and nothing follows
+        let ruled = Availability { out_next: true, ..Default::default() };
+        assert_eq!(chances(1, Some(ruled), None, word, 1.0), [0.0, 0.5, 0.5, 0.5]);
+        // a note that has him out now is the reading, not the report
+        let noted = Availability { out_now: true, ..Default::default() };
+        assert_eq!(chances(1, Some(noted.clone()), None, word, 1.0), [0.5; 4]);
+        // a return date: nothing before it, his share of the games once back from it
+        let back = Availability { return_date: day.succ_opt(), ..noted };
+        assert_eq!(chances(1, Some(back), None, word, 0.5), [0.0, 0.4, 0.4, 0.4]);
     }
 }
 

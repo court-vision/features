@@ -77,6 +77,7 @@ fn inputs(known: HashMap<i64, Availability>) -> Inputs {
         last_played: HashMap::new(),
         statuses: HashMap::new(),
         status_table: None,
+        words: HashMap::new(),
     }
 }
 

@@ -83,6 +83,7 @@ fn engine() -> Arc<Engine> {
         last_played: HashMap::new(),
         statuses: HashMap::new(),
         status_table: None,
+        words: HashMap::new(),
     };
     let built = build(&inputs, &coefficients);
     let at = NaiveDateTime::new(as_of, NaiveTime::from_hms_opt(8, 0, 0).unwrap());

@@ -195,14 +195,25 @@ stored morning), and the loader reads the game log through that day: a game of t
 once it is over (the data platform's live-stats run writes them at the final and records a
 `box_scores.stored` event, which gofer reruns on), so it counts as played and its teams' games
 ahead start the next day (`build_morning`'s `finished`, in lockstep with the data platform); their
-players read their availability verdicts as the next day will, so one the NBA's report already wrote
-for tomorrow's game counts over tonight's (`load::known_absences`'s `turned`). Its night
+tonight's availability verdicts are spent, and one the NBA's report already wrote for tomorrow's game
+speaks for the next (`load::read_feed`). Its night
 is still served, priced as the player's next game the way the row's timeline prices it, so the nights
 keep the backend's shape. gofer also reruns as the day turns. A newly stored morning is still
 built beside and compared (`engine_shadow`; `behind`, with nothing compared, when the day has already
 turned past it), and the state is published whatever the comparison says: `morning.matched` is a
 check on the port, not a gate. The backend prices from the engine whenever it answers on a day no
 older than the stored snapshot's.
+
+**How sure a chance to play is (`model::play_chances`, `load::read_feed`):** the curves behind it are a
+regular's, by how many games in a row he has just missed. Two things are laid over them, both fitted by
+the data platform (`fits/live_projection_chances.py`) on five seasons of the NBA's injury reports. A
+player down the bench plays a share of a regular's games (`play_share`). And each verdict of the injury
+feed is read for the one game it is about: an "out" of the last game does not rule him out of the next,
+it says he was listed, and his next game's chance is then what players with that word behind them went on
+to play (`word_chance`: his team has not filed for the game yet, or has filed without him, or its report
+names him available; or he missed the last one and no report ever said why). An "out" of the next game is
+none of it, and any other status there keeps the chance its daily table gives (`nba.status_chances`).
+The games after the next follow a missed player's word part of the way, half as far every two games.
 
 **A morning built to order (step 6a of "Facts in Python, processing in Rust"):** two routes for the
 data platform, so that the morning it stores is the engine's own instead of one built by its Python
