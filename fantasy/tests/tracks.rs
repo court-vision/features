@@ -84,6 +84,12 @@ fn a_rosters_sums() {
 }
 
 #[test]
+fn a_roster_with_no_one_past_its_starters_has_a_depth_of_plain_zero() {
+    let got = sums(&[player(&["C"])], &[price(100.0, 100.0)], 2);
+    assert!(got.iter().all(|n| n.to_bits() != (-0.0f64).to_bits()), "{got:?}");
+}
+
+#[test]
 fn your_team_on_every_track() {
     let league = [[1.0; TRACKS.len()], [2.0; TRACKS.len()], [3.0; TRACKS.len()]];
     let got = tracks(&league, 2, 1);

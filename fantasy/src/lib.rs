@@ -79,6 +79,12 @@ impl Refused {
     }
 }
 
+/// The numbers added up from 0.0, as Python and JavaScript add them. Rust's own `sum` starts from
+/// `-0.0`, so a sum of no numbers would read "-0.0" on a desk.
+pub fn sum(values: impl IntoIterator<Item = f64>) -> f64 {
+    values.into_iter().fold(0.0, |total, v| total + v)
+}
+
 /// Python's `round(x, digits)` (`engine::pyfloat::round`).
 pub fn round(x: f64, digits: usize) -> f64 {
     engine::pyfloat::round(x, digits)

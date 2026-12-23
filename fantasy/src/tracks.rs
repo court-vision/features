@@ -113,7 +113,7 @@ pub fn sums(players: &[Player], prices: &[Price], starters: usize) -> [f64; TRAC
     }
     let mut values: Vec<f64> = prices.iter().map(|p| p.value).collect();
     values.sort_by(|a, b| b.partial_cmp(a).unwrap_or(std::cmp::Ordering::Equal));
-    let depth = values.iter().skip(starters).take(DEPTH).sum();
+    let depth = crate::sum(values.into_iter().skip(starters).take(DEPTH));
     [lineup, guards, forwards, centers, bench, depth, missed]
 }
 
