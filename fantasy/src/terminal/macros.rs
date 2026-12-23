@@ -8,6 +8,7 @@
 //! instead (`{ "error": ... }`), as the pane did.
 
 use std::cmp::Ordering;
+use std::collections::HashMap;
 
 use chrono_tz::Tz;
 use serde::{Deserialize, Serialize};
@@ -22,6 +23,7 @@ use crate::week::facts::Facts;
 use crate::week::grid::week_roster;
 use crate::week::source::SourcePlayer;
 use crate::week::terminal::{shell_players, tip, ShellPlayer};
+use crate::week::{BAD, MAX_BOARD_SEATS};
 use crate::Refused;
 
 /// How many of the search's free agents `@fa` weighs: one grid for each, and the search's ranking
@@ -31,6 +33,8 @@ pub const FA_POOL: usize = 40;
 pub const FA_DEFAULT: usize = 10;
 
 const BASE_POSITIONS: [&str; 5] = ["PG", "SG", "SF", "PF", "C"];
+/// The longest team name an answer repeats: `@opp`'s note names the opponent on every pick.
+pub const MAX_TEAM_NAME: usize = 100;
 
 /// One macro asked of a team's week, with the facts the desk reads for it.
 #[derive(Clone, Debug, Deserialize)]
@@ -109,6 +113,14 @@ pub struct MacroPick {
 pub fn answer(req: &MacroRequest) -> Result<MacroAnswer, Refused> {
     check_days(&req.week, req.ask.day)?;
     let desk = Desk::new(&req.week, &req.desk, Choices::default());
+    // No league has rosters or names this long: refused before an answer repeats them.
+    let opp = &desk.source.opp;
+    if desk.source.opponents.len() as i64 > MAX_BOARD_SEATS || opp.name.chars().count() > MAX_TEAM_NAME {
+        return Err(Refused::new(
+            BAD,
+            format!("an opponent with more than {MAX_BOARD_SEATS} players, or a name over {MAX_TEAM_NAME} letters"),
+        ));
+    }
     Ok(Macros::new(&desk, &req.pool, &req.ask).answer())
 }
 
@@ -116,7 +128,8 @@ struct Macros<'d, 'a> {
     desk: &'d Desk<'a>,
     pool: &'a [FreeAgent],
     ask: &'a MacroAsk,
-    players: Vec<ShellPlayer>,
+    /// Each player as the shell names him, by ESPN id and where he is ("roster", "opp").
+    players: HashMap<(i64, String), ShellPlayer>,
     /// The day it is asked on: the prompt's, else today.
     day: Option<usize>,
     label: String,
@@ -132,12 +145,19 @@ impl<'d, 'a> Macros<'d, 'a> {
         let day = ask.day.or(desk.today).or(desk.source.today_index);
         let label = day.map_or_else(|| "today".to_string(), |d| day_label(desk, d));
         let tz = ask.tz.as_deref().and_then(|t| t.parse().ok()).unwrap_or(chrono_tz::America::New_York);
-        Macros { desk, pool, ask, players: shell_players(&desk.source), day, label, tz }
+        // The first of a name, as the shell's own list finds him.
+        let mut players = HashMap::new();
+        for p in shell_players(&desk.source) {
+            if let Some(id) = p.espn_id {
+                players.entry((id, p.r#where.clone())).or_insert(p);
+            }
+        }
+        Macros { desk, pool, ask, players, day, label, tz }
     }
 
     /// The player as the shell names him: yours ("roster") or theirs ("opp").
     fn shell(&self, id: i64, place: &str) -> Option<ShellPlayer> {
-        self.players.iter().find(|p| p.espn_id == Some(id) && p.r#where == place).cloned()
+        self.players.get(&(id, place.to_string())).cloned()
     }
 
     fn answer(&self) -> MacroAnswer {
@@ -165,8 +185,11 @@ impl<'d, 'a> Macros<'d, 'a> {
 
     fn out(&self) -> MacroAnswer {
         let Some(d) = self.day else { return error("@out needs a day: cd into one") };
+        // Whom the day's roster carries, as ESPN holds it (none read: today's roster stands for it).
+        let carried = self.desk.source.on_roster.as_ref().and_then(|r| r.get(d)?.as_ref());
         let picks = week_roster(&self.desk.source)
             .into_iter()
+            .filter(|p| carried.is_none_or(|ids| ids.contains(&p.id)))
             .filter_map(|p| {
                 let player = self.shell(p.id, "roster")?;
                 let game = p.games.get(d)?.as_ref().filter(|g| g.out)?;
@@ -240,6 +263,9 @@ impl<'d, 'a> Macros<'d, 'a> {
     fn fa(&self) -> MacroAnswer {
         let desk = self.desk;
         let from = self.ask.day.filter(|&d| schedulable(desk, d));
+        // The day he would count from, as his gain counts him: an add made now after today's first tip
+        // counts from tomorrow.
+        let lands = from.or(desk.adds_from);
         let now = desk.finish_with(&[]).week;
         let gain = |fa: &FreeAgent| desk.finish_with(&[desk.coming(fa, None, from)]).week - now;
         let mut ranked: Vec<(&FreeAgent, f64)> = self.pool.iter().take(FA_POOL).map(|fa| (fa, gain(fa))).collect();
@@ -248,7 +274,7 @@ impl<'d, 'a> Macros<'d, 'a> {
         let picks: Vec<MacroPick> = ranked
             .into_iter()
             .map(|(fa, gain)| {
-                let games = match from {
+                let games = match lands {
                     None => fa.games_remaining,
                     Some(f) => fa.game_days.iter().filter(|&&g| g >= f).count() as i64,
                 };

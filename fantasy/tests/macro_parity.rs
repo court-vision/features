@@ -107,3 +107,68 @@ fn worst_never_names_a_protected_player() {
         MacroAnswer::Error { error } => assert_eq!(error, "nobody on your roster can be dropped now"),
     }
 }
+
+#[test]
+fn an_opponent_past_any_roster_is_refused() {
+    let mut req = week_where("opp", |r| matches!(answer(r), Ok(MacroAnswer::Picks { .. })));
+    let long = "W".repeat(fantasy::terminal::macros::MAX_TEAM_NAME + 1);
+    // Every place the facts name the opponent.
+    fn rename(v: &mut Value, to: &str) {
+        match v {
+            Value::Object(m) => {
+                for (k, x) in m.iter_mut() {
+                    match (k.as_str(), &mut *x) {
+                        ("opponent_team_name", Value::String(_)) => *x = Value::String(to.into()),
+                        ("opponent_team", Value::Object(t)) if t.contains_key("team_name") => {
+                            t.insert("team_name".into(), Value::String(to.into()));
+                            rename(x, to);
+                        }
+                        _ => rename(x, to),
+                    }
+                }
+            }
+            Value::Array(a) => a.iter_mut().for_each(|x| rename(x, to)),
+            _ => {}
+        }
+    }
+    let mut facts = serde_json::to_value(&req.week).expect("facts");
+    rename(&mut facts, &long);
+    req.week = serde_json::from_value(facts).expect("facts");
+    let refused = answer(&req).expect_err("refused");
+    assert_eq!(refused.code, fantasy::week::BAD);
+    // At the limit, it answers.
+    let mut facts = serde_json::to_value(&req.week).expect("facts");
+    rename(&mut facts, &long[1..]);
+    req.week = serde_json::from_value(facts).expect("facts");
+    assert!(answer(&req).is_ok());
+}
+
+#[test]
+fn out_names_only_those_the_days_roster_carries() {
+    // A week where @out names someone on a day ESPN's board was read for.
+    let named = |r: &MacroRequest, d: usize| {
+        let mut r = r.clone();
+        r.ask = ask("out", Some(d));
+        picks(&answer(&r).expect("an answer"))
+    };
+    let (mut req, day, first) = cases()
+        .into_iter()
+        .map(|c| MacroRequest { week: c.facts, desk: c.desk, pool: c.pool, ask: ask("out", None) })
+        .find_map(|r| {
+            // A later day than the one whose board anchors the roster.
+            let anchor = r.week.today_day?;
+            let boards = r.week.boards.as_ref()?.len();
+            (anchor + 1..boards.min(r.week.week.days.len()))
+                .find_map(|d| {
+                    let board = r.week.boards.as_ref()?.get(d)?.as_ref()?;
+                    let first = *named(&r, d).first()?;
+                    board.players.iter().any(|p| p.player_id == first).then_some((d, first))
+                })
+                .map(|(d, first)| (r, d, first))
+        })
+        .expect("a week for the test");
+    // Off that day's board, he is no longer named for it.
+    let board = req.week.boards.as_mut().unwrap()[day].as_mut().unwrap();
+    board.players.retain(|p| p.player_id != first);
+    assert!(!named(&req, day).contains(&first));
+}
