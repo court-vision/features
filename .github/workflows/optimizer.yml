@@ -41,9 +41,28 @@ jobs:
         run: cargo test --release --locked -- --nocapture
       - name: Write the contract
         run: cargo run --release --locked --example contract --features contract > "$RUNNER_TEMP/features.json"
+      - name: Leave it for the registry job
+        uses: actions/upload-artifact@v7
+        with:
+          name: contract
+          path: ${{ runner.temp }}/features.json
+          if-no-files-found: error
+          overwrite: true
+
+  # The registry's key is in a job of its own: whatever the other one installed could take it from there.
+  # So this one checks nothing out and installs nothing, and is handed what it sends (typestry refuses
+  # the key beside a checkout).
+  registry:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Get the contract
+        uses: actions/download-artifact@v8
+        with:
+          name: contract
       - name: Publish it
-        uses: court-vision/typestry@4a046d22aa953d4308e78b883e7e103f8f26111b
+        uses: court-vision/typestry@c29e69b903bec3814b0284cab2bd31bd2b9eae83
         with:
           service: features
-          document: ${{ runner.temp }}/features.json
+          document: features.json
           key: ${{ secrets.TYPESTRY_DEPLOY_KEY }}
