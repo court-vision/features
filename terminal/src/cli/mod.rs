@@ -137,7 +137,8 @@ fn needs(name: &str, args: &[String]) -> Needs {
     match name {
         "help" | "macros" | "history" | "whoami" => Needs::Nothing,
         "view" => Needs::Keys,
-        "swap" | "start" | "bench" | "ir" | "auto" | "add" | "drop" | "cancel"
+        "swap" | "start" | "bench" | "ir" | "auto" | "add" | "drop" | "cancel" | "protect"
+        | "unprotect"
             if !has(&["-y", "--yes", "--dry"]) =>
         {
             Needs::Keys
@@ -192,7 +193,7 @@ mod tests {
         assert_eq!(of(&["add", "wemby"]), Needs::Keys);
         assert_eq!(of(&["add", "wemby", "-y"]), Needs::Teams);
         assert_eq!(of(&["drop", "wemby", "--dry"]), Needs::Teams);
-        for write in ["auto", "ir", "cancel"] {
+        for write in ["auto", "ir", "cancel", "protect", "unprotect"] {
             assert_eq!(of(&[write, "wemby"]), Needs::Keys);
             assert_eq!(of(&[write, "wemby", "-y"]), Needs::Teams);
         }

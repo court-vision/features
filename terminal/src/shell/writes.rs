@@ -1,4 +1,4 @@
-//! The writes: `auto`, `swap`, `start`, `bench`, `ir`, `add`, `drop`, `cancel`. A write names its
+//! The writes: `auto`, `swap`, `start`, `bench`, `ir`, `add`, `drop`, `cancel`, `protect`. A write names its
 //! players here (names, quoted names, macros), has the app plan it against your team as it stands, prints what it will
 //! do, then asks `Send to ESPN? [y/N]` on the line below: `y` sends, anything else (Enter alone
 //! too) sends nothing. `-y` / `--yes` sends without asking, `--dry` only prints. Never the Week
@@ -341,6 +341,9 @@ async fn write(cx: &Cx, cmd: &str, words: &[String], spot: Option<&str>) {
         "mv" => pick(cx, at, &line.main, 1, &mine, whose)
             .await
             .map(|p| json!({ "kind": "move", "p": p[0].espn_id, "slot": spot })),
+        "protect" | "unprotect" => pick(cx, at, &line.main, 1, &mine, whose)
+            .await
+            .map(|p| json!({ "kind": cmd, "p": p[0].espn_id })),
         "drop" => pick(cx, at, &line.main, 1, &mine, whose)
             .await
             .map(|p| json!({ "kind": "drop", "p": p[0].espn_id })),
@@ -388,9 +391,11 @@ async fn write(cx: &Cx, cmd: &str, words: &[String], spot: Option<&str>) {
 /// asking and `--dry` sends nothing; a line run on its own, with nobody to ask, sends nothing. A
 /// plan not sent is let go of. False when the answer was ⌃C.
 async fn confirm(cx: &Cx, team: &ShellTeam, plan: &Plan, flags: &Flags) -> bool {
-    // Calling a pickup off is between you and Court Vision: ESPN never had it.
+    // A pickup called off and the roster lock are between you and Court Vision: ESPN has neither.
     let (ask, done) = match plan.kind.as_str() {
         "cancel" => ("  Call it off? ", "✓ done"),
+        "protect" => ("  Protect him? ", "✓ done"),
+        "unprotect" => ("  Lift it? ", "✓ done"),
         _ => ("  Send to ESPN? ", "✓ sent"),
     };
     if flags.dry {
@@ -608,6 +613,7 @@ pub(crate) fn plan_doc(cx: &Cx, p: &Plan) -> Doc {
             "cancel the pickup for {}",
             p.day.clone().unwrap_or_default()
         ),
+        "protect" | "unprotect" => p.kind.clone(),
         "add" => {
             let verb = if p.drop.is_some() {
                 "add and drop"
@@ -631,6 +637,21 @@ pub(crate) fn plan_doc(cx: &Cx, p: &Plan) -> Doc {
         bold(p.team.clone()),
         dim(format!(" · {what}")),
     ])];
+    if let ("protect" | "unprotect", Some(who)) = (p.kind.as_str(), &p.add) {
+        let what = match p.kind.as_str() {
+            "protect" => {
+                "  nothing drops him, not Dime or a scheduled pickup, until you unprotect him"
+            }
+            _ => "  can be dropped again",
+        };
+        doc.push(Block::Para {
+            segs: vec![cx.name(&who.who, Style::default()), dim(what)],
+            indent: 2,
+        });
+        let off = |c: &String| note(format!("calls off {c}"));
+        doc.extend(p.cancels.iter().map(off));
+        return doc;
+    }
     let mut t = Table::plain();
     for d in &p.days {
         // The day is said once, on its first move.

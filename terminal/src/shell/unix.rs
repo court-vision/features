@@ -10,13 +10,13 @@ use serde_json::json;
 
 use super::cmds::{self, name_player, num, read_stats, read_team};
 use super::data::{Leader, LogRead, MatchupRead, PickupsRead, TeamWeek, WeekDay, WhereRead, Who};
-use super::paths::{fold, match_players, ArgKind};
+use super::paths::{fold, is_mode, match_players, ArgKind, MODES};
 use super::print::{bold, dim, down, err, live, mid, note, plain, up, warn, Block, Seg, Table};
 use super::team::{day_of, my_team, para, read};
 use super::{watch, writes, Cx, Fut};
 
 /// Each name, what Tab completes after it, what follows it, and its line in `help`.
-pub(crate) const NAMES: [(&str, ArgKind, &str, &str); 15] = [
+pub(crate) const NAMES: [(&str, ArgKind, &str, &str); 16] = [
     (
         "top",
         ArgKind::None,
@@ -52,6 +52,12 @@ pub(crate) const NAMES: [(&str, ArgKind, &str, &str); 15] = [
         ArgKind::Roster,
         " <player> [-f | --dry]",
         "let a player go: drop (-f doesn't ask)",
+    ),
+    (
+        "chmod",
+        ArgKind::Roster,
+        " -w | +w <player> [-f | --dry]",
+        "-w: nothing drops him (protect); +w: he can be dropped again",
     ),
     (
         "at",
@@ -126,6 +132,14 @@ pub(crate) fn meant(words: &[String]) -> Option<Vec<String>> {
         "top" => of("matchup", [args, &["--watch".to_string()]].concat()),
         "tail" => of("plays", tail(args)),
         "rm" => of("drop", forced(args)),
+        "chmod" => {
+            let (mode, rest): (Vec<_>, Vec<_>) = args.iter().cloned().partition(|w| is_mode(w));
+            match &mode[..] {
+                [one] if one == MODES[0].0 => of("protect", forced(&rest)),
+                [_] => of("unprotect", forced(&rest)),
+                _ => None,
+            }
+        }
         "atq" => of("pickups", args.to_vec()),
         "atrm" => of("cancel", forced(args)),
         "less" => of("view", args.to_vec()),
@@ -146,9 +160,8 @@ pub(crate) fn sends(words: &[String]) -> Option<String> {
     let name = fold(own.first()?);
     match name.as_str() {
         "at" => sends(own.get(2..)?),
-        "swap" | "start" | "bench" | "ir" | "auto" | "add" | "drop" | "cancel" | "mv" => {
-            Some(fold(&words[0]))
-        }
+        "swap" | "start" | "bench" | "ir" | "auto" | "add" | "drop" | "cancel" | "mv"
+        | "protect" | "unprotect" => Some(fold(&words[0])),
         _ => None,
     }
 }
@@ -239,6 +252,10 @@ pub(crate) fn run(cx: Cx, words: Vec<String>) -> Fut<()> {
             "diff" => diff(&cx, args).await,
             "df" => df(&cx, args).await,
             "whereis" => whereis(&cx, &args.join(" ")).await,
+            "chmod" => cx.print(vec![err(
+                "chmod",
+                "-w <player> so nothing drops him, +w <player> so he can be dropped again",
+            )]),
             "git" if args.first().is_some_and(|a| fold(a) == "log") => {
                 git_log(&cx, &args[1..]).await
             }

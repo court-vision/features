@@ -24,7 +24,7 @@ use super::{dime, game, paths, pipe, plays, team, unix, writes, Cx, Failure, Fut
 use crate::data::{GameLog, PlayerStats};
 
 /// Each command: its name, what Tab completes after it, and its line in `help`.
-pub(crate) const TABLE: [(&str, ArgKind, &str); 30] = [
+pub(crate) const TABLE: [(&str, ArgKind, &str); 32] = [
     (
         "cd",
         ArgKind::Path,
@@ -158,6 +158,12 @@ pub(crate) const TABLE: [(&str, ArgKind, &str); 30] = [
         "call off a pickup that is still waiting for its day",
     ),
     (
+        "protect",
+        ArgKind::Roster,
+        "a player nothing drops, not Dime or a scheduled pickup, until unprotect",
+    ),
+    ("unprotect", ArgKind::Roster, "he can be dropped again"),
+    (
         "macros",
         ArgKind::None,
         "the @words that name players for you",
@@ -191,7 +197,7 @@ pub(crate) fn commands(home: &str) -> Vec<(&'static str, ArgKind, &'static str)>
 }
 
 /// What follows each command's name in `help`, in the order of [`TABLE`].
-const USAGE: [&str; 30] = [
+const USAGE: [&str; 32] = [
     " [place | .. | - | ~]",
     " [place | @macro]",
     " [team | day | .]",
@@ -214,6 +220,8 @@ const USAGE: [&str; 30] = [
     " <player> [-y | --dry]",
     " <player> [-y | --dry]",
     " <free agent> [drop <player>] [-y | --dry]",
+    " <player> [-y | --dry]",
+    " <player> [-y | --dry]",
     " <player> [-y | --dry]",
     " <player> [-y | --dry]",
     "",
@@ -281,9 +289,8 @@ pub(crate) async fn run(cx: Cx, cmd: usize, args: Vec<String>, rest: String) {
         "stats" => stats(&cx, &rest).await,
         "view" => game::run(&cx, &args).await,
         "open" => open(&cx, &rest).await,
-        "auto" | "swap" | "start" | "bench" | "ir" | "add" | "drop" | "cancel" => {
-            writes::run(&cx, TABLE[cmd].0, &args).await
-        }
+        "auto" | "swap" | "start" | "bench" | "ir" | "add" | "drop" | "cancel" | "protect"
+        | "unprotect" => writes::run(&cx, TABLE[cmd].0, &args).await,
         "macros" => macros(&cx),
         "dime" => dime::run(&cx, &rest).await,
         "plays" => plays::run(&cx, &args).await,
