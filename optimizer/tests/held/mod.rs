@@ -30,6 +30,8 @@ fn fits(schema: &Value, value: &Value, at: &str) -> Result<(), String> {
     let Some(schema) = schema.as_object() else {
         return if *schema == Value::Bool(false) { Err(format!("{at} should not be there")) } else { Ok(()) };
     };
+    let whole = in_one_piece(schema);
+    let schema = &whole;
     if let Some(address) = schema.get("$ref") {
         let to = address.as_str().unwrap().trim_start_matches('#');
         fits(CONTRACT.pointer(to).unwrap_or_else(|| panic!("no {to} in the contract")), value, at)?;
@@ -74,6 +76,37 @@ fn fits(schema: &Value, value: &Value, at: &str) -> Result<(), String> {
         _ => {}
     }
     Ok(())
+}
+
+/// An object can be said in parts: the message a case holds beside the case's own tag, and what an answer
+/// has beside a choice (`ms`). Each part would refuse the others' fields as unknown, so they are put
+/// together first.
+fn in_one_piece(schema: &Map<String, Value>) -> Map<String, Value> {
+    if !schema.contains_key("properties") {
+        return schema.clone();
+    }
+    let mut whole = schema.clone();
+    if let Some(address) = whole.remove("$ref") {
+        let to = address.as_str().unwrap().trim_start_matches('#');
+        add(&mut whole, CONTRACT.pointer(to).unwrap().as_object().unwrap());
+    }
+    if let Some(Value::Array(mut cases)) = whole.remove("oneOf") {
+        for case in &mut cases {
+            let mut fields = in_one_piece(case.as_object().unwrap());
+            add(&mut fields, &whole);
+            *case = Value::Object(fields);
+        }
+        return Map::from_iter([("oneOf".to_string(), Value::Array(cases))]);
+    }
+    whole
+}
+
+/// Give a message another part's fields.
+fn add(message: &mut Map<String, Value>, part: &Map<String, Value>) {
+    let fields = message.entry("properties").or_insert_with(|| Value::Object(Map::new())).as_object_mut().unwrap();
+    fields.extend(part.get("properties").and_then(Value::as_object).cloned().unwrap_or_default());
+    let required = message.entry("required").or_insert_with(|| Value::Array(Vec::new())).as_array_mut().unwrap();
+    required.extend(part.get("required").and_then(Value::as_array).cloned().unwrap_or_default());
 }
 
 fn object(schema: &Map<String, Value>, fields: &Map<String, Value>, at: &str) -> Result<(), String> {

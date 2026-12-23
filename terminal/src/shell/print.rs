@@ -166,6 +166,40 @@ impl Table {
         self
     }
 
+    /// How wide each column is with nothing cut.
+    fn widths(&self) -> Vec<usize> {
+        let heads = self.head.iter().map(|h| {
+            h.iter()
+                .map(|s| UnicodeWidthStr::width(s.as_str()))
+                .collect()
+        });
+        let rows = self
+            .rows
+            .iter()
+            .map(|r| r.iter().map(|c| c.iter().map(Seg::width).sum()).collect());
+        let mut out: Vec<usize> = vec![];
+        for row in heads.chain(rows).collect::<Vec<Vec<usize>>>() {
+            out.resize(out.len().max(row.len()), 0);
+            for (w, cell) in out.iter_mut().zip(row) {
+                *w = (*w).max(cell);
+            }
+        }
+        out
+    }
+
+    /// Whether it fits a screen `cols` wide with only its last column cut, and that to no less than
+    /// `tail` cells: what a command with a narrower layout to fall back on asks first.
+    pub fn fits(&self, cols: u16, tail: usize) -> bool {
+        let mut widths = self.widths();
+        if let Some(last) = widths.last_mut() {
+            *last = (*last).min(tail);
+        }
+        // A column of nothing takes no room.
+        let shown = widths.iter().filter(|w| **w > 0).count();
+        let gaps = 2 * shown.saturating_sub(1);
+        usize::from(self.indent) + widths.iter().sum::<usize>() + gaps <= usize::from(cols)
+    }
+
     /// Its rows, the heading counted as one.
     fn units(&self) -> usize {
         self.rows.len() + usize::from(self.head.is_some())
@@ -575,26 +609,9 @@ fn para_layout(segs: &[Seg], width: u16, indent: u16) -> Vec<(usize, Vec<Seg>)> 
 }
 
 fn draw_table(t: &Table, canvas: &mut Canvas, top: u16, width: u16) {
-    let cols = t
-        .head
-        .as_ref()
-        .map(Vec::len)
-        .unwrap_or(0)
-        .max(t.rows.iter().map(Vec::len).max().unwrap_or(0));
-    if cols == 0 {
+    let widths = t.widths();
+    if widths.is_empty() {
         return;
-    }
-    let cell_w = |cell: &[Seg]| cell.iter().map(Seg::width).sum::<usize>();
-    let mut widths = vec![0usize; cols];
-    if let Some(h) = &t.head {
-        for (i, s) in h.iter().enumerate() {
-            widths[i] = widths[i].max(s.width());
-        }
-    }
-    for r in &t.rows {
-        for (i, c) in r.iter().enumerate() {
-            widths[i] = widths[i].max(cell_w(c));
-        }
     }
     // A trailing column of nothing takes no room.
     let room = (width as usize).saturating_sub(t.indent as usize);
@@ -795,6 +812,23 @@ mod tests {
 
     fn show(doc: &[Block], w: u16) -> Vec<String> {
         text(&paint(doc, w))
+    }
+
+    #[test]
+    fn a_table_fits_with_its_last_column_cut() {
+        let t = Table::headed(&["A", ">B", ""]).row(vec![
+            vec![plain("0123456789")],
+            vec![plain("42")],
+            vec![plain("a long remark on him")],
+        ]);
+        // Two cells in, ten, two, twenty, and two between each.
+        assert!(t.fits(38, usize::MAX) && !t.fits(37, usize::MAX));
+        assert!(t.fits(24, 6) && !t.fits(23, 6));
+        let bare = Table::headed(&["A", ">B", ""]).row(vec![vec![plain("0123456789")]]);
+        assert!(
+            bare.fits(15, 6) && !bare.fits(14, 6),
+            "a column of nothing takes no room"
+        );
     }
 
     #[test]

@@ -1200,6 +1200,479 @@ fn resizes_redraw_the_prompt() {
     );
 }
 
+// ---- a team day to day: matchup, roster, fa, pickups, games, news ----
+
+fn who(name: &str, nba: i64) -> Value {
+    json!({ "name": name, "nbaId": nba, "espnId": nba + 1 })
+}
+
+fn day_tag() -> Value {
+    json!({ "index": 1, "key": "tue", "label": "Tue 12/22", "kind": "today" })
+}
+
+/// The server's answers, as `fantasy::terminal::read` lays them out.
+fn matchup_answer() -> Value {
+    let man = |name: &str, state: &str, text: &str, points: f64, projected: bool| {
+        json!({ "player": who(name, 5), "game": { "state": state, "text": text }, "points": points,
+                "projected": projected, "counts": true, "health": null })
+    };
+    json!({
+        "week": { "period": 10, "range": "Dec 21 – 27" }, "format": "points",
+        "you": { "name": "Paint Beasts", "now": 412.5, "projected": 1034.5, "left": 21 },
+        "opp": { "name": "Lvl. 9 Ogres", "now": 398.0, "projected": 990.25, "left": 19 },
+        "record": null, "categories": [], "chance": 0.62, "age": 12,
+        "day": { "index": 1, "key": "tue", "label": "Tue 12/22", "kind": "today",
+            "you": { "actual": 41.5, "projected": 230.0, "live": 1, "done": 0, "toPlay": 6 },
+            "opp": { "actual": null, "projected": 220.0, "live": 0, "done": 0, "toPlay": 7 },
+            "asToday": { "you": false, "opp": false },
+            "rows": [
+                { "slot": "C", "group": "active", "edge": "you",
+                  "you": man("Victor Wembanyama", "live", "LAL Q3 4:12", 41.5, false),
+                  "opp": man("Derrick White", "pre", "@MIA 7:30P", 33.0, true) },
+                { "slot": "BE", "group": "bench", "edge": null, "you": null,
+                  "opp": { "player": who("Tyler Herro", 9), "game": null, "points": null, "projected": true,
+                           "counts": false, "health": "day to day" } }
+            ] }
+    })
+}
+
+#[test]
+fn matchup_shows_a_day_spot_against_spot() {
+    let mut t = term();
+    t.host.answer("terminal", |_| Ok(matchup_answer()));
+    t.run("matchup");
+    let all = t.all();
+    for row in [
+        "  Paint Beasts 412.5 v Lvl. 9 Ogres 398.0   week 10 · Dec 21 – 27",
+        "  projected 1,034.5 v 990.3 · 62% to win · games left 21 v 19",
+        "  you 41.5 of 230.0 · 1 on now · 6 to play",
+        "  Victor Wembanyama  41.5  ◂ C     33.0  Derrick White",
+        "  (open)                     BE       ·  Tyler Herro dtd",
+    ] {
+        assert!(all.contains(row), "{row}\n{all}");
+    }
+    assert!(
+        !all.contains("LAL Q3"),
+        "no room for the games at 80: {all}"
+    );
+    assert_eq!(
+        t.host.calls_of("terminal"),
+        vec![json!({ "teamId": 7, "what": "matchup", "query": { "day": null } })],
+        "the server picks the day (today) for the team's own folder"
+    );
+
+    // The day folder's day, a day by name, and one the week doesn't have.
+    t.run("cd tue")
+        .run("matchup")
+        .run("matchup mon")
+        .run("matchup yesterday");
+    let days: Vec<Value> = t.host.calls_of("terminal")[1..]
+        .iter()
+        .map(|c| c["query"]["day"].clone())
+        .collect();
+    assert_eq!(days, vec![json!(1), json!(0), json!(0)]);
+    t.run("matchup fri").run("matchup tomorrow");
+    let all = t.all();
+    assert!(all.contains("matchup: no day fri this week"), "{all}");
+    assert!(
+        all.contains("matchup: tomorrow isn't in this week"),
+        "{all}"
+    );
+    assert_eq!(t.host.calls_of("terminal").len(), 4);
+}
+
+#[test]
+fn a_category_matchup_counts_categories() {
+    let mut t = term();
+    t.host.answer("terminal", |_| {
+        let mut m = matchup_answer();
+        m["you"]["now"] = Value::Null;
+        m["you"]["projected"] = Value::Null;
+        m["opp"]["now"] = Value::Null;
+        m["opp"]["projected"] = Value::Null;
+        m["record"] = json!({ "won": 1, "lost": 1, "tied": 1 });
+        m["age"] = json!(400);
+        m["chance"] = Value::Null;
+        m["day"] = Value::Null;
+        let cat = |label: &str, you: f64, opp: f64, rate: bool, low: bool, leader: &str| {
+            json!({ "key": label, "label": label, "you": you, "opp": opp, "isRate": rate,
+                    "lowerIsBetter": low, "leader": leader, "headline": false, "projected": false })
+        };
+        m["categories"] = json!([
+            cat("FG%", 0.4811, 0.467, true, false, "you"),
+            cat("TO", 51.0, 44.0, false, true, "opp"),
+            cat("AST", 98.0, 98.0, false, false, "tie"),
+        ]);
+        Ok(m)
+    });
+    t.run("matchup");
+    let all = t.all();
+    for row in [
+        "  Paint Beasts 1 v Lvl. 9 Ogres 1 · 1 tied   week 10",
+        "  games left 21 v 19 · read 7 min ago",
+        "  FG%  .481  .467  you",
+        "  TO     51    44  them · fewer wins",
+        "  AST    98    98  tied",
+    ] {
+        assert!(all.contains(row), "{row}\n{all}");
+    }
+}
+
+#[test]
+fn roster_letters_the_days_he_plays() {
+    let mut t = term();
+    t.host.answer("terminal", |a| {
+        let them = a["query"]["them"] == json!(true);
+        let cell = |state: &str, points: f64| json!({ "state": state, "opp": "@LAL", "points": points, "counts": true });
+        Ok(json!({
+            "week": { "period": 10, "range": "Dec 21 – 27" }, "team": if them { "Lvl. 9 Ogres" } else { "Paint Beasts" },
+            "them": them, "spots": day_tag(),
+            "days": [{ "index": 0, "key": "mon", "label": "Mon 12/21", "kind": "past" }, day_tag(),
+                     { "index": 2, "key": "wed", "label": "Wed 12/23", "kind": "future" }],
+            "rows": [
+                { "slot": "C", "group": "active", "player": player("Victor Wembanyama", 1641705, 5104157, "roster"),
+                  "days": [cell("final", 55.0), null, cell("upcoming", 56.0)], "left": 1, "worth": 56.0, "season": 55.0,
+                  "health": "day to day", "reason": "Calf", "notes": ["protected"] },
+                { "slot": "IR", "group": "ir", "player": null, "days": [null, null, null], "left": 0, "worth": null,
+                  "season": null, "health": null, "reason": null, "notes": [] }
+            ]
+        }))
+    });
+    t.run("roster");
+    let all = t.all();
+    // Three days fit as columns at 80.
+    for row in [
+        "  SLOT  PLAYER             POS   MON  TUE◂   WED  LEFT  FPTS",
+        "  C     Victor Wembanyama  C    55.0     ·  @LAL     1  56.0  day to day Calf ·",
+        "  IR    (open)",
+    ] {
+        assert!(all.contains(row), "{row}\n{all}");
+    }
+    t.shell.resize(50, 24);
+    t.host.settle();
+    let before = t.host.out.borrow().len();
+    t.shell.run("roster them");
+    t.host.settle();
+    let out = t.host.out.borrow()[before..].to_string();
+    assert!(
+        out.contains("PLAYS") && !out.contains("@LAL"),
+        "letters on a narrow screen: {out:?}"
+    );
+    assert_eq!(
+        t.host.calls_of("terminal")[1]["query"],
+        json!({ "them": true })
+    );
+}
+
+fn free_agents_answer() -> Value {
+    json!({
+        "week": { "period": 10, "range": "Dec 21 – 27" }, "day": day_tag(), "addsFrom": null, "scheduled": false,
+        "open": 1, "room": 0, "drop": who("Tyrese Maxey", 1630178),
+        "adds": { "used": 2, "kind": "total", "total": 7, "left": 4, "scheduled": 1, "seasonLeft": null },
+        "found": 9,
+        "rows": [
+            { "player": player("Coby White", 1629632, 4395651, "fa"), "opp": "@BOS", "day": 24.0, "week": 48.04,
+              "worth": 24.0, "season": 23.0, "plays": [1], "health": null, "waivers": true, "drop": null },
+            { "player": player("Luke Kornet", 1628436, 3064560, "fa"), "opp": "LAL", "day": 0.0, "week": -3.0,
+              "worth": 18.2, "season": 18.0, "plays": [0, 1], "health": "questionable", "waivers": false, "drop": null }
+        ]
+    })
+}
+
+#[test]
+fn free_agents_who_play_a_day() {
+    let mut t = term();
+    t.host.answer("terminal", |_| Ok(free_agents_answer()));
+    t.run("fa tue --pos c --n 2 --waivers");
+    assert_eq!(
+        t.host.calls_of("terminal"),
+        vec![json!({ "teamId": 7, "what": "fa",
+                     "query": { "day": 1, "pos": "c", "n": 2, "status": "waivers" } })]
+    );
+    let all = t.all();
+    for row in [
+        "  players on waivers at C with a game Tue 12/22, by what each adds Tue, dropping",
+        "  #  PLAYER       POS  TEAM  GAME   +TUE  +WEEK  PLAYS  FPTS",
+        "  1  Coby White   C    SAS   @BOS  +24.0  +48.0  ·T     24.0  waivers",
+        "  2  Luke Kornet  C    SAS   LAL     0.0   −3.0  MT     18.2  questionable",
+        "  2 of 9 · 4 of 7 adds left this week, 1 scheduled · add white picks him up",
+    ] {
+        assert!(all.contains(row), "{row}\n{all}");
+    }
+    t.run("fa --hot");
+    assert!(t.all().contains("fa: no flag --hot"));
+    t.host.answer("terminal", |_| {
+        let mut f = free_agents_answer();
+        f["rows"] = json!([]);
+        f["found"] = json!(0);
+        Ok(f)
+    });
+    t.run("fa tue c");
+    assert!(t
+        .all()
+        .contains("no free agents at C with a game Tue 12/22"));
+}
+
+#[test]
+fn the_free_agents_say_where_an_add_is_typed() {
+    let mut t = term();
+    t.host.answer("week", |_| {
+        let mut w = week();
+        let wed = json!({ "key": "wed", "label": "Wed 12/23", "index": 2, "today": false, "date": "2026-12-23",
+                          "kind": "future", "starts": 7, "lineup": [] });
+        w["days"].as_array_mut().unwrap().push(wed);
+        Ok(w)
+    });
+    let scheduled = |_: &Value| {
+        let mut f = free_agents_answer();
+        f["day"] = json!({ "index": 2, "key": "wed", "label": "Wed 12/23", "kind": "future" });
+        f["scheduled"] = json!(true);
+        Ok(f)
+    };
+    t.host.answer("terminal", scheduled);
+    // The line wraps where the screen ends.
+    let says = |t: &mut Term, tail: &str| {
+        let all = t.all();
+        let one_line = all.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(one_line.contains(tail), "{tail}\n{all}");
+    };
+    t.run("fa wed");
+    says(&mut t, "· cd wed, then add white schedules it");
+    t.run("cd tue").run("fa wed");
+    says(&mut t, "· cd ../wed, then add white schedules it");
+    t.run("cd ../wed").run("fa");
+    says(&mut t, "· add white schedules it");
+    // From a later day's folder an add would wait for that day: tonight's is made outside it.
+    t.host.answer("terminal", |_| Ok(free_agents_answer()));
+    t.run("fa tue");
+    says(&mut t, "· cd .., then add white picks him up");
+}
+
+#[test]
+fn games_ask_for_a_day_of_the_week_by_its_date() {
+    let mut t = term();
+    t.host.answer("terminal", |_| {
+        Ok(json!({
+            "date": "2026-12-22", "label": "Tue 12/22", "day": day_tag(),
+            "games": [
+                { "id": "1", "away": "LAL", "home": "SAS", "awayScore": 88, "homeScore": 91, "state": "live",
+                  "when": "Q3 4:12", "you": [{ "player": who("Victor Wembanyama", 1), "points": 41.5, "counts": true, "health": null }],
+                  "opp": [] },
+                { "id": "2", "away": "MIA", "home": "BOS", "awayScore": null, "homeScore": null, "state": "pre",
+                  "when": "7:30P", "you": [],
+                  "opp": [{ "player": who("Derrick White", 3), "points": null, "counts": false, "health": "out" }] }
+            ]
+        }))
+    });
+    t.run("games");
+    let all = t.all();
+    for row in [
+        "  Tue 12/22 · 2 games · today",
+        "   LAL  88  SAS   91  Q3 4:12  Wembanyama 41.5",
+        "   MIA      BOS       7:30P                     White out",
+    ] {
+        assert!(all.contains(row), "{row}\n{all}");
+    }
+    t.run("games mon")
+        .run("games tomorrow")
+        .run("games 12/25")
+        .run("cd tue")
+        .run("games")
+        .run("cd /home")
+        .run("games fri");
+    let asked: Vec<(Value, Value)> = t
+        .host
+        .calls_of("terminal")
+        .iter()
+        .map(|c| (c["teamId"].clone(), c["query"]["when"].clone()))
+        .collect();
+    let of = |when: Value| (json!(7), when);
+    assert_eq!(
+        asked,
+        vec![
+            of(Value::Null),
+            of(json!("2026-12-21")),
+            of(json!("tomorrow")),
+            of(json!("12/25")),
+            of(json!("2026-12-22")),
+            (Value::Null, json!("fri")),
+        ],
+        "outside a team, the word is the server's to read"
+    );
+}
+
+#[test]
+fn news_on_a_player_opens_with_his_status() {
+    let mut t = term();
+    t.host.answer("terminal", |a| {
+        let item = json!({ "at": "1:00P", "source": "Rotowire", "kind": "injury",
+            "headline": "Wembanyama (calf) questionable", "body": "He missed practice.", "url": "https://news.test/1",
+            "players": [{ "name": "Victor Wembanyama", "nba_id": 1641705 }] });
+        let one = !a["query"]["player"].is_null();
+        let verdict = json!({ "word": "day to day", "day": "Wed 12/23", "why": "Calf",
+            "source": "ESPN's injury list", "back": "12/28", "since": "Tue 6:00P" });
+        Ok(json!({ "player": null, "verdict": if one { verdict } else { Value::Null }, "items": [item] }))
+    });
+    t.run("news wembanyama");
+    let all = t.all();
+    for row in [
+        "  Victor Wembanyama  day to day Wed 12/23 · Calf · back 12/28",
+        "  1:00P  Wembanyama (calf) questionable  Rotowire",
+        "    He missed practice.",
+    ] {
+        assert!(all.contains(row), "{row}\n{all}");
+    }
+    assert!(t
+        .host
+        .out
+        .borrow()
+        .contains("\x1b]8;;https://news.test/1\x1b\\"));
+    t.run("news").run("news --league");
+    let all = t.all();
+    assert!(all.contains("the latest on your roster"), "{all}");
+    assert!(all.contains("the latest on the league"), "{all}");
+    let asked = t.host.calls_of("terminal");
+    assert_eq!(
+        asked[0],
+        json!({ "teamId": null, "what": "news", "query": { "player": 1641705 } })
+    );
+    assert_eq!(asked[1]["teamId"], json!(7));
+    assert_eq!(asked[2]["teamId"], Value::Null);
+}
+
+#[test]
+fn pickups_scheduled_and_lately() {
+    let mut t = term();
+    t.host.answer("terminal", |_| {
+        Ok(json!({
+            "week": { "period": 10, "range": null },
+            "adds": { "used": 2, "kind": "total", "total": 7, "left": 1, "scheduled": 1, "seasonLeft": 3 },
+            "waiting": [{ "id": 4, "day": "Thu 12/24", "add": who("Coby White", 1), "team": "CHI",
+                          "drop": who("Tyrese Maxey", 2), "status": "pending", "at": null,
+                          "note": "waiting: he's on waivers", "lane": false }],
+            "done": [{ "id": 3, "day": "Sun 12/20", "add": who("Luke Kornet", 3), "team": null, "drop": null,
+                       "status": "failed", "at": null, "note": "too many tries", "lane": true }]
+        }))
+    });
+    t.run("pickups");
+    let all = t.all();
+    for row in [
+        "  Thu 12/24  Coby White CHI  Tyrese Maxey  now    waiting: he's on waivers",
+        "  Sun 12/20  Luke Kornet  nobody  ·     failed · too many tries · stream lane",
+        "  1 of 7 adds left this week, 1 scheduled",
+    ] {
+        assert!(all.contains(row), "{row}\n{all}");
+    }
+    assert_eq!(
+        t.host.calls_of("terminal"),
+        vec![json!({ "teamId": 7, "what": "pickups", "query": {} })]
+    );
+}
+
+#[test]
+fn today_names_the_command_that_makes_each_move() {
+    let mut t = term();
+    t.host.answer("terminal", |_| {
+        Ok(json!({
+            "day": "Tue 12/22",
+            "moves": [
+                { "kind": "ir_in", "title": "Move Tyrese Maxey to IR", "detail": "OUT · frees PG", "write": null,
+                  "player": { "name": "Tyrese Maxey", "nba_id": 2, "espn_id": 3 }, "other": null },
+                { "kind": "start", "title": "Start Derrick White", "detail": "@ LAL · 9:30P · UT", "write": "swap",
+                  "player": { "name": "Derrick White" }, "other": { "name": "Josh Hart" } },
+                { "kind": "add_drop", "title": "Drop Walker Kessler, pick up Ausar Thompson", "detail": null,
+                  "write": "add", "player": { "name": "Ausar Thompson" }, "other": { "name": "Walker Kessler" } }
+            ],
+            "idle": ["Cam Thomas"], "adds_blocked": null, "no_pool": false
+        }))
+    });
+    t.run("today");
+    let all = t.all();
+    for row in [
+        "  Paint Beasts   today · Tue 12/22",
+        "  Move Tyrese Maxey to IR  OUT · frees PG",
+        "  Start Derrick White  @ LAL · 9:30P · UT",
+        "    ❯ swap derrick white josh hart",
+        "    ❯ add ausar thompson drop walker kessler",
+        "  a game today and no spot to play it: Cam Thomas",
+    ] {
+        assert!(all.contains(row), "{row}\n{all}");
+    }
+    assert_eq!(
+        all.matches("    ❯ ").count(),
+        2,
+        "nothing types to IR: {all}"
+    );
+    assert_eq!(
+        t.host.calls_of("terminal"),
+        vec![json!({ "teamId": 7, "what": "today", "query": {} })]
+    );
+    // Typed in another day's folder they would change that day: it says how to get out of it first.
+    let first = "a command works on the day you're in, so for today cd .. first";
+    assert!(!all.contains(first), "{all}");
+    t.run("cd tue").run("today");
+    assert!(!t.all().contains(first), "{}", t.all());
+    t.run("cd ../mon").run("today");
+    assert!(t.all().contains(first), "{}", t.all());
+
+    t.host.answer("terminal", |_| {
+        Ok(json!({ "day": "Tue 12/22", "adds_blocked": "Every add is used (7 of 7)" }))
+    });
+    t.run("today");
+    let all = t.all();
+    assert!(
+        all.contains("  nothing to do: your best lineup is in"),
+        "{all}"
+    );
+    assert!(
+        all.contains("  no pickup to offer: every add is used (7 of 7)"),
+        "{all}"
+    );
+}
+
+#[test]
+fn a_teams_command_outside_a_team_says_so() {
+    let mut t = term();
+    t.run("cd ~");
+    for cmd in ["today", "matchup", "roster", "fa", "pickups"] {
+        t.run(cmd);
+        assert!(
+            t.all().contains(&format!("{cmd}: that needs a team")),
+            "{cmd}"
+        );
+    }
+    assert!(t.host.calls_of("terminal").is_empty());
+    // What the server can't answer is said in its words.
+    t.host
+        .answer("terminal", |_| Err(Failure::new("no night named someday")));
+    t.run("games someday");
+    assert!(t.all().contains("games: no night named someday"));
+    t.run("cd /week/paint-beasts").run("roster mine please");
+    assert!(t
+        .all()
+        .contains("roster: don't know \"please\": help roster says what it takes"));
+}
+
+#[test]
+fn tab_knows_what_each_takes() {
+    let mut t = term();
+    // The week's days, then flags once `-` is typed; a day on the line isn't offered again.
+    t.keys("fa ").keys("\t");
+    let all = t.all();
+    assert!(
+        all.contains("mon") && all.contains("Tue 12/22 · today"),
+        "{all}"
+    );
+    t.keys("\x15").keys("fa tu").keys("\t");
+    assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯ fa tue");
+    t.keys("--w").keys("\t");
+    assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯ fa tue --waivers");
+    t.keys("\x15").keys("roster ").keys("\t");
+    assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯ roster them");
+    t.keys("\x15").keys("games tom").keys("\t");
+    assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯ games tomorrow");
+}
+
 // ---------------------------------------------------------------------------
 // In your own terminal
 // ---------------------------------------------------------------------------

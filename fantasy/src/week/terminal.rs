@@ -171,14 +171,23 @@ pub fn tip(hhmm: Option<&str>, date: &str, tz: Tz) -> String {
         return hhmm.to_string();
     };
     let wall = at.with_timezone(&tz);
-    let hour = wall.hour();
-    let h12 = if hour % 12 == 0 { 12 } else { hour % 12 };
-    let mut text = format!("{h12}:{:02}{}", wall.minute(), if hour >= 12 { "P" } else { "A" });
+    let mut text = clock(wall.time());
     let shift = (wall.date_naive() - day).num_days();
     if shift != 0 {
         text.push_str(&format!("{}{}", if shift > 0 { "+" } else { "\u{2212}" }, shift.abs()));
     }
     text
+}
+
+/// "7:30P"
+pub(crate) fn clock(at: NaiveTime) -> String {
+    let (pm, hour) = at.hour12();
+    format!("{hour}:{:02}{}", at.minute(), if pm { "P" } else { "A" })
+}
+
+/// "Tue 12/22" for a YYYY-MM-DD date, or the date as written when it isn't one.
+pub(crate) fn date_label(date: &str) -> String {
+    read_date(date).map_or_else(|| date.to_string(), |d| format!("{} {}/{}", d.weekday(), d.month(), d.day()))
 }
 
 /// "vs LAL" -> "LAL", "@ LAL" -> "@LAL".
@@ -203,7 +212,7 @@ pub fn period_range(first: &str, last: &str) -> Option<String> {
 }
 
 /// A game in the lineup as the Week desk words it.
-fn game_of(cell: &GridCell, tz: Tz) -> Game {
+pub(crate) fn game_of(cell: &GridCell, tz: Tz) -> Game {
     let opp = opp_short(cell.opp.as_deref());
     let (state, text) = match cell.state {
         CellState::None => ("none", "no game".to_string()),
@@ -219,7 +228,7 @@ fn game_of(cell: &GridCell, tz: Tz) -> Game {
 }
 
 /// The shell's day folders: "tue", or "tue-12-15" when a week has two Tuesdays.
-fn day_keys(source: &WeekSource) -> Vec<(String, String)> {
+pub(crate) fn day_keys(source: &WeekSource) -> Vec<(String, String)> {
     let dows: Vec<String> = source.days.iter().map(|d| d.dow.to_lowercase()).collect();
     source
         .days
@@ -234,7 +243,7 @@ fn day_keys(source: &WeekSource) -> Vec<(String, String)> {
         .collect()
 }
 
-fn positions_of(eligible: &[i64]) -> Option<String> {
+pub(crate) fn positions_of(eligible: &[i64]) -> Option<String> {
     let names: Vec<&str> =
         BASE_POSITIONS.iter().enumerate().filter(|(i, _)| eligible.contains(&(*i as i64))).map(|(_, p)| *p).collect();
     (!names.is_empty()).then(|| names.join("/"))

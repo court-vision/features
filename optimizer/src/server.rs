@@ -108,6 +108,7 @@ pub fn routes() -> Routes {
         .post("/v1/desk", "week_desk", desk_routes::desk)
         .post("/v1/desk/pool", "week_desk_market", desk_routes::market)
         .post("/v1/terminal/macro", "terminal_macro", terminal_routes::macro_picks)
+        .post("/v1/terminal/read", "terminal_read", terminal_routes::read)
         .post("/v1/terminal/plan", "terminal_plan", terminal_routes::write_plan)
         // no code calls these: a person looking into the engine or an optimizer does
         .unlisted("/v1/stream/line", post(line))
