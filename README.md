@@ -205,15 +205,24 @@ check on the port, not a gate. The backend prices from the engine whenever it an
 older than the stored snapshot's.
 
 **How sure a chance to play is (`model::play_chances`, `load::read_feed`):** the curves behind it are a
-regular's, by how many games in a row he has just missed. Two things are laid over them, both fitted by
+regular's, by how many games in a row he has just missed. Three things are laid over them, all fitted by
 the data platform (`fits/live_projection_chances.py`) on five seasons of the NBA's injury reports. A
 player down the bench plays a share of a regular's games (`play_share`). And each verdict of the injury
 feed is read for the one game it is about: an "out" of the last game does not rule him out of the next,
 it says he was listed, and his next game's chance is then what players with that word behind them went on
 to play (`word_chance`: his team has not filed for the game yet, or has filed without him, or its report
 names him available; or he missed the last one and no report ever said why). An "out" of the next game is
-none of it, and any other status there keeps the chance its daily table gives (`nba.status_chances`).
+none of it, and any other status there keeps the chance its daily table gives (`nba.status_chances`), or
+the one set by hand where the table has none for it (doubtful, 0.05).
 The games after the next follow a missed player's word part of the way, half as far every two games.
+The third is the second night of a back-to-back, when a share of the regulars rest (`second_night_share`):
+lower the more he plays and the older he is, lower again while he is out, a little above another night's
+at the end of the bench, and moved by his own season: how many second nights he played of those he had,
+set against how often he plays at all, ten of them counting as much as the rest. Nothing is taken off a
+first night, which regulars play like any other, nor off a game a report has spoken for: by then his team
+has said whether he rests. Each second night is a run of its own in the stored timeline, so a regular's
+season is some twenty runs. The numbers are `games.second_nights`; a file without them reads every night
+alike.
 
 **What a player gets in his first games back (`model::return_ramp`):** the role part reads his recent
 games and nothing about the hole in them, so on its own it gives a man back from three weeks out the

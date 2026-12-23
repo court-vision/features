@@ -67,6 +67,8 @@ const SEASON_GAMES: f64 = 82.0;
 const MIN_PLAY_SHARE: f64 = 0.2;
 const MAX_PLAY_SHARE: f64 = 0.98;
 const MAX_PLAY_CHANCE: f64 = 0.99;
+/// The age a second night's share is fitted at (`second_night_share`).
+const SECOND_NIGHT_AGE: f64 = 27.0;
 
 /// The return-curve bucket for a player who has missed `streak` straight team games.
 pub fn bucket(streak: i64) -> usize {
@@ -130,7 +132,8 @@ pub type Status = Vec<(NaiveDate, Option<f64>)>;
 /// What the injury reports say about a player's next game when no status puts it in doubt.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Word {
-    /// They had him out of (or doubtful for) his team's last game.
+    /// They had him out of (or doubtful for) his team's last game. A later verdict, on a day before
+    /// its next game, replaces what they said of that one.
     pub was_out: bool,
     /// His team's report for its next game is in.
     pub filed: bool,
@@ -176,6 +179,9 @@ pub struct PlayerState {
     pub gap: i64,
     /// Games he has played since, that one included.
     pub back: i64,
+    /// This season's back-to-backs he played the first night of, and the second nights of those he
+    /// played too.
+    pub nights: (i64, i64),
 }
 
 impl PlayerState {
@@ -196,6 +202,7 @@ impl PlayerState {
             age,
             gap: 0,
             back: 0,
+            nights: (0, 0),
         }
     }
 
@@ -222,6 +229,8 @@ pub struct Morning {
     pub rosters: IndexMap<String, Vec<Member>>,
     /// Each team's remaining game dates, `as_of` included unless its game that day is over.
     pub ahead: HashMap<String, Vec<NaiveDate>>,
+    /// The day of each team's latest game.
+    pub last: HashMap<String, NaiveDate>,
     /// How each missing regular's minutes were weighed, and are weighed again ahead.
     pub positions: Positions,
 }
@@ -532,8 +541,16 @@ pub fn build_morning(
         let mut state =
             PlayerState::new(pid, team, priors.get(&pid), ages.get(&pid).copied(), since[&pid], team_played);
         (state.gap, state.back) = returned.get(&pid).copied().unwrap_or_default();
-        for l in games {
+        for (i, l) in games.iter().enumerate() {
             let key = (l.team.clone(), num(l));
+            let after = team_games[l.team.as_str()].get(key.1 + 1);
+            let next = games.get(i + 1);
+            // not one for a player traded that day: he had no second night to play
+            let stayed = next.map_or(team, |next| &next.team) == &l.team;
+            if let Some((_, game_id)) = after.filter(|(day, _)| stayed && (*day - l.game_date).num_days() == 1) {
+                state.nights.0 += 1;
+                state.nights.1 += i64::from(next.is_some_and(|next| next.game_id == *game_id));
+            }
             state.minutes.push(l.minutes);
             state.vacated.push(abs.vacated_for(pid, &key, positions));
             state.vacated_usage.push(abs.vacated_usage.get(&key).copied().unwrap_or(0.0));
@@ -562,7 +579,8 @@ pub fn build_morning(
             (team.clone(), days)
         })
         .collect();
-    Morning { as_of, players, rosters, ahead, positions: positions.clone() }
+    let last = team_games.iter().filter_map(|(team, games)| Some((team.clone(), games.last()?.0))).collect();
+    Morning { as_of, players, rosters, ahead, last, positions: positions.clone() }
 }
 
 // ---- games ----------------------------------------------------------------------------------------
@@ -627,6 +645,40 @@ pub fn play_share(minutes: Option<f64>, coeffs: &Coefficients) -> f64 {
         Some(minutes) if !coeffs.role_shares.is_empty() => between(coeffs.role_shares.iter().copied(), minutes),
         _ => 1.0,
     }
+}
+
+/// Which of a team's remaining games are the second night of a back-to-back. `last` is the day of its
+/// latest game.
+pub fn second_nights(days: &[NaiveDate], last: Option<NaiveDate>) -> Vec<bool> {
+    let before = std::iter::once(last).chain(days.iter().copied().map(Some));
+    before.zip(days).map(|(before, day)| before.is_some_and(|before| (*day - before).num_days() == 1)).collect()
+}
+
+/// A player's chances on the second night of a back-to-back, as a share of another night's: by the
+/// minutes he has been playing, lower for an older regular and for one who is still `out`, then off
+/// what he has done himself (`nights`, as `PlayerState::nights`), set against how often he would have
+/// played any other game. 1 for a player with no game yet.
+pub fn second_night_share(
+    minutes: Option<f64>,
+    lean: f64,
+    age: Option<f64>,
+    out: bool,
+    nights: (i64, i64),
+    coeffs: &Coefficients,
+) -> f64 {
+    let second = &coeffs.second_nights;
+    let Some(minutes) = minutes.filter(|_| !second.minutes.is_empty()) else { return 1.0 };
+    let regular = pyfloat::min(minutes / REGULAR_MINUTES, 1.0);
+    let mut share = between(second.minutes.iter().copied().zip(second.shares.iter().copied()), minutes);
+    if let Some(age) = age {
+        share -= second.age * regular * (age - SECOND_NIGHT_AGE) / 10.0;
+    }
+    if out {
+        share -= second.out * regular;
+    }
+    let usual = pyfloat::min(coeffs.plays[0][1] * lean, MAX_PLAY_CHANCE) * play_share(Some(minutes), coeffs);
+    let (had, played) = (nights.0 as f64, nights.1 as f64);
+    pyfloat::max((second.own * share + played) / (second.own + had * usual), 0.0)
 }
 
 /// The return curve a player is on. One ruled out of the next game is on that of a player who has
@@ -699,6 +751,8 @@ pub fn play_chances(
     status: Option<&[(NaiveDate, Option<f64>)]>,
     word: Option<&Word>,
     share: f64,
+    second: &[bool],
+    night: f64,
 ) -> Vec<f64> {
     if known.is_some_and(|k| k.out_for_season) {
         return vec![0.0; days.len()];
@@ -738,17 +792,23 @@ pub fn play_chances(
                 0.0
             } else if let Some(chance) = fitted.get(&i) {
                 pyfloat::min(*chance, MAX_PLAY_CHANCE)
-            } else if back_on.is_some() {
-                once_back(b, lean, coeffs, share)
-            } else if let (1, Some(first)) = (k, first) {
+            } else if let (1, Some(first), None) = (k, first, back_on) {
                 first
             } else {
-                let chance = pyfloat::min(curve[(k - shift).min(HORIZON)] * lean, MAX_PLAY_CHANCE) * share;
-                if gap == 0.0 {
-                    return chance;
+                let mut chance = if back_on.is_some() {
+                    once_back(b, lean, coeffs, share)
+                } else {
+                    pyfloat::min(curve[(k - shift).min(HORIZON)] * lean, MAX_PLAY_CHANCE) * share
+                };
+                if back_on.is_none() && gap != 0.0 {
+                    let followed = chance + gap * 0.5f64.powf((k - 1) as f64 / half_life);
+                    chance = pyfloat::min(pyfloat::max(followed, 0.0), MAX_PLAY_CHANCE);
                 }
-                let followed = chance + gap * 0.5f64.powf((k - 1) as f64 / half_life);
-                pyfloat::min(pyfloat::max(followed, 0.0), MAX_PLAY_CHANCE)
+                // neither the curve nor a return date knows which night it is
+                if second.get(i) == Some(&true) {
+                    chance = pyfloat::min(chance * night, MAX_PLAY_CHANCE);
+                }
+                chance
             }
         })
         .collect()
@@ -1373,7 +1433,11 @@ pub fn outlooks(
     for (&pid, state) in &morning.players {
         let days = days_of(morning, state);
         let (role, lean) = (role_of(state, coeffs), play_lean(state, coeffs));
-        let share = play_share(role.as_ref().map(|role| role.base), coeffs);
+        let minutes = role.as_ref().map(|role| role.base);
+        let share = play_share(minutes, coeffs);
+        let second = second_nights(days, state.team.as_ref().and_then(|t| morning.last.get(t)).copied());
+        let missed = games_missed(state.streak, state.pre, known.get(&pid));
+        let night = second_night_share(minutes, lean, state.age, missed.is_some(), state.nights, coeffs);
         let chances = play_chances(
             state.streak,
             state.pre,
@@ -1385,12 +1449,14 @@ pub fn outlooks(
             statuses.get(&pid).map(Vec::as_slice),
             words.get(&pid),
             share,
+            &second,
+            night,
         );
         let short = return_ramp(
             state,
             role.as_ref(),
             &chances,
-            games_missed(state.streak, state.pre, known.get(&pid)),
+            missed,
             once_back(absence_bucket(state.streak, state.pre, known.get(&pid)), lean, coeffs, share),
             coeffs,
         );
@@ -1455,7 +1521,8 @@ type TeamAbsences<'a> = (&'a str, Vec<(&'a Member, Vec<f64>)>);
 pub type Vacancies = HashMap<String, Vec<Vec<(i64, f64)>>>;
 
 /// Each team's regulars, in roster order, with the chance each misses each of the team's remaining
-/// games (`Morning::ahead`): read as regulars, with no lean and no share of their own.
+/// games (`Morning::ahead`): read as regulars, with no lean and no share of their own but a second
+/// night's.
 fn regulars_absent<'a>(
     morning: &'a Morning,
     coeffs: &Coefficients,
@@ -1468,9 +1535,13 @@ fn regulars_absent<'a>(
         .iter()
         .map(|(team, members)| {
             let days = morning.ahead.get(team).map_or(&[][..], |d| d.as_slice());
+            let second = second_nights(days, morning.last.get(team).copied());
             let absences = members
                 .iter()
                 .map(|m| {
+                    let him = &morning.players[&m.player_id];
+                    let out = games_missed(m.streak, m.pre, known.get(&m.player_id)).is_some();
+                    let night = second_night_share(Some(m.established), 1.0, him.age, out, him.nights, coeffs);
                     let chances = play_chances(
                         m.streak,
                         m.pre,
@@ -1482,6 +1553,8 @@ fn regulars_absent<'a>(
                         statuses.get(&m.player_id).map(Vec::as_slice),
                         words.get(&m.player_id),
                         1.0,
+                        &second,
+                        night,
                     );
                     (m, chances.iter().map(|c| 1.0 - c).collect())
                 })
@@ -1784,8 +1857,20 @@ mod chance_tests {
         let days: Vec<NaiveDate> = (10..14).map(|n| NaiveDate::from_ymd_opt(2026, 11, n).unwrap()).collect();
         let c = coeffs();
         let as_of = Some(days[0]);
-        let out =
-            play_chances(streak, false, &days, 1.0, &c, known.as_ref(), as_of, status.as_deref(), word.as_ref(), share);
+        let out = play_chances(
+            streak,
+            false,
+            &days,
+            1.0,
+            &c,
+            known.as_ref(),
+            as_of,
+            status.as_deref(),
+            word.as_ref(),
+            share,
+            &[],
+            1.0,
+        );
         out.iter().map(|v| pyfloat::round(*v, 6)).collect()
     }
 
@@ -1832,6 +1917,185 @@ mod chance_tests {
         // a return date: nothing before it, his share of the games once back from it
         let back = Availability { return_date: day.succ_opt(), ..noted };
         assert_eq!(chances(1, Some(back), None, word, 0.5), [0.0, 0.4, 0.4, 0.4]);
+    }
+}
+
+/// The cases of the Python copy's `TestTheSecondNight`.
+#[cfg(test)]
+mod second_night_tests {
+    use super::*;
+    use crate::coefficients::{bundled, SecondNights, Words};
+
+    fn day(n: i64) -> NaiveDate {
+        NaiveDate::from_ymd_opt(2026, 11, 1).unwrap() + chrono::Duration::days(n)
+    }
+
+    /// 0.9 on any night and 0.8 once back, and a second night's share that falls with minutes, age and
+    /// an absence.
+    fn coeffs() -> Coefficients {
+        let mut c = bundled().unwrap();
+        c.plays = vec![vec![0.9; HORIZON + 1]; BUCKETS];
+        c.played_once_back = vec![0.8; BUCKETS];
+        c.role_shares = Vec::new();
+        c.words = Words::default();
+        c.second_nights = SecondNights {
+            minutes: vec![10.0, 20.0, 34.0],
+            shares: vec![1.1, 1.0, 0.9],
+            age: 0.1,
+            out: 0.05,
+            own: 10.0,
+        };
+        c
+    }
+
+    fn share(minutes: f64, lean: f64, age: Option<f64>, out: bool, nights: (i64, i64)) -> f64 {
+        pyfloat::round(second_night_share(Some(minutes), lean, age, out, nights, &coeffs()), 6)
+    }
+
+    #[test]
+    fn a_game_the_day_after_the_teams_last_one_is_a_second_night() {
+        let days = [day(9), day(11), day(12), day(14)];
+        assert_eq!(second_nights(&days, Some(day(8))), [true, false, true, false]);
+        assert_eq!(second_nights(&days, Some(day(7))), [false, false, true, false]);
+        assert_eq!(second_nights(&days, None), [false, false, true, false]);
+        assert!(second_nights(&[], Some(day(8))).is_empty());
+    }
+
+    #[test]
+    fn it_falls_with_his_minutes_and_his_age_and_while_he_is_out() {
+        let by_minutes = [5.0, 10.0, 15.0, 27.0, 34.0, 40.0].map(|m| share(m, 1.0, Some(27.0), false, (0, 0)));
+        assert_eq!(by_minutes, [1.1, 1.1, 1.05, 0.95, 0.9, 0.9]);
+        assert_eq!(share(34.0, 1.0, Some(37.0), false, (0, 0)), 0.8);
+        assert_eq!(share(34.0, 1.0, Some(22.0), false, (0, 0)), 0.95);
+        // half of it for a man who plays half of a regular's minutes, and none for an age nobody knows
+        assert_eq!(share(10.0, 1.0, Some(37.0), false, (0, 0)), 1.05);
+        assert_eq!(share(34.0, 1.0, None, false, (0, 0)), 0.9);
+        assert_eq!(share(34.0, 1.0, Some(27.0), true, (0, 0)), 0.85);
+        // no minutes to read, or coefficients that hold none of it: a night like any other
+        assert_eq!(second_night_share(None, 1.0, Some(40.0), true, (5, 0), &coeffs()), 1.0);
+        let mut none = coeffs();
+        none.second_nights = SecondNights::default();
+        assert_eq!(second_night_share(Some(34.0), 1.0, Some(40.0), true, (5, 0), &none), 1.0);
+    }
+
+    #[test]
+    fn his_own_second_nights_move_it_against_how_often_he_plays_at_all() {
+        assert_eq!(share(34.0, 1.0, Some(27.0), false, (10, 0)), pyfloat::round(9.0 / 19.0, 6));
+        assert_eq!(share(34.0, 1.0, Some(27.0), false, (10, 10)), 1.0);
+        assert_eq!(share(20.0, 1.0, Some(27.0), false, (10, 9)), 1.0);
+        // a man who misses four games in ten anyway is not read as resting for missing four second nights
+        assert_eq!(share(20.0, 0.6 / 0.9, Some(27.0), false, (10, 6)), 1.0);
+    }
+
+    #[test]
+    fn it_holds_for_the_curve_and_a_return_date_and_not_for_what_a_report_has_said() {
+        let days = [day(9), day(11), day(12)];
+        let second = [true, false, true];
+        let chances = |c: &Coefficients,
+                       known: Option<&Availability>,
+                       status: Option<&[(NaiveDate, Option<f64>)]>,
+                       word: Option<&Word>| {
+            let out = play_chances(0, false, &days, 1.0, c, known, Some(day(9)), status, word, 1.0, &second, 0.8);
+            out.iter().map(|v| pyfloat::round(*v, 6)).collect::<Vec<_>>()
+        };
+        let c = coeffs();
+        assert_eq!(chances(&c, None, None, None), [0.72, 0.9, 0.72]);
+        let mut said = coeffs();
+        said.words.cleared = vec![Some(0.98); PRE_DEBUT];
+        assert_eq!(chances(&said, None, None, Some(&Word { filed: true, ..Default::default() })), [0.98, 0.9, 0.72]);
+        assert_eq!(chances(&c, None, Some(&[(day(12), Some(0.5))]), None), [0.72, 0.9, 0.5]);
+        let back = Availability { out_now: true, return_date: Some(day(11)), ..Default::default() };
+        assert_eq!(chances(&c, Some(&back), None, None), [0.0, 0.8, 0.64]);
+        // a bench player's better night is still no certainty
+        assert_eq!(play_chances(0, false, &days, 1.0, &c, None, None, None, None, 1.0, &second, 1.3)[0], 0.99);
+    }
+
+    const STAR: i64 = 1641705;
+    const STARTER: i64 = 2;
+
+    fn line(player_id: i64, team: &str, game: i64, n: i64, minutes: f64) -> BoxLine {
+        let game_id = format!("{team}{game}");
+        BoxLine { player_id, team: team.into(), game_id, game_date: day(n), minutes, stats: [1.0; 12] }
+    }
+
+    /// Back-to-backs with a day off after each: the star plays every first night, and these second ones.
+    fn lines(second_nights_played: &[bool]) -> Vec<BoxLine> {
+        let mut out = Vec::new();
+        for (i, played) in second_nights_played.iter().enumerate() {
+            let i = i as i64;
+            out.push(line(STAR, "SAS", 2 * i, 3 * i, 34.0));
+            out.push(line(STARTER, "SAS", 2 * i, 3 * i, 30.0));
+            if *played {
+                out.push(line(STAR, "SAS", 2 * i + 1, 3 * i + 1, 34.0));
+            }
+            out.push(line(STARTER, "SAS", 2 * i + 1, 3 * i + 1, 30.0));
+        }
+        out
+    }
+
+    fn morning(lines: &[BoxLine], as_of: NaiveDate, teams: &[(i64, &str)]) -> Morning {
+        let ahead = HashMap::from([("SAS".to_string(), vec![day(8), day(10), day(11)])]);
+        let teams = teams.iter().map(|(pid, team)| (*pid, team.to_string())).collect();
+        let none = (HashMap::new(), HashMap::new(), Positions::default(), HashSet::new());
+        build_morning(lines, &none.0, &ahead, as_of, &teams, &none.1, &none.2, &none.3)
+    }
+
+    #[test]
+    fn the_morning_counts_the_second_nights_he_had_and_played() {
+        let lines = lines(&[true, false, false]);
+        let built = morning(&lines, day(8), &[]);
+        assert_eq!((built.players[&STAR].nights, built.players[&STARTER].nights), ((3, 1), (3, 3)));
+        assert_eq!(built.last, HashMap::from([("SAS".to_string(), day(7))]));
+        // one he missed the first night of, or whose second is still to come, is not his
+        let skipped: Vec<BoxLine> =
+            lines.iter().filter(|l| (l.player_id, l.game_date) != (STAR, day(0))).cloned().collect();
+        assert_eq!(morning(&skipped, day(8), &[]).players[&STAR].nights, (2, 0));
+        assert_eq!(morning(&lines, day(7), &[]).players[&STAR].nights, (2, 1));
+    }
+
+    #[test]
+    fn a_player_traded_after_the_first_night_had_no_second() {
+        const MOVED: i64 = 5;
+        let mut all = lines(&[true, true]);
+        all.push(line(MOVED, "SAS", 0, 0, 26.0));
+        all.extend((0..3).map(|g| line(9, "DAL", g, 2 * g + 1, 30.0)));
+        let gone = all.clone();
+        all.push(line(MOVED, "DAL", 2, 5, 26.0));
+        assert_eq!(morning(&all, day(8), &[]).players[&MOVED].nights, (0, 0));
+        // and one traded since his last game, a first night, has none on his old team's
+        assert_eq!(morning(&gone, day(8), &[(MOVED, "DAL")]).players[&MOVED].nights, (0, 0));
+        assert_eq!(morning(&gone, day(8), &[]).players[&MOVED].nights, (1, 0));
+    }
+
+    #[test]
+    fn the_outlook_reads_it_for_him_and_for_the_teammates_who_may_sit() {
+        let built = morning(&lines(&[true, false, false]), day(8), &[]);
+        let looks = |c: &Coefficients| outlooks(&built, c, &HashMap::new(), &HashMap::new(), &HashMap::new());
+        let mut every_night_alike = coeffs();
+        every_night_alike.second_nights = SecondNights::default();
+        let (plain, with) = (looks(&every_night_alike), looks(&coeffs()));
+        // the star sat last night, and tonight and the 11th follow a game
+        let share = second_night_share(Some(34.0), 1.0, None, true, (3, 1), &coeffs());
+        let expected = [plain[&STAR].chances[0] * share, plain[&STAR].chances[1], plain[&STAR].chances[2] * share];
+        assert!(with[&STAR].chances.iter().zip(expected).all(|(a, b)| (a - b).abs() < 1e-12));
+        // more of his minutes are expected to be missing for the starter on those nights than on the other
+        let more: Vec<f64> = with[&STARTER].missing.iter().zip(&plain[&STARTER].missing).map(|(a, b)| a - b).collect();
+        assert!(more[0] > more[1] && more[2] > more[1], "{more:?}");
+    }
+
+    #[test]
+    fn a_player_ruled_out_tonight_is_out_for_the_second_nights_after_it() {
+        let mut built = morning(&lines(&[true, true, true]), day(8), &[]);
+        built.ahead.insert("SAS".into(), vec![day(8), day(9)]);
+        let mut every_night_alike = coeffs();
+        every_night_alike.second_nights = SecondNights::default();
+        let ruled = HashMap::from([(STAR, Availability { out_next: true, ..Default::default() })]);
+        for (known, out) in [(HashMap::new(), false), (ruled, true)] {
+            let tomorrow =
+                |c: &Coefficients| outlooks(&built, c, &known, &HashMap::new(), &HashMap::new())[&STAR].chances[1];
+            let share = second_night_share(Some(34.0), 1.0, None, out, (3, 3), &coeffs());
+            assert!((tomorrow(&coeffs()) - tomorrow(&every_night_alike) * share).abs() < 1e-12, "{out}");
+        }
     }
 }
 
