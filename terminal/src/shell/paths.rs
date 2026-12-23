@@ -798,6 +798,11 @@ pub(crate) const MODES: [(&str, &str); 2] = [
     ("+w", "he can be dropped again"),
 ];
 
+/// Whether a word is one of `chmod`'s modes.
+pub(crate) fn is_mode(word: &str) -> bool {
+    MODES.iter().any(|(m, _)| *m == word)
+}
+
 /// A word of a write that names nobody: a flag, or `chmod`'s `+w`.
 fn is_flag(word: &str) -> bool {
     word.starts_with(['-', '+'])
@@ -1040,7 +1045,7 @@ fn next_in_write(
     // The words as a command reads them: a quoted name is one.
     let words = tokenize(&line[arg_start..]);
     let words: Vec<&str> = words.iter().map(String::as_str).collect();
-    let moded = words.iter().any(|w| MODES.iter().any(|(m, _)| m == w));
+    let moded = words.iter().any(|w| is_mode(w));
     if name == "chmod" && !moded {
         return listed(line.len(), flags(&MODES, ""));
     }
@@ -1146,7 +1151,11 @@ pub fn complete(c: &CompleteIn) -> Option<Completion> {
         }
         ArgKind::Roster | ArgKind::Add => {
             if is_flag(word) {
-                let mut candidates = match name == "chmod" {
+                // `chmod` takes one mode: with one on the line, only the flags are left.
+                let moded = words_at(&line[..word_start], arg_start)
+                    .iter()
+                    .any(|(_, w)| is_mode(w));
+                let mut candidates = match name == "chmod" && !moded {
                     true => flags(&MODES, word),
                     false => vec![],
                 };

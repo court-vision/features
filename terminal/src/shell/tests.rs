@@ -2977,6 +2977,10 @@ fn chmod_locks_a_player_against_drops() {
     t.keys("\x15").keys("chmod +w wemb\t");
     let line = t.cursor_row().1;
     assert!(line.ends_with("❯ chmod +w Victor Wembanyama"), "{line}");
+    // It takes one mode: with it on the line, Tab offers the flags alone.
+    t.keys("\x15").keys("chmod -w wemby -\t");
+    let line = t.cursor_row().1;
+    assert!(!line.contains("wemby -w"), "{line}");
     t.keys("\x15");
     // Without saying which way, it asks for nothing.
     t.run("chmod wemby");

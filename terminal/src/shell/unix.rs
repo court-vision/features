@@ -10,7 +10,7 @@ use serde_json::json;
 
 use super::cmds::{self, name_player, num, read_stats, read_team};
 use super::data::{Leader, LogRead, MatchupRead, PickupsRead, TeamWeek, WeekDay, WhereRead, Who};
-use super::paths::{fold, match_players, ArgKind, MODES};
+use super::paths::{fold, is_mode, match_players, ArgKind, MODES};
 use super::print::{bold, dim, down, err, live, mid, note, plain, up, warn, Block, Seg, Table};
 use super::team::{day_of, my_team, para, read};
 use super::{watch, writes, Cx, Fut};
@@ -133,10 +133,7 @@ pub(crate) fn meant(words: &[String]) -> Option<Vec<String>> {
         "tail" => of("plays", tail(args)),
         "rm" => of("drop", forced(args)),
         "chmod" => {
-            let (mode, rest): (Vec<_>, Vec<_>) = args
-                .iter()
-                .cloned()
-                .partition(|w| MODES.iter().any(|(m, _)| m == w));
+            let (mode, rest): (Vec<_>, Vec<_>) = args.iter().cloned().partition(|w| is_mode(w));
             match &mode[..] {
                 [one] if one == MODES[0].0 => of("protect", forced(&rest)),
                 [_] => of("unprotect", forced(&rest)),
