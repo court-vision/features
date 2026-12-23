@@ -421,7 +421,7 @@ impl Shell {
             line: Line::default(),
             history: init.history,
             walk: None,
-            cwd: init.cwd,
+            cwd: init.cwd.map(paths::kept),
             cwd_team_id: None,
             prev: None,
             teams: None,
@@ -1316,8 +1316,7 @@ impl State {
     }
 
     /// The cwd as it should stand: a first prompt starts where the page is; a team that is gone
-    /// goes back to the top; a day folder becomes the day it is once the week is read; a prompt
-    /// kept from when the teams were under `/week` goes to the same team, or the top.
+    /// goes back to the top; a day folder becomes the day it is once the week is read.
     fn settle_cwd(&mut self) {
         let before = self.cwd.clone();
         if self.cwd.is_none() {
@@ -1327,11 +1326,7 @@ impl State {
                 None => return,
             }
         }
-        let mut cwd = paths::teams_on_top(self.cwd.clone().unwrap_or_default());
-        if cwd == [paths::WEEK_DIR] {
-            cwd.clear();
-        }
-        self.cwd = Some(cwd.clone());
+        let mut cwd = self.cwd.clone().unwrap_or_default();
         let in_team = paths::in_team;
         if let (Some(id), Some(teams)) = (self.cwd_team_id, &self.teams) {
             if in_team(&cwd) {

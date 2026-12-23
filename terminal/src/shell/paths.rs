@@ -273,6 +273,16 @@ pub fn teams_on_top(mut segs: Vec<String>) -> Vec<String> {
     segs
 }
 
+/// Where a prompt kept from an earlier visit starts. One from when the teams were under `/week` goes
+/// to the same team, and `/week` itself, which was the folder of teams, to the top.
+pub fn kept(segs: Vec<String>) -> Vec<String> {
+    let segs = teams_on_top(segs);
+    if segs == [WEEK_DIR] {
+        return vec![];
+    }
+    segs
+}
+
 /// Whether a path goes into a team's folder, by its first name alone: your teams needn't be read.
 pub fn in_team(segs: &[String]) -> bool {
     segs.first().is_some_and(|s| !taken(&fold(s)))

@@ -334,6 +334,12 @@ fn a_prompt_kept_from_under_week_goes_to_the_same_team() {
         assert_eq!(t.cursor_row().1, now);
         t.run("cd /week/paint-beasts/tue");
         assert_eq!(t.cursor_row().1, "/paint-beasts/week/tue ❯");
+        t.run("cd /week");
+        assert_eq!(
+            t.cursor_row().1,
+            "/week ❯",
+            "the Week desk, gone to by name"
+        );
     }
 }
 
