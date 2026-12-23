@@ -33,7 +33,7 @@ pub(crate) const FA_FLAGS: [Choice; 4] = [
 /// The room a table's last column of remarks can be cut to before a narrower layout reads better.
 pub(super) const REMARK: usize = 16;
 /// A score read longer ago than this (seconds) says so.
-const OLD: f64 = 90.0;
+pub(super) const OLD: f64 = 90.0;
 
 // ---------------------------------------------------------------------------
 // Asking
@@ -343,7 +343,7 @@ pub(super) fn score_line(m: &MatchupRead) -> Vec<Seg> {
     line
 }
 
-fn week_words(w: &WeekTag) -> String {
+pub(super) fn week_words(w: &WeekTag) -> String {
     let week = w.period.map(|p| format!("week {p}"));
     [week, w.range.clone()]
         .into_iter()
@@ -380,7 +380,7 @@ pub(super) fn finish_line(m: &MatchupRead) -> Vec<Seg> {
     remarks(parts)
 }
 
-fn ago(seconds: f64) -> String {
+pub(super) fn ago(seconds: f64) -> String {
     let minutes = (seconds / 60.0).round() as i64;
     if minutes < 90 {
         format!("{minutes} min")
@@ -422,7 +422,7 @@ pub(super) fn categories(m: &MatchupRead) -> Table {
 }
 
 /// ".481" for a rate, "212" for a count, "1,034.5" for points.
-fn stat(c: &Category, n: f64) -> String {
+pub(super) fn stat(c: &Category, n: f64) -> String {
     if c.is_rate {
         let s = num(Some(n), 3);
         return s.strip_prefix('0').map(str::to_string).unwrap_or(s);
@@ -571,7 +571,7 @@ fn man_points(m: Option<&Man>) -> Seg {
 }
 
 /// The server's word for his health, as a table has room for it.
-fn brief(health: &str) -> &str {
+pub(super) fn brief(health: &str) -> &str {
     match health {
         "day to day" => "dtd",
         "questionable" => "ques",
@@ -582,7 +582,7 @@ fn brief(health: &str) -> &str {
 }
 
 /// Whose spots are today's, not the day's own.
-fn borrowed(d: &MatchDay) -> Option<String> {
+pub(super) fn borrowed(d: &MatchDay) -> Option<String> {
     let whose = match (d.as_today.you, d.as_today.opp) {
         (false, false) => return None,
         (true, false) => "your lineup is",

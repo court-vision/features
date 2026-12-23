@@ -114,7 +114,7 @@ pub(crate) const TABLE: [(&str, ArgKind, &str); 32] = [
     (
         "view",
         ArgKind::View,
-        "a player's season, or a game live, on the full screen until q",
+        "a player's season, or a game or your matchup live, on the full screen until q",
     ),
     (
         "open",
@@ -569,18 +569,11 @@ pub(crate) async fn read_team(cx: &Cx, team: &ShellTeam, cmd: &str) -> Option<Rc
     }
 }
 
-/// `cat`: a lineup, spot by spot, as ESPN holds it: a team's on today, a day folder's on that day. A
-/// team's name alone will do from anywhere, and it needn't be the team the prompt is in.
-async fn cat(cx: &Cx, args: &[String]) {
-    if let Some(w) = args.get(1) {
-        return cx.print(vec![err(
-            "cat",
-            format!("one place at a time: what is \"{w}\"?"),
-        )]);
-    }
+/// The team whose lineup a path names, with the day of it when it is a day's folder. A team's name
+/// alone will do from anywhere, and it needn't be the team the prompt is in.
+pub(super) async fn lineup_at(cx: &Cx, arg: &str) -> Result<(ShellTeam, Option<String>), String> {
     cx.teams().await;
     cx.live(vec![]);
-    let arg = args.first().map_or(".", String::as_str);
     let teams = [WEEK_DIR.to_string()];
     let in_week = cx.cwd().first() == teams.first();
     let lineup = |p: &Result<Place, String>| matches!(p, Ok(Place::Team(_) | Place::Day { .. }));
@@ -598,14 +591,24 @@ async fn cat(cx: &Cx, args: &[String]) {
     };
     // `today` is the day the week says it is once it is read, not the one it was.
     let says_today = fold(arg.trim_end_matches('/').rsplit('/').next().unwrap_or("")) == "today";
-    let (team, day) = match place {
-        Ok(Place::Team(team)) => (team, None),
-        Ok(Place::Day { team, key, .. }) => (team, (!says_today).then_some(key)),
-        Ok(_) => {
-            let why = "that is no lineup: name a team, as ls ~ lists them, or a day of one";
-            return cx.print(vec![err("cat", why)]);
-        }
-        Err(e) => return cx.print(vec![err("cat", e)]),
+    match place? {
+        Place::Team(team) => Ok((team, None)),
+        Place::Day { team, key, .. } => Ok((team, (!says_today).then_some(key))),
+        _ => Err("that is no lineup: name a team, as ls ~ lists them, or a day of one".into()),
+    }
+}
+
+/// `cat`: a lineup, spot by spot, as ESPN holds it: a team's on today, a day folder's on that day.
+async fn cat(cx: &Cx, args: &[String]) {
+    if let Some(w) = args.get(1) {
+        return cx.print(vec![err(
+            "cat",
+            format!("one place at a time: what is \"{w}\"?"),
+        )]);
+    }
+    let (team, day) = match lineup_at(cx, args.first().map_or(".", String::as_str)).await {
+        Ok(found) => found,
+        Err(why) => return cx.print(vec![err("cat", why)]),
     };
     let Some(week) = read_team(cx, &team, "cat").await else {
         return;
