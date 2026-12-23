@@ -1,7 +1,8 @@
 //! The shell's commands. Where you are (`cd`, `ls`, `pwd`) moves only the prompt and `nav` moves
-//! the app (James, 2026-12-21); players (`stats`, `view`, `open`); the writes (`writes.rs`); `dime`
-//! (`dime.rs`); `plays` (`plays.rs`); and the shell's own (`help`, `history`, `clear`). A command prints through its
-//! [`Cx`]; what it reads, it asks the host for.
+//! the app (James, 2026-12-21); a team day to day (`matchup`, `fa` and the like: `team.rs`); players
+//! (`stats`, `view`, `open`); the writes (`writes.rs`); `dime` (`dime.rs`); `plays` (`plays.rs`);
+//! and the shell's own (`help`, `history`, `clear`). A command prints through its [`Cx`]; what it
+//! reads, it asks the host for.
 
 use std::rc::Rc;
 
@@ -19,11 +20,11 @@ use super::paths::{
 use super::print::{
     acc, bold, dim, down, err, live, mid, note, plain, up, warn, Block, Doc, Seg, Table,
 };
-use super::{dime, plays, writes, Cx, Failure};
+use super::{dime, plays, team, writes, Cx, Failure};
 use crate::data::{GameLog, PlayerStats, ViewInput};
 
 /// Each command: its name, what Tab completes after it, and its line in `help`.
-pub(crate) const TABLE: [(&str, ArgKind, &str); 19] = [
+pub(crate) const TABLE: [(&str, ArgKind, &str); 26] = [
     (
         "cd",
         ArgKind::Path,
@@ -39,6 +40,66 @@ pub(crate) const TABLE: [(&str, ArgKind, &str); 19] = [
         "nav",
         ArgKind::Path,
         "open a place in the app: bare nav opens where the prompt is",
+    ),
+    (
+        "today",
+        ArgKind::None,
+        "the moves worth making today, and the command that makes each",
+    ),
+    (
+        "matchup",
+        ArgKind::Words {
+            days: true,
+            words: &[],
+            flags: &[],
+        },
+        "the score, and a day of it spot against spot (today, unless you name one)",
+    ),
+    (
+        "roster",
+        ArgKind::Words {
+            days: false,
+            words: &[("them", "the opponent's")],
+            flags: &[],
+        },
+        "your players: this week's games, what each is worth, who is hurt",
+    ),
+    (
+        "fa",
+        ArgKind::Words {
+            days: true,
+            words: &[],
+            flags: &team::FA_FLAGS,
+        },
+        "the free agents by what each adds to your week, or to a day they play",
+    ),
+    (
+        "pickups",
+        ArgKind::None,
+        "the pickups scheduled, how the last ones went, and your adds left",
+    ),
+    (
+        "games",
+        ArgKind::Words {
+            days: true,
+            words: &[
+                ("today", "tonight's games"),
+                ("tomorrow", "the next night's"),
+                ("yesterday", "the last night's"),
+            ],
+            flags: &[],
+        },
+        "a night's NBA games and scores, with who of your matchup plays",
+    ),
+    (
+        "plays",
+        ArgKind::Plays,
+        "a game's plays as they happen: your matchup's in a team, else tonight's",
+    ),
+    (
+        "news",
+        ArgKind::Player,
+        "a player's status and latest news; alone, the latest on your roster",
     ),
     (
         "stats",
@@ -82,11 +143,6 @@ pub(crate) const TABLE: [(&str, ArgKind, &str); 19] = [
         ArgKind::None,
         "ask Dime about where the prompt is (and the page behind it); -c follows up",
     ),
-    (
-        "plays",
-        ArgKind::Plays,
-        "a game's plays as they happen: your matchup's in a team, else tonight's",
-    ),
     ("help", ArgKind::Command, "the commands, or one of them"),
     ("history", ArgKind::None, "the lines you ran"),
     ("clear", ArgKind::None, "clear the screen (⌃L)"),
@@ -110,11 +166,19 @@ pub(crate) fn commands(home: &str) -> Vec<(&'static str, ArgKind, &'static str)>
 }
 
 /// What follows each command's name in `help`, in the order of [`TABLE`].
-const USAGE: [&str; 19] = [
+const USAGE: [&str; 26] = [
     " [place | .. | - | ~]",
     " [place | @macro]",
     "",
     " [place]",
+    "",
+    " [day]",
+    " [them]",
+    " [day] [--pos C] [--n 15] [--waivers | --free]",
+    "",
+    " [day | 12/25]",
+    " [team | player] [-n 20] [--once]",
+    " [player | --league]",
     " <player>",
     " <player>",
     " <player>",
@@ -125,7 +189,6 @@ const USAGE: [&str; 19] = [
     " <player> [-y | --dry]",
     "",
     " [-c] \"question\"",
-    " [team | player] [-n 20] [--once]",
     " [command]",
     "",
     "",
@@ -147,6 +210,13 @@ pub(crate) async fn run(cx: Cx, cmd: usize, args: Vec<String>, rest: String) {
             cx.print(vec![Block::Line(vec![plain(path_text(&cwd))])]);
         }
         "nav" => nav(&cx, &args).await,
+        "today" => team::today(&cx, &args).await,
+        "matchup" => team::matchup(&cx, &args).await,
+        "roster" => team::roster(&cx, &args).await,
+        "fa" => team::free_agents(&cx, &args).await,
+        "pickups" => team::pickups(&cx, &args).await,
+        "games" => team::games(&cx, &args).await,
+        "news" => team::news(&cx, &args).await,
         "stats" => stats(&cx, &rest).await,
         "view" => view(&cx, &rest).await,
         "open" => open(&cx, &rest).await,
@@ -653,7 +723,7 @@ fn seat_row(cx: &Cx, seat: &Seat) -> Vec<Vec<Seg>> {
 /// Prints why when it names none, or several.
 pub(crate) async fn name_player(cx: &Cx, cmd: &str, q: &str) -> Option<ShellPlayer> {
     if q.is_empty() {
-        cx.print(vec![err(cmd, format!("name a player: {cmd} wemby"))]);
+        cx.print(vec![err(cmd, format!("name a player: {cmd} wembanyama"))]);
         return None;
     }
     if q.starts_with('@') {

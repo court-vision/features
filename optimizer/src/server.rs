@@ -112,6 +112,7 @@ pub fn router(config: Config) -> Router {
         .route("/v1/desk", post(desk_routes::desk))
         .route("/v1/desk/pool", post(desk_routes::market))
         .route("/v1/terminal/macro", post(terminal_routes::macro_picks))
+        .route("/v1/terminal/read", post(terminal_routes::read))
         .route("/v1/terminal/plan", post(terminal_routes::write_plan))
         .route_layer(middleware::from_fn_with_state(config.clone(), require_token));
     Router::new()

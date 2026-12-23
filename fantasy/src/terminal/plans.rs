@@ -16,7 +16,7 @@ use chrono::NaiveDate;
 use chrono_tz::Tz;
 use serde::{Deserialize, Serialize};
 
-use super::macros::{day_label, game_label, MAX_TEAM_NAME};
+use super::macros::{day_label, game_label, BASE_POSITIONS, MAX_TEAM_NAME};
 use crate::adds::matchup_adds;
 use crate::desk::check_days;
 use crate::desk::choices::Choices;
@@ -33,8 +33,6 @@ use crate::week::source::{DayKind, SourcePlayer};
 use crate::week::terminal::{shell_players, Who};
 use crate::week::BAD;
 use crate::Refused;
-
-const BASE_POSITIONS: [&str; 5] = ["PG", "SG", "SF", "PF", "C"];
 
 /// One write asked of a team's week, with the facts the desk reads for it.
 #[derive(Clone, Debug, Deserialize)]

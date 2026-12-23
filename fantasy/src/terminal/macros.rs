@@ -32,6 +32,7 @@ pub const FA_POOL: usize = 40;
 /// `@fa` with no count names this many.
 pub const FA_DEFAULT: usize = 10;
 
+pub(super) const BASE_POSITIONS: [&str; 5] = ["PG", "SG", "SF", "PF", "C"];
 /// The longest team name an answer repeats: `@opp`'s note names the opponent on every pick.
 pub const MAX_TEAM_NAME: usize = 100;
 
@@ -286,6 +287,19 @@ impl<'d, 'a> Macros<'d, 'a> {
         let since = if from.is_some() { format!(" from {}", self.label) } else { String::new() };
         let about = format!("the top {} free agents by what each adds to your week{since}", picks.len());
         MacroAnswer::Picks { picks, about }
+    }
+}
+
+/// A free agent as the shell names him.
+pub(super) fn free_agent(fa: &FreeAgent) -> ShellPlayer {
+    let pos: Vec<&str> = fa.valid_positions.iter().map(String::as_str).filter(|p| BASE_POSITIONS.contains(p)).collect();
+    ShellPlayer {
+        name: fa.name.clone(),
+        team: Some(fa.team.clone()),
+        pos: (!pos.is_empty()).then(|| pos.join("/")),
+        nba_id: fa.nba_player_id,
+        espn_id: Some(fa.player_id),
+        r#where: "fa".into(),
     }
 }
 

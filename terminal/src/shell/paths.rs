@@ -714,11 +714,20 @@ pub struct Completion {
     pub candidates: Vec<Candidate>,
 }
 
+/// A word Tab can put after a command, and what it does.
+pub type Choice = (&'static str, &'static str);
+
 /// What each command takes, for Tab: a path, one player (any the desk shows), your players (one or
 /// two, with macros and flags), an add (a free agent, then `drop` and one of yours), a command,
-/// whose plays (a player, an NBA team).
+/// whose plays (a player, an NBA team), or words of its own (with the week's days, in a team, and
+/// its flags once `-` is typed).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ArgKind {
+    Words {
+        days: bool,
+        words: &'static [Choice],
+        flags: &'static [Choice],
+    },
     Path,
     Player,
     Roster,
@@ -748,6 +757,49 @@ pub struct CompleteIn<'a> {
     pub players: &'a [ShellPlayer],
     /// The players a whole macro names (`@fa:5` its five), numbered; None where it names none yet.
     pub macro_picks: Option<MacroPicks<'a>>,
+}
+
+/// A command's own words that start with `word`: its flags once `-` is typed, else the week's days
+/// (in a team whose week is read) and the words it knows. One already on the line isn't offered.
+fn word_completion(
+    c: &CompleteIn,
+    kind: ArgKind,
+    arg_start: usize,
+    start: usize,
+) -> Option<Completion> {
+    let ArgKind::Words { days, words, flags } = kind else {
+        return None;
+    };
+    let word = &c.line[start..];
+    let typed: Vec<String> = words_at(c.line, arg_start)
+        .into_iter()
+        .filter(|(at, _)| *at != start)
+        .map(|(_, w)| fold(w))
+        .collect();
+    let q = fold(word);
+    let choice = |value: &str, note: String| Candidate {
+        value: format!("{value} "),
+        label: value.into(),
+        note: Some(note),
+    };
+    let own = if word.starts_with('-') { flags } else { words };
+    let mut candidates: Vec<Candidate> = vec![];
+    if days && !word.starts_with('-') {
+        let week = place_of(&c.world, c.cwd)
+            .ok()
+            .and_then(|p| place_team(&p).and_then(|t| c.world.days_of(t.id)))
+            .unwrap_or_default();
+        // One day at a time: with one on the line, no other is offered.
+        if !week.iter().any(|d| typed.contains(&d.key)) {
+            candidates.extend(week.iter().map(|d| {
+                let today = if d.today { " · today" } else { "" };
+                choice(&d.key, format!("{}{today}", d.label))
+            }));
+        }
+    }
+    candidates.extend(own.iter().map(|(w, note)| choice(w, (*note).into())));
+    candidates.retain(|c| c.label.starts_with(&q) && c.label != q && !typed.contains(&c.label));
+    listed(start, candidates)
 }
 
 /// Macro names that start with `word` ("@f" offers @fa), or a whole macro's players.
@@ -979,6 +1031,7 @@ pub fn complete(c: &CompleteIn) -> Option<Completion> {
 
     match kind {
         ArgKind::None => None,
+        ArgKind::Words { .. } => word_completion(c, *kind, arg_start, word_start),
         ArgKind::Plays => super::plays::complete(c, arg_start, word_start),
         ArgKind::Command => {
             if arg.contains(char::is_whitespace) {

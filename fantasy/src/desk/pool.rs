@@ -104,11 +104,8 @@ pub fn answer(req: &PoolRequest) -> Result<PoolAnswer, Refused> {
             let asked = if let PoolAsk::Day { day } = req.ask { Some(day) } else { None };
             let first = days.iter().position(|d| d.kind != DayKind::Past);
             out.day = asked.and_then(|day| one_day_target(days.len(), first, day, desk.adds_from));
-            let tried = ranking_drops(&picks.cheapest(TRIED), out.room, picks.priced, &desk.held_players());
-            let best = |fa: &FreeAgent| {
-                let gains = tried.iter().map(|&drop| gain(fa, drop, None));
-                gains.reduce(|best, g| if Gain::best_first(&g, &best, out.day).is_lt() { g } else { best })
-            };
+            let tried = picks.tried(out.room);
+            let best = |fa: &FreeAgent| best_of(tried.iter().map(|&drop| gain(fa, drop, None)), out.day);
             let pool = req.pool.iter().take(RANKED);
             out.rows = pool.map(|fa| row(fa, out.day, desk.adds_from, best(fa))).collect();
             sort_rows(&mut out.rows, out.day);
@@ -137,6 +134,11 @@ pub fn answer(req: &PoolRequest) -> Result<PoolAnswer, Refused> {
     Ok(out)
 }
 
+/// The gain a row is ranked on, of those its drops make: the asked-for day's best, then the week's.
+pub(crate) fn best_of(gains: impl Iterator<Item = Gain>, day: Option<usize>) -> Option<Gain> {
+    gains.reduce(|best, g| if Gain::best_first(&g, &best, day).is_lt() { g } else { best })
+}
+
 fn sort_rows(rows: &mut [PoolRow], day: Option<usize>) {
     let none = Gain { drop: None, week: 0.0, by_day: Vec::new() };
     let gain = |r: &'_ PoolRow| r.best.clone().unwrap_or_else(|| none.clone());
@@ -144,17 +146,22 @@ fn sort_rows(rows: &mut [PoolRow], day: Option<usize>) {
 }
 
 /// Who a pickup could replace, cheapest to lose first: never a protected player, nor one already leaving.
-struct Drops<'d> {
+pub(crate) struct Drops<'d> {
     desk: &'d Desk<'d>,
     priced: bool,
 }
 
 impl<'d> Drops<'d> {
-    fn of(desk: &'d Desk<'d>) -> Self {
+    pub(crate) fn of(desk: &'d Desk<'d>) -> Self {
         let mut drops = Drops { desk, priced: false };
         let priced = |id: &i64| desk.source.mine.iter().any(|p| p.id == *id && p.season.is_some());
         drops.priced = drops.cheapest(OFFERED).iter().any(priced);
         drops
+    }
+
+    /// The drops each free agent's row is tried with (none: an open spot).
+    pub(crate) fn tried(&self, room: i64) -> Vec<Option<i64>> {
+        ranking_drops(&self.cheapest(TRIED), room, self.priced, &self.desk.held_players())
     }
 
     fn cheapest(&self, k: usize) -> Vec<i64> {

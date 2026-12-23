@@ -125,7 +125,7 @@ fn add_lines(a: &StatLine, b: &StatLine) -> StatLine {
 }
 
 /// A slot's name as the desk writes it, whichever provider's word it came in.
-fn slot_word(slot: &str) -> String {
+pub(crate) fn slot_word(slot: &str) -> String {
     match slot.to_uppercase().as_str() {
         "UTIL" => "UT".to_string(),
         "" | "BN" | "BENCH" => "BE".to_string(),
@@ -134,7 +134,7 @@ fn slot_word(slot: &str) -> String {
     }
 }
 
-fn group_of(slot: &str) -> SeatGroup {
+pub(crate) fn group_of(slot: &str) -> SeatGroup {
     match slot {
         "BE" => SeatGroup::Bench,
         "IR" => SeatGroup::Ir,
