@@ -272,7 +272,7 @@ pub struct PlanDay {
 pub struct Plan {
     /// The plan's number, for the send.
     pub id: i64,
-    /// `lineup`, `add`, `drop` or `cancel`
+    /// `lineup`, `add`, `drop`, `cancel`, `protect` or `unprotect`
     pub kind: String,
     pub team: String,
     /// "Tue 12/22": the lineup's day, or the day a pickup is scheduled for.
@@ -297,6 +297,9 @@ pub struct Plan {
     pub gain: Option<f64>,
     /// Adds left this matchup before this one.
     pub adds_left: Option<u32>,
+    /// What protecting a player (`add`) calls off, since it would have dropped him: "Thu's pickup of
+    /// Coby White".
+    pub cancels: Vec<String>,
 }
 
 /// How a send went. `ok` must be there: an answer without it says neither sent nor not made.

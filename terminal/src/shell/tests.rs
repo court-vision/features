@@ -2931,3 +2931,55 @@ fn whereis_says_who_has_him() {
         json!({ "player": 1641705, "espn_id": 5104157 })
     );
 }
+
+#[test]
+fn chmod_locks_a_player_against_drops() {
+    let mut t = term();
+    t.host.answer("plan", |a| {
+        let kind = a["op"]["kind"].clone();
+        let cancels = match kind == json!("protect") {
+            true => json!(["Thu's pickup of Coby White"]),
+            false => json!([]),
+        };
+        Ok(json!({ "plan": { "id": 12, "kind": kind, "team": "Paint Beasts", "cancels": cancels,
+                             "add": { "who": who("Victor Wembanyama", 1641705), "team": "SAS" } } }))
+    });
+    t.host.answer("send", |_| {
+        Ok(json!({ "ok": true, "message": "Protected Victor Wembanyama", "ms": 40 }))
+    });
+    t.run("chmod -w wemby");
+    let all = t.all();
+    for row in [
+        "  Paint Beasts · protect",
+        "  Victor Wembanyama  nothing drops him",
+        "  calls off Thu's pickup of Coby White",
+        "  Protect him? [y/N]",
+    ] {
+        assert!(all.contains(row), "{row}\n{all}");
+    }
+    t.keys("y\r");
+    assert!(t.all().contains("  ✓ done · Protected Victor Wembanyama"));
+    t.run("chmod +w wemby").keys("n\r");
+    assert!(t.all().contains("  Lift it? [y/N] n"));
+    t.run("protect wemby --dry");
+    let asked: Vec<Value> = t.host.calls_of("plan");
+    let ops: Vec<&Value> = asked.iter().map(|a| &a["op"]).collect();
+    assert_eq!(
+        ops,
+        [
+            &json!({ "kind": "protect", "p": 5104157 }),
+            &json!({ "kind": "unprotect", "p": 5104157 }),
+            &json!({ "kind": "protect", "p": 5104157 })
+        ]
+    );
+    t.keys("chmod \t");
+    assert!(t.all().contains("nothing drops him"));
+    t.keys("\x15").keys("chmod +w wemb\t");
+    let line = t.cursor_row().1;
+    assert!(line.ends_with("❯ chmod +w Victor Wembanyama"), "{line}");
+    t.keys("\x15");
+    // Without saying which way, it asks for nothing.
+    t.run("chmod wemby");
+    assert!(t.all().contains("chmod: -w <player> so nothing drops him"));
+    assert_eq!(t.host.calls_of("plan").len(), 3);
+}

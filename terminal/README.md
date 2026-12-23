@@ -63,7 +63,8 @@ command of the shell's own, and the writes among them print their plan and ask, 
   (any reading the scores change, run again each time they do; nothing asks on a timer), `who` (who is on
   the court now).
 - **To move and let go:** `mv wemby bench` (or `ir`, `UT`, or a player whose place he takes), `rm <player>`,
-  `at thu add <player>`, `atq`, `atrm <player>`. `-f` doesn't ask, as `-y`.
+  `at thu add <player>`, `atq`, `atrm <player>`. `chmod -w <player>` so that nothing drops him
+  (`protect`), `chmod +w` to lift it. `-f` doesn't ask, as `-y`.
 - **To look things up:** `diff wemby jokic` and `diff tue wed`, `git log` (the moves made) and `git status`
   (those worth making), `df` (the adds and spots left), `whereis <player>`, `less`, `man`.
 - **Pipes** (`src/shell/pipe.rs`): `fa | grep C | sort -r fpts | head -5`. `grep`, `sort`, `head`, `tail` and
@@ -106,7 +107,7 @@ terminal's, decides how it looks.
 | `src/shell/cmds.rs` | the commands, and `help` |
 | `src/shell/team.rs` | a team day to day: `today`, `matchup`, `roster`, `fa`, `games`, `news`, `pickups` |
 | `src/shell/unix.rs`, `src/shell/pipe.rs` | the Unix names (`top`, `mv`, `at`, `git log`), and pipes (`grep`, `sort`, `head`, `wc`) |
-| `src/shell/writes.rs` | `swap`, `start`, `bench`, `add`, `drop`, `ir`, `auto`, `cancel`: the plan, `Send to ESPN? [y/N]`, the send |
+| `src/shell/writes.rs` | `swap`, `start`, `bench`, `add`, `drop`, `ir`, `auto`, `cancel`, `protect`: the plan, `Send to ESPN? [y/N]`, the send |
 | `src/shell/dime.rs` | `dime`: Dime's answer as it streams |
 | `src/shell/watch.rs` | `matchup --watch`: the matchup redrawn as the live wire pushes box scores |
 | `src/shell/plays.rs` | `plays`: a game's plays (your matchup's, every game's) as the live wire pushes them |

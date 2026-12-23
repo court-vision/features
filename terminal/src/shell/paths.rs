@@ -792,6 +792,17 @@ pub const WRITE_FLAGS: [(&str, &str); 3] = [
     ("--yes", "send without asking"),
 ];
 
+/// What `chmod` does to a player: whether he can be let go of. Its first word, before his name.
+pub(crate) const MODES: [(&str, &str); 2] = [
+    ("-w", "nothing drops him"),
+    ("+w", "he can be dropped again"),
+];
+
+/// A word of a write that names nobody: a flag, or `chmod`'s `+w`.
+fn is_flag(word: &str) -> bool {
+    word.starts_with(['-', '+'])
+}
+
 /// The players a whole macro names, numbered (None where it names none yet).
 pub type MacroPicks<'a> = &'a dyn Fn(&str) -> Option<Vec<Candidate>>;
 
@@ -1002,6 +1013,19 @@ fn spots(word: &str) -> Vec<Candidate> {
     .collect()
 }
 
+/// The flags a word starts, but the one it is already.
+fn flags(all: &[(&str, &str)], word: &str) -> Vec<Candidate> {
+    let fit = all
+        .iter()
+        .filter(|(f, _)| f.starts_with(word) && *f != word);
+    fit.map(|(f, note)| Candidate {
+        value: format!("{f} "),
+        label: (*f).into(),
+        note: Some((*note).into()),
+    })
+    .collect()
+}
+
 /// What can come next in a write when nothing is typed where the caret is: the players it still
 /// needs (two for a swap, one otherwise; an add's free agent, then after `drop` one of yours),
 /// then for an add `drop`. The flags are listed only once `-` is typed: `-y` sends without the
@@ -1016,6 +1040,10 @@ fn next_in_write(
     // The words as a command reads them: a quoted name is one.
     let words = tokenize(&line[arg_start..]);
     let words: Vec<&str> = words.iter().map(String::as_str).collect();
+    let moded = words.iter().any(|w| MODES.iter().any(|(m, _)| m == w));
+    if name == "chmod" && !moded {
+        return listed(line.len(), flags(&MODES, ""));
+    }
     let drop_at = if kind == ArgKind::Add {
         words.iter().position(|w| fold(w) == "drop")
     } else {
@@ -1030,11 +1058,7 @@ fn next_in_write(
             Where::Roster,
         ),
     };
-    let seg: Vec<&str> = seg
-        .iter()
-        .filter(|w| !w.starts_with('-'))
-        .copied()
-        .collect();
+    let seg: Vec<&str> = seg.iter().filter(|w| !is_flag(w)).copied().collect();
     let pool: Vec<ShellPlayer> = c
         .players
         .iter()
@@ -1121,16 +1145,12 @@ pub fn complete(c: &CompleteIn) -> Option<Completion> {
             listed(arg_start, candidates)
         }
         ArgKind::Roster | ArgKind::Add => {
-            if word.starts_with('-') {
-                let candidates: Vec<Candidate> = WRITE_FLAGS
-                    .iter()
-                    .filter(|(f, _)| f.starts_with(word) && *f != word)
-                    .map(|(f, note)| Candidate {
-                        value: format!("{f} "),
-                        label: (*f).into(),
-                        note: Some((*note).into()),
-                    })
-                    .collect();
+            if is_flag(word) {
+                let mut candidates = match name == "chmod" {
+                    true => flags(&MODES, word),
+                    false => vec![],
+                };
+                candidates.extend(flags(&WRITE_FLAGS, word));
                 return listed(word_start, candidates);
             }
             if word.starts_with('@') {
@@ -1147,7 +1167,7 @@ pub fn complete(c: &CompleteIn) -> Option<Completion> {
                 if end >= line.len() {
                     break;
                 }
-                if w.starts_with('-') || w.starts_with('@') {
+                if is_flag(w) || w.starts_with('@') {
                     from = end;
                 } else if *kind == ArgKind::Add && fold(w) == "drop" {
                     from = end;
