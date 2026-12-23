@@ -893,6 +893,40 @@ async fn the_terminal_s_macros_name_players_on_the_week_as_espn_holds_it() {
 }
 
 #[tokio::test]
+async fn the_terminal_reads_a_week_and_refuses_in_words() {
+    let entry = |id: i64, name: &str| {
+        json!({"player_id": id, "name": name, "team": "SAS", "position": "C", "has_game": true, "opponent": "vs LAL",
+               "game_time_et": "19:30"})
+    };
+    let day = json!({"date": "2026-12-22", "day_type": "today", "day_of_week": "Tue", "day_index": 0,
+        "your_team": {"team_name": "Paint Beasts", "roster": [entry(1, "Victor Wembanyama")]},
+        "opponent_team": {"team_name": "Rim Runners", "roster": []}});
+    let ask = |week: Value, ask: Value| {
+        let game = json!({"game_id": "1", "home_team": "SAS", "away_team": "LAL", "status": "scheduled", "start_time_et": "19:30"});
+        let body = json!({"week": week, "games": [game], "ask": ask, "tz": "America/Chicago"});
+        call(app(Some("t")), "POST", "/v1/terminal/read", Some("t"), body)
+    };
+    let week = json!({"week": {"matchup_period": 10, "days": [day]}});
+
+    let (status, matchup) = ask(week.clone(), json!({"what": "matchup"})).await;
+    assert_eq!(status, StatusCode::OK, "{matchup}");
+    assert_eq!((&matchup["you"]["name"], &matchup["day"]["key"]), (&json!("Paint Beasts"), &json!("tue")));
+
+    let (_, night) = ask(week.clone(), json!({"what": "games", "date": "2026-12-22"})).await;
+    assert_eq!(night["games"][0]["when"], "6:30P");
+    assert_eq!(night["games"][0]["you"][0]["player"]["name"], "Victor Wembanyama");
+    // Outside a team there is no week, only the night.
+    let (status, night) = ask(json!({}), json!({"what": "games", "date": "2026-12-22"})).await;
+    assert_eq!((status, &night["games"][0]["you"]), (StatusCode::OK, &json!([])));
+
+    let (status, refused) = ask(week.clone(), json!({"what": "free_agents", "pos": "QB"})).await;
+    assert_eq!((status, &refused["code"]), (StatusCode::UNPROCESSABLE_ENTITY, &json!("WEEK_BAD_ASK")));
+    assert_eq!(refused["error"], "no position QB: PG, SG, SF, PF, C, G or F");
+    let (status, _) = ask(week, json!({"what": "draft"})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
 async fn a_week_ask_is_held_to_the_weeks_days_and_a_leagues_board() {
     let ask = |facts: Value, ask: Value| async move {
         let (status, answer) =

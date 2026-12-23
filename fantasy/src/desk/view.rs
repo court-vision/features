@@ -504,7 +504,7 @@ fn rows(desk: &Desk) -> Rows {
 }
 
 /// The matchup's adds, the pickups waiting and the tray's add counted beside ESPN's own count.
-fn adds(desk: &Desk, staged: Option<&TrayAdd>) -> Option<MatchupAdds> {
+pub(crate) fn adds(desk: &Desk, staged: Option<&TrayAdd>) -> Option<MatchupAdds> {
     let limits = desk.facts.adds.as_ref()?;
     let pending: Vec<NaiveDate> = desk.facts.pickups.iter().map(|p| p.date).collect();
     let lands = |a: &TrayAdd| -> Option<NaiveDate> {

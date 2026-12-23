@@ -32,7 +32,7 @@ pub const FA_POOL: usize = 40;
 /// `@fa` with no count names this many.
 pub const FA_DEFAULT: usize = 10;
 
-const BASE_POSITIONS: [&str; 5] = ["PG", "SG", "SF", "PF", "C"];
+pub(super) const BASE_POSITIONS: [&str; 5] = ["PG", "SG", "SF", "PF", "C"];
 /// The longest team name an answer repeats: `@opp`'s note names the opponent on every pick.
 pub const MAX_TEAM_NAME: usize = 100;
 
@@ -291,7 +291,7 @@ impl<'d, 'a> Macros<'d, 'a> {
 }
 
 /// A free agent as the shell names him.
-fn free_agent(fa: &FreeAgent) -> ShellPlayer {
+pub(super) fn free_agent(fa: &FreeAgent) -> ShellPlayer {
     let pos: Vec<&str> = fa.valid_positions.iter().map(String::as_str).filter(|p| BASE_POSITIONS.contains(p)).collect();
     ShellPlayer {
         name: fa.name.clone(),
@@ -304,7 +304,7 @@ fn free_agent(fa: &FreeAgent) -> ShellPlayer {
 }
 
 /// "Tue 12/22".
-fn day_label(desk: &Desk, d: usize) -> String {
+pub(super) fn day_label(desk: &Desk, d: usize) -> String {
     match desk.source.days.get(d) {
         Some(day) => {
             let mut md = day.date.split('-').skip(1).map(|x| x.parse::<u32>().unwrap_or(0));
@@ -331,7 +331,7 @@ fn game_label(p: &LineupPlayer, date: &str, tz: Tz) -> String {
 }
 
 /// The parts there are, " · " between them.
-fn joined(parts: &[Option<&str>]) -> String {
+pub(super) fn joined(parts: &[Option<&str>]) -> String {
     parts.iter().flatten().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(" · ")
 }
 

@@ -1,22 +1,29 @@
 //! What the parity tests share: the cases the browser's own code answered, and how two answers differ.
 
+#![allow(dead_code)] // each test file uses its own part of this
+
 use std::io::Read;
 
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
+fn unzipped(fixture: &str) -> String {
+    let path = format!("{}/tests/fixtures/{fixture}", env!("CARGO_MANIFEST_DIR"));
+    let mut text = String::new();
+    flate2::read::GzDecoder::new(std::fs::File::open(path).expect("fixture")).read_to_string(&mut text).expect("gzip");
+    text
+}
+
+/// A fixture that is one thing.
+pub fn one<T: DeserializeOwned>(fixture: &str) -> T {
+    serde_json::from_str(&unzipped(fixture)).expect("the fixture")
+}
+
 /// The cases of a fixture, or of the plain JSON file `env` names instead.
 pub fn cases<T: DeserializeOwned>(env: &str, fixture: &str) -> Vec<T> {
     let text = match std::env::var(env) {
         Ok(path) => std::fs::read_to_string(path).expect("the file of cases"),
-        Err(_) => {
-            let path = format!("{}/tests/fixtures/{fixture}", env!("CARGO_MANIFEST_DIR"));
-            let mut text = String::new();
-            flate2::read::GzDecoder::new(std::fs::File::open(path).expect("fixture"))
-                .read_to_string(&mut text)
-                .expect("gzip");
-            text
-        }
+        Err(_) => unzipped(fixture),
     };
     let cases: Vec<T> = serde_json::from_str(&text).expect("cases");
     assert!(!cases.is_empty());
