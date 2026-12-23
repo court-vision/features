@@ -1,0 +1,70 @@
+//! What the parity tests share: the cases the browser's own code answered, and how two answers differ.
+
+use std::io::Read;
+
+use serde::de::DeserializeOwned;
+use serde_json::Value;
+
+/// The cases of a fixture, or of the plain JSON file `env` names instead.
+pub fn cases<T: DeserializeOwned>(env: &str, fixture: &str) -> Vec<T> {
+    let text = match std::env::var(env) {
+        Ok(path) => std::fs::read_to_string(path).expect("the file of cases"),
+        Err(_) => {
+            let path = format!("{}/tests/fixtures/{fixture}", env!("CARGO_MANIFEST_DIR"));
+            let mut text = String::new();
+            flate2::read::GzDecoder::new(std::fs::File::open(path).expect("fixture"))
+                .read_to_string(&mut text)
+                .expect("gzip");
+            text
+        }
+    };
+    let cases: Vec<T> = serde_json::from_str(&text).expect("cases");
+    assert!(!cases.is_empty());
+    cases
+}
+
+/// Differences between what the desk answered and what the crate did: a missing key is null, and
+/// numbers agree within 1e-9.
+pub fn diff(path: &str, want: &Value, got: &Value, out: &mut Vec<String>) {
+    match (want, got) {
+        (Value::Object(w), Value::Object(g)) => {
+            let keys: std::collections::BTreeSet<&String> = w.keys().chain(g.keys()).collect();
+            for k in keys {
+                diff(&format!("{path}.{k}"), w.get(k).unwrap_or(&Value::Null), g.get(k).unwrap_or(&Value::Null), out);
+            }
+        }
+        (Value::Array(w), Value::Array(g)) => {
+            if w.len() != g.len() {
+                out.push(format!("{path}: {} items, got {}", w.len(), g.len()));
+                return;
+            }
+            for (i, (a, b)) in w.iter().zip(g).enumerate() {
+                diff(&format!("{path}[{i}]"), a, b, out);
+            }
+        }
+        (Value::Number(a), Value::Number(b)) => {
+            let (a, b) = (a.as_f64().unwrap_or(f64::NAN), b.as_f64().unwrap_or(f64::NAN));
+            if (a - b).abs() > 1e-9 {
+                out.push(format!("{path}: {a}, got {b}"));
+            }
+        }
+        _ if want == got => {}
+        _ => out.push(format!("{path}: {want}, got {got}")),
+    }
+}
+
+/// Fails with the first differences of the first cases that have any.
+pub fn check(what: &str, answers: impl IntoIterator<Item = Vec<String>>) {
+    let (mut all, mut failed) = (0, 0);
+    for (i, out) in answers.into_iter().enumerate() {
+        all += 1;
+        if !out.is_empty() {
+            failed += 1;
+            if failed <= 3 {
+                eprintln!("case {i}: {} differences", out.len());
+                out.iter().take(12).for_each(|line| eprintln!("  {line}"));
+            }
+        }
+    }
+    assert_eq!(failed, 0, "{failed} of {all} {what} differ from the desk");
+}

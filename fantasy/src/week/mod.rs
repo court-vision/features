@@ -95,11 +95,9 @@ fn anchor(boards: &[Option<LineupState>], today: Option<usize>) -> Option<&Lineu
 /// before anything is built.
 pub const MAX_BOARD_SEATS: i64 = 64;
 
-/// Refuses an ask that names a day the week doesn't have, and facts no league has.
-pub fn check(req: &WeekRequest) -> Result<(), Refused> {
-    let n = req.facts.week.days.len();
-    let ask = &req.ask;
-    let mut boards = req.facts.boards.iter().flatten().flatten();
+/// Refuses facts no league has, before anything is laid out from them.
+pub fn check_facts(facts: &Facts) -> Result<(), Refused> {
+    let mut boards = facts.boards.iter().flatten().flatten();
     let oversized = |b: &LineupState| {
         b.slots.iter().any(|s| s.count < 0)
             || b.slots.iter().try_fold(0i64, |sum, s| sum.checked_add(s.count)).is_none_or(|n| n > MAX_BOARD_SEATS)
@@ -110,6 +108,14 @@ pub fn check(req: &WeekRequest) -> Result<(), Refused> {
             format!("a board lays out more than {MAX_BOARD_SEATS} seats, or a slot fewer than none"),
         ));
     }
+    Ok(())
+}
+
+/// Refuses an ask that names a day the week doesn't have, and facts no league has.
+pub fn check(req: &WeekRequest) -> Result<(), Refused> {
+    let n = req.facts.week.days.len();
+    let ask = &req.ask;
+    check_facts(&req.facts)?;
     let bad = |what: &str| Err(Refused::new(BAD_ASK, format!("{what} names a day the week doesn't have")));
     // An empty week's own view is day 0 (what its answer names), so a desk may send that back.
     if ask.view_day.is_some_and(|d| d >= n.max(1)) {

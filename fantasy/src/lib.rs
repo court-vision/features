@@ -39,6 +39,7 @@ pub mod boards;
 pub mod categories;
 pub mod congestion;
 pub mod day;
+pub mod desk;
 pub mod draft;
 pub mod fit;
 pub mod ledger;
