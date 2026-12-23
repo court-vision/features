@@ -13,7 +13,7 @@ use super::data::{
     MatchupRead, NewsItem, NewsPlayer, NewsRead, NightGame, NightRead, PickupRow, PickupsRead,
     RosterCell, RosterRead, RosterRow, SideScore, TeamWeek, TodayMove, TodayRead, WeekTag, Who,
 };
-use super::paths::{fold, Choice, Place, ShellTeam};
+use super::paths::{day_name, fold, week_path, Choice, Place, ShellTeam};
 use super::print::{
     acc, bold, dim, down, err, live, mid, note, plain, tone, up, warn, Block, Doc, Seg, Table,
 };
@@ -91,17 +91,17 @@ pub(super) async fn day_of(
     word: Option<&str>,
 ) -> Result<Option<DayTag>, ()> {
     let cwd = cx.cwd();
-    if word.is_none() && cwd.len() < 3 {
+    if word.is_none() && day_name(&cwd).is_none() {
         return Ok(None);
     }
     let Some(week) = read_team(cx, team, cmd).await else {
         return Err(());
     };
     let index = match word {
-        None => cx.day_at(&cwd),
+        None => cx.day_at(&week, &cwd),
         Some(w) => match near(&week, w) {
             Some(near) => near.map(Some),
-            None => cx.day_at(&[&cwd[..2], &[w.to_string()]].concat()),
+            None => cx.day_at(&week, &week_path(&team.slug, Some(w))),
         },
     };
     match index {
@@ -1137,16 +1137,16 @@ pub(super) async fn night(
     let cwd = cx.cwd();
     let path = match word {
         Some(w) if fold(w).starts_with(|c: char| c.is_ascii_alphabetic()) => {
-            [&cwd[..2], &[w.to_string()]].concat()
+            week_path(&team.slug, Some(w))
         }
         Some(w) => return Ok(Some(w.to_string())),
-        None if cwd.len() < 3 => return Ok(None),
+        None if day_name(&cwd).is_none() => return Ok(None),
         None => cwd,
     };
     let Some(week) = read_team(cx, team, cmd).await else {
         return Err(());
     };
-    let index = match cx.day_at(&path) {
+    let index = match cx.day_at(&week, &path) {
         Ok(Some(i)) => i,
         // "tomorrow", or a day the week doesn't have: the server's own reading of it.
         _ => return Ok(word.map(str::to_string)),

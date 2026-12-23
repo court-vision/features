@@ -86,7 +86,7 @@ fn starts_where_the_page_is() {
     );
     t.shell.set_world(world());
     t.flush();
-    assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯");
+    assert_eq!(t.cursor_row().1, "/paint-beasts ❯");
     // The shell asked for the team's week, for Tab and the day folders.
     assert_eq!(t.host.calls_of("week"), vec![json!({ "teamId": 7 })]);
 }
@@ -95,13 +95,13 @@ fn starts_where_the_page_is() {
 fn types_edits_and_runs() {
     let mut t = term();
     t.keys("pw").keys("\t");
-    assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯ pwd");
+    assert_eq!(t.cursor_row().1, "/paint-beasts ❯ pwd");
     t.keys("\r");
     let s = t.screen();
-    assert_eq!(s[s.len() - 2], "/week/paint-beasts");
+    assert_eq!(s[s.len() - 2], "/paint-beasts");
     // ↑ brings it back; ⌃U clears it; an unknown command says so.
     t.keys("\x1b[A");
-    assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯ pwd");
+    assert_eq!(t.cursor_row().1, "/paint-beasts ❯ pwd");
     t.keys("\x15").run("nope");
     assert!(t
         .all()
@@ -115,9 +115,14 @@ fn types_edits_and_runs() {
 #[test]
 fn cd_and_ls() {
     let mut t = term();
-    t.run("cd tue").run("ls");
+    // What a day holds, then its lineup.
+    t.run("cd tue").run("ls").run("cat lineup");
     let all = t.all();
-    assert!(all.contains("/week/paint-beasts/tue ❯ ls"), "{all}");
+    assert!(all.contains("/paint-beasts/week/tue ❯ ls"), "{all}");
+    assert!(
+        all.contains("  fa       free agents who play that day"),
+        "{all}"
+    );
     assert!(all.contains("Tue 12/22 · today"), "{all}");
     assert!(
         all.contains("C     Victor Wembanyama  v LAL 3rd 4:12  41.5"),
@@ -135,6 +140,21 @@ fn cd_and_ls() {
         "{all}"
     );
     assert!(all.contains("projected finish 1,034.5 v 990.3"), "{all}");
+    // The team's own folder: its files, and the week as a folder.
+    t.run("cd ..").run("clear").run("ls");
+    let all = t.all();
+    assert!(
+        all.starts_with("  Paint Beasts 412.5 v Lvl. 9 Ogres")
+            || all.contains("❯ ls\n  Paint Beasts 412.5 v"),
+        "{all}"
+    );
+    for row in [
+        "  roster   your players",
+        "  log      the moves made",
+        "  week/    its days",
+    ] {
+        assert!(all.contains(row), "{row}\n{all}");
+    }
     t.run("cd /nowhere");
     assert!(t.all().contains("cd: no such place: /nowhere"));
     // cd moved only the prompt: the host was told, and nothing asked the page to move.
@@ -142,7 +162,7 @@ fn cd_and_ls() {
         .host
         .calls_of("cwd")
         .iter()
-        .any(|c| c["path"] == json!(["week", "paint-beasts", "tue"])));
+        .any(|c| c["path"] == json!(["paint-beasts", "week", "tue"])));
     assert!(t.host.calls_of("nav").is_empty());
 }
 
@@ -197,8 +217,12 @@ fn cat_prints_a_lineup_from_anywhere() {
     assert_eq!(t.cursor_row().1, "/scout ❯ cat ~/minomjep/");
     // Its days come next, once its week is read.
     t.keys("\x15").run("cd ~/paint-beasts/mon");
-    t.keys("cat paint").keys("\t").keys("t\t");
-    assert!(t.cursor_row().1.ends_with("❯ cat ~/paint-beasts/tue/"));
+    t.keys("cat paint").keys("\t").keys("tu\t");
+    assert!(
+        t.cursor_row().1.ends_with("❯ cat ~/paint-beasts/tue/"),
+        "{:?}",
+        t.cursor_row()
+    );
     t.keys("\x15").run("cd /scout");
     t.keys("\x15");
     // The day the week was on when it was last read may be over: `today` is the one it is on now.
@@ -208,17 +232,162 @@ fn cat_prints_a_lineup_from_anywhere() {
         w["days"][1]["today"] = json!(false);
         Ok(w)
     });
-    t.run("clear").run("cat ~/paint-beasts/today");
+    t.run("clear").run("cat ~/paint-beasts/week/today");
     assert!(t.screen().join("\n").contains("Paint Beasts · Mon 12/21"));
     // What holds no lineup says so.
     t.run("cat").run("cat nobody").run("cat paint-beasts/fri");
     let all = t.all();
     for said in [
-        "cat: that is no lineup: name a team",
-        "cat: no team nobody in /week",
+        "cat: /scout is a page of the app: nav /scout opens it",
+        "cat: no such place: /nobody",
         "has no day fri this week",
     ] {
         assert!(all.contains(said), "{said}\n{all}");
+    }
+}
+
+#[test]
+fn cat_prints_a_file_in_its_folder() {
+    let asked = |lines: &[&str]| {
+        let mut t = term();
+        t.host.answer("terminal", |_| Ok(Value::Null));
+        for line in lines {
+            t.run(line);
+        }
+        let said = t.host.calls_of("terminal").last().cloned();
+        let said = said.unwrap_or_default();
+        (
+            said["teamId"].clone(),
+            said["what"].clone(),
+            said["query"].clone(),
+            t,
+        )
+    };
+    // The line that prints it, as typed in its folder: a team's, another team's, a day's.
+    for line in ["roster", "cat roster", "cat ~/paint-beasts/roster"] {
+        let (team, what, ..) = asked(&[line]);
+        assert_eq!((team, what), (json!(7), json!("roster")), "{line}");
+    }
+    let (team, what, _, t) = asked(&["cat ~/minomjep/roster"]);
+    assert_eq!((team, what), (json!(9), json!("roster")));
+    assert_eq!(t.cursor_row().1, "/paint-beasts ❯", "the prompt stays");
+    for lines in [
+        &["cat mon/matchup"][..],
+        &["cd week", "cat mon/matchup"],
+        &["cd mon", "cat matchup"],
+        &["cd /scout", "cat ~/paint-beasts/week/mon/matchup"],
+        &["cat matchup mon"],
+    ] {
+        let (_, what, query, _) = asked(lines);
+        assert_eq!(
+            (what, &query["day"]),
+            (json!("matchup"), &json!(0)),
+            "{lines:?}"
+        );
+    }
+    // `log` is no command: its name alone prints it where it is, and nowhere else.
+    assert_eq!(asked(&["log"]).1, json!("log"));
+    assert!(asked(&["cd ~", "log"])
+        .3
+        .all()
+        .contains("command not found: log"));
+    // The top's news is the league's, a team's its roster's.
+    assert_eq!(asked(&["cat ~/news"]).0, Value::Null);
+    assert_eq!(asked(&["cat news"]).0, json!(7));
+    // A file of another folder by its name: its command says what it needs from here.
+    let mut t = asked(&["cd ~", "cat roster"]).3;
+    assert!(t.all().contains("roster: that needs a team"), "{}", t.all());
+    assert_eq!(asked(&["cat games"]).1, json!("games"));
+    // A command's page in /bin is its help.
+    t.run("cat /bin/swap");
+    assert!(t.all().contains("two of yours trade spots"));
+}
+
+#[test]
+fn tab_after_cat_offers_the_files_then_the_folders() {
+    let mut t = term();
+    t.keys("cat ro\t");
+    assert_eq!(t.cursor_row().1, "/paint-beasts ❯ cat roster");
+    t.keys("\x15").keys("cat ~/paint-beasts/mon/f\t");
+    assert_eq!(
+        t.cursor_row().1,
+        "/paint-beasts ❯ cat ~/paint-beasts/mon/fa"
+    );
+    // `lineup` has no command of its name, and its name alone prints it.
+    t.keys("\x15").keys("line\t").keys("\r");
+    assert!(t.all().contains("Paint Beasts · Tue 12/22 · today"));
+    t.run("cd ~").keys("line\t");
+    assert_eq!(t.cursor_row().1, "/ ❯ line", "nor is it anywhere else");
+}
+
+#[test]
+fn a_prompt_kept_from_under_week_goes_to_the_same_team() {
+    for (kept, now) in [
+        (json!(["week", "minomjep"]), "/minomjep ❯"),
+        (json!(["week", "minomjep", "thu"]), "/minomjep/week/thu ❯"),
+        (json!(["week"]), "/ ❯"),
+    ] {
+        let mut t = cv(Init {
+            cwd: serde_json::from_value(kept).unwrap(),
+            ..Init::default()
+        });
+        assert_eq!(t.cursor_row().1, now);
+        t.run("cd /week/paint-beasts/tue");
+        assert_eq!(t.cursor_row().1, "/paint-beasts/week/tue ❯");
+    }
+}
+
+#[test]
+fn help_is_about_where_the_prompt_is() {
+    let mut t = term();
+    let mut said = |line: &str| {
+        t.run(line).run("clear").run("help");
+        t.all()
+    };
+    let team = said("cd ~/paint-beasts");
+    for row in [
+        "  Paint Beasts · your team's files",
+        "  matchup  the score, and today spot against spot",
+        "  week/    its days: cd thu",
+        "  your team  auto swap start bench ir add drop",
+    ] {
+        assert!(team.contains(row), "{row}\n{team}");
+    }
+    assert!(!team.contains("chmod"), "the rest is in help --all: {team}");
+    let day = said("cd tue");
+    assert!(
+        day.contains("Paint Beasts · Tue 12/22, and what you do here is for that day"),
+        "{day}"
+    );
+    let top = said("cd ~");
+    assert!(
+        top.contains("  paint-beasts/  Paint Beasts") && top.contains("  games"),
+        "{top}"
+    );
+    assert!(!top.contains("swap"), "nothing there to swap: {top}");
+    assert!(said("cd /scout").contains("/scout is a page of the app"));
+    let bin = said("cd /bin");
+    assert!(bin.contains("chmod") && bin.contains("swap"), "{bin}");
+    t.run("help lineup");
+    assert!(t
+        .all()
+        .contains("lineup  today's lineup, spot by spot, as cat . prints it"));
+}
+
+#[test]
+fn every_command_is_listed_once() {
+    use super::{cmds, files};
+    let grouped: Vec<&str> = cmds::GROUPS.iter().flat_map(|(_, n)| n.to_vec()).collect();
+    let printed: Vec<String> = [files::TOP, files::TEAM, files::DAY]
+        .iter()
+        .flat_map(|all| all.iter())
+        .map(|f| f.line.split(' ').next().unwrap().to_string())
+        .collect();
+    for (name, ..) in cmds::TABLE {
+        let times = grouped.iter().filter(|n| **n == name).count();
+        // `cat` and `git log` print files too.
+        let file = printed.iter().any(|p| p == name) && name != "cat";
+        assert_eq!(times + usize::from(file), 1, "{name}");
     }
 }
 
@@ -232,8 +401,12 @@ fn cat_takes_a_team_named_as_a_desk_is() {
     t.flush();
     t.run("cd /").run("cat scout");
     assert!(t.all().contains("Scout · Tue 12/22 · today"), "{}", t.all());
-    t.run("cat draft");
-    assert!(t.all().contains("cat: that is no lineup"), "{}", t.all());
+    // Its folder isn't the desk's.
+    assert!(t.run("ls").all().contains("scout-7/"), "{}", t.all());
+    t.run("cat draft").run("cat ~");
+    let all = t.all();
+    assert!(all.contains("cat: /draft is a page of the app: nav /draft opens it"));
+    assert!(all.contains("cat: that is a folder: ls lists what is in it"));
 }
 
 #[test]
@@ -247,10 +420,17 @@ fn nav_moves_the_page() {
     t.run("nav tue");
     assert_eq!(
         t.host.calls_of("nav")[1],
-        json!({ "path": ["week", "paint-beasts", "tue"], "href": null, "teamId": 7, "day": "tue" })
+        json!({ "path": ["paint-beasts", "week", "tue"], "href": null, "teamId": 7, "day": "tue" })
     );
+    // The top is the Home desk, and `/week` the Week desk.
+    t.run("nav ~").run("nav /week");
+    let hrefs: Vec<Value> = t.host.calls_of("nav")[2..]
+        .iter()
+        .map(|c| c["href"].clone())
+        .collect();
+    assert_eq!(hrefs, vec![json!("/home"), json!("/week")]);
     // The prompt stays where it was.
-    assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯");
+    assert_eq!(t.cursor_row().1, "/paint-beasts ❯");
 }
 
 #[test]
@@ -309,7 +489,7 @@ fn a_write_asks_then_sends() {
         t.host.calls_of("send"),
         vec![json!({ "id": 3, "teamId": 7 })]
     );
-    assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯");
+    assert_eq!(t.cursor_row().1, "/paint-beasts ❯");
 
     // Enter alone sends nothing; --dry never asks.
     t.run("swap wembanyama maxey").run("");
@@ -359,7 +539,7 @@ fn a_write_in_a_day_the_week_lacks_is_refused() {
     t.shell.set_world(world());
     t.flush();
     t.run("cd fri");
-    assert_eq!(t.cursor_row().1, "/week/paint-beasts/fri ❯");
+    assert_eq!(t.cursor_row().1, "/paint-beasts/week/fri ❯");
     ready.set(true);
     t.run("swap wembanyama maxey -y");
     let all = t.all();
@@ -418,13 +598,13 @@ fn the_gray_guess_is_the_right_arrows_and_tab_completes() {
     t.run("stats Victor Wembanyama");
     // What is typed starts a line from the history: the rest shows in gray after the caret.
     t.keys("st");
-    let row = "/week/paint-beasts ❯ stats Victor Wembanyama";
+    let row = "/paint-beasts ❯ stats Victor Wembanyama";
     assert_eq!(t.cursor_row().1, row);
-    let typed = "/week/paint-beasts ❯ st".chars().count() as u16;
+    let typed = "/paint-beasts ❯ st".chars().count() as u16;
     assert_eq!(t.cursor_col(), typed);
     // Tab completes the command instead (stats and start), and the guess hides while it lists.
     t.keys("\t");
-    assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯ stats");
+    assert_eq!(t.cursor_row().1, "/paint-beasts ❯ stats");
     // Esc puts back what was typed, and the guess with it; → takes it, the caret at its end.
     t.keys("\x1b");
     assert_eq!(t.cursor_row().1, row);
@@ -447,22 +627,26 @@ fn the_gray_guess_is_the_right_arrows_and_tab_completes() {
 #[test]
 fn the_gray_guess_leads_somewhere_from_here() {
     let mut t = term();
-    t.run("cd /").run("cd week");
-    assert_eq!(t.cursor_row().1, "/week ❯");
-    // From /week, `cd week` leads nowhere: the guess is a team (the folder Tab offers first).
+    t.run("cd /scout").run("cd ~");
+    assert_eq!(t.cursor_row().1, "/ ❯");
+    // `cd /scout` leads to a page of the app: the guess is a team (the folder Tab offers first).
     t.keys("cd ");
-    assert_eq!(t.cursor_row().1, "/week ❯ cd paint-beasts/");
+    assert_eq!(t.cursor_row().1, "/ ❯ cd paint-beasts/");
     t.keys("\x1b[C").keys("\r");
-    assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯");
+    assert_eq!(t.cursor_row().1, "/paint-beasts ❯");
     // In a team, the guess is today's day.
     t.keys("cd ");
-    assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯ cd tue/");
-    // Back in /week, the history's guess is the team gone into, not `cd ..` (up, out of /week)
-    // until a folder is typed.
+    assert_eq!(t.cursor_row().1, "/paint-beasts ❯ cd tue/");
+    // Back at the top, the history's guess is the team gone into, not `cd ..`: there is no up.
     t.keys("\x15").run("cd ..").keys("c");
-    assert_eq!(t.cursor_row().1, "/week ❯ cd paint-beasts/");
+    assert_eq!(t.cursor_row().1, "/ ❯ cd paint-beasts/");
     t.keys("d .");
-    assert_eq!(t.cursor_row().1, "/week ❯ cd ..");
+    assert_eq!(t.cursor_row().1, "/ ❯ cd .");
+    // Under a team there is one, once it is typed.
+    t.keys("\x15").run("cd paint-beasts/week").keys("cd ");
+    assert_eq!(t.cursor_row().1, "/paint-beasts/week ❯ cd tue/");
+    t.keys(".");
+    assert_eq!(t.cursor_row().1, "/paint-beasts/week ❯ cd ..");
 }
 
 #[test]
@@ -470,24 +654,24 @@ fn the_gray_guess_checks_the_word_the_command_runs() {
     let mut t = term();
     t.run("cd ..")
         .run("cd @missing")
-        .run("cd --bad /week/paint-beasts");
-    assert_eq!(t.cursor_row().1, "/week ❯");
+        .run("cd --bad /paint-beasts");
+    assert_eq!(t.cursor_row().1, "/ ❯");
     // `cd` runs its first word: `@missing` and `--bad` are folders that aren't there, so neither line
     // is a guess (only `ls` lists a macro, only `cd` goes back with `-`). The guess is a team.
     t.keys("cd ");
-    assert_eq!(t.cursor_row().1, "/week ❯ cd paint-beasts/");
+    assert_eq!(t.cursor_row().1, "/ ❯ cd paint-beasts/");
 }
 
 #[test]
 fn the_folder_guess_is_never_where_the_prompt_is() {
     let mut t = term();
     t.run("cd tue");
-    assert_eq!(t.cursor_row().1, "/week/paint-beasts/tue ❯");
+    assert_eq!(t.cursor_row().1, "/paint-beasts/week/tue ❯");
     // Today's day is where the prompt is: no guess, and → leaves the line as typed.
     t.keys("cd ../");
-    assert_eq!(t.cursor_row().1, "/week/paint-beasts/tue ❯ cd ../");
+    assert_eq!(t.cursor_row().1, "/paint-beasts/week/tue ❯ cd ../");
     t.keys("\x1b[C");
-    assert_eq!(t.cursor_row().1, "/week/paint-beasts/tue ❯ cd ../");
+    assert_eq!(t.cursor_row().1, "/paint-beasts/week/tue ❯ cd ../");
     // Tab lists the days.
     t.keys("\t");
     let s = t.screen();
@@ -504,7 +688,7 @@ fn tab_completes_and_lists() {
     t.keys("cd t").keys("\t");
     assert_eq!(
         t.cursor_row().1,
-        "/week/paint-beasts ❯ cd tue/",
+        "/paint-beasts ❯ cd tue/",
         "the week's days are folders"
     );
     t.keys("\x15").keys("s").keys("\t");
@@ -518,22 +702,19 @@ fn tab_completes_and_lists() {
     assert!(s[at + 4].contains("1 of 3"), "{s:?}");
     // ⇥ and ↓ go down, ⇧⇥ and ↑ go up, and each puts its choice on the line.
     t.keys("\t");
-    assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯ swap");
+    assert_eq!(t.cursor_row().1, "/paint-beasts ❯ swap");
     t.keys("\x1b[B");
-    assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯ start");
+    assert_eq!(t.cursor_row().1, "/paint-beasts ❯ start");
     t.keys("\x1b[A").keys("\x1b[Z");
-    assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯ stats");
+    assert_eq!(t.cursor_row().1, "/paint-beasts ❯ stats");
     t.keys("\x1b");
     assert_eq!(
         t.cursor_row().1,
-        "/week/paint-beasts ❯ s",
+        "/paint-beasts ❯ s",
         "Esc puts back what was typed"
     );
     t.keys("tats vic").keys("\t");
-    assert_eq!(
-        t.cursor_row().1,
-        "/week/paint-beasts ❯ stats Victor Wembanyama"
-    );
+    assert_eq!(t.cursor_row().1, "/paint-beasts ❯ stats Victor Wembanyama");
 }
 
 /// The player directory, as the API searches it: the letters anywhere in the name.
@@ -612,7 +793,7 @@ fn tab_looks_past_the_week_only_for_a_name_it_lacks() {
     }
     assert_eq!(t.host.calls_of("search"), Vec::<Value>::new());
     t.keys("\x15").keys("stats lebr").keys("\t");
-    assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯ stats LeBron James");
+    assert_eq!(t.cursor_row().1, "/paint-beasts ❯ stats LeBron James");
 }
 
 #[test]
@@ -630,11 +811,11 @@ fn tab_finds_both_players_of_a_diff() {
         assert_eq!(t.cursor_row().1, format!("/scout ❯ {whole}"));
     }
     // The first on the week, the second not.
-    t.keys("\x15").run("cd /week/paint-beasts");
+    t.keys("\x15").run("cd /paint-beasts");
     t.keys("diff Victor Wembanyama lebr").keys("\t");
     assert_eq!(
         t.cursor_row().1,
-        "/week/paint-beasts ❯ diff Victor Wembanyama, LeBron James"
+        "/paint-beasts ❯ diff Victor Wembanyama, LeBron James"
     );
 }
 
@@ -723,21 +904,18 @@ fn tab_builds_a_write_up_from_letters() {
     assert!(s[at + 3].contains("1 of 2"), "{s:?}");
     // Tab goes to the next; Enter takes it, and runs nothing.
     t.keys("\t").keys("\r");
-    assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯ add LeBron James");
+    assert_eq!(t.cursor_row().1, "/paint-beasts ❯ add LeBron James");
     assert_eq!(t.all().matches("❯ add").count(), 1, "{}", t.all());
     // Tab after a name puts what can come next: `drop` (the one choice), then one of yours.
     t.keys("\t");
-    assert_eq!(
-        t.cursor_row().1,
-        "/week/paint-beasts ❯ add LeBron James drop"
-    );
+    assert_eq!(t.cursor_row().1, "/paint-beasts ❯ add LeBron James drop");
     t.keys("\t");
     assert_eq!(
         t.cursor_row().1,
-        "/week/paint-beasts ❯ add LeBron James drop Victor Wembanyama"
+        "/paint-beasts ❯ add LeBron James drop Victor Wembanyama"
     );
     t.keys("\x1b[B").keys("\r");
-    let whole = "/week/paint-beasts ❯ add LeBron James drop Tyrese Maxey";
+    let whole = "/paint-beasts ❯ add LeBron James drop Tyrese Maxey";
     assert_eq!(t.cursor_row().1, whole);
     // The write is whole: Tab adds nothing, and never `-y` (the y/N stays).
     t.keys("\t");
@@ -770,15 +948,12 @@ fn tab_builds_a_write_up_from_letters() {
 fn one_match_goes_straight_on_the_line() {
     let mut t = term();
     t.keys("swap wemb").keys("\t");
-    assert_eq!(
-        t.cursor_row().1,
-        "/week/paint-beasts ❯ swap Victor Wembanyama"
-    );
+    assert_eq!(t.cursor_row().1, "/paint-beasts ❯ swap Victor Wembanyama");
     // The one other player of yours is all a swap can take next.
     t.keys("\t");
     assert_eq!(
         t.cursor_row().1,
-        "/week/paint-beasts ❯ swap Victor Wembanyama Tyrese Maxey"
+        "/paint-beasts ❯ swap Victor Wembanyama Tyrese Maxey"
     );
 }
 
@@ -808,7 +983,7 @@ fn a_waiting_tab_keeps_its_way() {
     // The free agents aren't read yet: ⇧⇥ waits for them, then lights the last, as it would have.
     t.keys("add ").keys("\x1b[Z");
     assert_eq!(t.host.calls_of("market").len(), 1);
-    assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯ add Free Agent 19");
+    assert_eq!(t.cursor_row().1, "/paint-beasts ❯ add Free Agent 19");
     assert!(
         t.screen().iter().any(|r| r.contains("20 of 20")),
         "{:?}",
@@ -823,7 +998,7 @@ fn the_picker_fits_and_follows_a_resize() {
     for _ in 0..11 {
         t.keys("\x1b[B");
     }
-    assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯ add Free Agent 11");
+    assert_eq!(t.cursor_row().1, "/paint-beasts ❯ add Free Agent 11");
     // Twelve rows show six choices: the lit one is among them.
     resize_to(&mut t, 80, 12);
     let s = t.screen();
@@ -864,7 +1039,7 @@ fn the_picker_scrolls_to_the_choice_lit() {
             .any(|r| r.trim_start().starts_with("Free Agent 00")),
         "{s:?}"
     );
-    assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯ add Free Agent 19");
+    assert_eq!(t.cursor_row().1, "/paint-beasts ❯ add Free Agent 19");
 }
 
 #[test]
@@ -896,7 +1071,7 @@ fn a_late_tab_answer_stays_where_it_was_asked() {
     assert_eq!(calls[1]["day"], json!(1));
     assert_eq!(
         t.cursor_row().1,
-        "/week/paint-beasts/tue ❯ drop Victor Wembanyama"
+        "/paint-beasts/week/tue ❯ drop Victor Wembanyama"
     );
 }
 
@@ -989,7 +1164,7 @@ fn view_takes_the_screen_until_q() {
     assert!(t
         .all()
         .contains("Victor Wembanyama · his season, drawn with ratatui"));
-    assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯");
+    assert_eq!(t.cursor_row().1, "/paint-beasts ❯");
 }
 
 #[test]
@@ -1011,7 +1186,7 @@ fn ctrl_c_stops_a_read() {
     let s = t.screen();
     assert!(!s.iter().any(|r| r.contains("looking for")), "{s:?}");
     assert_eq!(s[s.len() - 2], "^C");
-    assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯");
+    assert_eq!(t.cursor_row().1, "/paint-beasts ❯");
 }
 
 #[test]
@@ -1024,7 +1199,7 @@ fn dime_streams_its_answer() {
     t.host.hold("dime_turn");
     t.run("cd tue").run("dime \"is wemby playing\"");
     let turn = t.host.calls_of("dime_turn")[0].clone();
-    assert_eq!(turn["place"], json!("the terminal pane at /week/paint-beasts/tue (Paint Beasts, week 10, Tue 12/22); the page behind it is Week · Paint Beasts"));
+    assert_eq!(turn["place"], json!("the terminal pane at /paint-beasts/week/tue (Paint Beasts, week 10, Tue 12/22); the page behind it is Week · Paint Beasts"));
     let stream = turn["stream"].as_u64().unwrap() as u32;
     for e in [
         json!({ "event": "_sent" }),
@@ -1037,7 +1212,7 @@ fn dime_streams_its_answer() {
     t.flush();
     let s = t.screen().join("\n");
     assert!(
-        s.contains("● Dime reads /week/paint-beasts/tue · Paint Beasts · week 10"),
+        s.contains("● Dime reads /paint-beasts/week/tue · Paint Beasts · week 10"),
         "{s}"
     );
     assert!(s.contains("⎿ get_matchup Reading your matchup"), "{s}");
@@ -1054,7 +1229,7 @@ fn dime_streams_its_answer() {
         all.contains("dime -c follows up · saved on the AI desk · $0.012 · 4.2 s"),
         "{all}"
     );
-    assert_eq!(t.cursor_row().1, "/week/paint-beasts/tue ❯");
+    assert_eq!(t.cursor_row().1, "/paint-beasts/week/tue ❯");
     // -c follows the chat from here.
     assert_eq!(
         t.host.calls_of("persist").last().unwrap()["dimeLast"],
@@ -1137,13 +1312,13 @@ fn a_question_let_go_of_is_followed_once_taken() {
 fn a_folder_stays_with_its_team() {
     let mut t = term();
     t.run("cd tue");
-    assert_eq!(t.cursor_row().1, "/week/paint-beasts/tue ❯");
+    assert_eq!(t.cursor_row().1, "/paint-beasts/week/tue ❯");
     // Renamed: the prompt follows the team to its new folder.
     let mut w = world();
     w.teams.as_mut().unwrap()[0].name = "Paint Beasts Two".into();
     t.shell.set_world(w);
     t.flush();
-    assert_eq!(t.cursor_row().1, "/week/paint-beasts-two/tue ❯");
+    assert_eq!(t.cursor_row().1, "/paint-beasts-two/week/tue ❯");
     // Gone, and another team took its old name: the folder's name now means that team, so the
     // prompt goes back to /week instead of moving into it.
     let w: WorldIn = serde_json::from_value(json!({
@@ -1154,7 +1329,7 @@ fn a_folder_stays_with_its_team() {
     .unwrap();
     t.shell.set_world(w);
     t.flush();
-    assert_eq!(t.cursor_row().1, "/week ❯");
+    assert_eq!(t.cursor_row().1, "/ ❯");
 }
 
 #[test]
@@ -1187,7 +1362,7 @@ fn ctrl_c_stops_reading_dime() {
         "{}",
         t.all()
     );
-    assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯");
+    assert_eq!(t.cursor_row().1, "/paint-beasts ❯");
 }
 
 #[test]
@@ -1241,7 +1416,7 @@ fn a_long_answer_scrolls_into_the_scrollback() {
             "paragraph {i} once: {all}"
         );
     }
-    assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯");
+    assert_eq!(t.cursor_row().1, "/paint-beasts ❯");
 }
 
 fn resize_to(t: &mut super::testing::Term, cols: u16, rows: u16) {
@@ -1367,7 +1542,7 @@ fn a_long_answer_keeps_every_sentence_across_a_resize() {
         let n = all.matches(&mark).count();
         assert_eq!(n, 1, "{mark} {n} times: {all}");
     }
-    assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯");
+    assert_eq!(t.cursor_row().1, "/paint-beasts ❯");
 }
 
 #[test]
@@ -1407,13 +1582,13 @@ fn typing_writes_only_the_letters() {
     // A screen reader hears what is written: the letters, not the prompt again.
     assert_eq!(visible(&wrote(&mut t, "l")), "l");
     assert_eq!(visible(&wrote(&mut t, "s")), "s");
-    assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯ ls");
+    assert_eq!(t.cursor_row().1, "/paint-beasts ❯ ls");
     assert_eq!(visible(&wrote(&mut t, " ")), "");
     assert_eq!(visible(&wrote(&mut t, "\x7f\x7f")), "");
-    assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯ l");
-    assert_eq!(t.vt.screen().cursor_position().1, 22);
+    assert_eq!(t.cursor_row().1, "/paint-beasts ❯ l");
+    assert_eq!(t.vt.screen().cursor_position().1, 17);
     assert_eq!(visible(&wrote(&mut t, "\x7f")), "");
-    assert_eq!(t.vt.screen().cursor_position().1, 21);
+    assert_eq!(t.vt.screen().cursor_position().1, 16);
     // Nothing changed, nothing written.
     t.shell.resize(80, 24);
     assert_eq!(wrote(&mut t, ""), "");
@@ -1431,7 +1606,7 @@ fn resizes_redraw_the_prompt() {
     );
     t.shell.resize(50, 24);
     t.flush();
-    assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯ stats wemb");
+    assert_eq!(t.cursor_row().1, "/paint-beasts ❯ stats wemb");
     assert_eq!(
         t.screen().iter().filter(|r| r.contains("❯")).count(),
         1,
@@ -2226,7 +2401,7 @@ fn a_teams_command_outside_a_team_says_so() {
         .answer("terminal", |_| Err(Failure::new("no night named someday")));
     t.run("games someday");
     assert!(t.all().contains("games: no night named someday"));
-    t.run("cd /week/paint-beasts").run("roster mine please");
+    t.run("cd /paint-beasts").run("roster mine please");
     assert!(t
         .all()
         .contains("roster: don't know \"please\": help roster says what it takes"));
@@ -2243,17 +2418,17 @@ fn tab_knows_what_each_takes() {
         "{all}"
     );
     t.keys("\x15").keys("fa tu").keys("\t");
-    assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯ fa tue");
+    assert_eq!(t.cursor_row().1, "/paint-beasts ❯ fa tue");
     t.keys("--w").keys("\t");
-    assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯ fa tue --waivers");
+    assert_eq!(t.cursor_row().1, "/paint-beasts ❯ fa tue --waivers");
     t.keys("\x15").keys("auto we").keys("\t");
-    assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯ auto week");
+    assert_eq!(t.cursor_row().1, "/paint-beasts ❯ auto week");
     t.keys("-").keys("\t");
-    assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯ auto week --dry");
+    assert_eq!(t.cursor_row().1, "/paint-beasts ❯ auto week --dry");
     t.keys("\x15").keys("roster ").keys("\t");
-    assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯ roster them");
+    assert_eq!(t.cursor_row().1, "/paint-beasts ❯ roster them");
     t.keys("\x15").keys("games tom").keys("\t");
-    assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯ games tomorrow");
+    assert_eq!(t.cursor_row().1, "/paint-beasts ❯ games tomorrow");
 }
 
 // ---------------------------------------------------------------------------
@@ -2271,7 +2446,7 @@ fn cv_world() -> WorldIn {
 /// `cv`, in a team's folder.
 fn cv(init: Init) -> Term {
     let mut t = Term::cli(Init {
-        cwd: Some(vec!["week".into(), "paint-beasts".into()]),
+        cwd: init.cwd.clone().or(Some(vec!["paint-beasts".into()])),
         ..init
     });
     t.host.answer("week", |_| Ok(week()));
@@ -2283,13 +2458,13 @@ fn cv(init: Init) -> Term {
 #[test]
 fn cv_starts_where_the_prompt_was_left() {
     let mut t = cv(Init::default());
-    assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯");
+    assert_eq!(t.cursor_row().1, "/paint-beasts ❯");
     assert!(t.all().contains("⌃D quits"));
     // The first time, among your teams.
     let mut t = Term::cli(Init::default());
     t.shell.set_world(cv_world());
     t.flush();
-    assert_eq!(t.cursor_row().1, "/week ❯");
+    assert_eq!(t.cursor_row().1, "/ ❯");
 }
 
 #[test]
@@ -2305,6 +2480,8 @@ fn cv_has_its_own_ways_in_and_out() {
         "{all}"
     );
     t.run("help");
+    assert!(t.all().contains("sign-in    login logout whoami"));
+    t.run("help --all");
     assert!(t.all().contains("sign this terminal out"));
     t.keys("log\t");
     assert!(t.cursor_row().1.ends_with("❯ login"), "{:?}", t.screen());
@@ -2367,7 +2544,7 @@ fn teams_that_cant_be_read_are_asked_for_again() {
     t.run("cd paint-beasts");
     t.shell.set_world(cv_world());
     t.flush();
-    assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯");
+    assert_eq!(t.cursor_row().1, "/paint-beasts ❯");
     assert_eq!(t.host.calls_of("teams").len(), 2);
 }
 
@@ -2397,7 +2574,7 @@ fn a_line_on_its_own_prints_and_ends() {
         t.flush();
         t
     };
-    let mut t = ran("ls tue");
+    let mut t = ran("cat tue");
     let out = t.host.out.borrow().clone();
     // No prompt, no welcome, nothing moved or erased: what a pipe can hold.
     assert!(
@@ -2685,7 +2862,7 @@ fn dimes_moves_are_asked_in_turn_once_its_answer_ends() {
         vec![json!(81), json!(82)],
         "each chip once, steering and sent ones never"
     );
-    assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯");
+    assert_eq!(t.cursor_row().1, "/paint-beasts ❯");
 }
 
 #[test]
@@ -2734,7 +2911,7 @@ fn a_no_at_one_of_dimes_moves_asks_the_next_and_ctrl_c_stops_them() {
         .map(|a| a["id"].clone())
         .collect();
     assert_eq!(forgot, vec![json!(91), json!(92)]);
-    assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯");
+    assert_eq!(t.cursor_row().1, "/paint-beasts ❯");
 }
 
 #[test]
@@ -2766,7 +2943,7 @@ fn ctrl_c_stops_the_next_of_dimes_moves_after_one_was_sent() {
     t.keys("\x03");
     let s = t.screen();
     assert!(!s.iter().any(|r| r.contains("planning…")), "{s:?}");
-    assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯");
+    assert_eq!(t.cursor_row().1, "/paint-beasts ❯");
 }
 
 // ---------------------------------------------------------------------------
@@ -2925,7 +3102,7 @@ fn at_runs_a_command_on_another_day() {
     t.run("clear").run("at mon cat");
     let s = t.screen().join("\n");
     assert!(s.contains("Mon 12/21 · played"), "{s}");
-    assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯", "the prompt stays");
+    assert_eq!(t.cursor_row().1, "/paint-beasts ❯", "the prompt stays");
     t.run("at fri cat").run("at").run("at mon");
     let all = t.all();
     for why in ["at: when, and what?", "at: mon what?"] {
@@ -3194,7 +3371,7 @@ fn a_pipe_leaves_its_rows_in_the_layout_that_fits() {
 fn help_reads_whole_on_a_narrow_screen() {
     let mut t = term();
     resize_to(&mut t, 54, 24);
-    t.run("help");
+    t.run("help").run("help --all");
     let all = t.all();
     for row in [
         "  matchup    the score, and a day of it spot against",
@@ -3265,20 +3442,20 @@ fn a_line_that_needs_a_team_takes_the_prompt_into_one() {
     t.shell.set_world(on_dev(Value::Null));
     assert!(t.shell.put("fa C 5", true));
     t.flush();
-    assert!(t.cursor_row().1.ends_with("/dev ❯ fa C 5"));
+    assert!(t.cursor_row().1.ends_with("/ ❯ fa C 5"));
     t.shell.set_world(on_dev(both.clone()));
     t.flush();
     assert!(
-        t.cursor_row().1.ends_with("/week/paint-beasts ❯ fa C 5"),
+        t.cursor_row().1.ends_with("/paint-beasts ❯ fa C 5"),
         "{:?}",
         t.cursor_row()
     );
     // In a team already, the prompt stays there; a line that needs none leaves it where it is.
     t.keys("\x03");
-    t.run("cd /week/minomjep");
+    t.run("cd /minomjep");
     assert!(t.shell.put("fa C 5", true));
     t.flush();
-    assert!(t.cursor_row().1.ends_with("/week/minomjep ❯ fa C 5"));
+    assert!(t.cursor_row().1.ends_with("/minomjep ❯ fa C 5"));
     t.keys("\x03");
     t.run("cd /dev");
     assert!(t.shell.put("stats wemby", false));
@@ -3297,7 +3474,7 @@ fn help_says_where_the_docs_are() {
     let mut t = term();
     t.run("help");
     let all = t.all();
-    let last = "  every command, with examples: cv.test/developer?view=cli";
+    let last = "  with examples: cv.test/developer?view=cli";
     assert!(all.contains(last), "{all}");
     t.run("clear").run("help tail");
     let all = t.all();

@@ -333,6 +333,13 @@ pub(super) async fn command(cx: &Cx, args: &[String]) {
         many => unix::line_of(many),
     };
     let words = paths::tokenize(pipe::stages(&line)[0]);
+    // A file by its name alone is the line that prints it: `watch lineup`.
+    let file = words.first().and_then(|w| {
+        let name = paths::fold(w);
+        let alone = cmds::find(&name).is_none() && !unix::knows(&name);
+        cx.st(|s| s.file_here(&name)).filter(|_| alone)
+    });
+    let words = file.map_or(words, |f| paths::tokenize(f.line));
     let words = unix::meant(&words).unwrap_or(words);
     let name = words.first().map_or(String::new(), |w| paths::fold(w));
     // `watch at thu games` is that line's own command.

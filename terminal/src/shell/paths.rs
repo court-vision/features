@@ -1,29 +1,40 @@
 //! The shell's world with no screen in it: the paths, how a line splits into words, the players a
 //! name names, the macros, and what Tab offers for the word being typed.
 //!
-//! The paths read like the app's addresses (James, 2026-12-21): `/week` is your teams, a team's
-//! folder under it its week (`/week/lvl-3-goblins`), a day under that one day of the week, and the
-//! other desks are folders beside `/week` (`/scout`, `/home`). `~` is `/week`. `cd` moves only the
-//! prompt, and `nav` moves the page.
+//! Your teams are folders at the top (James, 2026-12-23), and `~` is the top. What a team has is a
+//! file in its folder (`/lvl-3-goblins/roster`: `files.rs`), and its week a folder of days
+//! (`/lvl-3-goblins/week/thu`). The app's desks stand beside the teams (`/scout`), and `/bin` holds
+//! the commands. `cd` moves only the prompt, and `nav` moves the page. Until then the teams were
+//! under `/week` (`/week/lvl-3-goblins/thu`): such a path still leads to the same place.
 
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
-/// The folder of your teams, and where `~` and a bare `cd` lead.
+use super::files::{self, File};
+
+/// A team's folder of days. (`/week`, at the top, is the Week desk.)
 pub const WEEK_DIR: &str = "week";
 
-/// A desk that is a folder beside `/week`: `nav` opens it.
+/// The folder of the commands.
+pub const BIN_DIR: &str = "bin";
+
+/// A desk of the app, at the top beside your teams: `nav` opens it.
 pub struct DeskDir {
     pub name: &'static str,
     pub href: &'static str,
     pub note: &'static str,
 }
 
-pub const DESK_DIRS: [DeskDir; 7] = [
+pub const DESK_DIRS: [DeskDir; 8] = [
     DeskDir {
         name: "home",
         href: "/home",
         note: "every team at a glance",
+    },
+    DeskDir {
+        name: "week",
+        href: "/week",
+        note: "your lineups, day by day",
     },
     DeskDir {
         name: "scout",
@@ -57,14 +68,14 @@ pub const DESK_DIRS: [DeskDir; 7] = [
     },
 ];
 
-/// One of your teams as a folder under `/week`.
+/// One of your teams as a folder.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ShellTeam {
     pub id: i64,
     pub name: String,
     /// The folder's name: the team's name in lower case, words joined by hyphens.
     pub slug: String,
-    /// A line about it for `ls /week` (its league, its tag).
+    /// A line about it for `ls ~` (its league, its tag).
     pub note: Option<String>,
 }
 
@@ -163,8 +174,14 @@ pub struct TeamIn {
     pub note: Option<String>,
 }
 
-/// Each team's folder under `/week`. Two teams that would share one add their id
-/// ("paint-beasts-25"), so every folder names one team.
+/// Whether a name at the top is the app's own (a desk, `bin`, a file), so no team's folder has it.
+fn taken(name: &str) -> bool {
+    let of_app = DESK_DIRS.iter().any(|d| d.name == name) || name == BIN_DIR;
+    of_app || files::TOP.iter().any(|f| f.name == name)
+}
+
+/// Each team's folder. Two teams that would share one add their id ("paint-beasts-25"), and so does
+/// a team called what something at the top is ("scout-30"), so every folder names one team.
 pub fn shell_teams(teams: &[TeamIn]) -> Vec<ShellTeam> {
     fn tally(names: &[String]) -> HashMap<&str, usize> {
         let mut m = HashMap::new();
@@ -179,7 +196,7 @@ pub fn shell_teams(teams: &[TeamIn]) -> Vec<ShellTeam> {
         .iter()
         .zip(&bases)
         .map(|(t, b)| {
-            if base_counts[b.as_str()] > 1 {
+            if base_counts[b.as_str()] > 1 || taken(b) {
                 format!("{b}-{}", t.id)
             } else {
                 b.clone()
@@ -218,25 +235,19 @@ pub fn shell_teams(teams: &[TeamIn]) -> Vec<ShellTeam> {
         .collect()
 }
 
-/// A path for the prompt: `/`, `/week/paint-beasts/tue`.
+/// A path for the prompt: `/`, `/paint-beasts/week/tue`.
 pub fn path_text(segs: &[String]) -> String {
     format!("/{}", segs.join("/"))
 }
 
-/// Where `arg` leads from `cwd`, as folder names from the top: `/` starts from the top, `~` from
-/// `/week`, `..` goes up one (never past `/`), `.` stays. An empty argument is `~`, as a shell's
-/// bare `cd` goes home.
+/// Where `arg` leads from `cwd`, as folder names from the top: `/` and `~` start from the top, `..`
+/// goes up one (never past it), `.` stays. An empty argument is `~`, as a shell's bare `cd` goes
+/// home.
 pub fn resolve_path(cwd: &[String], arg: &str) -> Vec<String> {
     let a = arg.trim();
-    if a.is_empty() || a == "~" {
-        return vec![WEEK_DIR.into()];
-    }
-    let mut out: Vec<String> = if a.starts_with('/') {
-        vec![]
-    } else if a.starts_with('~') {
-        vec![WEEK_DIR.into()]
-    } else {
-        cwd.to_vec()
+    let mut out: Vec<String> = match a.is_empty() || a.starts_with(['/', '~']) {
+        true => vec![],
+        false => cwd.to_vec(),
     };
     for seg in a.trim_start_matches('~').split('/') {
         match seg {
@@ -247,15 +258,49 @@ pub fn resolve_path(cwd: &[String], arg: &str) -> Vec<String> {
             s => out.push(s.into()),
         }
     }
-    out
+    teams_on_top(out)
+}
+
+/// A path from when the teams were under `/week` as it is now: `/week/paint-beasts/tue` is
+/// `/paint-beasts/week/tue`. `/week` itself is the Week desk.
+pub fn teams_on_top(mut segs: Vec<String>) -> Vec<String> {
+    if segs.len() > 1 && fold(&segs[0]) == WEEK_DIR {
+        segs.remove(0);
+        if segs.len() > 1 && fold(&segs[1]) != WEEK_DIR {
+            segs.insert(1, WEEK_DIR.into());
+        }
+    }
+    segs
+}
+
+/// Whether a path goes into a team's folder, by its first name alone: your teams needn't be read.
+pub fn in_team(segs: &[String]) -> bool {
+    segs.first().is_some_and(|s| !taken(&fold(s)))
+}
+
+/// A day's folder of a team's week, or the week's with no day.
+pub fn week_path(team: &str, day: Option<&str>) -> Vec<String> {
+    let segs = [Some(team), Some(WEEK_DIR), day].into_iter().flatten();
+    segs.map(String::from).collect()
+}
+
+/// The day a path in a team names, as typed: the name under its `week/`, or under the team itself
+/// (`thu` is short for `week/thu` there).
+pub fn day_name(segs: &[String]) -> Option<&str> {
+    match segs.get(1).map(|s| fold(s) == WEEK_DIR) {
+        Some(true) => segs.get(2).map(String::as_str),
+        _ => segs.get(1).map(String::as_str),
+    }
 }
 
 /// What a path names.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Place {
+    /// The top: your teams, the desks, and the NBA's own files.
     Root,
-    Teams,
     Team(ShellTeam),
+    /// A team's `week/`: its days.
+    Week(ShellTeam),
     /// A day of a team's week: found in the week once it is read (`day`), or a weekday taken on
     /// trust until then (`key` as typed).
     Day {
@@ -267,6 +312,7 @@ pub enum Place {
         name: &'static str,
         href: &'static str,
     },
+    Bin,
 }
 
 /// What the shell knows to resolve a path: your teams, and the days of the week it has read.
@@ -299,71 +345,85 @@ fn find_day<'a>(days: &'a [ShellDay], seg: &str) -> Option<&'a ShellDay> {
     days.iter().find(|d| d.key == s)
 }
 
+/// Whether a word could name a day with no week read to look in: a weekday, `today`, or a dated
+/// weekday (`tue-11-10`, as a week with two Tuesdays names them).
+fn like_a_day(word: &str) -> bool {
+    word == "today" || WEEKDAYS.contains(&word) || dated_weekday(word)
+}
+
 /// The place a path names, or why it names none.
 pub fn place_of(world: &World, segs: &[String]) -> Result<Place, String> {
     let Some(first) = segs.first() else {
         return Ok(Place::Root);
     };
-    if let Some(desk) = DESK_DIRS.iter().find(|d| d.name == fold(first)) {
+    let name = fold(first);
+    let desk = DESK_DIRS.iter().find(|d| d.name == name);
+    if desk.is_some() || name == BIN_DIR {
         if segs.len() > 1 {
-            return Err(format!("/{} has no folders under it", desk.name));
+            return Err(format!("/{name} has no folders under it"));
         }
-        return Ok(Place::Desk {
-            name: desk.name,
-            href: desk.href,
-        });
+        return Ok(desk.map_or(Place::Bin, |d| Place::Desk {
+            name: d.name,
+            href: d.href,
+        }));
     }
-    if fold(first) != WEEK_DIR {
-        // A team's name typed from the top: say where its folder is.
-        if let Some(team) = find_team(world, first) {
-            return Err(format!(
-                "no such place: /{first} (your teams are in /week: cd ~/{})",
-                team.slug
-            ));
-        }
-        return Err(format!("no such place: /{first}"));
-    }
-    let Some(second) = segs.get(1) else {
-        return Ok(Place::Teams);
-    };
-    let Some(team) = find_team(world, second) else {
-        return Err(if world.teams.is_empty() {
-            format!("no team {second}: you have no teams yet")
-        } else {
-            format!("no team {second} in /week")
+    let Some(team) = find_team(world, first) else {
+        return Err(match files::find(files::TOP, &name) {
+            Some(f) => a_file(f),
+            None => format!("no such place: /{first} (ls ~ lists your teams and the rest)"),
         });
     };
-    let Some(third) = segs.get(2) else {
+    let Some(under) = segs.get(1) else {
         return Ok(Place::Team(team.clone()));
     };
-    // From inside a day, `cd fri` names a folder under it: say where the sibling is.
-    if segs.len() > 3 {
+    let in_week = fold(under) == WEEK_DIR;
+    let Some(day) = day_name(segs) else {
+        return Ok(Place::Week(team.clone()));
+    };
+    let s = fold(day);
+    // `matchup` and the like in the team's folder. `today` is a file there for `cat`, and the day
+    // for `cd`.
+    if !in_week && !like_a_day(&s) {
+        if let Some(f) = files::find(files::TEAM, &s) {
+            return Err(a_file(f));
+        }
+    }
+    let days = world.days_of(team.id);
+    let found = days.and_then(|days| find_day(days, day));
+    if found.is_none() && !in_week && !like_a_day(&s) {
         return Err(format!(
-            "{third} is a day, with no folders under it (cd ../{}?)",
-            segs[segs.len() - 1]
+            "no such place in {}: {day} (ls lists what is here)",
+            team.slug
         ));
     }
-    if let Some(days) = world.days_of(team.id) {
-        return match find_day(days, third) {
-            Some(day) => Ok(Place::Day {
-                team: team.clone(),
-                day: Some(day.clone()),
-                key: day.key.clone(),
-            }),
-            None => Err(format!("{} has no day {third} this week", team.slug)),
-        };
+    // From inside a day, `cd fri` names a folder under it: say where the sibling is.
+    if segs.len() > 2 + usize::from(in_week) {
+        let last = &segs[segs.len() - 1];
+        return Err(match files::find(files::DAY, &fold(last)) {
+            Some(f) => a_file(f),
+            None => format!("{day} is a day, with no folders under it (cd ../{last}?)"),
+        });
     }
-    // The week isn't read yet: a weekday (or today, or a dated weekday such as tue-11-10, as a
-    // week with two Tuesdays names them) is taken on trust, and found once it is.
-    let s = fold(third);
-    if s == "today" || WEEKDAYS.contains(&s.as_str()) || dated_weekday(&s) {
-        return Ok(Place::Day {
+    match (found, days) {
+        (Some(found), _) => Ok(Place::Day {
+            team: team.clone(),
+            key: found.key.clone(),
+            day: Some(found.clone()),
+        }),
+        (None, Some(_)) => Err(format!("{} has no day {day} this week", team.slug)),
+        // The week isn't read yet: a day is taken on trust, and found once it is.
+        (None, None) if like_a_day(&s) => Ok(Place::Day {
             team: team.clone(),
             day: None,
             key: s,
-        });
+        }),
+        (None, None) => Err(format!("no day {day}: a day is mon to sun, or today")),
     }
-    Err(format!("no day {third}: a day is mon to sun, or today"))
+}
+
+/// What a folder's command says of a file.
+fn a_file(f: &File) -> String {
+    format!("{0} is a file, not a folder: cat {0} prints it", f.name)
 }
 
 /// A day folder's dated form: the weekday, the month and the day (`tue-11-10`).
@@ -386,55 +446,72 @@ fn dated_weekday(s: &str) -> bool {
 pub fn place_path(place: &Place) -> Vec<String> {
     match place {
         Place::Root => vec![],
-        Place::Teams => vec![WEEK_DIR.into()],
-        Place::Team(t) => vec![WEEK_DIR.into(), t.slug.clone()],
-        Place::Day { team, day, key } => vec![
-            WEEK_DIR.into(),
-            team.slug.clone(),
-            day.as_ref()
-                .map(|d| d.key.clone())
-                .unwrap_or_else(|| key.clone()),
-        ],
+        Place::Team(t) => vec![t.slug.clone()],
+        Place::Week(t) => week_path(&t.slug, None),
+        Place::Day { team, day, key } => {
+            week_path(&team.slug, Some(day.as_ref().map_or(key, |d| &d.key)))
+        }
         Place::Desk { name, .. } => vec![(*name).into()],
+        Place::Bin => vec![BIN_DIR.into()],
     }
 }
 
-/// The team a place is in (its folder, or a day of it).
+/// The team a place is in (its folder, or its week or a day of it).
 pub fn place_team(place: &Place) -> Option<&ShellTeam> {
     match place {
-        Place::Team(t) | Place::Day { team: t, .. } => Some(t),
+        Place::Team(t) | Place::Week(t) | Place::Day { team: t, .. } => Some(t),
         _ => None,
     }
 }
 
-/// What a folder holds, for Tab: its folders, each with a note.
-pub fn children_of(world: &World, place: &Place) -> Vec<(String, String)> {
+/// The files a folder holds.
+pub fn files_of(place: &Place) -> &'static [File] {
     match place {
-        Place::Root => std::iter::once((WEEK_DIR.to_string(), "your teams".to_string()))
-            .chain(
-                DESK_DIRS
-                    .iter()
-                    .map(|d| (d.name.to_string(), d.note.to_string())),
-            )
-            .collect(),
-        Place::Teams => world
-            .teams
-            .iter()
-            .map(|t| (t.slug.clone(), t.name.clone()))
-            .collect(),
-        Place::Team(t) => world
-            .days_of(t.id)
-            .unwrap_or(&[])
-            .iter()
-            .map(|d| {
-                let note = if d.today {
-                    format!("{} · today", d.label)
-                } else {
-                    d.label.clone()
-                };
-                (d.key.clone(), note)
-            })
-            .collect(),
+        Place::Root => files::TOP,
+        Place::Team(_) => files::TEAM,
+        Place::Day { .. } => files::DAY,
+        _ => &[],
+    }
+}
+
+/// The file a path names, and the folder it is in.
+pub fn file_at(world: &World, segs: &[String]) -> Option<(Place, &'static File)> {
+    let (last, folder) = segs.split_last()?;
+    let place = place_of(world, folder).ok()?;
+    let file = files::find(files_of(&place), &fold(last))?;
+    Some((place, file))
+}
+
+/// The folders a folder holds, for Tab, each with a note. A team's days are offered in the team's
+/// own folder too, where a day's name alone leads to it.
+pub fn children_of(world: &World, place: &Place) -> Vec<(String, String)> {
+    let days = |t: &ShellTeam| {
+        let days = world.days_of(t.id).unwrap_or(&[]).iter();
+        let folders = days.map(|d| {
+            let note = if d.today {
+                format!("{} · today", d.label)
+            } else {
+                d.label.clone()
+            };
+            (d.key.clone(), note)
+        });
+        folders.collect::<Vec<_>>()
+    };
+    match place {
+        Place::Root => {
+            let teams = world.teams.iter().map(|t| (t.slug.clone(), t.name.clone()));
+            let desks = DESK_DIRS
+                .iter()
+                .map(|d| (d.name.to_string(), d.note.to_string()));
+            let bin = (BIN_DIR.to_string(), "every command".to_string());
+            teams.chain(desks).chain([bin]).collect()
+        }
+        Place::Team(t) => {
+            let mut all = days(t);
+            all.push((WEEK_DIR.into(), "its days".into()));
+            all
+        }
+        Place::Week(t) => days(t),
         _ => vec![],
     }
 }
@@ -1297,6 +1374,10 @@ pub fn complete(c: &CompleteIn) -> Option<Completion> {
             } else {
                 resolve_path(c.cwd, dir_part)
             };
+            // A file is one word: what follows it is its command's own.
+            if name == "cat" && word_start > arg_start {
+                return None;
+            }
             let dir = place_of(&c.world, &segs).ok()?;
             let mut kids = children_of(&c.world, &dir);
             if dir_part.is_empty()
@@ -1307,32 +1388,42 @@ pub fn complete(c: &CompleteIn) -> Option<Completion> {
                 kids.insert(0, ("..".into(), "up one".into()));
             }
             // `cat` takes a team by its name from anywhere: Tab puts its path, whose days it can list.
-            if name == "cat" && dir_part.is_empty() && dir != Place::Teams {
-                let teams = children_of(&c.world, &Place::Teams);
-                for (n, note) in teams.into_iter().filter(|(n, _)| n.starts_with(&name_part)) {
-                    kids.push((format!("~/{n}"), note));
+            if name == "cat" && dir_part.is_empty() && dir != Place::Root {
+                let teams = c.world.teams.iter();
+                for t in teams.filter(|t| t.slug.starts_with(&name_part)) {
+                    kids.push((format!("~/{}", t.slug), t.name.clone()));
                 }
             }
             // The folders that start with what is typed, else (from two letters) any with it inside.
             let q = name_part.as_str();
-            let starts = kids.iter().any(|(n, _)| n.starts_with(q));
-            let candidates: Vec<Candidate> = kids
-                .into_iter()
-                .filter(|(n, _)| {
-                    if n.starts_with("~/") {
-                        true
-                    } else if starts {
-                        n.starts_with(q)
-                    } else {
-                        q.chars().count() >= 2 && n.contains(q)
-                    }
-                })
-                .map(|(n, note)| Candidate {
-                    value: format!("{dir_part}{n}/"),
-                    label: format!("{n}/"),
-                    note: Some(note),
+            let files = match name == "cat" {
+                true => files_of(&dir),
+                false => &[],
+            };
+            let starts = kids.iter().any(|(n, _)| n.starts_with(q))
+                || files.iter().any(|f| f.name.starts_with(q));
+            let fits = |n: &str| match starts {
+                true => n.starts_with(q),
+                false => q.chars().count() >= 2 && n.contains(q),
+            };
+            // What `cat` prints comes before the folders.
+            let mut candidates: Vec<Candidate> = files
+                .iter()
+                .filter(|f| fits(f.name))
+                .map(|f| Candidate {
+                    value: format!("{dir_part}{} ", f.name),
+                    label: f.name.into(),
+                    note: Some(f.about.into()),
                 })
                 .collect();
+            let folders = kids
+                .into_iter()
+                .filter(|(n, _)| n.starts_with("~/") || fits(n));
+            candidates.extend(folders.map(|(n, note)| Candidate {
+                value: format!("{dir_part}{n}/"),
+                label: format!("{n}/"),
+                note: Some(note),
+            }));
             listed(word_start, candidates)
         }
     }
@@ -1379,6 +1470,11 @@ mod tests {
 
     #[test]
     fn slugs_stay_one_team_each() {
+        let team = |id: i64, name: &str| TeamIn {
+            id,
+            name: name.into(),
+            note: None,
+        };
         let t = shell_teams(&[
             TeamIn {
                 id: 30,
@@ -1398,12 +1494,12 @@ mod tests {
         ]);
         let slugs: HashSet<_> = t.iter().map(|x| x.slug.clone()).collect();
         assert_eq!(slugs.len(), 3, "{t:?}");
+        // The app's own names at the top are nobody's folder.
+        for name in ["Scout", "Bin", "Games", "Week"] {
+            let one = shell_teams(&[team(30, name)]);
+            assert_eq!(one[0].slug, format!("{}-30", name.to_lowercase()));
+        }
         // The same teams in another order keep their folders.
-        let team = |id: i64, name: &str| TeamIn {
-            id,
-            name: name.into(),
-            note: None,
-        };
         let a = shell_teams(&[
             team(30, "Scout"),
             team(32, "Scout"),
@@ -1429,7 +1525,7 @@ mod tests {
             teams: &t,
             read: None,
         };
-        let path = |d: &str| vec!["week".to_string(), "paint-beasts".into(), d.into()];
+        let path = |d: &str| week_path("paint-beasts", Some(d));
         assert!(matches!(
             place_of(&world, &path("tue-11-10")),
             Ok(Place::Day { day: None, .. })
@@ -1440,48 +1536,100 @@ mod tests {
 
     #[test]
     fn paths() {
-        let cwd: Vec<String> = vec!["week".into(), "paint-beasts".into()];
-        assert_eq!(resolve_path(&cwd, ".."), vec!["week"]);
-        assert_eq!(resolve_path(&cwd, "../../.."), Vec::<String>::new());
-        assert_eq!(
-            resolve_path(&cwd, "~/lvl-3-goblins/tue"),
-            vec!["week", "lvl-3-goblins", "tue"]
-        );
-        assert_eq!(resolve_path(&cwd, ""), vec!["week"]);
-        let t = teams();
-        let world = World {
-            teams: &t,
-            read: None,
+        let segs = |path: &str| -> Vec<String> {
+            let names = path.split('/').filter(|s| !s.is_empty());
+            names.map(String::from).collect()
         };
+        let cwd = segs("/paint-beasts/week");
+        assert_eq!(resolve_path(&cwd, ".."), segs("/paint-beasts"));
+        assert_eq!(resolve_path(&cwd, "../../.."), segs("/"));
+        for home in ["", "~", "/", "~/"] {
+            assert_eq!(resolve_path(&cwd, home), segs("/"));
+        }
         assert_eq!(
-            place_of(&world, &resolve_path(&cwd, "tue")).map(|p| place_path(&p)),
-            Ok(vec!["week".into(), "paint-beasts".into(), "tue".into()])
+            resolve_path(&cwd, "~/lvl-3-goblins/week/tue"),
+            segs("/lvl-3-goblins/week/tue")
         );
-        assert!(place_of(&world, &["paint-beasts".into()])
-            .unwrap_err()
-            .contains("cd ~/paint-beasts"));
-        assert!(place_of(&world, &["scout".into(), "x".into()]).is_err());
+        // From when the teams were under `/week`.
+        for (old, now) in [
+            ("/week/lvl-3-goblins", "/lvl-3-goblins"),
+            ("/week/lvl-3-goblins/tue", "/lvl-3-goblins/week/tue"),
+            ("/week", "/week"),
+        ] {
+            assert_eq!(resolve_path(&cwd, old), segs(now), "{old}");
+        }
+        let t = teams();
         let days = vec![ShellDay {
             key: "mon".into(),
             label: "Mon 12/21".into(),
             index: 0,
             today: true,
         }];
-        let world = World {
+        let unread = World {
+            teams: &t,
+            read: None,
+        };
+        let read = World {
             teams: &t,
             read: Some((2, &days)),
         };
-        let today = place_of(
-            &world,
-            &["week".into(), "paint-beasts".into(), "today".into()],
-        )
-        .unwrap();
-        assert_eq!(place_path(&today), vec!["week", "paint-beasts", "mon"]);
-        assert!(place_of(
-            &world,
-            &["week".into(), "paint-beasts".into(), "fri".into()]
-        )
-        .is_err());
+        let at = |w: &World, path: &str| place_of(w, &segs(path)).map(|p| place_path(&p));
+        // A day by its name alone, from the team's folder; a weekday is trusted until the week is
+        // read.
+        assert_eq!(
+            at(&unread, "/paint-beasts/tue"),
+            Ok(segs("/paint-beasts/week/tue"))
+        );
+        for day in ["mon", "today", "week/mon", "week/today"] {
+            let path = format!("/paint-beasts/{day}");
+            assert_eq!(
+                at(&read, &path),
+                Ok(segs("/paint-beasts/week/mon")),
+                "{day}"
+            );
+        }
+        assert_eq!(
+            at(&read, "/paint-beasts/week"),
+            Ok(segs("/paint-beasts/week"))
+        );
+        for (path, why) in [
+            ("/paint-beasts/week/fri", "paint-beasts has no day fri"),
+            ("/paint-beasts/fri", "paint-beasts has no day fri"),
+            ("/paint-beasts/nope", "no such place in paint-beasts: nope"),
+            ("/paint-beasts/roster", "roster is a file, not a folder"),
+            ("/paint-beasts/mon/fa", "fa is a file, not a folder"),
+            ("/paint-beasts/mon/fri", "cd ../fri?"),
+            ("/paint-beasts/week/mon/fri", "cd ../fri?"),
+            ("/games", "games is a file, not a folder"),
+            ("/scout/x", "/scout has no folders under it"),
+            ("/nobody", "no such place: /nobody"),
+        ] {
+            let said = at(&read, path).unwrap_err();
+            assert!(said.contains(why), "{path}: {said}");
+        }
+    }
+
+    #[test]
+    fn files_are_in_their_folders() {
+        let t = teams();
+        let world = World {
+            teams: &t,
+            read: None,
+        };
+        let line = |path: &str| {
+            let segs = resolve_path(&[], path);
+            file_at(&world, &segs).map(|(place, f)| (path_text(&place_path(&place)), f.line))
+        };
+        let of = |folder: &str, line| Some((folder.to_string(), line));
+        assert_eq!(line("/games"), of("/", "games"));
+        assert_eq!(line("~/paint-beasts/log"), of("/paint-beasts", "git log"));
+        assert_eq!(line("~/paint-beasts/today"), of("/paint-beasts", "today"));
+        assert_eq!(
+            line("~/paint-beasts/thu/fa"),
+            of("/paint-beasts/week/thu", "fa")
+        );
+        assert_eq!(line("~/paint-beasts/week/roster"), None);
+        assert_eq!(line("/scout/games"), None);
     }
 
     #[test]
@@ -1652,7 +1800,7 @@ mod tests {
 
     fn tab(line: &str, players: &[ShellPlayer]) -> Option<Completion> {
         let t = teams();
-        let cwd: Vec<String> = vec!["week".into()];
+        let cwd: Vec<String> = vec![];
         complete(&CompleteIn {
             line,
             commands: &CMDS,

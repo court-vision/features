@@ -66,7 +66,7 @@ impl Cv {
         let account = json!({ "token": TOKEN, "email": "james@example.com", "name": "laptop" });
         let auth = HashMap::from([(self.base.clone(), account)]);
         std::fs::write(dir.join("auth.json"), json!(auth).to_string()).unwrap();
-        let state = json!({ "history": [], "cwd": ["week", "finest"], "dimeLast": {} });
+        let state = json!({ "history": [], "cwd": ["finest"], "dimeLast": {} });
         std::fs::write(dir.join("state.json"), state.to_string()).unwrap();
         self
     }
@@ -338,10 +338,8 @@ fn dime_answers_as_it_streams() {
     assert!(out.contains("Sit nobody."), "{out}");
     let turn = &cv.asked("/turns")[0];
     assert_eq!(turn.body["message"], "who sits tonight?");
-    assert!(turn.body["place"]
-        .as_str()
-        .unwrap()
-        .contains("/week/finest"));
+    let place = turn.body["place"].as_str().unwrap();
+    assert!(place.contains(" /finest"), "{place}");
     // -c follows the chat the last one opened, from another run.
     let (code, _, _) = cv.run(&["dime", "-c", "cut me off"]);
     assert_eq!(code, 1, "an answer cut short isn't one");

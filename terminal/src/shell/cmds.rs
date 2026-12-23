@@ -1,5 +1,6 @@
 //! The shell's commands. Where you are (`cd`, `ls`, `pwd`) moves only the prompt and `nav` moves
-//! the app (James, 2026-12-21); a team day to day (`matchup`, `fa` and the like: `team.rs`); players
+//! the app (James, 2026-12-21); what a folder's files print (`matchup`, `fa` and the like:
+//! `team.rs`, and which folder has which: `files.rs`); players
 //! (`stats`, `view`, `open`); the writes (`writes.rs`); `dime` (`dime.rs`); `plays` (`plays.rs`);
 //! and the shell's own (`help`, `history`, `clear`). A command prints through its [`Cx`]; what it
 //! reads, it asks the host for.
@@ -12,10 +13,12 @@ use ratatui::style::{Color, Style};
 use ratatui::widgets::{Sparkline, Widget};
 use serde_json::json;
 
-use super::data::{DayKind, DayPts, Found, Me, Picks, Seat, TeamStanding, TeamWeek, Who};
+use super::data::{DayKind, DayPts, Found, Me, Picks, Seat, TeamStanding, TeamWeek, WeekDay, Who};
+use super::files::{self, File};
 use super::paths::{
-    fold, match_players, parse_macro, path_text, place_path, resolve_path, unquote, ArgKind, Macro,
-    Place, ShellPlayer, ShellTeam, DESK_DIRS, MACROS, WEEK_DIR, WRITE_FLAGS,
+    day_name, file_at, files_of, fold, in_team, match_players, parse_macro, path_text, place_path,
+    place_team, resolve_path, slugify, unquote, ArgKind, Macro, Place, ShellPlayer, ShellTeam,
+    BIN_DIR, DESK_DIRS, MACROS, WEEK_DIR, WRITE_FLAGS,
 };
 use super::print::{
     acc, app_link, bold, dim, down, err, live, mid, note, plain, up, warn, Block, Doc, Seg, Table,
@@ -33,12 +36,12 @@ pub(crate) const TABLE: [(&str, ArgKind, &str); 32] = [
     (
         "ls",
         ArgKind::Path,
-        "what is here: your teams, a week, a day",
+        "what is here: a folder's files, and the folders in it",
     ),
     (
         "cat",
         ArgKind::Path,
-        "a lineup, spot by spot: any team's today, or a day's (cat . is where the prompt is)",
+        "print a file (ls lists them), or the lineup of a team or a day (cat . is where the prompt is)",
     ),
     ("pwd", ArgKind::None, "where the prompt is"),
     (
@@ -173,7 +176,11 @@ pub(crate) const TABLE: [(&str, ArgKind, &str); 32] = [
         ArgKind::None,
         "ask Dime about where the prompt is (and the page behind it); -c follows up",
     ),
-    ("help", ArgKind::Command, "the commands, or one of them"),
+    (
+        "help",
+        ArgKind::Command,
+        "what is here and what works on it, or one command; --all lists every one",
+    ),
     ("history", ArgKind::None, "the lines you ran"),
     ("clear", ArgKind::None, "clear the screen (⌃L)"),
     ("exit", ArgKind::None, "close the terminal"),
@@ -200,7 +207,7 @@ pub(crate) fn commands(home: &str) -> Vec<(&'static str, ArgKind, &'static str)>
 pub(crate) const USAGE: [&str; 32] = [
     " [place | .. | - | ~]",
     " [place | @macro]",
-    " [team | day | .]",
+    " [file | team | day | .]",
     "",
     " [place]",
     "",
@@ -226,10 +233,34 @@ pub(crate) const USAGE: [&str; 32] = [
     " <player> [-y | --dry]",
     "",
     " [-c] \"question\"",
-    " [command]",
+    " [command | --all]",
     "",
     "",
     "",
+];
+
+/// The commands by what they are for: `help` and `/bin` list them so, and the docs. The rest of
+/// [`TABLE`] prints a file (`files.rs`) and is listed where the file is.
+pub(crate) const GROUPS: [(&str, &[&str]); 5] = [
+    ("go", &["cd", "ls", "cat", "pwd", "nav"]),
+    ("players", &["stats", "view", "open"]),
+    (
+        "your team",
+        &[
+            "auto",
+            "swap",
+            "start",
+            "bench",
+            "ir",
+            "add",
+            "drop",
+            "cancel",
+            "protect",
+            "unprotect",
+        ],
+    ),
+    ("ask", &["dime"]),
+    ("shell", &["help", "macros", "history", "clear", "exit"]),
 ];
 
 /// The command a name is.
@@ -248,6 +279,7 @@ pub(crate) fn run_line(cx: Cx, line: String) -> Fut<()> {
         match find(&name) {
             Some(cmd) => run(cx, cmd, words[1..].to_vec(), rest.to_string()).await,
             None if unix::knows(&name) => unix::run(cx, words).await,
+            None if cx.file_here(&name).is_some() => print_file(cx, &words).await,
             None => {
                 cx.fail();
                 cx.print(vec![no_such(first)]);
@@ -322,7 +354,7 @@ impl Cx {
         let place = self.st(|s| super::paths::place_of(&s.world(), segs));
         // A team no one could look for isn't a team you don't have.
         match self.teams_failed() {
-            Some(why) if segs.len() >= 2 && fold(&segs[0]) == WEEK_DIR => place.map_err(|_| why),
+            Some(why) if in_team(segs) => place.map_err(|_| why),
             _ => place,
         }
     }
@@ -332,7 +364,12 @@ impl Cx {
         self.st(|s| s.teams_failed.clone())
     }
 
-    /// Your teams, once the app has said them (a path into /week waits for them). None of them
+    /// The file of this name in the folder the command runs in.
+    pub(crate) fn file_here(&self, name: &str) -> Option<&'static File> {
+        files::find(files_of(&self.place(&self.cwd()).ok()?), name)
+    }
+
+    /// Your teams, once the app has said them (a path into one waits for them). None of them
     /// when they couldn't be read, asked for once more here: [`Cx::teams_failed`] says why.
     pub(crate) async fn teams(&self) -> Vec<ShellTeam> {
         let mut again = false;
@@ -353,35 +390,41 @@ impl Cx {
         }
     }
 
-    /// The day a team path names, once its week is read: None for the team's own folder (the
-    /// week, or today for a lineup), the day's index for a day folder, and why not for a day the
-    /// week doesn't have. A command reads the path it started in, so a prompt that settles back
-    /// to the team's folder while the week is read never turns a day into "no day".
-    pub(crate) fn day_at(&self, path: &[String]) -> Result<Option<usize>, String> {
-        if path.len() < 3 {
+    /// The day a team path names, in the week read: None for the team's own folder and its
+    /// `week/` (the week, or today for a lineup), the day's index for a day folder, and why not for
+    /// a day the week doesn't have. A command reads the path it started in, so a prompt that settles
+    /// back to the team's folder while the week is read never turns a day into "no day".
+    pub(crate) fn day_at(&self, week: &TeamWeek, path: &[String]) -> Result<Option<usize>, String> {
+        let Some(name) = day_name(path) else {
             return Ok(None);
-        }
-        match self.place(path) {
-            Ok(Place::Day { day: Some(d), .. }) => Ok(Some(d.index)),
-            Ok(Place::Day { key, .. }) => Err(format!("no day {key} this week")),
-            Ok(_) => Ok(None),
-            Err(_) => Err(format!("no day {} this week", path[2])),
-        }
+        };
+        let key = fold(name);
+        let named = |d: &&WeekDay| match key.as_str() {
+            "today" => d.today,
+            _ => d.key == key,
+        };
+        let day = week.days.iter().find(named);
+        day.map(|d| Some(d.index))
+            .ok_or_else(|| format!("no day {name} this week"))
     }
 
-    /// The team the prompt is in.
+    /// The team the command runs in: the prompt's, unless it was given a folder of its own.
     pub(crate) fn cwd_team(&self) -> Option<ShellTeam> {
-        self.st(|s| s.cwd_team())
+        let place = self.st(|s| super::paths::place_of(&s.world(), &self.cwd()));
+        place_team(&place.ok()?).cloned()
     }
 
-    /// The players the cwd's team's week names (yours, theirs, the free agents read); none outside one.
+    /// The players that team's week names (yours, theirs, the free agents read); none outside one.
     pub(crate) fn players(&self) -> Vec<ShellPlayer> {
-        self.st(|s| s.cwd_week().map(|w| w.players.clone()).unwrap_or_default())
+        self.read_week()
+            .map(|w| w.players.clone())
+            .unwrap_or_default()
     }
 
-    /// The cwd's team's week as last read, if it is.
+    /// That team's week as last read, if it is.
     pub(crate) fn read_week(&self) -> Option<Rc<TeamWeek>> {
-        self.st(|s| s.cwd_week())
+        let team = self.cwd_team()?.id;
+        self.st(|s| s.week_of(team))
     }
 
     /// A player's name as a link: his Scout sheet (which the pane opens in its stats pane where the
@@ -406,14 +449,14 @@ impl Cx {
 
 /// Waits for your teams when a path goes into one of them.
 async fn ready_for(cx: &Cx, segs: &[String]) {
-    if segs.len() >= 2 && fold(&segs[0]) == WEEK_DIR {
+    if in_team(segs) {
         cx.teams().await;
         cx.live(vec![]);
     }
 }
 
 // ---------------------------------------------------------------------------
-// Places: cd, nav, ls
+// Places: cd, nav, ls, cat
 // ---------------------------------------------------------------------------
 
 async fn cd(cx: &Cx, args: &[String]) {
@@ -444,7 +487,7 @@ async fn nav(cx: &Cx, args: &[String]) {
         Err(e) => return cx.print(vec![err("nav", e)]),
     };
     let (team, day) = match &place {
-        Place::Team(t) => (Some(t.id), None),
+        Place::Team(t) | Place::Week(t) => (Some(t.id), None),
         Place::Day { team, day, key } => (
             Some(team.id),
             Some(
@@ -457,6 +500,9 @@ async fn nav(cx: &Cx, args: &[String]) {
     };
     let href = match &place {
         Place::Desk { href, .. } => Some(*href),
+        // Your teams at a glance are the Home desk; every command has a page in the docs.
+        Place::Root => Some("/home"),
+        Place::Bin => Some("/developer?view=cli"),
         _ => None,
     };
     let args = json!({ "path": place_path(&place), "href": href, "teamId": team, "day": day });
@@ -505,20 +551,13 @@ async fn ls(cx: &Cx, args: &[String]) {
     };
     match place {
         Place::Root => {
-            let mut t = Table::plain();
-            for d in DESK_DIRS.iter() {
-                t = t.row(vec![vec![acc(format!("{}/", d.name))], vec![dim(d.note)]]);
-            }
-            cx.print(vec![
-                Block::Line(vec![
-                    plain("  "),
-                    acc(format!("{WEEK_DIR}/")),
-                    dim("  your teams"),
-                ]),
-                Block::Table(t),
-            ]);
+            let mut doc = teams_list(cx).await;
+            doc.push(Block::Line(vec![]));
+            doc.push(listing(files::TOP, &[(BIN_DIR, "every command")]));
+            doc.push(desks());
+            cx.land(doc);
         }
-        Place::Teams => teams_list(cx).await,
+        Place::Bin => cx.print(bin(cx)),
         Place::Desk { name, .. } => {
             let about = DESK_DIRS
                 .iter()
@@ -526,42 +565,113 @@ async fn ls(cx: &Cx, args: &[String]) {
                 .map(|d| d.note)
                 .unwrap_or("");
             cx.print(vec![note(format!(
-                "/{name} is a desk, {about}: nav /{name} opens it"
+                "/{name} is a page of the app, {about}: nav /{name} opens it"
             ))]);
         }
-        Place::Team(team) | Place::Day { team, .. } => {
-            // The shell reads the team its prompt is in: another team's week waits for a cd there.
-            if cx.cwd_team().map(|t| t.id) != Some(team.id) {
-                let path = path_text(&place_path(&Place::Team(team)));
-                return cx.print(vec![err(
-                    "ls",
-                    format!("the terminal reads the team you're in: cd {path} first"),
-                )]);
-            }
+        Place::Team(team) => {
+            // Its files are the same whatever its week says: that only heads them.
+            let mut doc = match week_of(cx, &team).await {
+                Ok(w) => vec![Block::Line(week_head(&w))],
+                Err(e) => vec![err("ls", e)],
+            };
+            doc.push(listing(files::TEAM, &[(WEEK_DIR, "its days")]));
+            cx.land(doc);
+        }
+        Place::Week(team) => {
             let Some(week) = read_team(cx, &team, "ls").await else {
                 return;
             };
-            // Read again with the week's days in: a weekday taken on trust becomes that day.
-            match cx.place(&segs) {
-                Err(e) => cx.print(vec![err("ls", e)]),
-                Ok(Place::Day { day: Some(d), .. }) => cx.print(day_list(cx, &week, d.index)),
-                Ok(_) => {
-                    let focus = cx.st(|s| s.cwd_day_index());
-                    cx.print(week_list(&week, focus));
-                }
-            }
+            let here = cx.cwd_team().is_some_and(|t| t.id == team.id);
+            let focus = cx.st(|s| s.cwd_day_index()).filter(|_| here);
+            cx.print(week_list(&week, focus));
+        }
+        Place::Day { team, .. } => {
+            let Some(week) = read_team(cx, &team, "ls").await else {
+                return;
+            };
+            // A weekday taken on trust is looked for now that the week is read.
+            let index = match cx.day_at(&week, &segs) {
+                Ok(i) => i,
+                Err(e) => return cx.print(vec![err("ls", format!("{} has {e}", team.slug))]),
+            };
+            let Some(day) = week.days.iter().find(|d| Some(d.index) == index) else {
+                return;
+            };
+            cx.print(vec![Block::Line(day_head(day)), listing(files::DAY, &[])]);
         }
     }
 }
 
+/// A folder's files and the folders in it, each with what it is.
+fn listing(files: &[File], folders: &[(&str, &str)]) -> Block {
+    let mut t = Table::plain();
+    for f in files {
+        t = t.row(vec![vec![plain(f.name)], vec![dim(f.about)]]);
+    }
+    for (name, about) in folders {
+        t = t.row(vec![vec![acc(format!("{name}/"))], vec![dim(*about)]]);
+    }
+    Block::Table(t)
+}
+
+/// The app's desks, beside your teams: pages, with nothing in them to list.
+fn desks() -> Block {
+    let mut segs = vec![];
+    for d in DESK_DIRS.iter() {
+        segs.push(acc(format!("{}/ ", d.name)));
+    }
+    segs.push(dim("the app's pages, for nav"));
+    Block::Para { segs, indent: 2 }
+}
+
+/// `ls /bin`: every command by what it is for, names alone.
+fn bin(cx: &Cx) -> Doc {
+    let mut rows: Vec<(&str, Vec<&str>)> = vec![("files", printers())];
+    rows.extend(GROUPS.iter().map(|(what, names)| (*what, names.to_vec())));
+    rows.push(("unix", unix::NAMES.iter().map(|(n, ..)| *n).collect()));
+    rows.push((
+        "after a |",
+        pipe::FILTERS.iter().map(|(n, ..)| *n).collect(),
+    ));
+    if cx.home() == "cli" {
+        rows.push(("sign-in", SIGN_IN.iter().map(|(n, _)| *n).collect()));
+    }
+    let cols = cx.st(|s| s.cols);
+    let mut doc = vec![];
+    for (what, names) in rows {
+        doc.extend(names_row(what, &names, cols));
+    }
+    doc.push(note(
+        "help <command> says what one takes · help --all, what each does",
+    ));
+    doc
+}
+
+/// The commands that print a file: their pages are the files'.
+fn printers() -> Vec<&'static str> {
+    let grouped = |n: &str| GROUPS.iter().any(|(_, names)| names.contains(&n));
+    let names = TABLE.iter().map(|(n, ..)| *n);
+    names.filter(|n| !grouped(n)).collect()
+}
+
+/// Names after what they are for, going on under each other where the screen ends.
+fn names_row(what: &str, names: &[&str], cols: u16) -> Doc {
+    let lead = vec![plain("  "), dim(format!("{what:<9}")), plain("  ")];
+    plays::hang(lead, vec![bold(names.join("  "))], cols)
+}
+
+/// A team's week, read now with a line while it reads, or why it can't be.
+async fn week_of(cx: &Cx, team: &ShellTeam) -> Result<Rc<TeamWeek>, String> {
+    cx.live(vec![note(format!("reading {}'s week…", team.name))]);
+    let read = cx.week(team.id).await;
+    cx.live(vec![]);
+    read
+}
+
 /// The team's week, read now (with a line while it reads), or None with why printed.
 pub(crate) async fn read_team(cx: &Cx, team: &ShellTeam, cmd: &str) -> Option<Rc<TeamWeek>> {
-    cx.live(vec![note(format!("reading {}'s week…", team.name))]);
-    match cx.week(team.id).await {
-        Ok(w) => {
-            cx.live(vec![]);
-            Some(w)
-        }
+    match week_of(cx, team).await {
+        Ok(w) => Some(w),
         Err(e) => {
             cx.land(vec![err(cmd, e)]);
             None
@@ -574,16 +684,14 @@ pub(crate) async fn read_team(cx: &Cx, team: &ShellTeam, cmd: &str) -> Option<Rc
 pub(super) async fn lineup_at(cx: &Cx, arg: &str) -> Result<(ShellTeam, Option<String>), String> {
     cx.teams().await;
     cx.live(vec![]);
-    let teams = [WEEK_DIR.to_string()];
-    let in_week = cx.cwd().first() == teams.first();
-    let lineup = |p: &Result<Place, String>| matches!(p, Ok(Place::Team(_) | Place::Day { .. }));
+    let lineup = |p: &Result<Place, String>| p.as_ref().is_ok_and(|p| place_team(p).is_some());
     let here = cx.place(&resolve_path(&cx.cwd(), arg));
     let place = if lineup(&here) {
         here
     } else {
-        // A team's name, whatever else it names from here (a team can be called Scout).
-        let named = cx.place(&resolve_path(&teams, arg));
-        if lineup(&named) || (here.is_err() && !in_week) {
+        // A team's name, wherever the prompt is.
+        let named = cx.place(&resolve_path(&[], arg));
+        if lineup(&named) || (here.is_err() && !in_team(&cx.cwd())) {
             named
         } else {
             here
@@ -592,23 +700,71 @@ pub(super) async fn lineup_at(cx: &Cx, arg: &str) -> Result<(ShellTeam, Option<S
     // `today` is the day the week says it is once it is read, not the one it was.
     let says_today = fold(arg.trim_end_matches('/').rsplit('/').next().unwrap_or("")) == "today";
     match place? {
-        Place::Team(team) => Ok((team, None)),
+        Place::Team(team) | Place::Week(team) => Ok((team, None)),
         Place::Day { team, key, .. } => Ok((team, (!says_today).then_some(key))),
-        _ => Err("that is no lineup: name a team, as ls ~ lists them, or a day of one".into()),
+        _ => {
+            // A team whose folder has its id because the app has something by its name (Scout).
+            let name = fold(arg.trim_end_matches('/'));
+            let teams = cx.teams().await;
+            let team = teams.into_iter().find(|t| slugify(&t.name) == name);
+            let why = "that is no lineup: name a team, as ls ~ lists them, or a day of one";
+            team.map(|t| (t, None)).ok_or(why.to_string())
+        }
     }
 }
 
-/// `cat`: a lineup, spot by spot, as ESPN holds it: a team's on today, a day folder's on that day.
+/// Prints a file by its name in the folder the command runs in: the line that prints it, with the
+/// words after its name.
+async fn print_file(cx: Cx, words: &[String]) {
+    let Some((name, args)) = words.split_first() else {
+        return;
+    };
+    if let Some(f) = cx.file_here(&fold(name)) {
+        let line = [&paths::tokenize(f.line)[..], args].concat();
+        run_line(cx, unix::line_of(&line)).await;
+    }
+}
+
+/// `cat`: a file, printed by the command that reads it in the file's folder; or a lineup, spot by
+/// spot, as ESPN holds it: a team's on today, a day folder's on that day.
 async fn cat(cx: &Cx, args: &[String]) {
+    let arg = args.first().map_or(".", String::as_str);
+    let segs = resolve_path(&cx.cwd(), arg);
+    ready_for(cx, &segs).await;
+    if let Some((folder, _)) = cx.st(|s| file_at(&s.world(), &segs)) {
+        let name = segs.last().cloned().into_iter();
+        let words: Vec<String> = name.chain(args.iter().skip(1).cloned()).collect();
+        return print_file(cx.in_folder(place_path(&folder)), &words).await;
+    }
+    if let [bin, command] = &segs[..] {
+        if fold(bin) == BIN_DIR {
+            return help(cx, std::slice::from_ref(command));
+        }
+    }
+    // A file of another folder by its name alone: its command says what it needs from here.
+    let other = files::anywhere(&fold(arg));
+    if let Some(f) = other.filter(|_| cx.place(&segs).is_err()) {
+        let line = [&paths::tokenize(f.line)[..], &args[1..]].concat();
+        return run_line(cx.clone(), unix::line_of(&line)).await;
+    }
     if let Some(w) = args.get(1) {
         return cx.print(vec![err(
             "cat",
             format!("one place at a time: what is \"{w}\"?"),
         )]);
     }
-    let (team, day) = match lineup_at(cx, args.first().map_or(".", String::as_str)).await {
+    let (team, day) = match lineup_at(cx, arg).await {
         Ok(found) => found,
-        Err(why) => return cx.print(vec![err("cat", why)]),
+        Err(why) => {
+            let why = match cx.place(&segs) {
+                Ok(Place::Root | Place::Bin) => "that is a folder: ls lists what is in it".into(),
+                Ok(Place::Desk { name, .. }) => {
+                    format!("/{name} is a page of the app: nav /{name} opens it")
+                }
+                _ => why,
+            };
+            return cx.print(vec![err("cat", why)]);
+        }
     };
     let Some(week) = read_team(cx, &team, "cat").await else {
         return;
@@ -619,7 +775,7 @@ async fn cat(cx: &Cx, args: &[String]) {
     });
     cx.print(match (found, day) {
         (Some(d), _) => {
-            let mut doc = day_list(cx, &week, d.index);
+            let mut doc = day_list(cx, d);
             if let Some(Block::Line(head)) = doc.first_mut() {
                 head.insert(1, dim(format!("{} · ", team.name)));
             }
@@ -639,14 +795,14 @@ async fn cat(cx: &Cx, args: &[String]) {
     });
 }
 
-/// `ls /week`: each team as a folder, with where it stands once the overview is read.
-async fn teams_list(cx: &Cx) {
+/// Each of your teams as a folder, with where it stands once the overview is read.
+async fn teams_list(cx: &Cx) -> Doc {
     let teams = cx.teams().await;
     if let Some(why) = cx.teams_failed() {
-        return cx.land(vec![err("ls", why)]);
+        return vec![err("ls", why)];
     }
     if teams.is_empty() {
-        return cx.land(vec![note("no teams yet: add one on the Account desk")]);
+        return vec![note("no teams yet: add one on the Account desk")];
     }
     let demo = cx.st(|s| s.demo);
     let overview: Option<Vec<TeamStanding>> = if demo {
@@ -664,7 +820,7 @@ async fn teams_list(cx: &Cx) {
                 vec![dim(tm.note.clone().unwrap_or_default())],
             ]);
         }
-        return cx.land(vec![Block::Table(t)]);
+        return vec![Block::Table(t)];
     };
     let mut t = Table::headed(&["TEAM", "LEAGUE", "STATE", "THIS WEEK", ">WIN"]);
     for tm in &teams {
@@ -700,7 +856,7 @@ async fn teams_list(cx: &Cx) {
             vec![win],
         ]);
     }
-    cx.land(vec![Block::Table(t)]);
+    vec![Block::Table(t)]
 }
 
 /// The Home desk's word for where a team stands.
@@ -715,8 +871,8 @@ fn state_word(state: &str) -> Seg {
     }
 }
 
-/// `ls` in a team's folder: the matchup, then each day of its week.
-fn week_list(w: &TeamWeek, focus: Option<usize>) -> Doc {
+/// "Paint Beasts 412.5 v Lvl. 9 Ogres 398.0   week 10 · Dec 21 – 27"
+fn week_head(w: &TeamWeek) -> Vec<Seg> {
     let mut head = vec![
         plain("  "),
         bold(w.you.name.clone()),
@@ -732,6 +888,11 @@ fn week_list(w: &TeamWeek, focus: Option<usize>) -> Doc {
         .map(|r| format!(" · {r}"))
         .unwrap_or_default();
     head.push(dim(format!("   week {}{range}", w.period)));
+    head
+}
+
+/// `ls week`: the matchup, then each day of it as a folder.
+fn week_list(w: &TeamWeek, focus: Option<usize>) -> Doc {
     let mut t = Table::headed(&["DAY", "DATE", ">TO PLAY", ">YOU", ">THEM", ""]);
     for d in &w.days {
         let mut key = vec![acc(format!("{}/", d.key))];
@@ -763,14 +924,14 @@ fn week_list(w: &TeamWeek, focus: Option<usize>) -> Doc {
         ]);
     }
     vec![
-        Block::Line(head),
+        Block::Line(week_head(w)),
         Block::Table(t),
         Block::Line(vec![
             dim("  projected finish "),
             plain(pts(w.projected.you)),
             dim(" v "),
             plain(pts(w.projected.opp)),
-            dim("   cd into a day for its lineup"),
+            dim("   cat <day> prints its lineup"),
         ]),
     ]
 }
@@ -784,11 +945,8 @@ fn day_points(d: &DayPts, kind: DayKind) -> Seg {
     }
 }
 
-/// `ls` in a day's folder: that day's lineup, spot by spot, as ESPN holds it.
-fn day_list(cx: &Cx, w: &TeamWeek, index: usize) -> Doc {
-    let Some(d) = w.days.iter().find(|d| d.index == index) else {
-        return vec![err("ls", "that day isn't in this week")];
-    };
+/// "Tue 12/22 · today   you 211.0  them 208.0  (proj 230.0 v 220.0)"
+fn day_head(d: &WeekDay) -> Vec<Seg> {
     let when = match d.kind {
         DayKind::Today => "today",
         DayKind::Past => "played",
@@ -812,11 +970,16 @@ fn day_list(cx: &Cx, w: &TeamWeek, index: usize) -> Doc {
             pts(d.opp.projected)
         )));
     }
+    head
+}
+
+/// A day's lineup, spot by spot, as ESPN holds it.
+fn day_list(cx: &Cx, d: &WeekDay) -> Doc {
     let mut t = Table::headed(&["SLOT", "PLAYER", "GAME", ">FPTS", ""]);
     for seat in &d.lineup {
         t = t.row(seat_row(cx, seat));
     }
-    vec![Block::Line(head), Block::Table(t)]
+    vec![Block::Line(day_head(d)), Block::Table(t)]
 }
 
 fn seat_row(cx: &Cx, seat: &Seat) -> Vec<Vec<Seg>> {
@@ -1196,11 +1359,11 @@ pub(crate) async fn macro_picks(cx: &Cx, word: &str) -> Result<Picks, String> {
         ));
     };
     let asked = cx.cwd();
-    read_team(cx, &team, "")
+    let week = read_team(cx, &team, "")
         .await
         .ok_or_else(|| format!("{}'s week can't be read", team.name))?;
     let day = cx
-        .day_at(&asked)
+        .day_at(&week, &asked)
         .map_err(|e| format!("{} has {e}", team.slug))?;
     macro_picks_in(cx, &m, &team, day).await
 }
@@ -1289,124 +1452,222 @@ pub(crate) async fn whoami(cx: Cx) {
     });
 }
 
+/// `help`: what the folder the prompt is in holds and what works on it, so a first look is short;
+/// `help --all` is every command, and `help <command>` one of them.
 fn help(cx: &Cx, args: &[String]) {
-    type Line = (&'static str, &'static str, &'static str);
-    let own = TABLE.iter().zip(USAGE);
-    let mut own: Vec<Line> = own
+    match args.first().map(|a| fold(a)).as_deref() {
+        None => help_here(cx),
+        Some("--all" | "-a") => help_all(cx),
+        Some(name) => help_one(cx, name),
+    }
+}
+
+/// The groups of commands that work in a team, and out of one.
+const IN_TEAM: [&str; 4] = ["your team", "players", "ask", "go"];
+const ANYWHERE: [&str; 3] = ["players", "ask", "go"];
+
+fn help_here(cx: &Cx) {
+    let place = cx.place(&cx.cwd()).unwrap_or(Place::Root);
+    let teams = cx.st(|s| s.teams.clone().unwrap_or_default());
+    let day = |key: &str| {
+        let week = cx.read_week();
+        let day = week.and_then(|w| {
+            w.days
+                .iter()
+                .find(|d| d.key == key)
+                .map(|d| d.label.clone())
+        });
+        day.unwrap_or_else(|| key.to_string())
+    };
+    let own = |t: &ShellTeam, what: &str| vec![bold(t.name.clone()), dim(format!(" · {what}"))];
+    let (head, folders): (Vec<Seg>, Vec<(&str, &str)>) = match &place {
+        Place::Root => {
+            let teams = teams.iter().map(|t| (t.slug.as_str(), t.name.as_str()));
+            let folders = teams.chain([(BIN_DIR, "every command")]).collect();
+            (
+                vec![bold("The top"), dim(" · your teams and the NBA")],
+                folders,
+            )
+        }
+        Place::Team(t) => (
+            own(t, "your team's files"),
+            vec![(WEEK_DIR, "its days: cd thu")],
+        ),
+        Place::Week(t) => (own(t, "its week: cd thu, or ls for its days"), vec![]),
+        Place::Day { team, key, .. } => (
+            own(
+                team,
+                &format!("{}, and what you do here is for that day", day(key)),
+            ),
+            vec![],
+        ),
+        Place::Desk { name, .. } => {
+            let what = " is a page of the app: nav opens it, cd goes back to your teams";
+            (vec![bold(format!("/{name}")), dim(what)], vec![])
+        }
+        Place::Bin => return cx.print(bin(cx)),
+    };
+    let mut doc = vec![team::para(head)];
+    let files = files_of(&place);
+    if !files.is_empty() || !folders.is_empty() {
+        doc.push(listing(files, &folders));
+    }
+    if !files.is_empty() {
+        doc.push(team::para(vec![dim(
+            "cat prints a file, and so does its name alone",
+        )]));
+    }
+    doc.push(Block::Line(vec![]));
+    let groups: &[&str] = match place_team(&place) {
+        Some(_) => &IN_TEAM,
+        None => &ANYWHERE,
+    };
+    let cols = cx.st(|s| s.cols);
+    for what in groups {
+        let of = GROUPS.iter().find(|(name, _)| name == what);
+        doc.extend(of.map_or(vec![], |(what, names)| names_row(what, names, cols)));
+    }
+    if cx.home() == "cli" {
+        let names = SIGN_IN.map(|(name, _)| name);
+        doc.extend(names_row("sign-in", &names, cols));
+    }
+    if place == Place::Root && !teams.is_empty() {
+        doc.push(team::para(vec![dim(
+            "cd into a team for its lineup, matchup, free agents and moves",
+        )]));
+    }
+    doc.push(Block::Line(vec![]));
+    doc.push(team::para(vec![dim(
+        "help <command> says what one takes · help --all is every command · ⇥ completes",
+    )]));
+    doc.push(docs(cx, "with examples", ""));
+    cx.print(doc);
+}
+
+/// A command as `help` lists it: its name, what follows it, and what it does.
+type HelpLine = (&'static str, &'static str, &'static str);
+
+/// Every command, under what it is for.
+fn help_lines(cx: &Cx) -> Vec<(&'static str, Vec<HelpLine>)> {
+    let own: Vec<HelpLine> = TABLE
+        .iter()
+        .zip(USAGE)
         .map(|((name, _, about), usage)| (*name, usage, *about))
         .collect();
-    if cx.home() == "cli" {
-        own.extend(SIGN_IN.map(|(name, about)| (name, "", about)));
-    }
-    let of = |all: &[(&'static str, ArgKind, &'static str, &'static str)]| {
+    let of = |names: &[&str]| {
+        let lines = own.iter().filter(|(n, ..)| names.contains(n));
+        lines.copied().collect::<Vec<_>>()
+    };
+    let more = |all: &[(&'static str, ArgKind, &'static str, &'static str)]| {
         let lines = all
             .iter()
             .map(|(name, _, usage, about)| (*name, *usage, *about));
-        lines.collect::<Vec<Line>>()
+        lines.collect::<Vec<HelpLine>>()
     };
-    let parts = [
-        ("", own),
-        ("as on any Unix, for a fantasy team", of(&unix::NAMES)),
-        (
-            "after a |, on what a command prints: fa | grep C | head -5",
-            of(&pipe::FILTERS),
-        ),
-    ];
-    let one = args.first().map(|a| fold(a));
-    let cols = cx.st(|s| s.cols);
-    if let Some(name) = &one {
-        if !parts
-            .iter()
-            .any(|(_, lines)| lines.iter().any(|(n, ..)| n == name))
-        {
-            return cx.print(vec![err("help", format!("no command {}", args[0]))]);
+    let mut parts = vec![("files", of(&printers()))];
+    parts.extend(GROUPS.iter().map(|(what, names)| (*what, of(names))));
+    if cx.home() == "cli" {
+        let lines = SIGN_IN.map(|(name, about)| (name, "", about));
+        parts.push(("sign-in", lines.to_vec()));
+    }
+    parts.push(("as on any Unix, for a fantasy team", more(&unix::NAMES)));
+    parts.push((
+        "after a |, on what a command prints: fa | grep C | head -5",
+        more(&pipe::FILTERS),
+    ));
+    parts
+}
+
+fn help_table(lines: &[HelpLine]) -> Table {
+    lines
+        .iter()
+        .fold(Table::plain(), |t, (name, usage, about)| {
+            t.row(vec![vec![bold(*name), plain(*usage)], vec![dim(*about)]])
+        })
+}
+
+/// `help add`: what it takes and does. A name both a command's and a filter's (`tail`) has both.
+fn help_one(cx: &Cx, name: &str) {
+    let lines = help_lines(cx).into_iter().flat_map(|(_, lines)| lines);
+    let lines: Vec<HelpLine> = lines.filter(|(n, ..)| *n == name).collect();
+    if lines.is_empty() {
+        // A file no command is called after (`lineup`): the line that prints it says the rest.
+        return cx.print(match files::anywhere(name) {
+            Some(f) => vec![team::para(vec![
+                bold(f.name),
+                dim(format!("  {}, as {} prints it", f.about, f.line)),
+            ])],
+            None => vec![err("help", format!("no command {name}"))],
+        });
+    }
+    let t = help_table(&lines);
+    let mut doc = vec![];
+    if t.fits(cx.st(|s| s.cols)) {
+        doc.push(Block::Table(t));
+    } else {
+        // No room for both side by side: what it does goes under what it takes.
+        for (name, usage, about) in lines {
+            doc.push(team::para(vec![bold(name), plain(usage)]));
+            doc.push(Block::Para {
+                segs: vec![dim(about)],
+                indent: 4,
+            });
         }
     }
+    match name {
+        "plays" => doc.extend(plays::help_doc()),
+        "view" => doc.extend(game::help_doc()),
+        _ => {}
+    }
+    // A filter's page is the one on pipes.
+    let page = match is_command(name) {
+        true => format!("&c={name}"),
+        false => "&g=pipes".into(),
+    };
+    doc.push(docs(cx, "examples", &page));
+    cx.print(doc);
+}
+
+fn help_all(cx: &Cx) {
+    let cols = cx.st(|s| s.cols);
     let mut doc = vec![];
-    let mut narrow = false;
-    for (title, lines) in parts {
-        let lines = lines
-            .into_iter()
-            .filter(|(n, ..)| one.as_ref().is_none_or(|o| o == n));
-        let lines: Vec<Line> = lines.collect();
-        if lines.is_empty() {
-            continue;
-        }
-        if one.is_none() && !title.is_empty() {
+    for (i, (title, lines)) in help_lines(cx).into_iter().enumerate() {
+        if i > 0 {
             doc.push(Block::Line(vec![]));
-            doc.push(team::para(vec![dim(title)]));
         }
-        let t = lines
-            .iter()
-            .fold(Table::plain(), |t, (name, usage, about)| {
-                t.row(vec![vec![bold(*name), plain(*usage)], vec![dim(*about)]])
-            });
+        doc.push(team::para(vec![dim(title)]));
+        let t = help_table(&lines);
         if t.fits(cols) {
             doc.push(Block::Table(t));
             continue;
         }
-        narrow = true;
-        // No room for both side by side: one command's are under each other, and the list leaves
-        // out what each takes. What it does is never cut.
-        for (name, usage, about) in lines {
-            if one.is_some() {
-                let takes = vec![bold(name), plain(usage)];
-                doc.push(Block::Para {
-                    segs: takes,
-                    indent: 2,
-                });
-                doc.push(Block::Para {
-                    segs: vec![dim(about)],
-                    indent: 4,
-                });
-                continue;
-            }
+        // No room for both side by side: the list leaves out what each takes. What it does is
+        // never cut.
+        for (name, _, about) in lines {
             let lead = vec![plain("  "), bold(format!("{name:<9}")), plain("  ")];
             doc.extend(plays::hang(lead, vec![dim(about)], cols));
         }
     }
-    if one.as_deref() == Some("plays") {
-        doc.extend(plays::help_doc());
+    doc.push(Block::Line(vec![]));
+    let cli = cx.home() == "cli";
+    let keys = match cli {
+        true => "⌃L clears · ⌃D quits",
+        false => "⌃L clears · esc gives the page its keys · ` closes",
+    };
+    let nav = match cli {
+        true => "cd moves the prompt, and cv starts there next time; nav opens a place in your browser, bare nav where the prompt is",
+        false => "cd moves the prompt and the app stays; nav opens a place in the app, bare nav where the prompt is",
+    };
+    for line in [
+        "help <command> says what it takes, and help alone what works where the prompt is".to_string(),
+        format!("⇥ completes commands, places and names (any letters of one), ⇥ again walks the choices · → takes the gray guess from your history · ↑↓ history · {keys}"),
+        "places: ~ is the top, where your teams are; ~/team has its files, ~/team/week its days (cd thu will do from the team)".to_string(),
+        nav.to_string(),
+        "writes print what they do, then Send to ESPN? [y/N]: y sends · -y sends without asking · --dry sends nothing · in a day's folder they act on that day".to_string(),
+    ] {
+        doc.push(team::para(vec![dim(line)]));
     }
-    if one.as_deref() == Some("view") {
-        doc.extend(game::help_doc());
-    }
-    if let Some(name) = &one {
-        // A filter's page is the one on pipes.
-        let own = is_command(name);
-        let page = if own {
-            format!("&c={name}")
-        } else {
-            "&g=pipes".into()
-        };
-        doc.push(docs(cx, "examples", &page));
-    }
-    if one.is_none() {
-        let keys = if cx.home() == "cli" {
-            "⇥ completes commands, places and names (any letters of one), ⇥ again walks the choices · → takes the gray guess from your history · ↑↓ history · ⌃L clears · ⌃D quits"
-        } else {
-            "⇥ completes commands, places and names (any letters of one), ⇥ again walks the choices · → takes the gray guess from your history · ↑↓ history · ⌃L clears · esc gives the page its keys · ` closes"
-        };
-        let desks: Vec<String> = DESK_DIRS.iter().map(|d| format!("/{}", d.name)).collect();
-        let nav = if cx.home() == "cli" {
-            "cd moves the prompt, and cv starts there next time; nav opens a place in your browser, bare nav where the prompt is"
-        } else {
-            "cd moves the prompt and the app stays; nav opens a place in the app, bare nav where the prompt is"
-        };
-        if narrow {
-            doc.push(Block::Line(vec![]));
-            doc.push(note("help <command> says what it takes"));
-        }
-        for line in [
-            keys.to_string(),
-            format!("places: /week is your teams (~ for short), /week/team its week, /week/team/tue one day; {} are desks", desks.join(" ")),
-            nav.to_string(),
-            "writes print what they do, then Send to ESPN? [y/N]: y sends · -y sends without asking · --dry sends nothing · in a day's folder they act on that day".to_string(),
-        ] {
-            doc.push(Block::Para { segs: vec![dim(line)], indent: 2 });
-        }
-        doc.push(docs(cx, "every command, with examples", ""));
-    }
+    doc.push(docs(cx, "every command, with examples", ""));
     cx.print(doc);
 }
 

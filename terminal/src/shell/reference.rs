@@ -1,12 +1,13 @@
 //! The shell's commands as data, for the CLI docs on the Developer desk: what `help` prints, with
-//! what Tab knows of each (its words and flags), the macros, the places and the nicknames.
+//! what Tab knows of each (its words and flags), the files of each folder, the macros, the places and
+//! the nicknames.
 //! `examples/reference.rs` prints it and `build-web.sh` puts it in the web app beside the Wasm
 //! module, so the docs name the commands that build has: the app's tests fail when one has no page.
 
 use serde_json::{json, Value};
 
 use super::paths::{fold, ArgKind, CALLED, DESK_DIRS, MACROS, WRITE_FLAGS};
-use super::{cmds, pipe, plays, unix};
+use super::{cmds, files, pipe, plays, unix};
 
 /// Everything the docs take from the shell.
 pub fn reference() -> Value {
@@ -30,6 +31,12 @@ pub fn reference() -> Value {
             .iter()
             .map(|m| json!({ "name": m.name, "counted": m.counted, "about": m.about, "example": m.example }))
             .collect::<Vec<_>>(),
+        "groups": cmds::GROUPS,
+        "files": json!({
+            "top": files(files::TOP),
+            "team": files(files::TEAM),
+            "day": files(files::DAY),
+        }),
         "places": DESK_DIRS
             .iter()
             .map(|d| json!({ "name": d.name, "href": d.href, "about": d.note }))
@@ -40,6 +47,13 @@ pub fn reference() -> Value {
             .map(|k| json!({ "words": k.words(), "about": k.about() }))
             .collect::<Vec<_>>(),
     })
+}
+
+/// A folder's files, as `ls` lists them there.
+fn files(all: &[files::File]) -> Vec<Value> {
+    let all = all.iter();
+    all.map(|f| json!({ "name": f.name, "line": f.line, "about": f.about }))
+        .collect()
 }
 
 fn command(home: &str, name: &str, kind: ArgKind, usage: &str, about: &str) -> Value {

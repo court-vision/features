@@ -160,7 +160,7 @@ pub struct TurnDone {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Run {
     pub follow: bool,
-    /// What it reads: "/week/paint-beasts · Paint Beasts · week 4".
+    /// What it reads: "/paint-beasts · Paint Beasts · week 4".
     pub label: String,
     pub demo: bool,
     pub conversation: Option<i64>,
@@ -1057,11 +1057,11 @@ mod tests {
     #[test]
     fn places_are_cut() {
         let p = place_text(
-            "/week/paint-beasts",
+            "/paint-beasts",
             Some("Paint Beasts,  week 4"),
             Some("Week · Paint Beasts"),
         );
-        assert_eq!(p, "the terminal pane at /week/paint-beasts (Paint Beasts, week 4); the page behind it is Week · Paint Beasts");
+        assert_eq!(p, "the terminal pane at /paint-beasts (Paint Beasts, week 4); the page behind it is Week · Paint Beasts");
         assert_eq!(
             place_text("/", Some(&"é".repeat(400)), None)
                 .chars()
@@ -1145,7 +1145,7 @@ mod tests {
     #[test]
     fn demo_has_its_beats() {
         let beats = demo_beats(
-            "/week/paint-beasts",
+            "/paint-beasts",
             &[(
                 "Victor Wembanyama".into(),
                 Some("SAS".into()),
@@ -1169,8 +1169,6 @@ mod tests {
                 }
             })
             .collect();
-        assert!(
-            text.contains("(here, /week/paint-beasts)") && text.ends_with("saved on the AI desk.")
-        );
+        assert!(text.contains("(here, /paint-beasts)") && text.ends_with("saved on the AI desk."));
     }
 }

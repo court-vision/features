@@ -299,7 +299,7 @@ async fn write(cx: &Cx, cmd: &str, words: &[String], spot: Option<&str>) {
     let Some(mut week) = read_team(cx, &team, cmd).await else {
         return;
     };
-    let mut day = match cx.day_at(&asked) {
+    let mut day = match cx.day_at(&week, &asked) {
         Ok(d) => d,
         Err(e) => return cx.print(vec![err(cmd, format!("{} has {e}", team.slug))]),
     };

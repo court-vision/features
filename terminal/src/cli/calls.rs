@@ -269,14 +269,9 @@ pub fn page(app: &str, a: &Value) -> Result<String, Failure> {
         return Ok(format!("{app}{href}"));
     }
     let Some(team) = a["teamId"].as_i64() else {
-        let at_root = a["path"].as_array().is_none_or(Vec::is_empty);
-        return if at_root {
-            Err(Failure::new(
-                "nav opens a page: /week, a team, a day of its week, or a desk",
-            ))
-        } else {
-            Ok(format!("{app}/week"))
-        };
+        return Err(Failure::new(
+            "nav opens a page: a team, a day of its week, or a desk",
+        ));
     };
     let day = a["day"]
         .as_str()
@@ -538,16 +533,16 @@ mod tests {
         let app = "https://www.courtvision.dev";
         let at = |a: Value| page(app, &a).map_err(|f| f.message);
         assert_eq!(
-            at(json!({ "path": ["week", "finest", "tue"], "teamId": 21, "day": "tue" })),
+            at(json!({ "path": ["finest", "week", "tue"], "teamId": 21, "day": "tue" })),
             Ok(format!("{app}/week?team=21&day=tue"))
         );
         assert_eq!(
-            at(json!({ "path": ["week"], "teamId": null })),
-            Ok(format!("{app}/week"))
+            at(json!({ "path": [], "href": "/home", "teamId": null })),
+            Ok(format!("{app}/home"))
         );
         assert_eq!(
-            at(json!({ "path": ["draft"], "href": "/draft" })),
-            Ok(format!("{app}/draft"))
+            at(json!({ "path": ["week"], "href": "/week" })),
+            Ok(format!("{app}/week"))
         );
         assert!(at(json!({ "path": [] })).is_err());
         let wemby = json!({ "name": "Victor Wembanyama", "nbaId": 1641705, "espnId": 5104157 });
