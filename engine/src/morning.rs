@@ -534,6 +534,7 @@ mod tests {
             age: None,
             gap: 0,
             back: 0,
+            nights: (0, 0),
         }
     }
 
@@ -559,7 +560,8 @@ mod tests {
         );
         rosters.insert("DAL".to_string(), Vec::new());
         let ahead = HashMap::from([("SAS".to_string(), vec![day(6), day(8), day(9)]), ("DAL".to_string(), vec![])]);
-        let morning = Morning { as_of: day(6), players, rosters, ahead, positions: Positions::default() };
+        let last = HashMap::from([("SAS".to_string(), day(5))]);
+        let morning = Morning { as_of: day(6), players, rosters, ahead, last, positions: Positions::default() };
 
         let read = Reading::of(&morning);
         let of = |pid: i64| read.players.iter().find(|p| p.player_id == pid).unwrap();
