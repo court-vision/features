@@ -229,9 +229,10 @@ read over about six games for the season to come, and over the last two or three
 the rotation or out of it now, and next month's is another matter. So each game ahead reads both, the
 newest games' share halving every so many games on, and smaller the more he usually plays, because a
 regular's minutes come back to his usual ones after an odd night. Whether a player down the bench gets in at
-all is read the same way (`BenchShare`). The numbers are `minutes.near_memory` (how fast an older game stops
-counting for tonight), `near_memory_half_life` and `near_memory_regular` (the usual minutes at which the
-newest games count for nothing more); a file without them reads every game ahead alike. They were picked
+all leans on the same newest games and fades at the same pace (`BenchShare`), without the part about
+regulars, whose chance has no bench in it. The numbers are `minutes.near_memory` (how fast an older game
+stops counting for tonight), `near_memory_half_life` and `near_memory_regular` (the usual minutes at which
+the newest games count for nothing more); a file without them reads every game ahead alike. They were picked
 on the replay below, not fitted by the data platform, whose fit carries them over. `role.recent_next` in
 `/v1/players/{id}/explain` is his recent minutes as his next game reads them, beside `role.recent_minutes`,
 the season's.
