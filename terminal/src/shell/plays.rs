@@ -1,0 +1,2259 @@
+//! `plays`: a game's plays as they happen, printed downward like a log being followed. A name follows
+//! one game (a team's or a player's tonight, else its latest), a team's folder follows the players of
+//! that matchup over all of tonight's games, and anywhere else it is every game tonight.
+//!
+//! The host reads and listens; what the answers mean is worked out here, once, for the pane and the
+//! command line. It answers three reads as the API serves them (`games`, `team_games`,
+//! `game_plays`) and holds one stream (`plays`) that says when it is up, when it dropped, and each
+//! change to a game's plays as the live wire pushed it. A change carries the revision it leads to:
+//! the next one is laid over the plays held, one already held is nothing new, and any other means a
+//! change was missed, so the game is read again. It is also read each time the stream comes up,
+//! since nothing says what was pushed while it was down. Nothing here asks on a timer.
+//!
+//! What is printed stays printed: a play the league changes afterwards is printed again only when
+//! what happened changed, and one it took back is said in a line.
+
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
+use std::future::poll_fn;
+use std::rc::Rc;
+use std::task::Poll;
+
+use serde::Deserialize;
+use serde_json::{json, Value};
+
+use super::cmds::{name_player, read_team};
+use super::dime::Clock;
+use super::paths::{
+    all_players, fold, player_note, tab_players, Candidate, CompleteIn, Completion, ShellPlayer,
+    Where, PICK_MAX,
+};
+use super::print::{
+    acc, app_link, bold, dim, down, err, live, mid, note, plain, tone, warn, Block, Doc, Seg,
+};
+use super::{Cx, Failure, Interrupt};
+
+/// Past plays printed first: of the one game named, and of each when there are several.
+const PAST_ONE: usize = 12;
+const PAST_EACH: usize = 3;
+/// How long the first read waits for the stream to come up, so one read covers what came before it.
+const UP_WAIT_MS: u32 = 1500;
+
+/// The flags, for Tab once `-` is typed and for `help plays`.
+const FLAGS: [(&str, &str); 4] = [
+    ("--scoring", "only the plays that put points on the board"),
+    (
+        "--all",
+        "every play of every game (without a name it is the scoring plays)",
+    ),
+    ("--once", "what has happened so far, without following"),
+    ("-n", "how many past plays of each game first: -n 20"),
+];
+
+// ---------------------------------------------------------------------------
+// What was asked
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Default, PartialEq)]
+struct Ask {
+    name: String,
+    scoring: bool,
+    all: bool,
+    once: bool,
+    past: Option<usize>,
+}
+
+fn parse(args: &[String]) -> Result<Ask, String> {
+    let mut ask = Ask::default();
+    let mut name: Vec<&str> = vec![];
+    let mut words = args.iter().map(String::as_str);
+    while let Some(w) = words.next() {
+        match w {
+            "--scoring" => ask.scoring = true,
+            "--all" => ask.all = true,
+            "--once" => ask.once = true,
+            _ if w.starts_with("-n") => {
+                let n = match &w[2..] {
+                    "" => words.next().unwrap_or(""),
+                    n => n.trim_start_matches('='),
+                };
+                ask.past = Some(
+                    n.parse()
+                        .map_err(|_| "-n takes a number: plays wembanyama -n 20".to_string())?,
+                );
+            }
+            _ if w.starts_with('-') && w.len() > 1 => {
+                return Err(format!("no flag {w}: --scoring, --all, --once or -n 20"))
+            }
+            _ => name.push(w),
+        }
+    }
+    if ask.scoring && ask.all {
+        return Err("--scoring or --all, not both".into());
+    }
+    ask.name = name.join(" ");
+    Ok(ask)
+}
+
+/// An NBA team: its code, where it is from, its name, and what else people write for it (other
+/// sites' codes among them).
+struct Team {
+    code: &'static str,
+    city: &'static str,
+    nick: &'static str,
+    also: &'static [&'static str],
+}
+
+const fn team(
+    code: &'static str,
+    city: &'static str,
+    nick: &'static str,
+    also: &'static [&'static str],
+) -> Team {
+    Team {
+        code,
+        city,
+        nick,
+        also,
+    }
+}
+
+const TEAMS: [Team; 30] = [
+    team("ATL", "Atlanta", "Hawks", &[]),
+    team("BOS", "Boston", "Celtics", &[]),
+    team("BKN", "Brooklyn", "Nets", &["bk", "brk"]),
+    team("CHA", "Charlotte", "Hornets", &["cho"]),
+    team("CHI", "Chicago", "Bulls", &[]),
+    team("CLE", "Cleveland", "Cavaliers", &["cavs"]),
+    team("DAL", "Dallas", "Mavericks", &["mavs"]),
+    team("DEN", "Denver", "Nuggets", &["nugs"]),
+    team("DET", "Detroit", "Pistons", &[]),
+    team("GSW", "Golden State", "Warriors", &["gs", "dubs"]),
+    team("HOU", "Houston", "Rockets", &[]),
+    team("IND", "Indiana", "Pacers", &[]),
+    team("LAC", "Los Angeles", "Clippers", &["la clippers", "clips"]),
+    team("LAL", "Los Angeles", "Lakers", &["la lakers"]),
+    team("MEM", "Memphis", "Grizzlies", &["grizz"]),
+    team("MIA", "Miami", "Heat", &[]),
+    team("MIL", "Milwaukee", "Bucks", &[]),
+    team(
+        "MIN",
+        "Minnesota",
+        "Timberwolves",
+        &["wolves", "t-wolves", "twolves"],
+    ),
+    team("NOP", "New Orleans", "Pelicans", &["no", "pels"]),
+    team("NYK", "New York", "Knicks", &["ny"]),
+    team("OKC", "Oklahoma City", "Thunder", &[]),
+    team("ORL", "Orlando", "Magic", &[]),
+    team("PHI", "Philadelphia", "76ers", &["sixers", "philly"]),
+    team("PHX", "Phoenix", "Suns", &["pho"]),
+    team("POR", "Portland", "Trail Blazers", &["blazers"]),
+    team("SAC", "Sacramento", "Kings", &[]),
+    team("SAS", "San Antonio", "Spurs", &["sa"]),
+    team("TOR", "Toronto", "Raptors", &["raps"]),
+    team("UTA", "Utah", "Jazz", &["utah"]),
+    team("WAS", "Washington", "Wizards", &["wsh", "wiz"]),
+];
+
+/// The NBA team a whole name names: its code, city, name, or both ("san antonio spurs").
+fn team_of(name: &str) -> Option<&'static Team> {
+    let q = fold(name.trim());
+    let q = q.strip_prefix("the ").unwrap_or(&q);
+    let named = |t: &&Team| {
+        q == fold(t.code)
+            || q == fold(t.nick)
+            || q == format!("{} {}", fold(t.city), fold(t.nick))
+            || t.also.contains(&q)
+    };
+    // Two teams share Los Angeles: it names neither.
+    let mut from = TEAMS.iter().filter(|t| q == fold(t.city));
+    TEAMS
+        .iter()
+        .find(named)
+        .or_else(|| from.next().filter(|_| from.next().is_none()))
+}
+
+/// The two teams of a game: "sas@dal", "spurs at mavs", "sas dal".
+fn pair_of(name: &str) -> Option<(&'static Team, &'static Team)> {
+    let spaced = name.replace('@', " @ ");
+    let mut words: Vec<&str> = spaced.split_whitespace().collect();
+    if words.len() == 1 {
+        words = words[0].split('-').collect();
+    }
+    let between = |w: &str| {
+        matches!(
+            fold(w).as_str(),
+            "@" | "at" | "v" | "v." | "vs" | "vs." | "-"
+        )
+    };
+    (1..words.len()).find_map(|i| {
+        let first = team_of(&words[..i].join(" "))?;
+        let rest = &words[i..];
+        let rest = if between(rest[0]) { &rest[1..] } else { rest };
+        let second = team_of(&rest.join(" "))?;
+        (first.code != second.code).then_some((first, second))
+    })
+}
+
+// ---------------------------------------------------------------------------
+// The host's answers
+// ---------------------------------------------------------------------------
+
+/// A night's games (`GET /v1/games/{date}`).
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+struct Night {
+    date: String,
+    games: Vec<Game>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+struct Game {
+    game_id: Option<String>,
+    game_date: String,
+    home_team: String,
+    away_team: String,
+    home_score: Option<i64>,
+    away_score: Option<i64>,
+    /// `scheduled`, `in_progress` or `final`
+    status: String,
+    /// "19:30"
+    start_time_et: Option<String>,
+}
+
+impl Game {
+    fn has(&self, team: &str) -> bool {
+        self.home_team == team || self.away_team == team
+    }
+
+    fn name(&self) -> String {
+        format!("{} at {}", self.away_team, self.home_team)
+    }
+}
+
+/// A team's season (`GET /v1/teams/{team}/schedule`).
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+struct Season {
+    schedule: Vec<Fixture>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+struct Fixture {
+    date: String,
+    opponent: String,
+    status: String,
+}
+
+/// One play (`GET /v1/games/{date}/{game_id}/plays`, and the live wire's changes): only what is
+/// read here.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+struct Play {
+    /// Names the play in its game; its place is `position`.
+    play_id: i64,
+    position: i64,
+    period: i64,
+    /// "PT07M23.00S"
+    clock: String,
+    kind: String,
+    team: Option<String>,
+    player_id: Option<i64>,
+    /// "V. Wembanyama"
+    player: Option<String>,
+    /// "makes alley-oop dunk"
+    words: String,
+    /// "4 pts, S. Castle assist"
+    note: Option<String>,
+    made: Option<bool>,
+    points: i64,
+    home_score: i64,
+    away_score: i64,
+    /// Everyone in it, by NBA id: whose it is, the assister, the fouled.
+    players: Vec<i64>,
+}
+
+impl Play {
+    fn has(&self, id: i64) -> bool {
+        self.player_id == Some(id) || self.players.contains(&id)
+    }
+
+    /// Whether the league says something else of this play now than `before`. It writes a play down
+    /// in a hurry and fills it in seconds later ("misses three", then "misses 26-ft step-back
+    /// three"), which is no correction, and neither is what other plays decide: the score after
+    /// it, his totals so far, and where in the game it is told.
+    fn corrects(&self, before: &Play) -> bool {
+        let facts = |p: &Play| {
+            let mut people = p.players.clone();
+            people.sort_unstable();
+            (
+                p.kind.clone(),
+                p.team.clone(),
+                p.player_id,
+                p.made,
+                p.points,
+                people,
+            )
+        };
+        facts(self) != facts(before)
+            || !(fills_in(&before.words, &self.words) || fills_in(&self.words, &before.words))
+    }
+}
+
+/// Whether `longer` is `shorter` with words put in, whatever the distances.
+fn fills_in(shorter: &str, longer: &str) -> bool {
+    let words = |s: &str| -> Vec<String> {
+        s.split_whitespace()
+            .filter(|w| !w.starts_with(|c: char| c.is_ascii_digit()))
+            .map(|w| w.trim_end_matches(',').to_owned())
+            .collect()
+    };
+    let longer = words(longer);
+    let mut left = longer.iter();
+    words(shorter).iter().all(|w| left.any(|l| l == w))
+}
+
+/// A game's plays as held, oldest first. `rev` goes up by one with each change; 0 before the first.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+struct Plays {
+    rev: i64,
+    r#final: bool,
+    plays: Vec<Play>,
+}
+
+/// One change to a game's plays (the live wire's `plays` event: typestry's `PlaysChange`).
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+struct Change {
+    game_id: String,
+    rev: i64,
+    r#final: bool,
+    plays: Vec<Play>,
+    gone: Vec<i64>,
+}
+
+/// What a change is to the plays held.
+#[derive(Debug, PartialEq)]
+enum Laid {
+    /// One they have already.
+    Held,
+    /// A change before it was missed: only a read of the whole game mends that.
+    Missed,
+    Next(Plays),
+}
+
+fn lay(held: &Plays, change: &Change) -> Laid {
+    if change.rev <= held.rev {
+        return Laid::Held;
+    }
+    if change.rev != held.rev + 1 {
+        return Laid::Missed;
+    }
+    let over: HashSet<i64> = change
+        .plays
+        .iter()
+        .map(|p| p.play_id)
+        .chain(change.gone.iter().copied())
+        .collect();
+    let mut plays: Vec<Play> = held
+        .plays
+        .iter()
+        .filter(|p| !over.contains(&p.play_id))
+        .chain(&change.plays)
+        .cloned()
+        .collect();
+    plays.sort_by_key(|p| p.position);
+    Laid::Next(Plays {
+        rev: change.rev,
+        r#final: change.r#final,
+        plays,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// The games followed
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Side {
+    /// The player `plays` was asked for: his plays stand out in his game.
+    Asked,
+    Yours,
+    Theirs,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct Person {
+    name: String,
+    side: Side,
+}
+
+/// Which plays are printed.
+#[derive(Debug, Clone, Default)]
+struct Keep {
+    scoring: bool,
+    /// Only plays with one of `people` in them.
+    theirs_only: bool,
+    people: HashMap<i64, Person>,
+}
+
+impl Keep {
+    fn takes(&self, p: &Play) -> bool {
+        // The game's own end is said once, with the score.
+        p.kind != "game"
+            && (!self.scoring || p.points > 0)
+            && (!self.theirs_only || self.people.keys().any(|id| p.has(*id)))
+    }
+}
+
+/// A line to print.
+#[derive(Debug, Clone, PartialEq)]
+enum Line {
+    /// Over a game's past plays: which one, and where it stands.
+    Head(usize),
+    Play {
+        game: usize,
+        play: Play,
+        /// The league changed it after it was printed.
+        corrected: bool,
+        /// Under its game's head, which names the game.
+        headed: bool,
+    },
+    /// One side's substitutions in a row.
+    Subs {
+        game: usize,
+        plays: Vec<Play>,
+        headed: bool,
+    },
+    /// The league took it back: as it was printed.
+    Gone {
+        game: usize,
+        play: Play,
+    },
+    Final(usize),
+    /// Games not followed, in a line: over, or still to tip.
+    Finals,
+    ToTip,
+    Said(String),
+    Failed(String),
+}
+
+/// A game and what is held of it.
+#[derive(Debug, Default)]
+struct Followed {
+    game: Game,
+    held: Plays,
+    /// A read is out, and changes wait for it; `again` when the stream came up meanwhile, as the
+    /// read may have left before it did.
+    reading: bool,
+    again: bool,
+    waiting: Vec<Change>,
+    /// Its first read came back (or none was needed: it hasn't tipped).
+    answered: bool,
+    /// Why its last read failed.
+    failed: Option<String>,
+    /// The plays on screen, as printed.
+    printed: HashMap<i64, Play>,
+    /// The first place in the game that was printed: what changes before it was never shown.
+    from: i64,
+    over: bool,
+}
+
+impl Followed {
+    fn new(game: Game) -> Self {
+        Followed {
+            answered: game.status == "scheduled",
+            game,
+            ..Default::default()
+        }
+    }
+}
+
+/// What an event leads to: lines to print, and games to read.
+#[derive(Debug, Default, PartialEq)]
+struct News {
+    lines: Vec<Line>,
+    read: Vec<usize>,
+}
+
+struct Feed {
+    games: Vec<Followed>,
+    /// Tonight's games that are over, when they aren't read.
+    finals: Vec<Game>,
+    keep: Keep,
+    /// One game, named; else tonight's.
+    one: bool,
+    past: usize,
+    /// A stream is held; without one the feed ends with what was read.
+    follow: bool,
+    /// The first reads were asked for.
+    asked: bool,
+    /// The past plays are printed: from here on each new one is.
+    opened: bool,
+    lost: bool,
+    /// Why the stream ended by itself, until it is said (after the past plays).
+    ended: Option<String>,
+}
+
+impl Feed {
+    /// Whether there is nothing more to wait for.
+    fn done(&self) -> bool {
+        self.opened && (!self.follow || self.games.iter().all(|g| g.over))
+    }
+
+    /// Asks for a game's plays, or for them once more after the read that is out.
+    fn ask(&mut self, i: usize, news: &mut News) {
+        let g = &mut self.games[i];
+        if g.over {
+            return;
+        }
+        if g.reading {
+            g.again = true;
+        } else {
+            g.reading = true;
+            news.read.push(i);
+        }
+    }
+
+    /// Asks for every game that has tipped; with `all`, for the others too (the stream was away,
+    /// so one may have).
+    fn ask_all(&mut self, all: bool, news: &mut News) {
+        self.asked = true;
+        for i in 0..self.games.len() {
+            if all || !self.games[i].answered || self.games[i].held.rev > 0 {
+                self.ask(i, news);
+            }
+        }
+    }
+
+    /// The first reads, for a feed that holds no stream.
+    fn start(&mut self) -> News {
+        let mut news = News::default();
+        self.ask_all(false, &mut news);
+        self.open(&mut news);
+        news
+    }
+
+    fn event(&mut self, e: &Value) -> News {
+        let mut news = News::default();
+        let game = |k: &str| {
+            let id = e[k].as_str()?;
+            self.games
+                .iter()
+                .position(|g| g.game.game_id.as_deref() == Some(id))
+        };
+        match e["event"].as_str().unwrap_or("") {
+            "_up" => {
+                self.lost = false;
+                self.ask_all(self.asked, &mut news);
+            }
+            "_lost" => {
+                self.lost = true;
+                if !self.asked {
+                    self.ask_all(false, &mut news);
+                }
+            }
+            "_late" if !self.asked => self.ask_all(false, &mut news),
+            "_ended" => {
+                self.follow = false;
+                if !self.asked {
+                    self.ask_all(false, &mut news);
+                }
+                let why = e["message"].as_str().unwrap_or("the stream ended");
+                self.ended = Some(why.to_string());
+            }
+            "_read" => {
+                if let Some(i) = game("game") {
+                    let read = serde_json::from_value(e["data"].clone()).unwrap_or_default();
+                    self.read(i, read, &mut news);
+                }
+            }
+            "_unread" => {
+                if let Some(i) = game("game") {
+                    let g = &mut self.games[i];
+                    g.reading = false;
+                    g.again = false;
+                    g.waiting.clear();
+                    g.answered = true;
+                    g.failed = Some(e["message"].as_str().unwrap_or("no answer").to_string());
+                }
+            }
+            "plays" => {
+                if let Ok(change) = serde_json::from_value::<Change>(e["data"].clone()) {
+                    let at = self
+                        .games
+                        .iter()
+                        .position(|g| g.game.game_id.as_ref() == Some(&change.game_id));
+                    if let Some(i) = at {
+                        self.change(i, change, &mut news);
+                    }
+                }
+            }
+            _ => {}
+        }
+        self.open(&mut news);
+        if let Some(why) = self.ended.take_if(|_| self.opened) {
+            news.lines.push(Line::Said(format!(
+                "{why}: run it again for what comes next"
+            )));
+        }
+        news
+    }
+
+    /// A pushed change. While a read is out it waits: the read may hold it already.
+    fn change(&mut self, i: usize, change: Change, news: &mut News) {
+        let g = &mut self.games[i];
+        if g.reading {
+            return g.waiting.push(change);
+        }
+        match lay(&g.held, &change) {
+            Laid::Held => {}
+            Laid::Next(plays) => self.take(i, plays, news),
+            Laid::Missed => {
+                g.waiting.push(change);
+                self.ask(i, news);
+            }
+        }
+    }
+
+    /// A read came back, with the changes that waited for it. One it still can't take was missed
+    /// again: the next change asks once more, so a read behind the pushes is never asked in a loop.
+    fn read(&mut self, i: usize, read: Plays, news: &mut News) {
+        let g = &mut self.games[i];
+        g.reading = false;
+        g.answered = true;
+        g.failed = None;
+        let waited = std::mem::take(&mut g.waiting);
+        let again = std::mem::take(&mut g.again);
+        // The first is taken even at rev 0: a game nobody has read plays of yet.
+        let mut next = if read.rev >= g.held.rev {
+            read
+        } else {
+            g.held.clone()
+        };
+        for change in &waited {
+            if let Laid::Next(plays) = lay(&next, change) {
+                next = plays;
+            }
+        }
+        self.take(i, next, news);
+        if again {
+            self.ask(i, news);
+        }
+    }
+
+    /// The plays held now. Once the past is printed, what they change is news.
+    fn take(&mut self, i: usize, next: Plays, news: &mut News) {
+        let g = &mut self.games[i];
+        let was = std::mem::replace(&mut g.held, next);
+        if !self.opened {
+            return;
+        }
+        let known: HashMap<i64, &Play> = was.plays.iter().map(|p| (p.play_id, p)).collect();
+        let now: HashSet<i64> = g.held.plays.iter().map(|p| p.play_id).collect();
+        let mut gone: Vec<Play> = g
+            .printed
+            .values()
+            .filter(|p| !now.contains(&p.play_id))
+            .cloned()
+            .collect();
+        gone.sort_by_key(|p| p.position);
+        for play in gone {
+            g.printed.remove(&play.play_id);
+            news.lines.push(Line::Gone { game: i, play });
+        }
+        let mut fresh: Vec<(Play, bool)> = vec![];
+        for p in &g.held.plays {
+            let takes = self.keep.takes(p);
+            let corrected = match (g.printed.get(&p.play_id), known.get(&p.play_id)) {
+                (Some(before), _) => p.corrects(before),
+                // Known and not on screen: older than what was printed, or not a play to print
+                // until the league changed it.
+                (None, Some(before)) => {
+                    takes
+                        && p.position >= g.from
+                        && (!self.keep.takes(before) || p.corrects(before))
+                }
+                (None, None) => false,
+            };
+            let new = takes && !known.contains_key(&p.play_id);
+            if corrected || new {
+                fresh.push((p.clone(), corrected));
+            }
+        }
+        for (p, _) in &fresh {
+            g.printed.insert(p.play_id, p.clone());
+        }
+        news.lines.extend(lines_of(i, false, fresh));
+        if g.held.r#final && !g.over {
+            g.over = true;
+            news.lines.push(Line::Final(i));
+        }
+    }
+
+    /// Prints the past once every game has answered: they are read side by side, and printed in
+    /// their own order.
+    fn open(&mut self, news: &mut News) {
+        if self.opened || !self.games.iter().all(|g| g.answered) {
+            return;
+        }
+        self.opened = true;
+        if !self.finals.is_empty() {
+            news.lines.push(Line::Finals);
+        }
+        for (i, g) in self.games.iter_mut().enumerate() {
+            let kept = g.held.plays.iter().filter(|p| self.keep.takes(p));
+            let mut lines = lines_of(i, true, kept.map(|p| (p.clone(), false)).collect());
+            lines.drain(..lines.len().saturating_sub(self.past));
+            let shown: Vec<&Play> = lines
+                .iter()
+                .flat_map(|l| match l {
+                    Line::Play { play, .. } => vec![play],
+                    Line::Subs { plays, .. } => plays.iter().collect(),
+                    _ => vec![],
+                })
+                .collect();
+            let last = g.held.plays.last().map_or(0, |p| p.position + 1);
+            g.from = shown.iter().map(|p| p.position).min().unwrap_or(last);
+            g.printed = shown.into_iter().map(|p| (p.play_id, p.clone())).collect();
+            let failed = g.failed.clone().filter(|_| g.held.rev == 0);
+            if self.one || !lines.is_empty() {
+                news.lines.push(Line::Head(i));
+            }
+            news.lines.extend(lines);
+            if let Some(why) = failed {
+                news.lines.push(Line::Failed(format!(
+                    "{}'s plays can't be read: {why}",
+                    g.game.name()
+                )));
+            } else if g.game.status != "scheduled" && g.held.rev == 0 && self.one {
+                news.lines.push(Line::Said(
+                    if self.follow {
+                        "no plays yet"
+                    } else {
+                        "no plays are kept of this game"
+                    }
+                    .into(),
+                ));
+            }
+            if g.held.r#final {
+                g.over = true;
+                news.lines.push(Line::Final(i));
+            }
+        }
+        if !self.one && self.games.iter().any(to_tip) {
+            news.lines.push(Line::ToTip);
+        }
+    }
+}
+
+fn to_tip(g: &Followed) -> bool {
+    g.game.status == "scheduled" && g.held.rev == 0
+}
+
+/// Plays (and whether each is a correction) one to a line, with a side's substitutions in a row on
+/// one line, however the league orders the two sides'.
+fn lines_of(game: usize, headed: bool, plays: Vec<(Play, bool)>) -> Vec<Line> {
+    let mut out: Vec<Line> = vec![];
+    // Where the lines of the substitutions in a row begin.
+    let mut run: Option<usize> = None;
+    for (play, corrected) in plays {
+        if play.kind != "substitution" || corrected {
+            run = None;
+            out.push(Line::Play {
+                game,
+                play,
+                corrected,
+                headed,
+            });
+            continue;
+        }
+        let from = *run.get_or_insert(out.len());
+        let same = out[from..].iter_mut().find_map(|l| match l {
+            Line::Subs { plays: held, .. }
+                if held[0].team == play.team && held[0].period == play.period =>
+            {
+                Some(held)
+            }
+            _ => None,
+        });
+        match same {
+            Some(held) => held.push(play),
+            None => out.push(Line::Subs {
+                game,
+                plays: vec![play],
+                headed,
+            }),
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// What it prints
+// ---------------------------------------------------------------------------
+
+/// "Q3", "OT", "2OT".
+fn period_name(n: i64) -> String {
+    match n {
+        ..=4 => format!("Q{n}"),
+        5 => "OT".into(),
+        _ => format!("{}OT", n - 4),
+    }
+}
+
+/// "PT07M23.00S" as "7:23"; anything else as given.
+fn clock_text(iso: &str) -> String {
+    let parts = iso
+        .strip_prefix("PT")
+        .and_then(|t| t.strip_suffix('S'))
+        .and_then(|t| t.split_once('M'))
+        .and_then(|(m, s)| {
+            let s = s.split('.').next()?;
+            Some((m.parse::<u32>().ok()?, s.parse::<u32>().ok()?))
+        });
+    match parts {
+        Some((m, s)) => format!("{m}:{s:02}"),
+        None => iso.into(),
+    }
+}
+
+/// The day of the month of a month's `nth` Sunday.
+fn sunday(year: i64, month: i64, nth: i64) -> i64 {
+    // Sakamoto's day of the week of the month's first (0 is Sunday).
+    let shift = [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4][(month - 1) as usize];
+    let y = if month < 3 { year - 1 } else { year };
+    let first = (y + y / 4 - y / 100 + y / 400 + shift + 1) % 7;
+    1 + (7 - first) % 7 + 7 * (nth - 1)
+}
+
+/// An Eastern tip ("19:30") on its date as an instant, for the viewer's clock.
+fn eastern(date: &str, hhmm: &str) -> Option<String> {
+    let mut parts = date.split('-').map(|x| x.parse::<i64>().ok());
+    let (y, m, d) = (parts.next()??, parts.next()??, parts.next()??);
+    let summer = match m {
+        4..=10 => true,
+        3 => d >= sunday(y, 3, 2),
+        11 => d < sunday(y, 11, 1),
+        _ => false,
+    };
+    Some(format!(
+        "{date}T{hhmm}:00{}",
+        if summer { "-04:00" } else { "-05:00" }
+    ))
+}
+
+/// "2026-12-20" as "Dec 20".
+fn day_text(date: &str) -> String {
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let mut parts = date.split('-').skip(1).map(|x| x.parse::<usize>().ok());
+    match (parts.next().flatten(), parts.next().flatten()) {
+        (Some(m @ 1..=12), Some(d)) => format!("{} {d}", MONTHS[m - 1]),
+        _ => date.into(),
+    }
+}
+
+/// How the lines are laid out: the screen, the app's address for links, the viewer's clock.
+struct Look {
+    cols: u16,
+    origin: String,
+    clock: Clock,
+}
+
+impl Look {
+    /// "7:30 PM ET"
+    fn tip(&self, g: &Game) -> Option<String> {
+        let at = eastern(&g.game_date, g.start_time_et.as_deref()?)?;
+        let when = self.clock.weekday_time(&at);
+        when.split_once(' ').map(|(_, t)| t.to_string())
+    }
+
+    fn name(&self, p: &Play, feed: &Feed) -> Option<Seg> {
+        let name = p.player.clone()?;
+        let mark = p.player_id.and_then(|id| feed.keep.people.get(&id));
+        let style = match mark.map(|m| m.side) {
+            Some(Side::Asked | Side::Yours) => tone::acc().patch(tone::bold()),
+            Some(Side::Theirs) => tone::bold(),
+            None => tone::plain(),
+        };
+        let link = p
+            .player_id
+            .map(|id| app_link(&self.origin, &format!("/scout?p={id}")));
+        Some(whole(Seg::new(name, style).linked(link)))
+    }
+
+    /// The columns before the words: whose side it is on (a matchup's plays), when, whose ball,
+    /// and in a game on its own the score, where it moved.
+    fn lead(&self, p: &Play, feed: &Feed, quiet: bool) -> Vec<Seg> {
+        let when = format!(
+            "  {:<3} {:>5}  ",
+            period_name(p.period),
+            clock_text(&p.clock)
+        );
+        let mut segs = vec![dim(when)];
+        if feed.keep.theirs_only {
+            let on = |side: Side| {
+                feed.keep
+                    .people
+                    .iter()
+                    .any(|(id, m)| m.side == side && p.has(*id))
+            };
+            segs.push(match (on(Side::Yours), on(Side::Theirs)) {
+                (true, true) => mid("both    "),
+                (true, false) => acc("yours   "),
+                (false, true) => warn("theirs  "),
+                // A correction took them out of it.
+                (false, false) => dim("        "),
+            });
+            return segs;
+        }
+        let team = format!("{:<5}", p.team.as_deref().unwrap_or(""));
+        segs.push(if quiet { dim(team) } else { mid(team) });
+        if feed.one {
+            let score = if p.points > 0 {
+                format!("{}–{}", p.away_score, p.home_score)
+            } else {
+                String::new()
+            };
+            segs.push(bold(format!("{score:<7}  ")));
+        }
+        segs
+    }
+
+    /// What follows the words where several games are told together: the game, and its score where
+    /// it moved.
+    fn tail(&self, p: &Play, feed: &Feed, game: usize, headed: bool) -> Vec<Seg> {
+        if feed.one {
+            return vec![];
+        }
+        let g = &feed.games[game].game;
+        match (p.points > 0, headed) {
+            (true, true) => vec![
+                dim(" · "),
+                plain(format!("{}–{}", p.away_score, p.home_score)),
+            ],
+            (true, false) => vec![
+                dim(" · "),
+                whole(plain(format!(
+                    "{} {} {} {}",
+                    g.away_team, p.away_score, g.home_team, p.home_score
+                ))),
+            ],
+            (false, true) => vec![],
+            (false, false) => vec![dim(" · "), whole(dim(g.name()))],
+        }
+    }
+
+    /// The words of a play: who, what, and what goes beside it.
+    fn words(&self, p: &Play, feed: &Feed) -> Vec<Seg> {
+        let mut segs = vec![];
+        if let Some(name) = self.name(p, feed) {
+            segs.extend([name, plain(" ")]);
+        }
+        let quiet = matches!(p.kind.as_str(), "period" | "timeout" | "substitution");
+        segs.push(if p.points > 0 {
+            plain(p.words.clone())
+        } else if quiet {
+            dim(p.words.clone())
+        } else {
+            mid(p.words.clone())
+        });
+        if let Some(n) = p.note.as_deref().filter(|n| !n.is_empty()) {
+            segs.push(dim(" · "));
+            // The assister (or the fouled) stands out where he is the reason the play is here.
+            let others: Vec<(String, Side)> = p
+                .players
+                .iter()
+                .filter(|id| p.player_id != Some(**id))
+                .filter_map(|id| feed.keep.people.get(id))
+                .map(|m| (surname(&m.name), m.side))
+                .collect();
+            let words: Vec<&str> = n.split(' ').collect();
+            let named = |w: &str| {
+                let bare = fold(w.trim_matches(|c: char| !c.is_alphanumeric()));
+                others
+                    .iter()
+                    .find(|(s, _)| *s == bare)
+                    .map(|(_, side)| *side)
+            };
+            for (i, w) in words.iter().enumerate() {
+                if i > 0 {
+                    segs.push(dim(" "));
+                }
+                // "S." goes with the "Castle" after it.
+                let initial = w.len() <= 3 && w.ends_with('.');
+                let next = words.get(i + 1).filter(|_| initial);
+                match named(w).or_else(|| next.and_then(|n| named(n))) {
+                    Some(Side::Theirs) => segs.push(bold(*w)),
+                    Some(_) => segs.push(acc(*w)),
+                    None => segs.push(dim(*w)),
+                }
+            }
+        }
+        segs
+    }
+
+    fn line(&self, line: &Line, feed: &Feed) -> Doc {
+        match line {
+            Line::Head(i) => {
+                let g = &feed.games[*i];
+                let mut segs = vec![plain("  "), bold(g.game.name())];
+                let at = g.held.plays.last();
+                if let Some(p) = at.filter(|_| !g.held.r#final) {
+                    segs.push(dim(format!(
+                        " · {} {} · ",
+                        period_name(p.period),
+                        clock_text(&p.clock)
+                    )));
+                    segs.push(plain(format!("{}–{}", p.away_score, p.home_score)));
+                } else if to_tip(g) {
+                    let tip = self.tip(&g.game).unwrap_or_else(|| "later".into());
+                    segs.push(dim(format!(" · tips {tip}")));
+                } else if feed.one && !feed.follow {
+                    segs.push(dim(format!(" · {}", day_text(&g.game.game_date))));
+                }
+                vec![Block::Line(segs)]
+            }
+            Line::Play {
+                game,
+                play,
+                corrected,
+                headed,
+            } => {
+                let mut body = vec![];
+                if *corrected {
+                    body.push(warn("corrected: "));
+                }
+                body.extend(self.words(play, feed));
+                body.extend(self.tail(play, feed, *game, *headed));
+                let quiet = matches!(play.kind.as_str(), "period" | "timeout");
+                hang(self.lead(play, feed, quiet), body, self.cols)
+            }
+            Line::Subs {
+                game,
+                plays,
+                headed,
+            } => {
+                let mut body = vec![];
+                for (way, out) in [("in ", false), ("out ", true)] {
+                    let who: Vec<&Play> = plays
+                        .iter()
+                        .filter(|p| p.words.ends_with("out") == out)
+                        .collect();
+                    if who.is_empty() {
+                        continue;
+                    }
+                    if !body.is_empty() {
+                        body.push(dim(" · "));
+                    }
+                    body.push(dim(way));
+                    for (i, p) in who.into_iter().enumerate() {
+                        if i > 0 {
+                            body.push(dim(", "));
+                        }
+                        if let Some(mut n) = self.name(p, feed) {
+                            if n.style == tone::plain() {
+                                n.style = tone::dim();
+                            }
+                            body.push(n);
+                        }
+                    }
+                }
+                body.extend(self.tail(&plays[0], feed, *game, *headed));
+                hang(self.lead(&plays[0], feed, true), body, self.cols)
+            }
+            Line::Gone { game, play } => {
+                let what = match &play.player {
+                    Some(who) => format!("{who} {}", play.words),
+                    None => play.words.clone(),
+                };
+                // Its points went with it, so no score stands beside it.
+                let gone = Play {
+                    points: 0,
+                    ..play.clone()
+                };
+                let mut body = vec![down("taken back: "), dim(what)];
+                body.extend(self.tail(&gone, feed, *game, false));
+                hang(self.lead(&gone, feed, true), body, self.cols)
+            }
+            Line::Final(i) => {
+                let g = &feed.games[*i];
+                let (away, home) = match g.held.plays.last() {
+                    Some(p) => (p.away_score, p.home_score),
+                    None => (
+                        g.game.away_score.unwrap_or(0),
+                        g.game.home_score.unwrap_or(0),
+                    ),
+                };
+                let mut segs = vec![plain("  "), bold("Final"), dim("  ")];
+                segs.extend(result(&g.game, away, home));
+                vec![Block::Line(segs)]
+            }
+            Line::Finals => {
+                let mut body = vec![];
+                for g in &feed.finals {
+                    if !body.is_empty() {
+                        body.push(dim(" · "));
+                    }
+                    let (away, home) = (g.away_score.unwrap_or(0), g.home_score.unwrap_or(0));
+                    body.extend(result(g, away, home).into_iter().map(whole));
+                }
+                hang(vec![plain("  "), bold("Final"), dim("  ")], body, self.cols)
+            }
+            Line::ToTip => {
+                let mut body = vec![];
+                for g in feed.games.iter().filter(|g| to_tip(g)) {
+                    if !body.is_empty() {
+                        body.push(dim(" · "));
+                    }
+                    body.push(whole(dim(match self.tip(&g.game) {
+                        Some(t) => format!("{} {t}", g.game.name()),
+                        None => g.game.name(),
+                    })));
+                }
+                hang(vec![plain("  "), mid("To tip"), dim("  ")], body, self.cols)
+            }
+            Line::Said(text) => hang(vec![plain("  ")], vec![dim(text.clone())], self.cols),
+            Line::Failed(text) => vec![err("plays", text.clone())],
+        }
+    }
+
+    /// The line under the plays while they are followed: where it stands, and how to stop.
+    fn status(&self, feed: &Feed) -> Doc {
+        let on = feed
+            .games
+            .iter()
+            .filter(|g| g.held.rev > 0 && !g.over)
+            .count();
+        let tip = feed.games.iter().filter(|g| to_tip(g)).count();
+        let waiting = |text: String| vec![Block::Line(vec![live("  ◌ "), dim(text)])];
+        if !feed.opened {
+            return waiting(match feed.games.as_slice() {
+                [g] => format!("reading {}…", g.game.name()),
+                all => format!("reading {} games…", all.len()),
+            });
+        }
+        if feed.lost {
+            return waiting("the stream dropped: reconnecting · ⌃C stops".into());
+        }
+        if on == 0 {
+            return waiting("the plays come as they happen · ⌃C stops".into());
+        }
+        let mut segs = vec![live("  ● ")];
+        match feed.games.as_slice() {
+            [g] if feed.one => {
+                if let Some(p) = g.held.plays.last() {
+                    segs.push(plain(format!(
+                        "{} {}",
+                        period_name(p.period),
+                        clock_text(&p.clock)
+                    )));
+                    segs.push(dim(" · "));
+                    segs.extend(result(&g.game, p.away_score, p.home_score));
+                }
+            }
+            _ => {
+                let games = if on == 1 { "game" } else { "games" };
+                segs.push(plain(format!("{on} {games} on")));
+                if tip > 0 {
+                    segs.push(dim(format!(" · {tip} to tip")));
+                }
+            }
+        }
+        segs.push(dim(" · ⌃C stops"));
+        vec![Block::Line(segs)]
+    }
+}
+
+/// "SAS 118 DAL 112", the side in front in bold.
+fn result(g: &Game, away: i64, home: i64) -> Vec<Seg> {
+    let side = |team: &str, score: i64, ahead: bool| {
+        let text = format!("{team} {score}");
+        if ahead {
+            bold(text)
+        } else {
+            plain(text)
+        }
+    };
+    vec![
+        side(&g.away_team, away, away > home),
+        plain(" "),
+        side(&g.home_team, home, home > away),
+    ]
+}
+
+/// The word of a full name the league's notes keep ("Jaime Jaquez Jr." is "jaquez"), folded.
+fn surname(full: &str) -> String {
+    let words: Vec<String> = full
+        .split_whitespace()
+        .map(|w| fold(w.trim_matches(|c: char| !c.is_alphanumeric())))
+        .collect();
+    let mut name = words.as_slice();
+    while name.len() > 2
+        && matches!(
+            name[name.len() - 1].as_str(),
+            "jr" | "sr" | "ii" | "iii" | "iv"
+        )
+    {
+        name = &name[..name.len() - 1];
+    }
+    name.last().cloned().unwrap_or_default()
+}
+
+/// Stands for a space where [`hang`] may not start a new row.
+const KEPT: char = '\u{a0}';
+
+/// A name or a score, which stays on one row.
+fn whole(seg: Seg) -> Seg {
+    Seg {
+        text: seg.text.replace(' ', &KEPT.to_string()),
+        ..seg
+    }
+}
+
+/// A row that starts with fixed columns: the words after them wrap under themselves, or on a
+/// narrow screen from the fourth cell.
+fn hang(lead: Vec<Seg>, body: Vec<Seg>, cols: u16) -> Doc {
+    // The words, each with the space before it. One set in several styles is still one word.
+    let mut words: Vec<(Option<Seg>, Vec<Seg>)> = vec![];
+    let mut gap: Option<Seg> = None;
+    for seg in body {
+        for (i, part) in seg.text.split(' ').enumerate() {
+            if i > 0 {
+                gap = Some(Seg {
+                    text: " ".into(),
+                    ..seg.clone()
+                });
+            }
+            if part.is_empty() {
+                continue;
+            }
+            let piece = Seg {
+                text: part.replace(KEPT, " "),
+                ..seg.clone()
+            };
+            match words.last_mut() {
+                Some((_, pieces)) if gap.is_none() => pieces.push(piece),
+                _ => words.push((gap.take(), vec![piece])),
+            }
+        }
+    }
+    let cols = cols as usize;
+    let mut x: usize = lead.iter().map(Seg::width).sum();
+    let under = if x + 24 <= cols { x } else { 4 };
+    let mut rows: Vec<Vec<Seg>> = vec![];
+    let mut row = lead;
+    for (i, (gap, pieces)) in words.into_iter().enumerate() {
+        let w: usize = pieces.iter().map(Seg::width).sum();
+        if let Some(gap) = gap.filter(|_| i > 0) {
+            if x + 1 + w > cols {
+                rows.push(std::mem::replace(&mut row, vec![plain(" ".repeat(under))]));
+                x = under;
+            } else {
+                row.push(gap);
+                x += 1;
+            }
+        }
+        row.extend(pieces);
+        x += w;
+    }
+    rows.push(row);
+    rows.into_iter().map(Block::Line).collect()
+}
+
+/// `help plays`: what follows its line.
+pub(crate) fn help_doc() -> Doc {
+    let mut doc: Doc = vec![];
+    let mut t = super::print::Table::plain();
+    for (flag, about) in FLAGS {
+        t = t.row(vec![vec![mid(flag)], vec![dim(about)]]);
+    }
+    doc.push(Block::Table(t));
+    for line in [
+        "plays spurs, plays wembanyama or plays sas@dal follows one game: tonight's, else the latest",
+        "in a team's folder, plays follows your matchup: the plays with your players or theirs in them, from every game tonight",
+        "anywhere else it is every game tonight, the scoring plays · ⌃C stops",
+    ] {
+        doc.push(Block::Para {
+            segs: vec![dim(line)],
+            indent: 2,
+        });
+    }
+    doc
+}
+
+// ---------------------------------------------------------------------------
+// Tab
+// ---------------------------------------------------------------------------
+
+/// What Tab offers after `plays`: the matchup's players and the NBA's teams, and the flags once
+/// `-` is typed. `arg` is where the words after the command start, `word` the one at the caret.
+pub(super) fn complete(c: &CompleteIn, arg: usize, word: usize) -> Option<Completion> {
+    let listed = |start: usize, candidates: Vec<Candidate>| {
+        (!candidates.is_empty()).then_some(Completion { start, candidates })
+    };
+    let typed = &c.line[word..];
+    if typed.starts_with('-') {
+        let flags = FLAGS
+            .iter()
+            .filter(|(f, _)| f.starts_with(typed) && *f != typed)
+            .map(|(f, about)| Candidate {
+                value: format!("{f} "),
+                label: (*f).into(),
+                note: Some((*about).into()),
+            });
+        return listed(word, flags.collect());
+    }
+    // The name starts after the last flag (and the number -n takes).
+    let mut from = arg;
+    let mut at = arg;
+    let mut number = false;
+    for w in c.line[arg..].split_inclusive(' ') {
+        let end = at + w.len();
+        let w = w.trim();
+        if w.starts_with('-') || (number && !w.is_empty()) {
+            from = end;
+        }
+        number = w == "-n";
+        at = end;
+    }
+    if number || from > word {
+        return None;
+    }
+    let q = fold(c.line[from..].trim_start_matches(['"', '\'']));
+    let pool: Vec<ShellPlayer> = c
+        .players
+        .iter()
+        .filter(|p| p.r#where != Where::Fa)
+        .cloned()
+        .collect();
+    let players = if q.trim().is_empty() {
+        all_players(&pool)
+    } else {
+        tab_players(c.players, &q)
+    };
+    let teams = TEAMS
+        .iter()
+        .filter(|t| {
+            [t.code, t.city, t.nick]
+                .iter()
+                .any(|n| fold(n).starts_with(&q))
+        })
+        .map(|t| Candidate {
+            value: t.nick.into(),
+            label: t.nick.into(),
+            note: Some(format!("{} · {}", t.city, t.code)),
+        });
+    let players = players.into_iter().map(|p| Candidate {
+        value: p.name.clone(),
+        label: p.name.clone(),
+        note: Some(player_note(p)),
+    });
+    // With nothing typed, your matchup's players come first; a word typed is a team's before it
+    // is letters inside a name.
+    let all: Vec<Candidate> = if q.is_empty() {
+        players.chain(teams).take(PICK_MAX).collect()
+    } else {
+        teams.chain(players).take(PICK_MAX).collect()
+    };
+    listed(from, all)
+}
+
+// ---------------------------------------------------------------------------
+// The command
+// ---------------------------------------------------------------------------
+
+/// The games of a night; None is tonight's, by the NBA's day.
+async fn night(cx: &Cx, date: Option<&str>) -> Result<Night, String> {
+    let read: Result<Option<Night>, Failure> = cx.get("games", json!({ "date": date })).await;
+    read.map(Option::unwrap_or_default).map_err(|f| f.message)
+}
+
+/// A team's game tonight, else the last it played; with `against`, the one between the two.
+async fn game_for(cx: &Cx, team: &Team, against: Option<&Team>) -> Result<(Game, bool), String> {
+    cx.live(vec![note(match against {
+        Some(o) => format!("finding {} v {}…", team.code, o.code),
+        None => format!("finding {}'s game…", team.code),
+    })]);
+    let fits = |g: &Game| g.has(team.code) && against.is_none_or(|o| g.has(o.code));
+    let tonight = night(cx, None).await?;
+    if let Some(g) = tonight.games.iter().find(|g| fits(g)) {
+        return Ok((g.clone(), true));
+    }
+    let season: Option<Season> = cx
+        .get("team_games", json!({ "team": team.code }))
+        .await
+        .map_err(|f| f.message)?;
+    let last = season
+        .unwrap_or_default()
+        .schedule
+        .into_iter()
+        .filter(|f| f.status != "scheduled" && f.date < tonight.date)
+        .filter(|f| against.is_none_or(|o| f.opponent == o.code))
+        .max_by(|a, b| a.date.cmp(&b.date));
+    let none = || match against {
+        Some(o) => format!(
+            "the {} and the {} haven't met this season",
+            team.nick, o.nick
+        ),
+        None => format!("the {} haven't played this season", team.nick),
+    };
+    let last = last.ok_or_else(none)?;
+    let then = night(cx, Some(&last.date)).await?;
+    let game = then.games.into_iter().find(|g| fits(g)).ok_or_else(none)?;
+    Ok((game, false))
+}
+
+/// The games asked for and which of their plays to print; None once why not is printed.
+async fn pick(cx: &Cx, ask: &Ask) -> Option<Feed> {
+    let fail = |why: String| {
+        cx.land(vec![err("plays", why)]);
+        None
+    };
+    let feed = |games: Vec<Game>, keep: Keep, one: bool, tonight: bool| Feed {
+        follow: !ask.once && tonight && games.iter().any(|g| g.status != "final"),
+        games: games.into_iter().map(Followed::new).collect(),
+        finals: vec![],
+        keep,
+        one,
+        past: ask.past.unwrap_or(if one { PAST_ONE } else { PAST_EACH }),
+        asked: false,
+        opened: false,
+        lost: false,
+        ended: None,
+    };
+    if !ask.name.is_empty() {
+        let mut keep = Keep {
+            scoring: ask.scoring,
+            ..Default::default()
+        };
+        let found = if let Some(team) = team_of(&ask.name) {
+            game_for(cx, team, None).await
+        } else if let Some((a, b)) = pair_of(&ask.name) {
+            game_for(cx, a, Some(b)).await
+        } else {
+            let him = name_player(cx, "plays", &ask.name).await?;
+            let Some(team) = him.team.as_deref().and_then(team_of) else {
+                return fail(format!("{} is on no NBA team", him.name));
+            };
+            if let Some(id) = him.nba_id {
+                let person = Person {
+                    name: him.name.clone(),
+                    side: Side::Asked,
+                };
+                keep.people.insert(id, person);
+            }
+            game_for(cx, team, None).await
+        };
+        return match found {
+            Ok((g, _)) if g.game_id.is_none() => fail(format!("{} has no plays yet", g.name())),
+            Ok((g, tonight)) => Some(feed(vec![g], keep, true, tonight)),
+            Err(why) => fail(why),
+        };
+    }
+    let mut keep = Keep {
+        scoring: ask.scoring || !ask.all,
+        ..Default::default()
+    };
+    if let Some(team) = cx.cwd_team() {
+        let week = read_team(cx, &team, "plays").await?;
+        keep.scoring = ask.scoring;
+        keep.theirs_only = true;
+        for p in &week.players {
+            let side = match p.r#where {
+                Where::Roster => Side::Yours,
+                Where::Opp => Side::Theirs,
+                Where::Fa => continue,
+            };
+            if let Some(id) = p.nba_id {
+                let name = p.name.clone();
+                keep.people.entry(id).or_insert(Person { name, side });
+            }
+        }
+        if keep.people.is_empty() {
+            return fail(format!("{} has no players this week", team.name));
+        }
+    }
+    cx.live(vec![note("reading tonight's games…")]);
+    let tonight = match night(cx, None).await {
+        Ok(n) => n,
+        Err(why) => return fail(why),
+    };
+    let games: Vec<Game> = tonight
+        .games
+        .into_iter()
+        .filter(|g| g.game_id.is_some())
+        .collect();
+    if games.is_empty() {
+        cx.land(vec![note("no games tonight")]);
+        return None;
+    }
+    // A game that is over is its score, unless its plays are asked for by number.
+    let (finals, games): (Vec<Game>, Vec<Game>) = games
+        .into_iter()
+        .partition(|g| g.status == "final" && ask.past.is_none());
+    Some(Feed {
+        finals,
+        ..feed(games, keep, false, true)
+    })
+}
+
+impl Cx {
+    /// Hands one more event to the stream's reader, if it still reads.
+    fn push(&self, stream: u32, event: Value) {
+        self.core.update(|st| {
+            let Some(q) = st.streams.get_mut(&stream) else {
+                return;
+            };
+            q.events.push_back(event);
+            let waker = q.waker.take();
+            st.wake.extend(waker);
+        });
+    }
+
+    /// Runs a call beside the command, its answer an event of the stream.
+    fn call_into(
+        &self,
+        stream: u32,
+        kind: &'static str,
+        args: Value,
+        event: impl FnOnce(Result<Value, Failure>) -> Value + 'static,
+    ) {
+        let call = self.call_fut(kind, args);
+        let cx = self.clone();
+        self.core.host.spawn(Box::pin(async move {
+            let answer = call.await;
+            cx.push(stream, event(answer));
+        }));
+    }
+}
+
+pub(crate) async fn run(cx: &Cx, args: &[String]) {
+    let mut ask = match parse(args) {
+        Ok(a) => a,
+        Err(e) => return cx.print(vec![err("plays", e)]),
+    };
+    // A pipe gets what has happened so far, and its end.
+    ask.once |= cx.batch();
+    let Some(feed) = pick(cx, &ask).await else {
+        return;
+    };
+    let follow = feed.follow;
+    let ids: Vec<Option<String>> = feed.games.iter().map(|g| g.game.game_id.clone()).collect();
+    let feed = RefCell::new(feed);
+    let done = Rc::new(Cell::new(false));
+    let stream = cx.stream();
+    let took = |news: News| {
+        // Read at each print: the screen may have been resized since the last.
+        let look = cx.st(|s| Look {
+            cols: s.cols,
+            origin: s.origin.clone(),
+            clock: Clock {
+                offset_min: s.tz_offset,
+                name: s.tz_name.clone(),
+            },
+        });
+        for i in news.read {
+            let feed = feed.borrow();
+            let g = &feed.games[i].game;
+            let id = g.game_id.clone();
+            cx.call_into(
+                stream,
+                "game_plays",
+                json!({ "date": g.game_date, "gameId": id }),
+                move |a| match a {
+                    Ok(data) => json!({ "event": "_read", "game": id, "data": data }),
+                    Err(f) => json!({ "event": "_unread", "game": id, "message": f.message }),
+                },
+            );
+        }
+        let feed = feed.borrow();
+        let doc: Doc = news
+            .lines
+            .iter()
+            .flat_map(|l| look.line(l, &feed))
+            .collect();
+        done.set(feed.done());
+        cx.live(if feed.done() {
+            vec![]
+        } else {
+            look.status(&feed)
+        });
+        if !doc.is_empty() {
+            cx.print(doc);
+        }
+    };
+    if follow {
+        cx.on_interrupt(Interrupt::Soft(Some((
+            "plays_stop",
+            json!({ "stream": stream }),
+        ))));
+        cx.call_into(
+            stream,
+            "plays",
+            json!({ "games": ids, "stream": stream }),
+            |a| match a {
+                Ok(_) => json!({ "event": "_ended" }),
+                Err(f) => json!({ "event": "_ended", "message": f.message }),
+            },
+        );
+        cx.call_into(
+            stream,
+            "sleep",
+            json!({ "ms": UP_WAIT_MS }),
+            |_| json!({ "event": "_late" }),
+        );
+        took(News::default());
+    } else {
+        cx.on_interrupt(Interrupt::Soft(None));
+        let news = feed.borrow_mut().start();
+        took(news);
+    }
+    let over = done.clone();
+    let ends = Box::pin(poll_fn(move |_| {
+        if over.get() {
+            Poll::Ready(Ok(Value::Null))
+        } else {
+            Poll::Pending
+        }
+    }));
+    let reading = cx.read_stream(stream, ends, |e| {
+        if done.get() {
+            return;
+        }
+        let news = feed.borrow_mut().event(&e);
+        took(news);
+    });
+    if cx.or_stop(reading).await.is_none() {
+        cx.st_mut(|st| st.streams.remove(&stream));
+        return cx.land(vec![note("^C · stopped")]);
+    }
+    if follow && feed.borrow().follow {
+        cx.tell("plays_stop", json!({ "stream": stream }));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::testing::Term;
+    use super::*;
+
+    const WEMBY: i64 = 1641705;
+    const CASTLE: i64 = 1642264;
+    const FLAGG: i64 = 1642843;
+    const GAME: &str = "0022600400";
+
+    fn play(id: i64, team: &str, who: (i64, &str), words: &str, points: i64) -> Value {
+        json!({
+            "play_id": id, "position": id * 10, "period": 3, "clock": "PT07M23.00S",
+            "kind": if points == 2 { "2pt" } else { "rebound" }, "team": team, "player_id": who.0, "player": who.1,
+            "words": words, "note": null, "made": null, "points": points,
+            "away_score": 70 + id, "home_score": 71, "players": [who.0],
+        })
+    }
+
+    fn dunk(id: i64) -> Value {
+        let mut p = play(
+            id,
+            "SAS",
+            (WEMBY, "V. Wembanyama"),
+            "makes alley-oop dunk",
+            2,
+        );
+        p["note"] = json!("24 pts, S. Castle assist");
+        p["players"] = json!([WEMBY, CASTLE]);
+        p
+    }
+
+    fn board(id: i64) -> Value {
+        play(id, "DAL", (FLAGG, "C. Flagg"), "defensive rebound", 0)
+    }
+
+    fn sub(id: i64, team: &str, who: (i64, &str), words: &str) -> Value {
+        let mut p = play(id, team, who, words, 0);
+        p["kind"] = json!("substitution");
+        p
+    }
+
+    fn change(rev: i64, plays: &[Value], gone: &[i64], last: bool) -> Value {
+        json!({ "event": "plays", "data": {
+            "game_id": GAME, "game_date": "2026-12-22", "rev": rev, "final": last, "plays": plays, "gone": gone,
+        }})
+    }
+
+    fn game(id: &str, away: &str, home: &str, status: &str) -> Value {
+        json!({
+            "game_id": id, "game_date": "2026-12-22", "away_team": away, "home_team": home,
+            "away_score": 78, "home_score": 71, "status": status, "start_time_et": "19:30",
+        })
+    }
+
+    fn player(name: &str, nba: i64, team: &str, r#where: &str) -> Value {
+        json!({ "name": name, "team": team, "pos": "C", "nbaId": nba, "espnId": nba, "where": r#where })
+    }
+
+    /// A shell in a team's folder, with tonight's games; its first plays are `plays` at rev 40.
+    fn term(games: Value, plays: Vec<Value>) -> Term {
+        let mut t = Term::new();
+        t.host.answer("week", |_| {
+            Ok(json!({
+                "teamId": 7, "label": "Paint Beasts · week 10", "days": [],
+                "you": { "name": "Paint Beasts" }, "opp": { "name": "Lvl. 9 Ogres" },
+                "players": [
+                    player("Victor Wembanyama", WEMBY, "SAS", "roster"),
+                    player("Cooper Flagg", FLAGG, "DAL", "opp"),
+                    player("Coby White", 1629632, "CHI", "fa"),
+                ],
+            }))
+        });
+        t.host.answer("games", move |_| {
+            Ok(json!({ "date": "2026-12-22", "games": games }))
+        });
+        t.host.answer("game_plays", move |a| {
+            Ok(match a["gameId"].as_str() {
+                Some(GAME) => json!({ "game_id": GAME, "rev": 40, "final": false, "plays": plays }),
+                _ => json!({ "rev": 0, "final": false, "plays": [] }),
+            })
+        });
+        t.host.hold("plays");
+        t.host.hold("sleep");
+        t.shell.set_world(
+            serde_json::from_value(json!({
+                "teams": [{ "id": 7, "name": "Paint Beasts" }], "signedIn": true, "user": "u1",
+                "page": { "label": "Week", "team": 7 },
+            }))
+            .unwrap(),
+        );
+        t.flush();
+        t
+    }
+
+    fn one_game() -> Value {
+        json!([game(GAME, "SAS", "DAL", "in_progress")])
+    }
+
+    fn stream(t: &Term) -> u32 {
+        t.host.calls_of("plays").last().expect("a stream")["stream"]
+            .as_u64()
+            .unwrap() as u32
+    }
+
+    fn push(t: &mut Term, e: Value) {
+        let s = stream(t);
+        t.shell.event(s, e);
+        t.flush();
+    }
+
+    fn up(t: &mut Term) {
+        push(t, json!({ "event": "_up" }));
+    }
+
+    #[test]
+    fn what_was_asked() {
+        let ask = |line: &str| parse(&super::super::paths::tokenize(line));
+        let wemby = ask("wemby -n 20 --scoring").unwrap();
+        assert_eq!(
+            (wemby.name.as_str(), wemby.past, wemby.scoring),
+            ("wemby", Some(20), true)
+        );
+        assert_eq!(ask("-n5 --once").unwrap().past, Some(5));
+        assert_eq!(
+            ask("\"victor wembanyama\"").unwrap().name,
+            "victor wembanyama"
+        );
+        assert!(ask("wemby -n").is_err());
+        assert!(ask("wemby -n lots").is_err());
+        assert!(ask("--every").unwrap_err().starts_with("no flag --every"));
+        assert!(ask("--all --scoring").is_err());
+    }
+
+    #[test]
+    fn what_the_league_fills_in() {
+        assert!(fills_in("misses three", "misses 26-ft step-back three"));
+        assert!(fills_in("misses 25-ft three", "misses 26-ft three"));
+        assert!(fills_in("foul", "shooting foul"));
+        assert!(fills_in("turnover", "turnover, bad pass out of bounds"));
+        assert!(!fills_in("offensive rebound", "defensive rebound"));
+        assert!(!fills_in("makes layup", "misses layup"));
+        assert!(!fills_in(
+            "makes free throw 1 of 2",
+            "misses free throw 1 of 2"
+        ));
+    }
+
+    #[test]
+    fn teams_and_games_by_name() {
+        let code = |n: &str| team_of(n).map(|t| t.code);
+        assert_eq!(code("SAS"), Some("SAS"));
+        assert_eq!(code("the spurs"), Some("SAS"));
+        assert_eq!(code("san antonio"), Some("SAS"));
+        assert_eq!(code("Golden State Warriors"), Some("GSW"));
+        assert_eq!(code("gs"), Some("GSW"));
+        assert_eq!(code("los angeles"), None, "two teams");
+        assert_eq!(code("wemby"), None);
+        let pair = |n: &str| pair_of(n).map(|(a, b)| (a.code, b.code));
+        for n in [
+            "sas@dal",
+            "spurs at mavs",
+            "sas dal",
+            "SAS-DAL",
+            "san antonio vs. dallas",
+        ] {
+            assert_eq!(pair(n), Some(("SAS", "DAL")), "{n}");
+        }
+        assert_eq!(pair("shai gilgeous-alexander"), None);
+        assert_eq!(pair("spurs spurs"), None);
+    }
+
+    #[test]
+    fn a_change_is_laid_over_the_one_before_it() {
+        let of = |v: Value| serde_json::from_value::<Change>(v["data"].clone()).unwrap();
+        let held: Plays =
+            serde_json::from_value(json!({ "rev": 4, "plays": [board(1), dunk(2)] })).unwrap();
+        assert_eq!(
+            lay(&held, &of(change(4, &[board(3)], &[], false))),
+            Laid::Held
+        );
+        assert_eq!(
+            lay(&held, &of(change(6, &[board(3)], &[], false))),
+            Laid::Missed
+        );
+        let mut late = board(5);
+        late["position"] = json!(15);
+        let Laid::Next(next) = lay(&held, &of(change(5, &[late, dunk(3)], &[2], true))) else {
+            panic!("the next one")
+        };
+        let ids: Vec<i64> = next.plays.iter().map(|p| p.play_id).collect();
+        assert_eq!((next.rev, next.r#final, ids), (5, true, vec![1, 5, 3]));
+    }
+
+    #[test]
+    fn follows_a_players_game() {
+        let mut t = term(one_game(), vec![board(1), dunk(2)]);
+        t.run("plays wembanyama");
+        assert_eq!(t.host.calls_of("plays")[0]["games"], json!([GAME]));
+        assert!(
+            t.host.calls_of("game_plays").is_empty(),
+            "the stream comes up first"
+        );
+        up(&mut t);
+        assert_eq!(
+            t.host.calls_of("game_plays"),
+            vec![json!({ "date": "2026-12-22", "gameId": GAME })]
+        );
+        let all = t.all();
+        assert!(all.contains("  SAS at DAL · Q3 7:23 · 72–71"), "{all}");
+        assert!(
+            all.contains("  Q3   7:23  DAL           C. Flagg defensive rebound"),
+            "{all}"
+        );
+        assert!(
+            all.contains(
+                "  Q3   7:23  SAS  72–71    V. Wembanyama makes alley-oop dunk · 24 pts, S."
+            ),
+            "{all}"
+        );
+        assert!(
+            all.contains("● Q3 7:23 · SAS 72 DAL 71 · ⌃C stops"),
+            "{all}"
+        );
+        // The next change prints what is new, and nothing twice.
+        push(&mut t, change(41, &[board(3)], &[], false));
+        push(&mut t, change(41, &[board(3)], &[], false));
+        assert_eq!(t.all().matches("C. Flagg defensive rebound").count(), 2);
+        assert_eq!(
+            t.host.calls_of("game_plays").len(),
+            1,
+            "no read for a pushed change"
+        );
+        // The game's end ends it, and the stream.
+        push(&mut t, change(42, &[dunk(9)], &[], true));
+        let all = t.all();
+        assert!(all.contains("  Final  SAS 79 DAL 71"), "{all}");
+        assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯");
+        assert_eq!(t.host.calls_of("plays_stop").len(), 1);
+    }
+
+    #[test]
+    fn a_correction_is_printed_only_when_what_happened_changed() {
+        let mut t = term(one_game(), vec![board(1), dunk(2)]);
+        t.run("plays spurs -n 1");
+        up(&mut t);
+        // His total, the score after it and its place moved: the same dunk.
+        let mut same = dunk(2);
+        same["note"] = json!("22 pts, S. Castle assist");
+        same["away_score"] = json!(70);
+        same["position"] = json!(21);
+        push(&mut t, change(41, &[same], &[], false));
+        assert!(!t.all().contains("corrected"), "{}", t.all());
+        // Nor is it one when the league fills in what it wrote down in a hurry, or measures again.
+        let mut filled = dunk(2);
+        filled["words"] = json!("makes 2-ft driving alley-oop dunk");
+        push(&mut t, change(42, &[filled], &[], false));
+        assert!(!t.all().contains("corrected"), "{}", t.all());
+        let mut other = dunk(2);
+        other["words"] = json!("makes tip layup");
+        push(&mut t, change(43, &[other], &[], false));
+        assert!(
+            t.all().contains("corrected: V. Wembanyama makes tip layup"),
+            "{}",
+            t.all()
+        );
+        // One from before what was printed was never on screen.
+        let mut old = board(1);
+        old["words"] = json!("offensive rebound");
+        push(&mut t, change(44, &[old], &[], false));
+        assert!(!t.all().contains("offensive rebound"));
+        push(&mut t, change(45, &[], &[1], false));
+        assert!(!t.all().contains("taken back"));
+        push(&mut t, change(46, &[], &[2], false));
+        assert!(
+            t.all()
+                .contains("  Q3   7:23  SAS           taken back: V. Wembanyama makes tip layup"),
+            "{}",
+            t.all()
+        );
+    }
+
+    #[test]
+    fn a_missed_change_reads_the_game_again() {
+        let mut t = term(one_game(), vec![board(1)]);
+        t.run("plays spurs");
+        up(&mut t);
+        t.host.answer("game_plays", |_| {
+            Ok(json!({ "rev": 42, "final": false, "plays": [board(1), dunk(2), board(3)] }))
+        });
+        // 41 never came.
+        push(&mut t, change(42, &[board(3)], &[], false));
+        assert_eq!(t.host.calls_of("game_plays").len(), 2);
+        assert_eq!(t.all().matches("makes alley-oop dunk").count(), 1);
+        assert_eq!(t.all().matches("C. Flagg defensive").count(), 2);
+        // A read still behind the push isn't asked for in a loop: the next change asks again.
+        push(&mut t, change(50, &[board(4)], &[], false));
+        assert_eq!(t.host.calls_of("game_plays").len(), 3);
+        push(&mut t, change(51, &[board(5)], &[], false));
+        assert_eq!(t.host.calls_of("game_plays").len(), 4);
+    }
+
+    #[test]
+    fn a_dropped_stream_reads_the_game_again_once_it_is_back() {
+        let mut t = term(one_game(), vec![board(1)]);
+        t.run("plays spurs");
+        up(&mut t);
+        push(&mut t, json!({ "event": "_lost" }));
+        assert!(t.all().contains("the stream dropped: reconnecting"));
+        assert_eq!(t.host.calls_of("game_plays").len(), 1);
+        t.host.answer("game_plays", |_| {
+            Ok(json!({ "rev": 60, "final": true, "plays": [board(1), dunk(2)] }))
+        });
+        up(&mut t);
+        let all = t.all();
+        assert!(
+            all.contains("makes alley-oop dunk") && all.contains("Final  SAS 72 DAL 71"),
+            "{all}"
+        );
+        assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯");
+    }
+
+    #[test]
+    fn a_stream_that_never_comes_up_still_shows_the_past() {
+        let mut t = term(one_game(), vec![dunk(2)]);
+        t.run("plays spurs");
+        t.host.release("sleep", Ok(Value::Null));
+        t.flush();
+        assert!(t.all().contains("makes alley-oop dunk"), "{}", t.all());
+        // Up at last: what came in between is read.
+        up(&mut t);
+        assert_eq!(t.host.calls_of("game_plays").len(), 2);
+        assert_eq!(t.all().matches("makes alley-oop dunk").count(), 1);
+        // A host that can't stream says so, after the past plays.
+        let mut t = term(one_game(), vec![dunk(2)]);
+        t.run("plays spurs");
+        t.host
+            .release("plays", Err(Failure::new("plays aren't pushed here")));
+        t.flush();
+        let all = t.all();
+        let past = all.find("makes alley-oop dunk").expect("the past plays");
+        let why = all.find("plays aren't pushed here: run it again for what comes next");
+        assert!(why.is_some_and(|at| at > past), "{all}");
+        assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯");
+    }
+
+    #[test]
+    fn ctrl_c_stops_it() {
+        let mut t = term(one_game(), vec![dunk(2)]);
+        t.run("plays spurs");
+        up(&mut t);
+        let s = stream(&t);
+        t.keys("\x03");
+        assert_eq!(t.host.calls_of("plays_stop"), vec![json!({ "stream": s })]);
+        assert!(t.all().contains("^C · stopped"));
+        assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯");
+        // What was on its way is dropped.
+        t.shell.event(s, change(41, &[board(3)], &[], false));
+        t.flush();
+        assert!(!t.all().contains("C. Flagg"));
+        t.run("pwd");
+        assert!(t.all().contains("/week/paint-beasts\n"));
+    }
+
+    #[test]
+    fn a_team_folder_follows_the_matchup() {
+        let games = json!([
+            game("0022600399", "CHI", "MIA", "final"),
+            game(GAME, "SAS", "DAL", "in_progress"),
+            game("0022600401", "LAL", "GSW", "scheduled"),
+        ]);
+        let nobody = play(3, "DAL", (202681, "K. Irving"), "misses three", 0);
+        let mut t = term(games, vec![board(1), nobody.clone()]);
+        t.run("plays");
+        assert_eq!(
+            t.host.calls_of("plays")[0]["games"],
+            json!([GAME, "0022600401"]),
+            "not the one that is over"
+        );
+        up(&mut t);
+        assert_eq!(
+            t.host.calls_of("game_plays").len(),
+            1,
+            "nothing to read before a tip"
+        );
+        let all = t.all();
+        assert!(all.contains("  Final  CHI 78 MIA 71"), "{all}");
+        assert!(
+            all.contains("  Q3   7:23  theirs  C. Flagg defensive rebound\n"),
+            "{all}"
+        );
+        assert!(!all.contains("K. Irving"), "{all}");
+        assert!(all.contains("  To tip  LAL at GSW 12:30 AM"), "{all}");
+        assert!(all.contains("● 1 game on · 1 to tip · ⌃C stops"), "{all}");
+        let mut both = dunk(4);
+        both["players"] = json!([WEMBY, FLAGG]);
+        both["note"] = json!("drawn by Flagg");
+        push(&mut t, change(41, &[both], &[], false));
+        let all = t.all();
+        assert!(
+            all.contains(
+                "  Q3   7:23  both    V. Wembanyama makes alley-oop dunk · drawn by Flagg ·\n                     SAS 74 DAL 71"
+            ),
+            "{all}"
+        );
+        let mut his = play(5, "SAS", (CASTLE, "S. Castle"), "makes cutting layup", 2);
+        his["players"] = json!([CASTLE, WEMBY]);
+        push(&mut t, change(42, &[his], &[], false));
+        assert!(
+            t.all()
+                .contains("  Q3   7:23  yours   S. Castle makes cutting layup · SAS 75 DAL 71"),
+            "{}",
+            t.all()
+        );
+    }
+
+    #[test]
+    fn elsewhere_it_is_the_scoring_plays_of_every_game() {
+        let mut t = term(one_game(), vec![board(1), dunk(2)]);
+        t.run("cd /scout").run("plays");
+        up(&mut t);
+        let all = t.all();
+        assert!(all.contains("  SAS at DAL · Q3 7:23 · 72–71"), "{all}");
+        assert!(
+            all.contains("  Q3   7:23  SAS  V. Wembanyama makes alley-oop dunk"),
+            "{all}"
+        );
+        assert!(!all.contains("C. Flagg"), "{all}");
+        // A basket the league waved off is no scoring play any more: it was printed, so it is said.
+        let mut off = dunk(2);
+        off["words"] = json!("misses alley-oop dunk");
+        off["points"] = json!(0);
+        push(&mut t, change(41, &[off, board(3)], &[], false));
+        let all = t.all();
+        assert!(
+            all.contains("corrected: V. Wembanyama misses alley-oop dunk"),
+            "{all}"
+        );
+        assert!(!all.contains("C. Flagg"), "{all}");
+        t.keys("\x03").run("plays --all");
+        up(&mut t);
+        assert!(
+            t.all().contains("C. Flagg defensive rebound"),
+            "{}",
+            t.all()
+        );
+    }
+
+    #[test]
+    fn the_latest_game_when_there_is_none_tonight() {
+        let mut t = term(json!([]), vec![dunk(2)]);
+        t.host.answer("games", |a| {
+            Ok(match a["date"].as_str() {
+                None => json!({ "date": "2026-12-22", "games": [] }),
+                Some(d) => {
+                    let mut g = game(GAME, "SAS", "DAL", "final");
+                    g["game_date"] = json!(d);
+                    json!({ "date": d, "games": [g] })
+                }
+            })
+        });
+        t.host.answer("team_games", |a| {
+            assert_eq!(a["team"], "SAS");
+            Ok(json!({ "schedule": [
+                { "date": "2026-12-18", "opponent": "LAL", "status": "final" },
+                { "date": "2026-12-20", "opponent": "DAL", "status": "final" },
+                { "date": "2026-12-23", "opponent": "HOU", "status": "scheduled" },
+            ] }))
+        });
+        t.host.answer("game_plays", |a| {
+            assert_eq!(a["date"], "2026-12-20");
+            Ok(json!({ "rev": 300, "final": true, "plays": [dunk(2)] }))
+        });
+        t.run("plays wembanyama");
+        let all = t.all();
+        assert!(all.contains("  SAS at DAL · Dec 20"), "{all}");
+        assert!(all.contains("Final  SAS 72 DAL 71"), "{all}");
+        assert!(t.host.calls_of("plays").is_empty(), "nothing to follow");
+        t.run("plays spurs hawks");
+        assert!(t
+            .all()
+            .contains("plays: the Spurs and the Hawks haven't met this season"));
+        t.run("cd /").run("plays");
+        assert!(t.all().contains("no games tonight"));
+    }
+
+    #[test]
+    fn once_reads_and_stops() {
+        let mut t = term(one_game(), vec![board(1), dunk(2)]);
+        t.run("plays wembanyama --once --scoring");
+        let all = t.all();
+        assert!(
+            all.contains("makes alley-oop dunk") && !all.contains("C. Flagg"),
+            "{all}"
+        );
+        assert!(t.host.calls_of("plays").is_empty());
+        assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯");
+        t.host
+            .answer("game_plays", |_| Err(Failure::new("the API is down")));
+        t.run("plays wembanyama --once");
+        assert!(
+            t.all()
+                .contains("plays: SAS at DAL's plays can't be read: the API is down"),
+            "{}",
+            t.all()
+        );
+    }
+
+    #[test]
+    fn substitutions_share_a_line_by_side() {
+        let subs = vec![
+            sub(1, "SAS", (WEMBY, "V. Wembanyama"), "checks out"),
+            sub(2, "DAL", (FLAGG, "C. Flagg"), "checks in"),
+            sub(3, "SAS", (1, "L. Kornet"), "checks in"),
+            sub(4, "DAL", (2, "K. Irving"), "checks out"),
+            dunk(5),
+        ];
+        let mut t = term(one_game(), subs);
+        t.run("plays spurs --once -n 2");
+        let all = t.all();
+        assert!(all.contains("in C. Flagg · out K. Irving"), "{all}");
+        assert!(
+            !all.contains("L. Kornet"),
+            "two lines, a side's substitutions one of them: {all}"
+        );
+        t.run("plays spurs --once");
+        assert!(
+            t.all().contains("in L. Kornet · out V. Wembanyama"),
+            "{}",
+            t.all()
+        );
+    }
+
+    #[test]
+    fn tab_and_help() {
+        let mut t = term(one_game(), vec![]);
+        t.keys("plays wem\t");
+        assert_eq!(
+            t.cursor_row().1,
+            "/week/paint-beasts ❯ plays Victor Wembanyama"
+        );
+        t.keys("\x15plays spu\t");
+        assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯ plays Spurs");
+        t.keys(" --o\t");
+        assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯ plays Spurs --once");
+        // The matchup's players come before the teams, and no free agent does.
+        t.keys("\x15plays \t");
+        let all = t.all();
+        assert!(all.contains("❯ plays Victor Wembanyama"), "{all}");
+        assert!(
+            all.contains("Hawks") && !all.contains("Coby White"),
+            "{all}"
+        );
+        t.keys("\x1b").keys("\x15").run("help plays");
+        let all = t.all();
+        assert!(
+            all.contains("--scoring") && all.contains("plays wembanyama"),
+            "{all}"
+        );
+    }
+
+    #[test]
+    fn clocks_and_days() {
+        assert_eq!(clock_text("PT07M23.00S"), "7:23");
+        assert_eq!(clock_text("PT00M04.50S"), "0:04");
+        assert_eq!(period_name(6), "2OT");
+        assert_eq!(day_text("2026-12-20"), "Dec 20");
+        assert_eq!(
+            eastern("2026-12-22", "19:30").unwrap(),
+            "2026-12-22T19:30:00-05:00"
+        );
+        // The clocks change on March 14 and November 7 in 2027.
+        assert!(eastern("2027-03-13", "19:30").unwrap().ends_with("-05:00"));
+        assert!(eastern("2027-03-14", "19:30").unwrap().ends_with("-04:00"));
+        assert!(eastern("2026-10-31", "19:30").unwrap().ends_with("-04:00"));
+        assert!(eastern("2026-11-01", "19:30").unwrap().ends_with("-05:00"));
+        assert_eq!(surname("Jaime Jaquez Jr."), "jaquez");
+        assert_eq!(surname("Victor Wembanyama"), "wembanyama");
+    }
+
+    #[test]
+    fn words_wrap_under_themselves() {
+        let text = |doc: &Doc| super::super::print::text(&super::super::print::paint(doc, 40));
+        let doc = hang(
+            vec![dim("  Q3  ")],
+            vec![plain("one two "), dim("three four five six seven eight")],
+            40,
+        );
+        assert_eq!(
+            text(&doc),
+            ["  Q3  one two three four five six seven", "      eight"]
+        );
+        let doc = hang(
+            vec![dim(" ".repeat(20))],
+            vec![plain("a wider lead gives way here")],
+            40,
+        );
+        assert_eq!(text(&doc)[1].trim_end(), "    way here");
+        // A score stays on one row, and so does a comma with the name before it.
+        let doc = hang(
+            vec![dim("  Q3  ")],
+            vec![
+                plain("makes a short tip layup · "),
+                whole(plain("SAS 60 DAL 64")),
+                dim(", "),
+                dim("then more"),
+            ],
+            40,
+        );
+        assert_eq!(
+            text(&doc),
+            [
+                "  Q3  makes a short tip layup ·",
+                "      SAS 60 DAL 64, then more"
+            ]
+        );
+    }
+}

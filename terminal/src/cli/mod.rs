@@ -8,8 +8,8 @@
 //! ```
 //!
 //! A line on its own starts where the prompt was left (`cv cd finest`, then `cv ls`), prints plain
-//! text into a pipe, and exits with 1 when it failed. `CV_API` points cv at another API, and
-//! `CV_APP` at another app.
+//! text into a pipe, and exits with 1 when it failed. `CV_API` points cv at another API,
+//! `CV_WIRE` at another live wire (what `plays` follows), and `CV_APP` at another app.
 
 mod api;
 mod browser;
