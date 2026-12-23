@@ -156,8 +156,10 @@ impl Failure {
 /// | `dime_settle` | `{conversationId}` | nothing: the chat's turn ended (the app rereads it) |
 /// | `games` | `{date}` (null: tonight, by the NBA's day) | the API's games of that date |
 /// | `team_games` | `{team}` (`SAS`) | the API's schedule of that team, the whole season, or null |
+/// | `game_detail` | `{date, gameId}` | the API's read of that game (its score by period, its score's history, its box lines), or null |
+/// | `team_live` | `{team}` (`SAS`) | the API's read of that team's next game, with who may miss it, or null |
 /// | `game_plays` | `{date, gameId}` | the API's plays of that game (`{rev, final, plays}`), or null |
-/// | `plays` | `{games, stream}` (game ids) | nothing, once stopped: holds the live wire's stream of those games' plays, and reconnects it when it drops; through [`Shell::event`] come `{"event": "_up"}` each time it is up (the shell then reads the games), `{"event": "_lost"}` when it drops, and `{"event": "plays", "data": …}` with each change as the wire sent it |
+/// | `plays` | `{games, sheet, stream}` (game ids) | nothing, once stopped: holds the live wire's stream of those games' plays (with `sheet`, of the night's scores and lines too), and reconnects it when it drops; through [`Shell::event`] come `{"event": "_up"}` each time it is up (the shell then reads the games), `{"event": "_lost"}` when it drops, and `{"event": "plays", "data": …}` with each change as the wire sent it (of the sheet: `snapshot`, `lines` and `final`) |
 /// | `plays_stop` | `{stream}` | nothing: stop that stream |
 /// | `nav` | `{path, href, teamId, day}` | nothing, or a failure: move the page (the command line opens it in a browser) |
 /// | `open` | `{name, nbaId, espnId}` | `{where}`: open a player (the stats pane, Scout, a browser) |

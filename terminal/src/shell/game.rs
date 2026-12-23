@@ -16,8 +16,7 @@ use super::cmds::{name_player, read_stats, read_team};
 use super::dime::Clock;
 use super::game_view::{GameView, Want};
 use super::paths::{
-    all_players, fold, player_note, tab_players, Candidate, CompleteIn, Completion, ShellPlayer,
-    Where,
+    all_players, fold, tab_players, Candidate, CompleteIn, Completion, ShellPlayer, Where, PICK_MAX,
 };
 use super::plays::{
     self, day_text, game_for, night, pair_of, result, team_of, Game, Look, Night, People, Person,
@@ -31,6 +30,12 @@ use crate::data::ViewInput;
 const KINDS: [(&str, &str); 2] = [
     ("game", "a game: tonight's, or a team's or player's, live"),
     ("player", "a player's season"),
+];
+
+/// The nights Tab offers after a game's name; any date does.
+const NIGHTS: [(&str, &str); 2] = [
+    ("yesterday", "the night before"),
+    ("tomorrow", "the next night"),
 ];
 
 // ---------------------------------------------------------------------------
@@ -466,66 +471,343 @@ fn answered(
 // Tab
 // ---------------------------------------------------------------------------
 
-/// What Tab offers after `view`: the two kinds, the NBA's teams and the players its week names; after
-/// `view player` the players alone. `arg` is where the words after the command start.
+/// What Tab offers after `view`: the two kinds, the players its week names and the NBA's teams;
+/// after `view player` every player of the week alone, and after a game's name another night.
+/// `arg` is where the words after the command start, `word` the one at the caret.
 pub(super) fn complete(c: &CompleteIn, arg: usize, word: usize) -> Option<Completion> {
-    let typed = &c.line[arg..];
-    let (kind, rest) = match typed.split_once(' ') {
-        Some((k, _)) if KINDS.iter().any(|(n, _)| *n == fold(k)) => {
-            let rest =
-                arg + k.len() + (typed.len() - k.len() - typed[k.len()..].trim_start().len());
-            (Some(fold(k)), rest)
-        }
-        _ => (None, arg),
+    let listed = |start: usize, candidates: Vec<Candidate>| {
+        (!candidates.is_empty()).then_some(Completion { start, candidates })
     };
-    if kind.as_deref() == Some("player") {
-        let q = &c.line[rest..];
+    let offer = |list: &[(&str, &str)], typed: &str| -> Vec<Candidate> {
+        let begins = |(w, _): &&(&str, &str)| w.starts_with(typed) && *w != typed;
+        let of = |(w, about): &(&str, &str)| Candidate {
+            value: format!("{w} "),
+            label: (*w).into(),
+            note: Some((*about).into()),
+        };
+        list.iter().filter(begins).map(of).collect()
+    };
+    let typed = &c.line[arg..];
+    let kind = typed.split_once(' ').and_then(|(k, _)| {
+        let k = fold(k);
+        KINDS.iter().find(|(n, _)| *n == k).map(|(n, _)| *n)
+    });
+    // Where the name starts: after the kind, if one is there.
+    let from = match kind {
+        Some(k) => arg + typed.len() - typed[k.len()..].trim_start().len(),
+        None => arg,
+    };
+    let q = fold(c.line[from..].trim_start_matches(['"', '\'']));
+    if kind == Some("player") {
         let hits = if q.trim().is_empty() {
             all_players(c.players)
         } else {
-            tab_players(c.players, q)
+            tab_players(c.players, &q)
         };
-        let candidates: Vec<Candidate> = hits
-            .into_iter()
-            .take(super::paths::PICK_MAX)
-            .map(|p| Candidate {
-                value: p.name.clone(),
-                label: p.name.clone(),
-                note: Some(player_note(p)),
-            })
-            .collect();
-        return (!candidates.is_empty()).then_some(Completion {
-            start: rest,
-            candidates,
+        return listed(
+            from,
+            hits.into_iter().map(plays::player).take(PICK_MAX).collect(),
+        );
+    }
+    // A name that stands on its own, or `game` alone, is followed by a night.
+    let word = word.max(from);
+    let before = c.line[from..word].trim().trim_matches(['"', '\'']);
+    let whole = |p: &ShellPlayer| fold(&p.name) == fold(before);
+    if team_of(before).is_some() || pair_of(before).is_some() || c.players.iter().any(whole) {
+        return listed(word, offer(&NIGHTS, &fold(&c.line[word..])));
+    }
+    let (players, teams) = plays::names(c, &q);
+    let kinds = if kind.is_none() {
+        offer(&KINDS, &q)
+    } else {
+        vec![]
+    };
+    let nights = if kind.is_some() && !q.is_empty() {
+        offer(&NIGHTS, &q)
+    } else {
+        vec![]
+    };
+    // With nothing typed, your matchup's players come before the league's teams; a word typed is a
+    // team's before it is letters inside a name.
+    let first = kinds.into_iter().chain(nights);
+    let all: Vec<Candidate> = if q.is_empty() {
+        first.chain(players).chain(teams).take(PICK_MAX).collect()
+    } else {
+        first.chain(teams).chain(players).take(PICK_MAX).collect()
+    };
+    listed(from, all)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::plays::tests::{
+        board, change, dunk, game, push, stream, term, up, FLAGG, GAME, WEMBY,
+    };
+    use super::super::testing::Term;
+    use super::super::Failure;
+    use super::*;
+
+    const EARLY: &str = "0022600399";
+    const LATE: &str = "0022600401";
+
+    fn line(id: i64, name: &str, team: &str, pts: i64) -> Value {
+        json!({ "player_id": id, "player_name": name, "team": team, "min": 28, "pts": pts, "fpts": pts * 2 })
+    }
+
+    /// Tonight: one over, one on, one to tip.
+    fn tonight() -> Term {
+        let mut to_tip = game(LATE, "LAL", "PHX", "scheduled");
+        to_tip["away_score"] = Value::Null;
+        to_tip["home_score"] = Value::Null;
+        let mut on = game(GAME, "SAS", "DAL", "in_progress");
+        on["period"] = json!(3);
+        on["game_clock"] = json!("PT07M23.00S");
+        let t = term(
+            json!([game(EARLY, "CHI", "BOS", "final"), on.clone(), to_tip]),
+            vec![dunk(1), board(2)],
+        );
+        t.host.answer("game_detail", move |a| {
+            let mut on = on.clone();
+            on["game_id"] = a["gameId"].clone();
+            Ok(json!({
+                "game": on, "home_periods": [25, 30, 16, 0], "away_periods": [30, 28, 20, 0],
+                "score_history": [], "lines_source": "live",
+                "lines": [line(WEMBY, "Victor Wembanyama", "SAS", 24), line(FLAGG, "Cooper Flagg", "DAL", 22)],
+            }))
         });
+        t.host.answer("stats", |_| {
+            Ok(json!({ "id": WEMBY, "name": "Victor Wembanyama", "team": "SAS", "games_played": 0 }))
+        });
+        t
     }
-    let names = plays::complete(c, rest, word.max(rest));
-    if kind.is_some() {
-        return names;
+
+    fn shown(t: &Term, text: &str) {
+        let s = t.screen().join("\n");
+        assert!(s.contains(text), "{text:?} in\n{s}");
     }
-    // A kind is offered while its first word is typed.
-    let q = fold(typed);
-    let kinds: Vec<Candidate> = KINDS
-        .iter()
-        .filter(|(k, _)| !typed.contains(' ') && k.starts_with(&q))
-        .map(|(k, about)| Candidate {
-            value: format!("{k} "),
-            label: (*k).into(),
-            note: Some((*about).into()),
-        })
-        .collect();
-    match names {
-        Some(names) if names.start == arg => {
-            let candidates = kinds.into_iter().chain(names.candidates).collect();
-            Some(Completion {
-                start: arg,
-                candidates,
-            })
+
+    #[test]
+    fn a_name_says_which_view() {
+        let ask = |line: &str| asked(&super::super::paths::tokenize(line));
+        let of = |name: &str, day: Option<&str>| Asked::Game {
+            name: name.into(),
+            day: day.map(str::to_string),
+        };
+        let him = |name: &str| Asked::Player(name.into());
+        assert_eq!(ask(""), Asked::Nothing);
+        assert_eq!(ask("wembanyama"), him("wembanyama"));
+        assert_eq!(ask("victor wembanyama"), him("victor wembanyama"));
+        assert_eq!(ask("spurs"), of("spurs", None));
+        assert_eq!(ask("sas@dal"), of("sas@dal", None));
+        assert_eq!(ask("spurs at mavs tue"), of("spurs at mavs", Some("tue")));
+        assert_eq!(ask("game"), of("", None));
+        assert_eq!(ask("game Yesterday"), of("", Some("yesterday")));
+        assert_eq!(ask("game wembanyama"), of("wembanyama", None));
+        // A night only a game has; a name that is both says which with a word before it.
+        assert_eq!(ask("wembanyama 12/20"), of("wembanyama", Some("12/20")));
+        assert_eq!(ask("washington"), of("washington", None));
+        assert_eq!(ask("player washington"), him("washington"));
+        for (word, day) in [
+            ("mon", true),
+            ("sund", true),
+            ("2026-12-20", true),
+            ("tomorrow", true),
+            ("76ers", false),
+            ("mo", false),
+            ("green", false),
+        ] {
+            assert_eq!(is_day(word), day, "{word}");
         }
-        Some(names) if kinds.is_empty() => Some(names),
-        _ => (!kinds.is_empty()).then_some(Completion {
-            start: arg,
-            candidates: kinds,
-        }),
+    }
+
+    #[test]
+    fn opens_the_game_that_is_on_and_follows_it() {
+        let mut t = tonight();
+        t.run("view game");
+        assert!(t.vt.screen().alternate_screen());
+        assert_eq!(t.host.calls_of("mode"), [json!({ "view": "SAS at DAL" })]);
+        assert_eq!(
+            t.host.calls_of("game_detail"),
+            [json!({ "date": "2026-12-22", "gameId": GAME })]
+        );
+        // One stream: the night's sheet, and every game's plays.
+        let s = stream(&t);
+        assert_eq!(
+            t.host.calls_of("plays"),
+            [json!({ "games": [EARLY, GAME, LATE], "sheet": true, "stream": s })]
+        );
+        shown(&t, "V. Wembanyama");
+        shown(&t, "Q3 7:23");
+        shown(&t, "makes alley-oop dunk");
+
+        up(&mut t);
+        let hot = json!({ "event": "lines", "data": { "game_date": "2026-12-22",
+            "games": [{ "game_id": GAME, "period": 3, "game_clock": "PT06M50.00S", "away_score": 81,
+                        "home_score": 71, "game_status": 2 }],
+            "lines": [{ "player_id": WEMBY, "player_name": "Victor Wembanyama", "game_id": GAME,
+                        "min": 29, "pts": 27, "fpts": 57 }] }});
+        push(&mut t, hot);
+        shown(&t, "SAS 81");
+        shown(&t, "Q3 6:50");
+        push(&mut t, change(41, &[board(3)], &[], false));
+        shown(&t, "● live");
+
+        // It leaves how the game stands, and lets go of the stream.
+        t.keys("q");
+        assert!(!t.vt.screen().alternate_screen());
+        assert_eq!(t.host.calls_of("plays_stop"), [json!({ "stream": s })]);
+        assert_eq!(
+            t.host.calls_of("mode").last(),
+            Some(&json!({ "view": null }))
+        );
+        let all = t.all();
+        assert!(all.contains("  SAS 81 DAL 71 · Q3 6:50 · Dec 22"), "{all}");
+        assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯");
+        // What comes after is nobody's.
+        t.shell.event(s, json!({ "event": "_lost" }));
+        t.flush();
+        assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯");
+    }
+
+    #[test]
+    fn a_players_season_opens_over_the_game() {
+        let mut t = tonight();
+        t.run("view spurs");
+        t.keys("\r");
+        assert_eq!(t.host.calls_of("stats"), [json!({ "nbaId": WEMBY })]);
+        shown(&t, "VICTOR WEMBANYAMA");
+        t.keys("q");
+        shown(&t, "Q3 7:23");
+        // ⌃C leaves from anywhere, the season too.
+        t.keys("\r").keys("\x03");
+        assert!(!t.vt.screen().alternate_screen());
+        assert_eq!(t.host.calls_of("plays_stop").len(), 1);
+        // One that can't be read is said, over the game.
+        t.host
+            .answer("stats", |_| Err(Failure::new("the API is down")));
+        t.run("view spurs").keys("\r");
+        shown(&t, "the API is down");
+        shown(&t, "Q3 7:23");
+    }
+
+    #[test]
+    fn a_player_named_has_the_cursor_and_stands_out() {
+        let mut t = tonight();
+        t.run("view game flagg");
+        assert_eq!(t.host.calls_of("mode"), [json!({ "view": "SAS at DAL" })]);
+        shown(&t, "▸Cooper Flagg");
+    }
+
+    #[test]
+    fn a_team_that_is_off_shows_its_last_game() {
+        let mut t = tonight();
+        t.host.answer("team_games", |a| {
+            assert_eq!(a["team"], "OKC");
+            Ok(json!({ "schedule": [
+                { "date": "2026-12-18", "opponent": "DEN", "status": "final" },
+                { "date": "2026-12-20", "opponent": "DET", "status": "final" },
+                { "date": "2026-12-23", "opponent": "MIN", "status": "scheduled" },
+            ] }))
+        });
+        let mut last = game("0022600380", "DET", "OKC", "final");
+        last["game_date"] = json!("2026-12-20");
+        t.host.answer("games", move |a| {
+            Ok(match a["date"].as_str() {
+                Some(d) => {
+                    json!({ "date": d, "games": [last] })
+                }
+                None => {
+                    json!({ "date": "2026-12-22", "games": [game(GAME, "SAS", "DAL", "in_progress")] })
+                }
+            })
+        });
+        t.run("view thunder");
+        assert_eq!(t.host.calls_of("mode"), [json!({ "view": "DET at OKC" })]);
+        // Nothing of it changes, so no stream is held.
+        assert!(t.host.calls_of("plays").is_empty());
+        shown(&t, "Dec 20");
+        t.keys("q");
+        assert!(t.host.calls_of("plays_stop").is_empty());
+        assert!(
+            t.all().contains("DET 78 OKC 71 · Final · Dec 20"),
+            "{}",
+            t.all()
+        );
+    }
+
+    #[test]
+    fn a_night_is_named_in_words() {
+        let mut t = tonight();
+        t.host.answer("terminal", |a| {
+            assert_eq!(a["query"], json!({ "when": "yesterday" }));
+            Ok(json!({ "date": "2026-12-21" }))
+        });
+        t.host.answer("games", |a| {
+            Ok(match a["date"].as_str() {
+                Some(d) => {
+                    json!({ "date": d, "games": [game("0022600390", "SAS", "NOP", "final")] })
+                }
+                None => json!({ "date": "2026-12-22", "games": [] }),
+            })
+        });
+        t.run("view game yesterday");
+        assert_eq!(t.host.calls_of("mode"), [json!({ "view": "SAS at NOP" })]);
+        t.keys("q").run("view lakers yesterday");
+        let all = t.all();
+        assert!(
+            all.contains("view: the Lakers don't play on Dec 21"),
+            "{all}"
+        );
+        // And a night with none says so.
+        t.run("view game");
+        let all = t.all();
+        assert!(all.contains("view: no games tonight"), "{all}");
+        assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯");
+    }
+
+    #[test]
+    fn alone_it_says_what_there_is_to_view() {
+        let mut t = tonight();
+        t.run("view");
+        let all = t.all();
+        assert!(all.contains("view wembanyama"), "{all}");
+        assert!(all.contains("view game"), "{all}");
+        assert!(t.host.calls_of("mode").is_empty());
+        t.run("clear").run("help view");
+        assert!(t.all().contains("view player washington"), "{}", t.all());
+    }
+
+    #[test]
+    fn a_lost_stream_is_read_around() {
+        let mut t = tonight();
+        t.run("view spurs");
+        up(&mut t);
+        let reads = t.host.calls_of("games").len();
+        push(&mut t, json!({ "event": "_lost" }));
+        assert_eq!(t.host.calls_of("sleep"), [json!({ "ms": 30_000 })]);
+        shown(&t, "connecting");
+        t.host.release("sleep", Ok(Value::Null));
+        t.host.hold("sleep");
+        t.flush();
+        assert_eq!(t.host.calls_of("games").len(), reads + 1);
+        assert_eq!(t.host.calls_of("sleep").len(), 2);
+        up(&mut t);
+        shown(&t, "● live");
+    }
+
+    #[test]
+    fn tab_names_games_and_players() {
+        let mut t = tonight();
+        let row = |t: &mut Term, keys: &str| {
+            t.keys("\x15").keys(keys);
+            t.cursor_row().1.replace("/week/paint-beasts ❯ ", "")
+        };
+        assert_eq!(row(&mut t, "view ga\t"), "view game");
+        assert!(row(&mut t, "view wem\t").starts_with("view Victor Wembanyama"));
+        assert!(row(&mut t, "view game spu\t").starts_with("view game Spurs"));
+        assert!(row(&mut t, "view Spurs y\t").starts_with("view Spurs yesterday"));
+        assert!(row(&mut t, "view player coo\t").starts_with("view player Cooper Flagg"));
+        // The kinds of play are `plays`' own.
+        assert_eq!(row(&mut t, "view game rebo\t"), "view game rebo");
     }
 }

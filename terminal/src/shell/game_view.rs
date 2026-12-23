@@ -23,8 +23,8 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use super::dime::epoch_seconds;
 use super::plays::{
-    clock_text, day_text, hang, lay, lines_of, now, period_name, said, team_of, Change, Game, Keep,
-    Kind, Laid, Line, Look, Night, People, Person, Plays, Side, KEPT,
+    clock_of, clock_text, day_text, hang, lay, lines_of, now, period_name, said, team_of, Change,
+    Game, Keep, Kind, Laid, Line, Look, Night, People, Person, Plays, Side, KEPT,
 };
 use super::print::{self, dim, plain, Seg};
 use crate::data::{PlayerStats, ViewInput};
@@ -100,6 +100,21 @@ impl Moment {
 
     fn margin(&self) -> i64 {
         self.away_score - self.home_score
+    }
+
+    /// The seconds of the game played by then. Without its clock, a period has just begun.
+    fn played(&self) -> u32 {
+        const QUARTER: u32 = 12 * 60;
+        const OVERTIME: u32 = 5 * 60;
+        let period = self.period.clamp(0, 20) as u32;
+        let before = period.saturating_sub(1);
+        let long = if period > 4 { OVERTIME } else { QUARTER };
+        let left = self.game_clock.as_deref().and_then(clock_of);
+        let left = left.map_or(long, |(m, s)| (m * 60 + s).min(long));
+        if period == 0 {
+            return 0;
+        }
+        before.min(4) * QUARTER + before.saturating_sub(4) * OVERTIME + long - left
     }
 }
 
@@ -1349,9 +1364,7 @@ impl GameView {
             }
             Key::Char('f') => {
                 self.picking = !self.picking;
-                if self.picking {
-                    self.show_plays();
-                }
+                self.focus = Pane::Plays;
             }
             Key::Esc => self.picking = false,
             Key::Char('0') => {
@@ -2347,7 +2360,11 @@ impl GameView {
                 f.render_widget(most(below), at(gutter.bottom() - 2));
             }
         }
-        let t: Vec<f64> = history.iter().map(|m| m.at() as f64).collect();
+        // By the game's own clock, which a correction can turn back: the line never goes back.
+        let mut t: Vec<f64> = history.iter().map(|m| f64::from(m.played())).collect();
+        for i in 1..t.len() {
+            t[i] = t[i].max(t[i - 1]);
+        }
         let last = history.len() - 1;
         let (from, to) = (t[0], t[last].max(t[0] + 1.0));
         // Each side has the room its lead needs, and some when it never led.
@@ -2358,13 +2375,6 @@ impl GameView {
         let at = self.moment.unwrap_or(last).min(last);
         let line: Vec<(f64, f64)> = t.iter().copied().zip(v.iter().copied()).collect();
         let zero = [(from, 0.0), (to, 0.0)];
-        // Where each period began.
-        let mut starts: Vec<(i64, f64)> = vec![];
-        for (m, t) in history.iter().zip(&t) {
-            if m.period > starts.last().map_or(0, |s| s.0) {
-                starts.push((m.period, *t));
-            }
-        }
         let rule = [(t[at], -bottom), (t[at], top)];
         let here = [(t[at], v[at])];
         let drawn = |data, color: Color| {
@@ -2392,7 +2402,13 @@ impl GameView {
             .y_axis(Axis::default().bounds([-bottom, top]));
         f.render_widget(chart, plot);
         let mut free = plot.x;
-        for (n, t) in starts {
+        // Where each period began.
+        for n in history[0].period.max(1)..=history[last].period {
+            let start = Moment {
+                period: n,
+                ..Default::default()
+            };
+            let t = f64::from(start.played()).clamp(from, to);
             let x = plot.x + ((t - from) / (to - from) * f64::from(plot.width - 1)) as u16;
             let name = period_name(n);
             let w = name.width() as u16;
@@ -2462,10 +2478,14 @@ impl GameView {
                 ("r", "reverse"),
                 ("⏎", "his season"),
                 ("p", "his plays"),
+                ("f", "filter plays"),
             ],
+            Pane::Plays if self.picking => {
+                vec![("1-9", "kinds"), ("0", "every play"), ("f", "done")]
+            }
             Pane::Plays => vec![
                 ("↑↓", "play"),
-                ("f", "which"),
+                ("f", "filter"),
                 ("t", "whose"),
                 ("p", "his plays"),
                 ("⏎", "his season"),
@@ -2554,4 +2574,630 @@ fn spans(b: &print::Block) -> Row<'static> {
         _ => &[],
     };
     Row::from_iter(segs.iter().map(|s| Span::styled(s.text.clone(), s.style)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ratatui::backend::TestBackend;
+    use ratatui::Terminal;
+    use serde_json::json;
+
+    const WEMBY: i64 = 1641705;
+    const CASTLE: i64 = 1642264;
+    const FLAGG: i64 = 1642843;
+    const GAME: &str = "0022600400";
+    const NEXT: &str = "0022600401";
+
+    fn game(id: &str, away: &str, home: &str, status: &str) -> Value {
+        json!({
+            "game_id": id, "game_date": "2026-12-22", "away_team": away, "home_team": home,
+            "away_score": if status == "scheduled" { None } else { Some(78) },
+            "home_score": if status == "scheduled" { None } else { Some(71) },
+            "status": status, "start_time_et": "19:30",
+        })
+    }
+
+    /// A line: minutes, points, rebounds, field goals made and tried, fantasy points.
+    fn line(who: (i64, &str), team: Option<&str>, n: [i64; 6]) -> Value {
+        json!({
+            "player_id": who.0, "player_name": who.1, "team": team, "game_id": GAME,
+            "min": n[0], "pts": n[1], "reb": n[2], "ast": 1, "stl": 1, "blk": 1, "tov": 1,
+            "fgm": n[3], "fga": n[4], "fg3m": 1, "ftm": 2, "fta": 3, "fpts": n[5],
+        })
+    }
+
+    fn moment(period: i64, clock: &str, away: i64, home: i64, status: i64) -> Value {
+        json!({
+            "period": period, "game_clock": clock, "away_score": away, "home_score": home,
+            "game_status": status, "home_win_chance": 0.28, "captured_at": "2026-12-23T01:00:00",
+        })
+    }
+
+    fn detail(status: &str, source: &str) -> Value {
+        let mut on = game(GAME, "SAS", "DAL", status);
+        on["period"] = json!(3);
+        on["game_clock"] = json!("PT07M23.00S");
+        json!({
+            "game": on,
+            "away_periods": [30, 28, 20, 0], "home_periods": [25, 30, 16, 0],
+            "score_history": [
+                { "period": null, "game_clock": "", "away_score": 0, "home_score": 0, "game_status": 2 },
+                moment(1, "PT12M00.00S", 0, 0, 2),
+                moment(1, "PT06M00.00S", 10, 14, 2),
+                moment(2, "PT06M00.00S", 40, 39, 2),
+                moment(3, "PT07M23.00S", 78, 71, if status == "final" { 3 } else { 2 }),
+            ],
+            "lines": [
+                line((WEMBY, "Victor Wembanyama"), Some("SAS"), [28, 24, 11, 9, 14, 52]),
+                line((CASTLE, "Stephon Castle"), Some("SAS"), [30, 15, 4, 9, 11, 33]),
+                line((2, "Devin Vassell"), Some("SAS"), [26, 15, 3, 4, 9, 21]),
+                line((FLAGG, "Cooper Flagg"), Some("DAL"), [31, 22, 8, 8, 17, 41]),
+            ],
+            "lines_source": source,
+        })
+    }
+
+    fn play(id: i64, period: i64, team: &str, who: (i64, &str), kind: &str, at: [i64; 3]) -> Value {
+        json!({
+            "play_id": id, "position": id * 10, "period": period, "clock": "PT07M23.00S",
+            "kind": kind, "team": team, "player_id": who.0, "player": who.1,
+            "words": format!("play {id}"), "points": at[0], "away_score": at[1],
+            "home_score": at[2], "players": [who.0],
+        })
+    }
+
+    /// Dallas in front, San Antonio past them, a rebound, a tie, and San Antonio in front again.
+    fn plays(rev: i64) -> Value {
+        let wemby = (WEMBY, "V. Wembanyama");
+        let flagg = (FLAGG, "C. Flagg");
+        json!({ "game_id": GAME, "rev": rev, "final": false, "plays": [
+            play(1, 1, "DAL", flagg, "2pt", [2, 0, 2]),
+            play(2, 1, "SAS", wemby, "3pt", [3, 3, 2]),
+            play(3, 1, "SAS", wemby, "rebound", [0, 3, 2]),
+            play(4, 2, "DAL", flagg, "freethrow", [1, 3, 3]),
+            play(5, 2, "SAS", wemby, "block", [0, 3, 3]),
+            play(6, 2, "SAS", (CASTLE, "S. Castle"), "2pt", [2, 5, 3]),
+        ]})
+    }
+
+    fn look() -> Look {
+        Look {
+            cols: 80,
+            origin: "https://cv.test".into(),
+            clock: super::super::dime::Clock {
+                offset_min: -360,
+                name: "CT".into(),
+            },
+        }
+    }
+
+    fn night(games: Vec<Value>, follow: bool) -> GameView {
+        let night = json!({ "date": "2026-12-22", "games": games });
+        let people = [(
+            WEMBY,
+            Person {
+                name: "Victor Wembanyama".into(),
+                side: Side::Yours,
+            },
+        )];
+        GameView::new(
+            serde_json::from_value(night).unwrap(),
+            0,
+            follow,
+            people.into(),
+            look(),
+        )
+    }
+
+    fn say(v: &mut GameView, event: &str, data: Value) {
+        v.event(&json!({ "event": event, "game": GAME, "data": data }));
+    }
+
+    fn sheet(status: i64, clock: &str, away: i64, home: i64, lines: Vec<Value>) -> Value {
+        json!({ "game_date": "2026-12-22", "lines": lines, "games": [{
+            "game_id": GAME, "period": 3, "game_clock": clock, "away_score": away,
+            "home_score": home, "game_status": status, "captured_at": "2026-12-23T01:05:00",
+        }]})
+    }
+
+    /// The game on, read, with its stream up.
+    fn live() -> GameView {
+        let mut v = night(
+            vec![
+                game(GAME, "SAS", "DAL", "in_progress"),
+                game(NEXT, "CHI", "BOS", "scheduled"),
+            ],
+            true,
+        );
+        assert_eq!(v.wants(), [Want::Detail(0), Want::Plays(0)]);
+        say(&mut v, "_detail", detail("in_progress", "live"));
+        say(&mut v, "_plays", plays(40));
+        say(&mut v, "_up", Value::Null);
+        // The plays may have moved while the stream was coming up; the lines were just asked for.
+        assert_eq!(v.wants(), [Want::Plays(0)]);
+        say(&mut v, "_plays", plays(40));
+        v
+    }
+
+    fn screen(v: &GameView, w: u16, h: u16) -> String {
+        let mut t = Terminal::new(TestBackend::new(w, h)).unwrap();
+        t.draw(|f| v.draw(f)).unwrap();
+        let buf = t.backend().buffer().clone();
+        let row = |y: u16| (0..w).map(|x| buf[(x, y)].symbol()).collect::<String>();
+        (0..h).map(row).collect::<Vec<_>>().join("\n")
+    }
+
+    fn keys(v: &mut GameView, keys: &str) {
+        for c in keys.chars() {
+            let key = match c {
+                '←' => Key::Left,
+                '→' => Key::Right,
+                '↑' => Key::Up,
+                '↓' => Key::Down,
+                '\t' => Key::Tab,
+                '\r' => Key::Enter,
+                '\x1b' => Key::Esc,
+                c => Key::Char(c),
+            };
+            assert_eq!(v.key(key), Flow::Go, "{c:?}");
+        }
+    }
+
+    fn names(v: &GameView, side: usize) -> Vec<&str> {
+        v.side(side)
+            .iter()
+            .map(|l| l.player_name.as_str())
+            .collect()
+    }
+
+    fn listed(v: &GameView) -> Vec<i64> {
+        let id = |i: &Item| match i {
+            Item::Line { id, .. } => Some(*id),
+            Item::Period { .. } => None,
+        };
+        v.items().iter().filter_map(id).collect()
+    }
+
+    #[test]
+    fn shows_all_of_a_live_game() {
+        let v = live();
+        let s = screen(&v, 180, 46);
+        for text in [
+            "▸SAS 78 DAL 71 Q3 7:23",
+            "CHI BOS 6:30 PM",
+            "San Antonio Spurs",
+            "SAS +7",
+            "SAS 72% to win",
+            "V. Wembanyama   28  24  11",
+            "9/14   2/3   52",
+            "Cooper Flagg",
+            "Plays",
+            "Margin",
+            "largest lead 7",
+            "● live",
+            "q close",
+        ] {
+            assert!(s.contains(text), "{text:?} in\n{s}");
+        }
+        // The total under each box, and the period that is on made up from the score.
+        assert!(s.contains("total               54"), "{s}");
+        assert_eq!(
+            v.held().periods().unwrap(),
+            [[30, 28, 20, 0], [25, 30, 16, 0]]
+        );
+    }
+
+    #[test]
+    fn a_box_sorts_by_any_column() {
+        let mut v = live();
+        let by = |v: &mut GameView, c: Col| {
+            v.sort = c;
+            names(v, 0)
+                .iter()
+                .map(|n| n.split(' ').next_back().unwrap())
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        assert_eq!(by(&mut v, Col::Fpts), "Wembanyama Castle Vassell");
+        assert_eq!(by(&mut v, Col::Min), "Castle Wembanyama Vassell");
+        // The same points: more fantasy points first. The same makes: fewer tries first.
+        assert_eq!(by(&mut v, Col::Pts), "Wembanyama Castle Vassell");
+        assert_eq!(by(&mut v, Col::Fg), "Castle Wembanyama Vassell");
+        assert_eq!(by(&mut v, Col::Name), "Vassell Castle Wembanyama");
+
+        // The keys reach every column and come round again, the most first in each.
+        v.sort = Col::Fpts;
+        keys(&mut v, "r");
+        assert_eq!(names(&v, 0)[0], "Devin Vassell");
+        assert!(screen(&v, 180, 46).contains("▴FPTS"));
+        let mut seen = vec![];
+        for _ in 0..COLS.len() {
+            keys(&mut v, "→");
+            seen.push(v.sort);
+            assert!(!v.turned);
+        }
+        assert_eq!(seen, [&COLS[..]].concat());
+        keys(&mut v, "←");
+        assert_eq!(v.sort, Col::Ft);
+    }
+
+    #[test]
+    fn a_narrow_box_keeps_the_column_it_is_sorted_by() {
+        for sort in COLS {
+            for w in 30..90 {
+                let (cols, left) = columns(w, sort);
+                assert!(sort == Col::Name || cols.contains(&sort), "{sort:?} in {w}");
+                assert!(left >= NAME_W || cols.len() <= 5, "{sort:?} in {w}");
+                let used: u16 = cols.iter().map(|c| c.width()).sum();
+                assert!(used < w, "{sort:?} in {w}");
+            }
+        }
+        assert_eq!(columns(70, Col::Fpts).0, COLS[1..]);
+    }
+
+    #[test]
+    fn a_push_changes_the_box_the_score_and_the_margin() {
+        let mut v = live();
+        let hot = line((WEMBY, "Victor Wembanyama"), None, [29, 27, 11, 10, 15, 56]);
+        say(&mut v, "lines", sheet(2, "PT06M50.00S", 81, 71, vec![hot]));
+        let s = screen(&v, 180, 46);
+        assert!(s.contains("V. Wembanyama   29  27  11"), "{s}");
+        assert!(s.contains("▸SAS 81 DAL 71 Q3 6:50"), "{s}");
+        assert!(s.contains("SAS +10"), "{s}");
+        assert_eq!(v.held().periods().unwrap()[0], [30, 28, 23, 0]);
+        // What it changed is lit; what it didn't isn't.
+        let lit = |c| v.held().changed.contains(&(WEMBY, c));
+        assert!(lit(Col::Pts) && lit(Col::Fpts) && lit(Col::Fg) && !lit(Col::Reb));
+        // A read that left before the push doesn't take it back.
+        say(&mut v, "_detail", detail("in_progress", "live"));
+        assert!(screen(&v, 180, 46).contains("V. Wembanyama   29  27  11"));
+        assert_eq!(v.held().score(0), 81);
+        // Nor does a late push once it is over.
+        say(&mut v, "final", sheet(3, "", 101, 99, vec![]));
+        say(&mut v, "lines", sheet(2, "PT00M02.00S", 99, 99, vec![]));
+        assert_eq!((v.held().over(), v.held().score(0)), (true, 101));
+        assert_eq!(v.wants(), [Want::Detail(0)], "its settled lines");
+    }
+
+    #[test]
+    fn plays_come_in_order_and_a_gap_reads_them_again() {
+        let mut v = live();
+        let change = |rev: i64, p: Value| {
+            json!({ "game_id": GAME, "game_date": "2026-12-22", "rev": rev, "final": false,
+                    "plays": [p], "gone": [] })
+        };
+        let wemby = (WEMBY, "V. Wembanyama");
+        say(
+            &mut v,
+            "plays",
+            change(41, play(7, 3, "SAS", wemby, "3pt", [3, 8, 3])),
+        );
+        assert_eq!(listed(&v), [7, 6, 5, 4, 3, 2, 1]);
+        assert_eq!(v.wants(), []);
+        // 42 never came: 43 waits for the plays to be read again, and is laid over them.
+        say(
+            &mut v,
+            "plays",
+            change(43, play(9, 3, "SAS", wemby, "3pt", [3, 11, 3])),
+        );
+        assert_eq!(v.wants(), [Want::Plays(0)]);
+        say(&mut v, "_plays", plays(42));
+        assert_eq!(listed(&v)[..2], [9, 6]);
+        // Another game's are kept for when it is looked at.
+        let mut other = change(3, play(1, 1, "CHI", (5, "C. White"), "2pt", [2, 2, 0]));
+        other["game_id"] = json!(NEXT);
+        say(&mut v, "plays", other);
+        assert_eq!(v.wants(), []);
+    }
+
+    #[test]
+    fn lead_changes_and_periods_come_from_every_play() {
+        let mut v = live();
+        let swings = |v: &GameView| -> Vec<(i64, Swing)> {
+            let of = |i: &Item| match i {
+                Item::Line { id, swing, .. } => swing.map(|s| (*id, s)),
+                Item::Period { .. } => None,
+            };
+            v.items().iter().filter_map(of).collect()
+        };
+        assert_eq!(swings(&v), [(4, Swing::Tie), (2, Swing::Lead)]);
+        let periods = |v: &GameView| -> Vec<(i64, i64, i64)> {
+            let of = |i: &Item| match i {
+                Item::Period { n, away, home } => Some((*n, *away, *home)),
+                Item::Line { .. } => None,
+            };
+            v.items().iter().filter_map(of).collect()
+        };
+        assert_eq!(periods(&v), [(2, 2, 1), (1, 3, 2)]);
+        // San Antonio's alone: the same scores and the same lead.
+        v.who = Who::Team(0);
+        assert_eq!(listed(&v), [6, 5, 3, 2]);
+        assert_eq!(swings(&v), [(2, Swing::Lead)]);
+        assert_eq!(periods(&v), [(2, 2, 1), (1, 3, 2)]);
+    }
+
+    #[test]
+    fn the_plays_filter_by_kind_side_and_player() {
+        let mut v = live();
+        keys(&mut v, "f");
+        let s = screen(&v, 180, 46);
+        assert_eq!(v.focus, Pane::Plays);
+        assert!(s.contains("1 scoring 4   2 threes 1   3 rebounds 1"), "{s}");
+        assert!(s.contains("1-9 kinds"), "{s}");
+        keys(&mut v, "36");
+        assert_eq!(listed(&v), [5, 3]);
+        assert!(screen(&v, 180, 46).contains("Plays · rebounds and blocks"));
+        // The same number takes a kind back off; 0 brings every play back.
+        keys(&mut v, "6");
+        assert_eq!(listed(&v), [3]);
+        keys(&mut v, "0");
+        assert_eq!(listed(&v).len(), 6);
+
+        // Whose: each side's, then your players'; they and the kinds go together.
+        keys(&mut v, "t1");
+        assert_eq!(listed(&v), [6, 2]);
+        keys(&mut v, "t");
+        assert_eq!(listed(&v), [4, 1]);
+        keys(&mut v, "t");
+        assert_eq!(v.who, Who::Whose(Side::Yours));
+        assert_eq!(listed(&v), [2]);
+        assert!(screen(&v, 180, 46).contains("Plays · scoring · your players"));
+        keys(&mut v, "t0");
+        assert_eq!(listed(&v).len(), 6);
+
+        // Esc closes the line of kinds, and only then the view.
+        assert!(v.picking);
+        keys(&mut v, "\x1b");
+        assert!(!v.picking);
+        assert_eq!(v.key(Key::Esc), Flow::Quit);
+    }
+
+    #[test]
+    fn a_players_plays_from_his_line() {
+        let mut v = live();
+        keys(&mut v, "↓p");
+        assert_eq!(v.who, Who::Player(CASTLE, "Stephon Castle".into()));
+        assert_eq!((listed(&v), v.focus), (vec![6], Pane::Away));
+        // None of a kind says so.
+        keys(&mut v, "5");
+        let s = screen(&v, 180, 46);
+        assert!(s.contains("no steals by Stephon Castle"), "{s}");
+        // Again on him: everyone's.
+        v.focus = Pane::Away;
+        keys(&mut v, "0p");
+        assert_eq!(v.who, Who::All);
+        // Where the plays aren't on screen, they come on.
+        v.focus = Pane::Away;
+        assert!(!screen(&v, 80, 16).contains("Plays · "));
+        keys(&mut v, "p");
+        assert_eq!(v.focus, Pane::Plays);
+        let s = screen(&v, 80, 16);
+        assert!(s.contains("Plays · S. Castle"), "{s}");
+    }
+
+    #[test]
+    fn the_plays_hold_their_place_while_more_come() {
+        let mut v = live();
+        v.focus = Pane::Plays;
+        let many: Vec<Value> = (1..=60)
+            .map(|i| play(i, 1, "SAS", (WEMBY, "V. Wembanyama"), "rebound", [0, 0, 0]))
+            .collect();
+        v.night[0].plays =
+            serde_json::from_value(json!({ "rev": 50, "final": false, "plays": many })).unwrap();
+        keys(&mut v, "dddd");
+        assert_eq!(v.play, Some(20));
+        let before = screen(&v, 80, 24);
+        let first = |s: &str| s.lines().find(|l| l.contains("play ")).unwrap().to_string();
+        assert!(before.contains("newer"), "{before}");
+        say(
+            &mut v,
+            "plays",
+            json!({ "game_id": GAME, "game_date": "2026-12-22", "rev": 51, "final": false,
+            "plays": [play(61, 1, "SAS", (WEMBY, "V. Wembanyama"), "rebound", [0, 0, 0])], "gone": [] }),
+        );
+        assert_eq!(first(&screen(&v, 80, 24)), first(&before));
+        // Back at the newest, it stays with whichever is newest.
+        keys(&mut v, "g");
+        assert_eq!(v.play, None);
+        assert!(first(&screen(&v, 80, 24)).contains("play 61"));
+    }
+
+    #[test]
+    fn the_margin_runs_on_the_games_clock() {
+        let at = |period: i64, clock: &str| {
+            let m: Moment = serde_json::from_value(moment(period, clock, 0, 0, 2)).unwrap();
+            m.played()
+        };
+        assert_eq!(at(0, ""), 0);
+        assert_eq!(at(1, "PT12M00.00S"), 0);
+        assert_eq!(at(3, "PT07M23.00S"), 2 * 720 + 277);
+        assert_eq!(at(4, "PT00M00.00S"), 48 * 60);
+        assert_eq!(at(6, "PT05M00.00S"), 53 * 60);
+        assert_eq!(at(6, "PT01M00.40S"), 57 * 60);
+        assert_eq!(at(2, ""), 720);
+        // Each quarter is as wide as the last, however long the half was.
+        let s = screen(&live(), 180, 46);
+        let marks = s
+            .lines()
+            .find(|l| l.contains("Q1  ") && l.contains("Q3"))
+            .expect("the quarters");
+        let x = |q: &str| {
+            marks
+                .chars()
+                .collect::<String>()
+                .split(q)
+                .next()
+                .unwrap()
+                .chars()
+                .count() as i64
+        };
+        assert!((x("Q3") - 2 * x("Q2") + x("Q1")).abs() <= 1, "{marks}");
+    }
+
+    #[test]
+    fn the_margin_reads_out_a_moment() {
+        let mut v = live();
+        v.focus = Pane::Margin;
+        keys(&mut v, "←←");
+        let s = screen(&v, 180, 46);
+        assert!(
+            s.contains("Q1 6:00 · 10–14 · DAL +4 · SAS 72% to win"),
+            "{s}"
+        );
+        keys(&mut v, "→→→");
+        assert_eq!(v.moment, None);
+        // A finished game's chance is the one at the tip.
+        let mut v = night(vec![game(GAME, "SAS", "DAL", "final")], false);
+        say(&mut v, "_detail", detail("final", "settled"));
+        let s = screen(&v, 180, 46);
+        assert!(s.contains("SAS won · SAS 72% at the tip"), "{s}");
+        assert!(!s.contains("live"), "{s}");
+    }
+
+    #[test]
+    fn a_game_to_come_says_who_is_out_and_then_tips() {
+        let mut v = night(vec![game(GAME, "SAS", "DAL", "scheduled")], true);
+        assert_eq!(
+            v.wants(),
+            [Want::Detail(0), Want::Out(0, 0), Want::Out(0, 1)]
+        );
+        let out = |side: i64, game: &str, men: Value| {
+            json!({ "event": "_out", "game": GAME, "side": side,
+                    "data": { "game_id": game, "injured_players": men } })
+        };
+        v.event(&out(
+            0,
+            GAME,
+            json!([{ "player_id": 2, "name": "Devin Vassell", "status": "Doubtful",
+                                       "injury_type": "Knee", "expected_return": "2026-12-26" }]),
+        ));
+        // Dallas's next game is another one.
+        v.event(&out(1, "0022600399", json!([])));
+        let s = screen(&v, 130, 30);
+        assert!(s.contains("Devin Vassell  Doubtful"), "{s}");
+        assert!(s.contains("Knee · back Dec 26"), "{s}");
+        assert!(s.contains("who is out is said the day of the game"), "{s}");
+        assert!(s.contains("6:30 PM"), "{s}");
+        // He opens like any other player.
+        keys(&mut v, "\r");
+        assert_eq!(v.wants(), [Want::Player(2)]);
+        // The tip: the lines are the boxes, and the plays are asked for.
+        say(&mut v, "_up", Value::Null);
+        let first = line(
+            (WEMBY, "Victor Wembanyama"),
+            Some("SAS"),
+            [1, 2, 0, 1, 1, 3],
+        );
+        say(&mut v, "lines", sheet(2, "PT11M00.00S", 2, 0, vec![first]));
+        assert!(v.wants().contains(&Want::Plays(0)));
+        assert!(names(&v, 0) == ["Victor Wembanyama"]);
+    }
+
+    #[test]
+    fn other_games_are_a_key_away() {
+        let mut v = live();
+        keys(&mut v, "↓p]");
+        assert_eq!(v.title(), "CHI at BOS");
+        assert_eq!(v.who, Who::All, "his plays are the other game's");
+        assert_eq!(
+            v.wants(),
+            [
+                Want::Title("CHI at BOS".into()),
+                Want::Detail(1),
+                Want::Out(1, 0),
+                Want::Out(1, 1)
+            ]
+        );
+        // Back: it is held, so nothing is read again.
+        keys(&mut v, "]");
+        assert_eq!(v.wants(), [Want::Title("SAS at DAL".into())]);
+        assert_eq!(names(&v, 0)[0], "Victor Wembanyama");
+    }
+
+    #[test]
+    fn without_the_stream_it_reads_on_a_timer() {
+        let mut v = live();
+        say(&mut v, "_lost", Value::Null);
+        assert_eq!(v.wants(), [Want::Tick(TICK_MS)]);
+        assert!(screen(&v, 180, 46).contains("connecting"));
+        say(&mut v, "_tick", Value::Null);
+        let wants = v.wants();
+        assert!(wants.contains(&Want::Night) && wants.contains(&Want::Plays(0)));
+        assert!(wants.contains(&Want::Tick(TICK_MS)), "{wants:?}");
+        let mut later = game(GAME, "SAS", "DAL", "in_progress");
+        later["away_score"] = json!(88);
+        say(
+            &mut v,
+            "_night",
+            json!({ "date": "2026-12-22", "games": [later] }),
+        );
+        assert_eq!(v.held().score(0), 88);
+        // Back up, the timer's next answer asks for nothing.
+        say(&mut v, "_plays", plays(44));
+        say(&mut v, "_up", Value::Null);
+        v.wants();
+        say(&mut v, "_tick", Value::Null);
+        assert_eq!(v.wants(), []);
+    }
+
+    #[test]
+    fn a_read_that_fails_is_tried_again_and_said() {
+        let mut v = night(vec![game(GAME, "SAS", "DAL", "final")], false);
+        v.wants();
+        v.event(
+            &json!({ "event": "_detail", "game": GAME, "message": "Court Vision isn't answering" }),
+        );
+        assert_eq!(v.wants(), [Want::Again("detail", 0, 4_000)]);
+        let s = screen(&v, 130, 30);
+        assert!(
+            s.contains("couldn't read the lines: Court Vision isn't"),
+            "{s}"
+        );
+        v.event(&json!({ "event": "_again", "game": GAME, "what": "detail" }));
+        assert_eq!(v.wants(), [Want::Detail(0)]);
+        say(&mut v, "_detail", detail("final", "settled"));
+        assert!(!screen(&v, 130, 30).contains("couldn't"));
+    }
+
+    #[test]
+    fn draws_in_any_size() {
+        let mut views = vec![
+            live(),
+            night(vec![game(GAME, "SAS", "DAL", "scheduled")], true),
+        ];
+        for v in &mut views {
+            for focus in PANES {
+                v.focus = focus;
+                for picking in [false, true] {
+                    v.picking = picking;
+                    for (w, h) in [
+                        (1, 1),
+                        (59, 11),
+                        (60, 12),
+                        (61, 13),
+                        (79, 15),
+                        (80, 16),
+                        (80, 20),
+                        (80, 24),
+                        (99, 31),
+                        (109, 50),
+                        (110, 14),
+                        (110, 21),
+                        (130, 40),
+                        (171, 60),
+                        (172, 13),
+                        (172, 28),
+                        (240, 70),
+                    ] {
+                        let s = screen(v, w, h);
+                        if w >= 60 && h >= 12 {
+                            assert!(s.contains("q close"), "{w}×{h} {focus:?}\n{s}");
+                            assert!(v.seen.get() & focus.bit() != 0, "{w}×{h} {focus:?}\n{s}");
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

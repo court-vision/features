@@ -408,6 +408,16 @@ mod tests {
             "GET /v1/games/2026-12-22/0022600400/plays?",
         );
         is(
+            "game_detail",
+            json!({ "date": "2026-12-22", "gameId": "0022600400" }),
+            "GET /v1/games/2026-12-22/0022600400?",
+        );
+        is(
+            "team_live",
+            json!({ "team": "SAS" }),
+            "GET /v1/teams/SAS/live-game?",
+        );
+        is(
             "search",
             json!({ "q": "wemb" }),
             "GET /v1/players/search?q=wemb&limit=12",
@@ -417,6 +427,21 @@ mod tests {
             json!({ "teamId": null, "what": "games", "query": { "date": "2026-12-23" } }),
             "GET /v1/terminal/games?date=2026-12-23&tz=America/Los_Angeles",
         );
+    }
+
+    #[test]
+    fn a_stream_is_of_some_games_and_the_sheet_when_asked() {
+        let topics = |a: Value| plays(&a).map(|ask| ask.query);
+        let of = |t: &str| Some(vec![("topics".to_string(), t.to_string())]);
+        assert_eq!(
+            topics(json!({ "games": ["1", "2"] })),
+            of("plays:1,plays:2")
+        );
+        assert_eq!(
+            topics(json!({ "games": ["1"], "sheet": true })),
+            of("sheet,plays:1")
+        );
+        assert_eq!(topics(json!({ "games": [] })), None);
     }
 
     #[test]

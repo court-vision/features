@@ -1097,17 +1097,15 @@ pub(super) fn period_name(n: i64) -> String {
     }
 }
 
+/// "PT07M23.00S" as 7 minutes and 23 seconds.
+pub(super) fn clock_of(iso: &str) -> Option<(u32, u32)> {
+    let (m, s) = iso.strip_prefix("PT")?.strip_suffix('S')?.split_once('M')?;
+    Some((m.parse().ok()?, s.split('.').next()?.parse().ok()?))
+}
+
 /// "PT07M23.00S" as "7:23"; anything else as given.
 pub(super) fn clock_text(iso: &str) -> String {
-    let parts = iso
-        .strip_prefix("PT")
-        .and_then(|t| t.strip_suffix('S'))
-        .and_then(|t| t.split_once('M'))
-        .and_then(|(m, s)| {
-            let s = s.split('.').next()?;
-            Some((m.parse::<u32>().ok()?, s.parse::<u32>().ok()?))
-        });
-    match parts {
+    match clock_of(iso) {
         Some((m, s)) => format!("{m}:{s:02}"),
         None => iso.into(),
     }
@@ -1599,6 +1597,47 @@ pub(crate) fn help_doc() -> Doc {
 // Tab
 // ---------------------------------------------------------------------------
 
+/// Whose names begin what is typed (`q`, folded): the matchup's players, all of them until something
+/// is, and the NBA's teams.
+pub(super) fn names<'a>(
+    c: &'a CompleteIn,
+    q: &'a str,
+) -> (
+    impl Iterator<Item = Candidate> + 'a,
+    impl Iterator<Item = Candidate> + 'a,
+) {
+    let mine: Vec<ShellPlayer>;
+    let players: Vec<Candidate> = if q.trim().is_empty() {
+        let of_matchup = |p: &&ShellPlayer| p.r#where != Where::Fa;
+        mine = c.players.iter().filter(of_matchup).cloned().collect();
+        all_players(&mine)
+    } else {
+        tab_players(c.players, q)
+    }
+    .into_iter()
+    .map(player)
+    .collect();
+    let begins = move |t: &&Team| {
+        let names = [t.code, t.city, t.nick];
+        names.iter().any(|n| fold(n).starts_with(q))
+    };
+    let teams = TEAMS.iter().filter(begins).map(|t| Candidate {
+        value: t.nick.into(),
+        label: t.nick.into(),
+        note: Some(format!("{} · {}", t.city, t.code)),
+    });
+    (players.into_iter(), teams)
+}
+
+/// A player as Tab offers him.
+pub(super) fn player(p: &ShellPlayer) -> Candidate {
+    Candidate {
+        value: p.name.clone(),
+        label: p.name.clone(),
+        note: Some(player_note(p)),
+    }
+}
+
 /// What Tab offers after `plays`: the matchup's players and the NBA's teams, the kinds of play once
 /// a name stands, and the flags once `-` is typed. `arg` is where the words after the command
 /// start, `word` the one at the caret.
@@ -1655,34 +1694,7 @@ pub(super) fn complete(c: &CompleteIn, arg: usize, word: usize) -> Option<Comple
         return listed(word, kinds.collect());
     }
     let q = fold(c.line[from..].trim_start_matches(['"', '\'']));
-    let pool: Vec<ShellPlayer> = c
-        .players
-        .iter()
-        .filter(|p| p.r#where != Where::Fa)
-        .cloned()
-        .collect();
-    let players = if q.trim().is_empty() {
-        all_players(&pool)
-    } else {
-        tab_players(c.players, &q)
-    };
-    let teams = TEAMS
-        .iter()
-        .filter(|t| {
-            [t.code, t.city, t.nick]
-                .iter()
-                .any(|n| fold(n).starts_with(&q))
-        })
-        .map(|t| Candidate {
-            value: t.nick.into(),
-            label: t.nick.into(),
-            note: Some(format!("{} · {}", t.city, t.code)),
-        });
-    let players = players.into_iter().map(|p| Candidate {
-        value: p.name.clone(),
-        label: p.name.clone(),
-        note: Some(player_note(p)),
-    });
+    let (players, teams) = names(c, &q);
     // With nothing typed, your matchup's players come first; a word typed is a team's or a kind of
     // play's before it is letters inside a name.
     let all: Vec<Candidate> = if q.is_empty() {
@@ -2059,10 +2071,10 @@ pub(super) mod tests {
     use super::super::testing::Term;
     use super::*;
 
-    const WEMBY: i64 = 1641705;
+    pub(in crate::shell) const WEMBY: i64 = 1641705;
     const CASTLE: i64 = 1642264;
-    const FLAGG: i64 = 1642843;
-    const GAME: &str = "0022600400";
+    pub(in crate::shell) const FLAGG: i64 = 1642843;
+    pub(in crate::shell) const GAME: &str = "0022600400";
 
     thread_local! {
         pub(in crate::shell) static NOW: Cell<&'static str> = const { Cell::new("2026-12-22T20:00:00-05:00") };
@@ -2082,7 +2094,7 @@ pub(super) mod tests {
         })
     }
 
-    fn dunk(id: i64) -> Value {
+    pub(in crate::shell) fn dunk(id: i64) -> Value {
         let mut p = play(
             id,
             "SAS",
@@ -2095,7 +2107,7 @@ pub(super) mod tests {
         p
     }
 
-    fn board(id: i64) -> Value {
+    pub(in crate::shell) fn board(id: i64) -> Value {
         play(id, "DAL", (FLAGG, "C. Flagg"), "defensive rebound", 0)
     }
 
@@ -2105,13 +2117,13 @@ pub(super) mod tests {
         p
     }
 
-    fn change(rev: i64, plays: &[Value], gone: &[i64], last: bool) -> Value {
+    pub(in crate::shell) fn change(rev: i64, plays: &[Value], gone: &[i64], last: bool) -> Value {
         json!({ "event": "plays", "data": {
             "game_id": GAME, "game_date": "2026-12-22", "rev": rev, "final": last, "plays": plays, "gone": gone,
         }})
     }
 
-    fn game(id: &str, away: &str, home: &str, status: &str) -> Value {
+    pub(in crate::shell) fn game(id: &str, away: &str, home: &str, status: &str) -> Value {
         json!({
             "game_id": id, "game_date": "2026-12-22", "away_team": away, "home_team": home,
             "away_score": 78, "home_score": 71, "status": status, "start_time_et": "19:30",
@@ -2123,7 +2135,7 @@ pub(super) mod tests {
     }
 
     /// A shell in a team's folder, with tonight's games; its first plays are `plays` at rev 40.
-    fn term(games: Value, plays: Vec<Value>) -> Term {
+    pub(in crate::shell) fn term(games: Value, plays: Vec<Value>) -> Term {
         let mut t = Term::new();
         t.host.answer("week", |_| {
             Ok(json!({
@@ -2162,19 +2174,19 @@ pub(super) mod tests {
         json!([game(GAME, "SAS", "DAL", "in_progress")])
     }
 
-    fn stream(t: &Term) -> u32 {
+    pub(in crate::shell) fn stream(t: &Term) -> u32 {
         t.host.calls_of("plays").last().expect("a stream")["stream"]
             .as_u64()
             .unwrap() as u32
     }
 
-    fn push(t: &mut Term, e: Value) {
+    pub(in crate::shell) fn push(t: &mut Term, e: Value) {
         let s = stream(t);
         t.shell.event(s, e);
         t.flush();
     }
 
-    fn up(t: &mut Term) {
+    pub(in crate::shell) fn up(t: &mut Term) {
         push(t, json!({ "event": "_up" }));
     }
 

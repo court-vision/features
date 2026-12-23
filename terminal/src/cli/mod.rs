@@ -190,6 +190,7 @@ mod tests {
         assert_eq!(of(&["add", "wemby", "-y"]), Needs::Teams);
         assert_eq!(of(&["drop", "wemby", "--dry"]), Needs::Teams);
         assert_eq!(of(&["view", "wemby"]), Needs::Keys);
+        assert_eq!(of(&["view", "game", "spurs"]), Needs::Keys);
         // However it is written, as the shell runs it.
         assert_eq!(of(&["VIEW", "wemby"]), Needs::Keys);
         assert_eq!(of(&["cv", "Bench", "wemby"]), Needs::Keys);
