@@ -4,6 +4,9 @@
 //! The macros (`POST /v1/terminal/macro`): who `@fa:5`, `@worst`, `@out`, `@idle`, `@bench` and
 //! `@opp` name on a team's week.
 //!
+//! And its writes' plans (`POST /v1/terminal/plan`): what `swap`, `start`, `bench`, `drop` and `add` would do
+//! on the week, and the write that makes it, which the backend keeps for the send.
+//!
 //! The backend sends the facts it read for the week (`week`, as `/v1/week` takes them), the desk's own
 //! (`desk`: stream lanes, pickups, protections, the pool's games), the free agents the search ranked
 //! (`pool`) and the ask (`ask`: the macro, its count, the prompt's day, the reader's zone). The answer is
@@ -22,6 +25,7 @@ use axum::http::StatusCode;
 use axum::response::Response;
 use axum::Json;
 use fantasy::terminal::macros::{self, MacroRequest};
+use fantasy::terminal::plans::{self, PlanRequest};
 use fantasy::terminal::read::{self, ReadRequest};
 use fantasy::week::{check_facts, BAD};
 
@@ -50,4 +54,19 @@ pub async fn read(State(config): State<Config>, req: Result<Json<ReadRequest>, J
     }
     let players = req.pool.len();
     respond(config, "terminal_read", players, move || read::answer(&req).and_then(to_json)).await
+}
+
+/// A write's plan. The body is the macro's, with the write to plan as the ask (`ask`: the team's name,
+/// the prompt's day, the op, the reader's zone); the answer is the plan and its write, or why the write
+/// can't be made (`fantasy::terminal::plans`).
+pub async fn write_plan(State(config): State<Config>, req: Result<Json<PlanRequest>, JsonRejection>) -> Response {
+    let req = match req {
+        Ok(Json(req)) => req,
+        Err(e) => return error(StatusCode::BAD_REQUEST, &e.body_text(), Some(BAD)),
+    };
+    if let Err(refused) = check_facts(&req.week) {
+        return error(StatusCode::BAD_REQUEST, &refused.message, Some(&refused.code));
+    }
+    let players = req.pool.len();
+    respond(config, "terminal_plan", players, move || plans::answer(&req).and_then(to_json)).await
 }

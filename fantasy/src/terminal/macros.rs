@@ -22,7 +22,7 @@ use crate::week::board::{is_active_slot, slot_name, LineupPlayer, BENCH_SLOT_ID}
 use crate::week::facts::Facts;
 use crate::week::grid::week_roster;
 use crate::week::source::SourcePlayer;
-use crate::week::terminal::{shell_players, tip, ShellPlayer};
+use crate::week::terminal::{market_player, shell_players, tip, ShellPlayer};
 use crate::week::{BAD, MAX_BOARD_SEATS};
 use crate::Refused;
 
@@ -281,7 +281,7 @@ impl<'d, 'a> Macros<'d, 'a> {
                 let waivers = if fa.acquisition_status.as_deref() == Some("waivers") { " · waivers" } else { "" };
                 let plural = if games == 1 { "" } else { "s" };
                 let note = format!("{} · {games} game{plural} · {}{waivers}", signed(gain), fa.team);
-                MacroPick { player: free_agent(fa), note }
+                MacroPick { player: market_player(fa), note }
             })
             .collect();
         let since = if from.is_some() { format!(" from {}", self.label) } else { String::new() };
@@ -304,7 +304,7 @@ pub(super) fn free_agent(fa: &FreeAgent) -> ShellPlayer {
 }
 
 /// "Tue 12/22".
-pub(super) fn day_label(desk: &Desk, d: usize) -> String {
+pub(crate) fn day_label(desk: &Desk, d: usize) -> String {
     match desk.source.days.get(d) {
         Some(day) => {
             let mut md = day.date.split('-').skip(1).map(|x| x.parse::<u32>().unwrap_or(0));
@@ -316,7 +316,7 @@ pub(super) fn day_label(desk: &Desk, d: usize) -> String {
 }
 
 /// A board player's game, as the phone's lineup words it: "@LAL 7:30P".
-fn game_label(p: &LineupPlayer, date: &str, tz: Tz) -> String {
+pub(crate) fn game_label(p: &LineupPlayer, date: &str, tz: Tz) -> String {
     if !p.has_game_today {
         return "No game".into();
     }

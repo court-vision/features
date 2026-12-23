@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use super::grid::{CellState, GridCell, Incoming, SeatGroup, WeekGrid};
 use super::source::{DayKind, StatLine, WeekSource};
+use crate::desk::market::FreeAgent;
 
 /// Who the layout is for: the team as our app names it, and the reader's time zone.
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -249,6 +250,19 @@ pub fn shell_players(source: &WeekSource) -> Vec<ShellPlayer> {
         r#where: "opp".into(),
     });
     mine.chain(theirs).collect()
+}
+
+/// A free agent as the shell names him: "PG/SG" from the positions he may play.
+pub fn market_player(fa: &FreeAgent) -> ShellPlayer {
+    let pos: Vec<&str> = fa.valid_positions.iter().map(String::as_str).filter(|p| BASE_POSITIONS.contains(p)).collect();
+    ShellPlayer {
+        name: fa.name.clone(),
+        team: Some(fa.team.clone()),
+        pos: (!pos.is_empty()).then(|| pos.join("/")),
+        nba_id: fa.nba_player_id,
+        espn_id: Some(fa.player_id),
+        r#where: "fa".into(),
+    }
 }
 
 /// The terminal's layout of the week. `incoming` are the previewed free agents the grid seats.

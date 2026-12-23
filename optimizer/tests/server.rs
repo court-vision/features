@@ -749,7 +749,7 @@ async fn a_teams_week_is_laid_out_for_the_desk_and_the_terminal() {
         "ask": {},
         "terminal": {"team_id": 7, "team_name": "Paint Beasts", "tz": "America/Chicago"},
     });
-    let (status, answer) = call(app(Some("t")), "POST", "/v1/week", Some("t"), body).await;
+    let (status, answer) = call(app(Some("t")), "POST", "/v1/week", Some("t"), body.clone()).await;
     assert_eq!(status, StatusCode::OK, "{answer}");
     // Wemby starts at C tonight on his night's price, and the week carries him forward to Wednesday.
     assert_eq!(answer["grid"]["you"][0]["projected"], 55.0);
@@ -758,6 +758,25 @@ async fn a_teams_week_is_laid_out_for_the_desk_and_the_terminal() {
     assert_eq!((tue["key"].as_str(), tue["label"].as_str()), (Some("tue"), Some("Tue 12/22")));
     assert_eq!(tue["lineup"][0]["game"], json!({"state": "pre", "text": "LAL 6:30P"}));
     assert_eq!(answer["terminal"]["label"], "Paint Beasts · week 10");
+    assert_eq!(answer["terminal"]["marketReady"], false);
+
+    // With the market, its free agents are among the players an `add` can name.
+    let mut with_market = body.clone();
+    with_market["pool"] = json!([{"player_id": 77, "nba_player_id": 1642000, "name": "Free Agent", "team": "SAS",
+        "valid_positions": ["PF", "C", "UT"], "game_days": [0], "games_remaining": 1, "avg_points_season": 20.0}]);
+    with_market["market"] = json!(true);
+    let (status, market) = call(app(Some("t")), "POST", "/v1/week", Some("t"), with_market.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{market}");
+    assert_eq!(market["terminal"]["marketReady"], true);
+    let named = market["terminal"]["players"].as_array().unwrap().last().unwrap().clone();
+    assert_eq!(
+        named,
+        json!({"name": "Free Agent", "team": "SAS", "pos": "PF/C", "nbaId": 1642000, "espnId": 77, "where": "fa"})
+    );
+    with_market["pool"] = json!(vec![json!({"player_id": 1}); 501]);
+    let (status, refused) = call(app(Some("t")), "POST", "/v1/week", Some("t"), with_market).await;
+    assert_eq!((status, &refused["code"]), (StatusCode::BAD_REQUEST, &json!("WEEK_BAD_REQUEST")));
+
     let (status, answer) = call(
         app(Some("t")),
         "POST",
@@ -970,4 +989,77 @@ async fn a_week_ask_is_held_to_the_weeks_days_and_a_leagues_board() {
     let facts =
         json!({"week": one_day["week"], "boards": [{"nba_date": "2026-12-22", "slots": seats(10), "players": []}]});
     assert_eq!(ask(facts, json!({})).await.0, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn the_terminal_s_writes_are_planned_on_the_week_as_espn_holds_it() {
+    let entry = |id: i64, name: &str| {
+        json!({"player_id": id, "name": name, "team": "SAS", "position": "C", "has_game": true, "opponent": "vs LAL",
+               "game_time_et": "19:30", "injured": false})
+    };
+    let day = |date: &str, kind: &str, dow: &str, i: usize| {
+        json!({"date": date, "day_type": kind, "day_of_week": dow, "day_index": i,
+            "your_team": {"team_name": "Paint Beasts", "roster": [entry(1, "Victor Wembanyama"), entry(2, "Luke Kornet")]},
+            "opponent_team": {"team_name": "Rim Runners", "roster": []}})
+    };
+    let player = |id: i64, name: &str, slot: i64, points: f64| {
+        json!({"player_id": id, "name": name, "team": "SAS", "lineup_slot_id": slot, "eligible_slot_ids": [4, 11, 12, 13],
+               "has_game_today": true, "opponent": "LAL", "game_time_et": "19:30", "avg_points": points})
+    };
+    // Kornet starts at C with no game tonight.
+    let mut idle = player(2, "Luke Kornet", 4, 14.0);
+    idle["has_game_today"] = json!(false);
+    let board = json!({"nba_date": "2026-12-22", "scoring_period_id": 60, "first_game_time_et": "19:00",
+        "can_write": true, "roster_version": "v7",
+        "slots": [{"slot_id": 4, "slot": "C", "count": 1}, {"slot_id": 12, "slot": "BE", "count": 2}],
+        "players": [player(1, "Victor Wembanyama", 12, 52.0), idle]});
+    let agent = json!({"player_id": 77, "name": "Free Agent", "team": "SAS", "valid_positions": ["C", "UT"],
+        "game_days": [0, 1], "games_remaining": 2, "avg_points_last_n": 20.0, "avg_points_season": 20.0});
+    let days = [day("2026-12-22", "today", "Tue", 0), day("2026-12-23", "future", "Wed", 1)];
+    let ask = |op: Value, at: Option<usize>| {
+        let body = json!({
+            "week": {"week": {"matchup_period": 10, "days": days}, "boards": [board, null], "today_day": 0},
+            "desk": {"now": "2026-12-22T12:00:00", "protected": [2]},
+            "pool": [agent],
+            "ask": {"team": "Paint Beasts", "day": at, "op": op, "tz": "America/Chicago"},
+        });
+        call(app(Some("t")), "POST", "/v1/terminal/plan", Some("t"), body)
+    };
+
+    // Wemby starts at C in place of Kornet, who has no game: the plan prints both moves, the write sends them.
+    let (status, start) = ask(json!({"kind": "start", "p": 1}), None).await;
+    assert_eq!(status, StatusCode::OK, "{start}");
+    let plan = &start["plan"];
+    assert_eq!((&plan["kind"], &plan["day"], &plan["carries"]), (&json!("lineup"), &json!("Tue 12/22"), &json!("Wed")));
+    assert_eq!(plan["moves"][0]["who"]["name"], "Victor Wembanyama");
+    assert_eq!((&plan["moves"][0]["role"], &plan["moves"][0]["game"]), (&json!("start"), &json!("LAL 6:30P")));
+    assert!(plan["gain"].as_f64().unwrap() > 0.0, "{plan}");
+    assert_eq!(
+        start["write"],
+        json!({"kind": "lineup", "day": 0, "scoring_period_id": 60, "roster_version": "v7",
+               "moves": [{"player_id": 1, "from_slot_id": 12, "to_slot_id": 4},
+                         {"player_id": 2, "from_slot_id": 4, "to_slot_id": 12}]})
+    );
+
+    // The free agent into the open bench spot, made now; on Wednesday, a pickup scheduled for it.
+    let (_, add) = ask(json!({"kind": "add", "fa": 77}), None).await;
+    assert_eq!((&add["plan"]["timing"], &add["plan"]["games"]), (&json!("Made now, counts today"), &json!(2)));
+    assert_eq!(
+        add["write"],
+        json!({"kind": "transact", "add": 77, "drop": null, "scoring_period_id": 60, "roster_version": "v7"})
+    );
+    let (_, later) = ask(json!({"kind": "add", "fa": 77}), Some(1)).await;
+    assert_eq!((&later["plan"]["scheduled"], &later["plan"]["games"]), (&json!(true), &json!(1)));
+    assert_eq!(later["write"], json!({"kind": "schedule", "add": 77, "drop": null, "day": 1, "scoring_period_id": 61}));
+
+    // Kornet is protected: the write is refused with the desk's own sentence.
+    let (status, drop) = ask(json!({"kind": "drop", "p": 2}), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(drop["error"], "Luke Kornet is protected: unprotect him to drop him.");
+
+    // A day the week doesn't have is refused, and an op the terminal doesn't have isn't an ask.
+    let (status, bad) = ask(json!({"kind": "bench", "p": 1}), Some(2)).await;
+    assert_eq!((status, &bad["code"]), (StatusCode::UNPROCESSABLE_ENTITY, &json!("WEEK_BAD_ASK")));
+    let (status, _) = ask(json!({"kind": "trade", "p": 1}), None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
 }
