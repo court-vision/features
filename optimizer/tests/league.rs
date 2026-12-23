@@ -15,9 +15,13 @@ use tower::ServiceExt;
 use engine::coefficients::bundled;
 use engine::contract::State;
 use engine::model::{BoxLine, Prior};
+use engine::morning::{morning, tried, Notes, TriedNote};
 use engine::service::Engine;
 use engine::snapshot::{build, Inputs};
+use optimizer::answer::WithBuild;
 use optimizer::server::{router, Config};
+
+mod held;
 
 fn d(s: &str) -> NaiveDate {
     s.parse().unwrap()
@@ -41,10 +45,9 @@ fn line(player_id: i64, team: &str, n: usize, day: NaiveDate, minutes: f64, pts:
     BoxLine { player_id, team: team.to_string(), game_id: format!("00226{n:05}"), game_date: day, minutes, stats }
 }
 
-/// The engine with one morning built: Wemby (1) and a teammate (2) on SAS, two on OKC (3, 4), and a
-/// SAS player with only a preseason projection (5).
-fn engine() -> Arc<Engine> {
-    let coefficients = bundled().unwrap();
+/// A morning's tables: Wemby (1) and a teammate (2) on SAS, two on OKC (3, 4), and a SAS player with
+/// only a preseason projection (5).
+fn inputs() -> Inputs {
     let as_of = d("2026-12-06");
     let mut lines = Vec::new();
     for (n, (day, _, _)) in schedule().iter().take(4).enumerate() {
@@ -63,7 +66,7 @@ fn engine() -> Arc<Engine> {
         games: Some(70.0),
         per_game: [pts, 9.0, 3.0, 1.0, 2.5, 3.0, 9.0, 19.0, 2.0, 6.0, 4.0, 5.0],
     };
-    let inputs = Inputs {
+    Inputs {
         season: "2026-27".to_string(),
         as_of,
         lines,
@@ -80,9 +83,14 @@ fn engine() -> Arc<Engine> {
         last_played: HashMap::new(),
         statuses: HashMap::new(),
         status_table: None,
-    };
+    }
+}
+
+/// The engine with that morning built.
+fn engine() -> Arc<Engine> {
+    let (coefficients, inputs) = (bundled().unwrap(), inputs());
     let built = build(&inputs, &coefficients);
-    let at = NaiveDateTime::new(as_of, NaiveTime::from_hms_opt(8, 0, 0).unwrap());
+    let at = NaiveDateTime::new(inputs.as_of, NaiveTime::from_hms_opt(8, 0, 0).unwrap());
     let state = State::new(7, at, &inputs, built, &coefficients, &schedule());
     let engine = Arc::new(Engine::new(coefficients));
     engine.publish(state);
@@ -104,7 +112,11 @@ async fn call(app: axum::Router, path: &str, body: Value) -> (StatusCode, Value)
     let res = app.oneshot(req).await.unwrap();
     let status = res.status();
     let bytes = res.into_body().collect().await.unwrap().to_bytes();
-    (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+    let answer = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    if status == StatusCode::OK {
+        held::to_the_contract(path, &body, &answer);
+    }
+    (status, answer)
 }
 
 fn player(name: &str, espn_id: i64, player_id: Option<i64>, team: &str, slot: Option<&str>) -> Value {
@@ -495,4 +507,47 @@ async fn a_what_if_is_priced_on_the_engine() {
     bad["moves"][0]["drop"] = json!(3);
     let (status, body) = call(app(None), "/v1/matchup/whatif", bad).await;
     assert_eq!((status, body["code"].clone()), (StatusCode::BAD_REQUEST, json!("MATCHUP_BAD_REQUEST")));
+}
+
+/// The morning's two routes read Postgres, so their answers are built here as the routes build them.
+#[test]
+fn a_morning_built_to_order_is_what_the_contract_says() {
+    let (inputs, coefficients) = (inputs(), bundled().unwrap());
+    let asked = json!({"season": "2026-27", "as_of": "2026-12-06", "notes": ["hand", "analyst"], "reading": true});
+    let answer = morning(&inputs, &coefficients, &[Notes::Hand, Notes::Analyst], true);
+    assert_eq!(answer.builds.hand.as_ref().unwrap().rows.len(), 5);
+    let answer = json!(WithBuild { answer, read_ms: 30.0, build_ms: 200.0 });
+    held::to_the_contract("/v1/morning", &asked, &answer);
+
+    let note = json!({"written": "2026-12-06T07:00:00", "review_date": "2026-12-20", "minutes": 24.0});
+    let asked = json!({"season": "2026-27", "as_of": "2026-12-06", "player_id": 1, "note": note});
+    let note: TriedNote = serde_json::from_value(note).unwrap();
+    // 4242 is nobody the model projects
+    for (player_id, projected) in [(1, true), (4242, false)] {
+        let answer = tried(&inputs, &coefficients, player_id, Some(&note));
+        assert_eq!(answer.after.is_some(), projected);
+        let answer = json!(WithBuild { answer, read_ms: 30.0, build_ms: 200.0 });
+        held::to_the_contract("/v1/morning/try", &asked, &answer);
+    }
+}
+
+/// The engine's own question: Wemby's nights as lines, then as values with the minutes he is owed,
+/// and somebody the engine doesn't know.
+#[tokio::test]
+async fn nights_are_priced_as_lines_or_as_values() {
+    let nights = json!({"players": [1, 4242], "start": "2026-12-06", "end": "2026-12-12"});
+    let (status, answer) = call(app(Some(engine())), "/v1/lines", nights.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let wemby = &answer["players"][0];
+    assert_eq!(wemby["nights"].as_array().unwrap().len(), 4);
+    assert!(wemby["nights"][0]["line"].is_object() && wemby["nights"][0].get("value").is_none());
+    assert!(answer["players"][1]["absent"].is_string());
+
+    let mut valued = nights;
+    valued["weights"] = json!({"pts": 1.0, "blk": 3.0});
+    valued["owed"] = json!(true);
+    let (status, answer) = call(app(Some(engine())), "/v1/lines", valued).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let night = &answer["players"][0]["nights"][0];
+    assert!(night["value"].is_number() && night["owed"].is_array() && night.get("line").is_none());
 }
