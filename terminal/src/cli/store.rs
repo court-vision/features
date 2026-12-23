@@ -94,9 +94,13 @@ impl Store {
         let mut open = fs::OpenOptions::new();
         open.write(true).create(true).truncate(false);
         let file = owner_only(&mut open).open(self.dir.join("lock"))?;
-        // A disk that has no locks (some network homes) goes without.
-        let _ = file.lock();
-        Ok(file)
+        loop {
+            match file.lock() {
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) if !lockless(&e) => return Err(e),
+                _ => return Ok(file),
+            }
+        }
     }
 
     fn accounts(&self) -> io::Result<BTreeMap<String, Account>> {
@@ -175,6 +179,13 @@ fn private_file(path: &Path) -> io::Result<fs::File> {
     let mut open = fs::OpenOptions::new();
     open.write(true).create_new(true);
     owner_only(&mut open).open(path)
+}
+
+/// The disk has no locks (some network homes): cv goes without there, rather than never signing in.
+fn lockless(e: &io::Error) -> bool {
+    // "No locks available", which has no kind of its own.
+    const ENOLCK: i32 = if cfg!(target_os = "macos") { 77 } else { 37 };
+    e.kind() == io::ErrorKind::Unsupported || (cfg!(unix) && e.raw_os_error() == Some(ENOLCK))
 }
 
 /// A file made this way is its owner's alone to read.
