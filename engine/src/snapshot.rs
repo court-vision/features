@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use crate::coefficients::Coefficients;
 use crate::model::{
     blend_rates, build_morning, near_share, project, Availability, BoxLine, GameAhead, Line, Morning, Parts, Positions,
-    Prior, Projection, Status,
+    Prior, Projection, Status, Word,
 };
 use crate::notes::{noted_inputs, with_analyst_notes, Note, Noted};
 use crate::pyfloat;
@@ -60,6 +60,8 @@ pub struct Inputs {
     /// they were read with (its `nba.status_chances` id; `None`: the hand-set chances alone).
     pub statuses: HashMap<i64, Status>,
     pub status_table: Option<i64>,
+    /// What the injury reports have and have not said of each player's next game.
+    pub words: HashMap<i64, Word>,
 }
 
 /// What a row's `raw.version` says it was built with: the coefficients, and the status table read
@@ -135,7 +137,7 @@ fn build_noted(inputs: &Inputs, coeffs: &Coefficients, noted: Noted, analyst_not
         &positions,
         &inputs.finished,
     );
-    let mut projections = project(&morning, coeffs, &noted.known, &noted.role_notes, &inputs.statuses);
+    let mut projections = project(&morning, coeffs, &noted.known, &noted.role_notes, &inputs.statuses, &inputs.words);
     for (pid, note) in &noted.notes {
         // Which note an absence was read from, for the reasons shown later
         if noted.standings[pid].games {

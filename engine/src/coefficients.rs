@@ -6,7 +6,9 @@ use std::collections::HashMap;
 
 use serde::Deserialize;
 
-use crate::model::{AST, BLK, BUCKETS, FG3A, FGA, FTA, HORIZON, MAX_POSITION_LIFT, REB, STL, TOV, VOLUME_KEYS};
+use crate::model::{
+    AST, BLK, BUCKETS, FG3A, FGA, FTA, HORIZON, MAX_POSITION_LIFT, PRE_DEBUT, REB, STL, TOV, VOLUME_KEYS,
+};
 
 /// The data platform's fitted file as this build carries it. A refit lands here as a copy of the new
 /// file; until it does, the shadow reports the version the stored snapshot was built with instead
@@ -65,11 +67,69 @@ pub struct Coefficients {
     pub near_level_minutes: f64,
     /// Days ahead after which the near rates count half (0: no near rates, the season's every day).
     pub near_rates_half_life: f64,
+    /// Recent minutes a game, rising, and at each a player's chances as a share of a regular's
+    /// (`model::play_share`). None: everyone a regular.
+    pub role_shares: Vec<(f64, f64)>,
+    /// What the injury reports say of a next game no status puts in doubt (`model::word_chance`).
+    pub words: Words,
     /// Prior weight of each per-minute volume, in minutes, indexed as the line.
     pub volume_weights: [f64; 12],
     /// Prior weight of each shooting percentage, in attempts (`FG2`, `FG3`, `FT`).
     pub shooting_weights: [f64; 3],
     pub version: String,
+}
+
+/// A regular's chance to play his team's next game by how many games he has just missed (`[bucket]`,
+/// pre-debut aside) and what the injury reports have said, and how far the games after it follow.
+/// Each empty in a file from before them; `None` in a bucket it does not speak of.
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct Words {
+    /// The report for the game names him available.
+    #[serde(default)]
+    pub available: Vec<Option<f64>>,
+    /// His team filed without naming him.
+    #[serde(default)]
+    pub cleared: Vec<Option<f64>>,
+    /// Out of the last game, his team not filed yet.
+    #[serde(default)]
+    pub carried: Vec<Option<f64>>,
+    /// Missed the last game and was never on a report.
+    #[serde(default)]
+    pub quiet: Vec<Option<f64>>,
+    /// Games after which the next game's chance moves the curve half as much (0: not at all).
+    #[serde(default)]
+    pub half_life: f64,
+}
+
+impl Words {
+    fn check(&self) -> Result<(), String> {
+        let named = [
+            ("available", &self.available, true),
+            ("cleared", &self.cleared, true),
+            ("carried", &self.carried, false),
+            ("quiet", &self.quiet, false),
+        ];
+        for (name, by, healthy) in named {
+            if by.len() != PRE_DEBUT || by[1..].contains(&None) || (healthy && by[0].is_none()) {
+                return Err(format!("coefficients: words {name} needs a chance for each of the {PRE_DEBUT} buckets"));
+            }
+            if by.iter().flatten().any(|v| !(0.0..=1.0).contains(v)) {
+                return Err(format!("coefficients: words {name} {by:?} are not chances"));
+            }
+        }
+        if !(self.half_life.is_finite() && self.half_life >= 0.0) {
+            return Err(format!("coefficients: words half_life {} is below 0 or not a number", self.half_life));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Default, Deserialize)]
+struct RoleDoc {
+    #[serde(default)]
+    minutes: Vec<f64>,
+    #[serde(default)]
+    shares: Vec<f64>,
 }
 
 #[derive(Deserialize)]
@@ -80,6 +140,10 @@ struct GamesDoc {
     lean_attendance: f64,
     mean_prior_share: f64,
     mean_attendance: f64,
+    #[serde(default)]
+    role: Option<RoleDoc>,
+    #[serde(default)]
+    words: Option<Words>,
 }
 
 #[derive(Deserialize)]
@@ -164,6 +228,16 @@ impl Coefficients {
         if !(half.is_finite() && half >= 0.0) {
             return Err(format!("coefficients: near_rates half_life_days {half} is below 0 or not a number"));
         }
+        let role = g.role.unwrap_or_default();
+        if role.minutes.len() != role.shares.len() || !role.minutes.windows(2).all(|w| w[0] < w[1]) {
+            return Err(format!("coefficients: role minutes {:?} do not rise with a share each", role.minutes));
+        }
+        if !role.shares.iter().all(|v| *v > 0.0 && *v <= 1.0) {
+            return Err(format!("coefficients: role shares {:?} are not shares", role.shares));
+        }
+        if let Some(words) = &g.words {
+            words.check()?;
+        }
         if g.plays.len() != BUCKETS || g.played_once_back.len() != BUCKETS {
             return Err(format!("coefficients: {BUCKETS} return curves expected, got {}", g.plays.len()));
         }
@@ -217,6 +291,8 @@ impl Coefficients {
             near_development,
             near_level_minutes: level,
             near_rates_half_life: half,
+            role_shares: role.minutes.into_iter().zip(role.shares).collect(),
+            words: g.words.unwrap_or_default(),
             volume_weights,
             shooting_weights,
             version: doc.version.unwrap_or_else(|| "unversioned".to_string()),
@@ -319,6 +395,37 @@ mod tests {
         let c = Coefficients::from_json(&d).unwrap();
         assert!(c.near_development.is_empty());
         assert_eq!((c.near_level_minutes, c.near_rates_half_life), (0.0, 0.0));
+    }
+
+    #[test]
+    fn the_bench_and_the_reports_word_are_read() {
+        let c = Coefficients::from_json(&doc()).unwrap();
+        assert!(c.role_shares.len() > 2 && c.role_shares.last() == Some(&(20.0, 1.0)));
+        assert_eq!((c.words.cleared.len(), c.words.carried[0]), (PRE_DEBUT, None));
+        // a file from before them reads everyone as a regular nothing was said of
+        let mut d = doc();
+        d["games"].as_object_mut().unwrap().remove("role");
+        d["games"].as_object_mut().unwrap().remove("words");
+        let c = Coefficients::from_json(&d).unwrap();
+        assert!(c.role_shares.is_empty() && c.words.cleared.is_empty());
+    }
+
+    #[test]
+    fn a_bench_or_a_word_that_cannot_be_is_refused() {
+        for (part, key, bad) in [
+            ("role", "minutes", serde_json::json!([20.0, 4.0, 8.0, 10.0, 12.0, 16.0])),
+            ("role", "shares", serde_json::json!([0.5, 1.0])),
+            ("role", "shares", serde_json::json!([0.5, 0.6, 0.7, 0.8, 0.9, 1.1])),
+            ("words", "cleared", serde_json::json!([null, 0.9, 0.8, 0.7, 0.7, 0.6, 0.6, 0.5])),
+            ("words", "carried", serde_json::json!([null, 0.5, null, 0.2, 0.1, 0.1, 0.1, 0.0])),
+            ("words", "quiet", serde_json::json!([null, 0.5])),
+            ("words", "available", serde_json::json!([1.2, 0.9, 0.8, 0.7, 0.7, 0.6, 0.6, 0.5])),
+            ("words", "half_life", serde_json::json!(-1.0)),
+        ] {
+            let mut d = doc();
+            d["games"][part][key] = bad;
+            assert!(Coefficients::from_json(&d).unwrap_err().contains(part), "{part} {key}");
+        }
     }
 
     #[test]
