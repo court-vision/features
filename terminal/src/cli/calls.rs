@@ -87,7 +87,8 @@ pub fn call(kind: &str, a: &Value, zone: &str) -> Option<Call> {
                     v => ask.query(k, v),
                 };
             }
-            if team.is_some() && !query.contains_key("tz") {
+            // The clocks an answer writes are yours, a team's or not.
+            if !query.contains_key("tz") {
                 ask = ask.query("tz", zone);
             }
             (ask, Answer::Data)
@@ -334,7 +335,7 @@ mod tests {
         is(
             "terminal",
             json!({ "teamId": null, "what": "games", "query": { "date": "2026-12-23" } }),
-            "GET /v1/terminal/games?date=2026-12-23",
+            "GET /v1/terminal/games?date=2026-12-23&tz=America/Los_Angeles",
         );
     }
 
