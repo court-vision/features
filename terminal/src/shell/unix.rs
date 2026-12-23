@@ -10,7 +10,7 @@ use serde_json::json;
 
 use super::cmds::{self, name_player, num, read_stats, read_team};
 use super::data::{Leader, LogRead, MatchupRead, PickupsRead, TeamWeek, WeekDay, WhereRead, Who};
-use super::paths::{fold, is_mode, match_players, ArgKind, MODES};
+use super::paths::{fold, is_mode, match_players, week_path, ArgKind, MODES};
 use super::print::{
     bold, dim, down, err, live, mid, note, plain, up, warn, Block, Doc, Seg, Table,
 };
@@ -176,12 +176,13 @@ fn forced(args: &[String]) -> Vec<String> {
         .collect()
 }
 
-/// `tail`'s words as `plays` takes them: the last ten and no more, unless `-f` follows.
+/// `tail`'s words as `plays` takes them: the last ten and no more, unless `-f` follows. The file it
+/// ends with needs no naming: `tail -f plays` is `tail -f`.
 fn tail(args: &[String]) -> Vec<String> {
     let follow = |w: &&String| matches!(w.as_str(), "-f" | "-F" | "--follow");
     let mut out: Vec<String> = args
         .iter()
-        .filter(|w| !follow(w))
+        .filter(|w| !follow(w) && fold(w) != "plays")
         // `tail -5` is `tail -n 5`.
         .map(|w| match w.strip_prefix('-').map(str::parse::<usize>) {
             Some(Ok(n)) => format!("-n{n}"),
@@ -298,8 +299,8 @@ async fn at(cx: &Cx, args: &[String]) {
     let Ok(day) = day_of(cx, "at", &team, Some(day)).await else {
         return;
     };
-    let folder = cx.cwd().into_iter().take(2).chain(day.map(|d| d.key));
-    cmds::run_line(cx.in_folder(folder.collect()), line_of(line)).await;
+    let folder = week_path(&team.slug, day.as_ref().map(|d| d.key.as_str()));
+    cmds::run_line(cx.in_folder(folder), line_of(line)).await;
 }
 
 /// `mv <player> <where>`: the write that puts him there.

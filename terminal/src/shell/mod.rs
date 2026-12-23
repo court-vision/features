@@ -22,6 +22,7 @@ pub mod print;
 
 mod cmds;
 mod dime;
+mod files;
 mod find;
 mod full;
 mod game;
@@ -55,7 +56,7 @@ use input::{In, Reader};
 use line::Line;
 use paths::{
     path_text, place_of, place_path, place_team, shell_teams, Candidate, Place, ShellDay,
-    ShellPlayer, ShellTeam, World, WEEK_DIR,
+    ShellPlayer, ShellTeam, World,
 };
 use print::{acc, dim, paint, plain, rows, Block, Doc, Mark, Row, Seg};
 
@@ -420,7 +421,7 @@ impl Shell {
             line: Line::default(),
             history: init.history,
             walk: None,
-            cwd: init.cwd,
+            cwd: init.cwd.map(paths::kept),
             cwd_team_id: None,
             prev: None,
             teams: None,
@@ -481,7 +482,13 @@ impl Shell {
         for k in keys {
             self.key(k);
         }
-        self.core.update(|st| st.frame());
+        self.core.update(|st| {
+            // The line that waited for a team is gone, and so is what it waited for.
+            if st.line.is_empty() {
+                st.team_wanted = false;
+            }
+            st.frame()
+        });
     }
 
     /// Runs a line as if it were typed and entered (a click on the pane's path).
@@ -607,7 +614,7 @@ impl Shell {
         });
     }
 
-    /// The prompt's place (`/week/paint-beasts`), for the pane's head.
+    /// The prompt's place (`/paint-beasts`), for the pane's head.
     pub fn cwd(&self) -> Vec<String> {
         self.core.st.borrow().cwd.clone().unwrap_or_default()
     }
@@ -755,6 +762,19 @@ impl Shell {
     /// Enter on the prompt: the line is printed as typed, remembered, and run. A line run on its
     /// own is in your own shell's history, and printed there.
     fn enter(&self) {
+        // A line put here for a team waits for one: run now, it would say it needs one.
+        let early = self.core.update(|st| {
+            let early = st.team_wanted && st.teams.is_none() && !st.line.is_empty();
+            if early {
+                st.print(&[print::note(
+                    "your teams are still being read: ⏎ again in a moment",
+                )]);
+            }
+            early
+        });
+        if early {
+            return;
+        }
         let (line, home, once) = self.core.update(|st| {
             let line = st.line.text();
             if !st.once {
@@ -816,7 +836,8 @@ impl Shell {
             }
             return;
         }
-        if cmds::find(&name).is_none() && !unix::knows(&name) {
+        let here = || self.core.update(|st| st.file_here(&name).is_some());
+        if cmds::find(&name).is_none() && !unix::knows(&name) && !here() {
             let first = words.first().cloned().unwrap_or_default();
             self.core.update(|st| st.print(&[cmds::no_such(&first)]));
             if once {
@@ -1223,16 +1244,35 @@ impl State {
         place_of(&self.world(), self.cwd.as_ref()?).ok()
     }
 
+    /// The file of this name in the prompt's folder.
+    pub(crate) fn file_here(&self, name: &str) -> Option<&'static files::File> {
+        files::find(paths::files_of(&self.cwd_place()?), name)
+    }
+
+    /// The prompt's folder's files that no command is called after (`lineup`), as commands: their
+    /// names alone print them.
+    fn files_alone(&self) -> Vec<(&'static str, paths::ArgKind, &'static str)> {
+        let here = self.cwd_place();
+        let files = here.as_ref().map_or(&[][..], paths::files_of).iter();
+        let alone = files.filter(|f| cmds::find(f.name).is_none());
+        alone
+            .map(|f| (f.name, paths::ArgKind::None, f.about))
+            .collect()
+    }
+
     fn cwd_team(&self) -> Option<ShellTeam> {
         self.cwd_place().as_ref().and_then(place_team).cloned()
     }
 
     /// The cwd's team's week, as last read (None outside a team, or another team's).
     fn cwd_week(&self) -> Option<Rc<TeamWeek>> {
-        let team = self.cwd_team()?;
-        self.week
-            .clone()
-            .filter(|w| w.team_id == team.id && w.failed.is_none())
+        self.week_of(self.cwd_team()?.id)
+    }
+
+    /// A team's week, if it is the one last read.
+    pub(crate) fn week_of(&self, team: i64) -> Option<Rc<TeamWeek>> {
+        let read = |w: &Rc<TeamWeek>| w.team_id == team && w.failed.is_none();
+        self.week.clone().filter(read)
     }
 
     /// The day folder the cwd is in, as an index of the week read (None: the week as a whole).
@@ -1260,46 +1300,42 @@ impl State {
         self.macro_gen += 1;
     }
 
-    /// Where the page is, as a path; None while it is still saying (or its team's folder waits on
-    /// your teams).
+    /// Where a first prompt starts: the page's team, or the day of it the page is turned to, and
+    /// the top for a page that is about none. None while the page is still saying (or its team's
+    /// folder waits on your teams).
     fn page_path(&self) -> Option<Vec<String>> {
         let p = self.page.as_ref().filter(|p| !p.pending)?;
         let Some(id) = p.team else {
-            return Some(p.path.clone());
+            return Some(vec![]);
         };
-        let teams = self.teams.as_ref()?;
-        let Some(team) = teams.iter().find(|t| t.id == id) else {
-            return Some(vec![WEEK_DIR.into()]);
-        };
-        let mut path = vec![WEEK_DIR.to_string(), team.slug.clone()];
-        path.extend(p.day.clone());
-        Some(path)
+        let team = self.teams.as_ref()?.iter().find(|t| t.id == id);
+        Some(team.map_or(vec![], |team| match &p.day {
+            Some(day) => paths::week_path(&team.slug, Some(day)),
+            None => vec![team.slug.clone()],
+        }))
     }
 
     /// The cwd as it should stand: a first prompt starts where the page is; a team that is gone
-    /// goes back to `/week`; a day folder becomes the day it is once the week is read.
+    /// goes back to the top; a day folder becomes the day it is once the week is read.
     fn settle_cwd(&mut self) {
         let before = self.cwd.clone();
         if self.cwd.is_none() {
             match self.page_path() {
                 Some(path) => self.cwd = Some(path),
-                None if self.page.is_none() && self.home == "cli" => {
-                    self.cwd = Some(vec![WEEK_DIR.into()])
-                }
+                None if self.page.is_none() && self.home == "cli" => self.cwd = Some(vec![]),
                 None => return,
             }
         }
         let mut cwd = self.cwd.clone().unwrap_or_default();
-        let in_team =
-            |cwd: &[String]| cwd.first().map(String::as_str) == Some(WEEK_DIR) && cwd.len() >= 2;
+        let in_team = paths::in_team;
         if let (Some(id), Some(teams)) = (self.cwd_team_id, &self.teams) {
             if in_team(&cwd) {
                 match teams.iter().find(|t| t.id == id) {
                     // Renamed, or its folder's name changed with the others: the prompt follows it.
-                    Some(t) if t.slug != cwd[1] => cwd[1] = t.slug.clone(),
+                    Some(t) if t.slug != cwd[0] => cwd[0] = t.slug.clone(),
                     Some(_) => {}
                     // Gone: a team that took its folder's name is another team.
-                    None => cwd = vec![WEEK_DIR.into()],
+                    None => cwd.clear(),
                 }
                 self.cwd = Some(cwd.clone());
             }
@@ -1314,9 +1350,9 @@ impl State {
                     }
                 }
                 Err(_) => {
-                    let team = place_of(&world, &cwd[..2]);
+                    let team = place_of(&world, &cwd[..1]);
                     match team {
-                        Err(_) => self.cwd = Some(vec![WEEK_DIR.into()]),
+                        Err(_) => self.cwd = Some(vec![]),
                         // A day the week doesn't have, once it is read: the team's own folder.
                         Ok(t) if place_team(&t).is_some_and(|x| world.days_of(x.id).is_some()) => {
                             self.cwd = Some(place_path(&t))
@@ -1335,11 +1371,7 @@ impl State {
 
     /// The team whose folder the cwd is in, by the teams as last read.
     fn folder_team(&self) -> Option<i64> {
-        let cwd = self.cwd.as_ref()?;
-        if cwd.first().map(String::as_str) != Some(WEEK_DIR) {
-            return None;
-        }
-        let slug = cwd.get(1)?;
+        let slug = self.cwd.as_ref()?.first()?;
         self.teams
             .as_ref()?
             .iter()
@@ -1375,7 +1407,7 @@ impl State {
         };
         let page = self.page.as_ref().and_then(|p| p.team);
         let team = teams.iter().find(|t| Some(t.id) == page).or(teams.first());
-        let path = team.map(|t| vec![WEEK_DIR.to_string(), t.slug.clone()]);
+        let path = team.map(|t| vec![t.slug.clone()]);
         self.team_wanted = false;
         if let Some(path) = path.filter(|_| self.cwd_team().is_none()) {
             self.set_cwd(path);
@@ -1393,7 +1425,7 @@ impl State {
 
     /// A gray guess after the caret, → or ⌃E takes it (Tab completes): the latest line from the history that starts
     /// with what is typed and still leads somewhere from here, or else for `cd`, the folder Tab
-    /// would offer first (James, Dec 22: in /week, `cd ` should guess a team, never `week`).
+    /// would offer first (James, Dec 22: among your teams, `cd ` should guess one of them).
     fn ghost(&self) -> String {
         let text = self.line.text();
         if text.is_empty() || self.menu.is_some() || !self.line.at_end() || self.job.is_some() {
@@ -1409,14 +1441,18 @@ impl State {
 
     /// Whether a line from the history leads somewhere from the prompt's folder: `cd`, `ls` and
     /// `nav` must name a place there is from here, and `cd` one other than where the prompt is.
-    /// Before any of `cd`'s folder is typed, only a folder under this one fits (a team in /week).
+    /// Before any of `cd`'s folder is typed, only a folder under this one fits (a team at the top,
+    /// not a desk).
     fn leads_somewhere(&self, line: &str, typed: &str) -> bool {
         let words = paths::tokenize(line);
         let Some(cmd) = words.first().map(|w| paths::fold(w)) else {
             return true;
         };
         if !matches!(cmd.as_str(), "cd" | "ls" | "nav") {
-            return true;
+            // A file's name alone prints it only where it is (`lineup`).
+            return cmds::find(&cmd).is_some()
+                || self.file_here(&cmd).is_some()
+                || files::anywhere(&cmd).is_none();
         }
         let cwd = self.cwd.clone().unwrap_or_default();
         // The word the command runs: each of them reads its first word, whatever it looks like.
@@ -1429,7 +1465,7 @@ impl State {
             }
             Some(a) => paths::resolve_path(&cwd, a),
             // A bare `cd` goes home; a bare `ls` or `nav` is about here.
-            None if cmd == "cd" => vec![WEEK_DIR.to_string()],
+            None if cmd == "cd" => vec![],
             None => return true,
         };
         let Ok(place) = place_of(&self.world(), &segs) else {
@@ -1440,7 +1476,8 @@ impl State {
             return true;
         }
         if paths::tokenize(typed).len() <= 1 {
-            return to.len() > cwd.len() && to.starts_with(&cwd);
+            let holds = !matches!(place, Place::Desk { .. } | Place::Bin);
+            return holds && to.len() > cwd.len() && to.starts_with(&cwd);
         }
         to != cwd
     }
@@ -1530,7 +1567,11 @@ impl State {
         let piped = pipe::last_start(before);
         let from = piped.unwrap_or(0) + unix::inner_start(&before[piped.unwrap_or(0)..]);
         let commands = match piped {
-            None => cmds::commands(&self.home),
+            None => {
+                let mut all = cmds::commands(&self.home);
+                all.extend(self.files_alone());
+                all
+            }
             Some(_) => pipe::FILTERS
                 .map(|(name, kind, _, about)| (name, kind, about))
                 .to_vec(),

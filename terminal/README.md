@@ -50,6 +50,27 @@ cv logout
 - `CV_API` points it at another API (https, or one on this computer), `CV_WIRE` at another live wire
   and `CV_APP` at another app; each API has a sign-in of its own. `NO_COLOR` turns the colors off.
 
+## Folders, files and commands
+
+What a team has is a file, and a command is something you do.
+
+```
+~
+├── paint-beasts/
+│   ├── lineup  today  matchup  roster  fa  pickups  news  plays  log
+│   └── week/
+│       └── thu/            (lineup  matchup  fa  games)
+├── games  news  plays      (the whole NBA)
+├── scout/  draft/  ai/ …   (the app's desks: nav opens them)
+└── bin/                    (every command)
+```
+
+`ls` lists a folder, `cat matchup` prints a file, and so does its name alone. A file is a name and
+the line that prints it (`src/shell/files.rs`), run in its folder, so `cat ~/paint-beasts/week/thu/fa` is
+`fa` as typed there. `help` is about the folder the prompt is in; `help --all` lists every command.
+So something new to look at is a file in the folder it is about, and a new command only something new
+to do.
+
 ## The one boundary
 
 The shell reaches nothing by itself. Everything outside it is a call to its host, by name, with
@@ -135,7 +156,8 @@ terminal's, decides how it looks.
 | `src/shell/mod.rs` | the shell: its host, keys, the live region above the prompt, running a command |
 | `src/shell/input.rs` | typed bytes as keys (escape sequences, paste) |
 | `src/shell/line.rs` | the line being typed (readline's keys) |
-| `src/shell/paths.rs` | the folders (`/week/<team>/<day>`, the desks), the words of a line, Tab |
+| `src/shell/paths.rs` | the folders (`/<team>/week/<day>`, the desks, `/bin`), the words of a line, Tab |
+| `src/shell/files.rs` | the files in each folder: a name, and the command that prints it |
 | `src/shell/print.rs` | output as ratatui buffers, then rows of escape codes, links included |
 | `src/shell/cmds.rs` | the commands, and `help` |
 | `src/shell/team.rs` | a team day to day: `today`, `matchup`, `roster`, `fa`, `games`, `news`, `pickups` |

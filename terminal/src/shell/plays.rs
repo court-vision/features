@@ -2509,7 +2509,7 @@ pub(super) mod tests {
         push(&mut t, change(42, &[dunk(9)], &[], true));
         let all = t.all();
         assert!(all.contains("  Final  SAS 79 DAL 71"), "{all}");
-        assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯");
+        assert_eq!(t.cursor_row().1, "/paint-beasts ❯");
         assert_eq!(t.host.calls_of("plays_stop").len(), 1);
     }
 
@@ -2593,7 +2593,7 @@ pub(super) mod tests {
             all.contains("makes alley-oop dunk") && all.contains("Final  SAS 72 DAL 71"),
             "{all}"
         );
-        assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯");
+        assert_eq!(t.cursor_row().1, "/paint-beasts ❯");
     }
 
     #[test]
@@ -2616,7 +2616,7 @@ pub(super) mod tests {
         let all = t.all();
         assert!(all.contains("Final  SAS 133 DAL 71"), "{all}");
         assert!(!all.contains("rebound") && !all.contains("no row"), "{all}");
-        assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯");
+        assert_eq!(t.cursor_row().1, "/paint-beasts ❯");
         // `tail -f` starts from the last ten, as it does alone.
         let mut plays: Vec<Value> = (1..=60).map(board).collect();
         plays[1] = dunk(2);
@@ -2650,7 +2650,7 @@ pub(super) mod tests {
     fn a_pipe_on_a_night_without_your_players_says_so() {
         let over = json!([game(GAME, "SAS", "DAL", "final")]);
         let mut t = term(over, vec![]);
-        t.run("cd /week/paint-beasts");
+        t.run("cd /paint-beasts");
         for line in ["plays | wc", "plays | grep dunk | wc", "plays | sort"] {
             t.run("clear").run(line);
             let said = "  no plays by your players or theirs in these games";
@@ -2710,7 +2710,7 @@ pub(super) mod tests {
         let past = all.find("makes alley-oop dunk").expect("the past plays");
         let why = all.find("plays aren't pushed here: run it again for what comes next");
         assert!(why.is_some_and(|at| at > past), "{all}");
-        assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯");
+        assert_eq!(t.cursor_row().1, "/paint-beasts ❯");
     }
 
     #[test]
@@ -2722,13 +2722,13 @@ pub(super) mod tests {
         t.keys("\x03");
         assert_eq!(t.host.calls_of("plays_stop"), vec![json!({ "stream": s })]);
         assert!(t.all().contains("^C · stopped"));
-        assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯");
+        assert_eq!(t.cursor_row().1, "/paint-beasts ❯");
         // What was on its way is dropped.
         t.shell.event(s, change(41, &[board(3)], &[], false));
         t.flush();
         assert!(!t.all().contains("C. Flagg"));
         t.run("pwd");
-        assert!(t.all().contains("/week/paint-beasts\n"));
+        assert!(t.all().contains("/paint-beasts\n"));
     }
 
     #[test]
@@ -2860,7 +2860,7 @@ pub(super) mod tests {
             .release("game_plays", Err(Failure::new("the API is down")));
         t.flush();
         assert!(t.all().contains("Final  SAS 272 DAL 71"), "{}", t.all());
-        assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯");
+        assert_eq!(t.cursor_row().1, "/paint-beasts ❯");
     }
 
     #[test]
@@ -2943,7 +2943,7 @@ pub(super) mod tests {
             "{all}"
         );
         assert!(t.host.calls_of("plays").is_empty());
-        assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯");
+        assert_eq!(t.cursor_row().1, "/paint-beasts ❯");
         t.host
             .answer("game_plays", |_| Err(Failure::new("the API is down")));
         t.run("plays wembanyama --once");
@@ -3072,35 +3072,29 @@ pub(super) mod tests {
     fn tab_and_help() {
         let mut t = term(one_game(), vec![]);
         t.keys("plays wem\t");
-        assert_eq!(
-            t.cursor_row().1,
-            "/week/paint-beasts ❯ plays Victor Wembanyama"
-        );
+        assert_eq!(t.cursor_row().1, "/paint-beasts ❯ plays Victor Wembanyama");
         t.keys("\x15plays spu\t");
-        assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯ plays Spurs");
+        assert_eq!(t.cursor_row().1, "/paint-beasts ❯ plays Spurs");
         t.keys(" --o\t");
-        assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯ plays Spurs --once");
+        assert_eq!(t.cursor_row().1, "/paint-beasts ❯ plays Spurs --once");
         // After a name, what to see of it: each kind once.
         t.keys("\x15plays spurs reb\t");
         assert_eq!(
             t.cursor_row().1.trim_end(),
-            "/week/paint-beasts ❯ plays spurs rebounds"
+            "/paint-beasts ❯ plays spurs rebounds"
         );
         t.keys("\x15plays Victor Wembanyama th\t");
         assert_eq!(
             t.cursor_row().1.trim_end(),
-            "/week/paint-beasts ❯ plays Victor Wembanyama threes"
+            "/paint-beasts ❯ plays Victor Wembanyama threes"
         );
         t.keys("\x15plays victor wembanyama, coo\t");
         assert_eq!(
             t.cursor_row().1,
-            "/week/paint-beasts ❯ plays victor wembanyama, Cooper Flagg"
+            "/paint-beasts ❯ plays victor wembanyama, Cooper Flagg"
         );
         t.keys("\x15plays blo\t");
-        assert_eq!(
-            t.cursor_row().1.trim_end(),
-            "/week/paint-beasts ❯ plays blocks"
-        );
+        assert_eq!(t.cursor_row().1.trim_end(), "/paint-beasts ❯ plays blocks");
         // The matchup's players come before the teams, and no free agent does.
         t.keys("\x15plays \t");
         let all = t.all();

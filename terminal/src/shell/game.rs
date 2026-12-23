@@ -759,11 +759,11 @@ mod tests {
         );
         let all = t.all();
         assert!(all.contains("  SAS 81 DAL 71 · Q3 6:50 · Dec 22"), "{all}");
-        assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯");
+        assert_eq!(t.cursor_row().1, "/paint-beasts ❯");
         // What comes after is nobody's.
         t.shell.event(s, json!({ "event": "_lost" }));
         t.flush();
-        assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯");
+        assert_eq!(t.cursor_row().1, "/paint-beasts ❯");
     }
 
     #[test]
@@ -868,7 +868,7 @@ mod tests {
         t.run("view game");
         let all = t.all();
         assert!(all.contains("view: no games tonight"), "{all}");
-        assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯");
+        assert_eq!(t.cursor_row().1, "/paint-beasts ❯");
     }
 
     #[test]
@@ -906,7 +906,7 @@ mod tests {
         let mut t = tonight();
         let row = |t: &mut Term, keys: &str| {
             t.keys("\x15").keys(keys);
-            t.cursor_row().1.replace("/week/paint-beasts ❯ ", "")
+            t.cursor_row().1.replace("/paint-beasts ❯ ", "")
         };
         assert_eq!(row(&mut t, "view ga\t"), "view game");
         assert!(row(&mut t, "view wem\t").starts_with("view Victor Wembanyama"));
@@ -968,7 +968,7 @@ mod tests {
         );
         assert!(all.contains("projected 1,412.5 v 1,380.0"), "{all}");
         assert_eq!(t.host.calls_of("plays_stop").len(), 1);
-        assert!(t.cursor_row().1.starts_with("/week/paint-beasts ❯"));
+        assert!(t.cursor_row().1.starts_with("/paint-beasts ❯"));
     }
 
     #[test]
@@ -1008,7 +1008,7 @@ mod tests {
             t.all()
         };
         assert!(says("view matchup sun").contains("no day sun"));
-        assert!(says("view ~/nobody").contains("no team nobody"));
+        assert!(says("view ~/nobody").contains("no such place: /nobody"));
         assert!(says("view ~").contains("that is no lineup"));
         let mut t = matched();
         t.run("cd ~").run("view matchup");
