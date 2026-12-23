@@ -682,6 +682,59 @@ pub struct NewsItem {
     pub players: Vec<NewsPlayer>,
 }
 
+/// `git log`: the changes made to the roster and the lineups lately. Its fields are the backend's.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct LogRead {
+    /// How far back it goes: "12/9".
+    pub since: String,
+    pub entries: Vec<LogEntry>,
+    pub more: bool,
+    /// ESPN's own list was read; else a move made in its app may be missing.
+    pub espn_read: bool,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct LogEntry {
+    /// "w812", "p44"
+    pub id: String,
+    pub at: Option<String>,
+    /// "you", "auto-lineup", "Dime"
+    pub by: String,
+    /// The day it is for, when it wasn't made that day: "Thu 12/24".
+    pub day: Option<String>,
+    pub moves: Vec<LogMove>,
+    pub ok: bool,
+    pub why: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct LogMove {
+    pub name: String,
+    pub nba_id: Option<i64>,
+    /// "start", "bench", "shift", "add", "drop"
+    pub action: String,
+    pub from_slot: Option<String>,
+    pub to_slot: Option<String>,
+    pub why: Option<String>,
+}
+
+/// `whereis`: who in the league has a player.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct WhereRead {
+    pub player: NewsPlayer,
+    pub nba_team: Option<String>,
+    /// "yours", "taken", "waivers", "free"
+    pub place: String,
+    /// The fantasy team that has him.
+    pub holder: Option<String>,
+    /// On waivers: the day the claims are settled.
+    pub until: Option<String>,
+}
+
 /// `today`: the moves worth making today, as the Week desk lists them. Its fields are the backend's.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]

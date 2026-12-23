@@ -24,8 +24,10 @@ mod cmds;
 mod dime;
 mod game;
 mod game_view;
+mod pipe;
 mod plays;
 mod team;
+pub(crate) mod unix;
 mod watch;
 mod writes;
 
@@ -732,7 +734,11 @@ impl Shell {
             Some(l) if home == "cli" && !l.trim().is_empty() => l.trim_start().to_string(),
             _ => line,
         };
-        let words = paths::tokenize(&line);
+        let stages = pipe::stages(&line);
+        let first = stages[0].to_string();
+        let filters: Result<Vec<_>, _> =
+            stages[1..].iter().map(|s| pipe::Filter::parse(s)).collect();
+        let words = paths::tokenize(&first);
         let name = paths::fold(words.first().map(String::as_str).unwrap_or(""));
         match name.as_str() {
             "exit" | "quit" => return close(0, None),
@@ -741,11 +747,6 @@ impl Shell {
             "whoami" if home == "cli" => return self.start(cmds::whoami),
             _ => {}
         }
-        let lead = line.trim_start();
-        let rest = lead
-            .find(char::is_whitespace)
-            .map(|i| lead[i..].to_string())
-            .unwrap_or_default();
         if name == "clear" {
             self.core.update(|st| st.clear_screen());
             if once {
@@ -753,21 +754,22 @@ impl Shell {
             }
             return;
         }
-        let Some(cmd) = cmds::find(&name) else {
+        if cmds::find(&name).is_none() && !unix::knows(&name) {
             let first = words.first().cloned().unwrap_or_default();
-            self.core.update(|st| {
-                st.print(&[line_block(vec![
-                    print::down("cv:"),
-                    plain(format!(" command not found: {first} ")),
-                    dim("· help lists them"),
-                ])])
-            });
+            self.core.update(|st| st.print(&[cmds::no_such(&first)]));
             if once {
                 close(127, None);
             }
             return;
-        };
-        self.start(move |cx| cmds::run(cx, cmd, words[1..].to_vec(), rest));
+        }
+        match filters {
+            Ok(none) if none.is_empty() => self.start(move |cx| cmds::run_line(cx, first)),
+            Ok(filters) => self.start(move |cx| pipe::run(cx, first, filters)),
+            // What is wrong after a `|` is said before anything is read.
+            Err((name, why)) => self.start(move |cx| async move {
+                cx.print(vec![print::err(&name, why)]);
+            }),
+        }
     }
 
     /// Starts a command as the job in front: the prompt waits until it lands.
@@ -797,6 +799,8 @@ impl Shell {
         let cx = Cx {
             core: self.core.clone(),
             token,
+            caught: None,
+            folder: None,
         };
         let core = self.core.clone();
         let run = make(cx);
@@ -847,7 +851,8 @@ impl Shell {
         }
         let (line, before) = self.core.update(|st| (st.line.text(), st.line.before()));
         // An add names free agents: they are read the first time Tab asks for one.
-        if paths::fold(before.trim_start()).starts_with("add ") {
+        let typed = &before[unix::inner_start(&before)..];
+        if paths::fold(typed).starts_with("add ") {
             let want = self
                 .core
                 .update(|st| st.cwd_week().filter(|w| !w.market_ready).map(|w| w.team_id));
@@ -1396,24 +1401,33 @@ impl State {
             .cwd_week()
             .map(|w| w.players.clone())
             .unwrap_or_default();
-        let commands = cmds::commands(&self.home);
+        // The command the caret is in: after a `|`, or the one that `at thu` or `watch` runs.
+        let piped = pipe::last_start(before);
+        let from = piped.unwrap_or(0) + unix::inner_start(&before[piped.unwrap_or(0)..]);
+        let commands = match piped {
+            None => cmds::commands(&self.home),
+            Some(_) => pipe::FILTERS
+                .map(|(name, kind, _, about)| (name, kind, about))
+                .to_vec(),
+        };
         let cwd = self.cwd.clone().unwrap_or_default();
         let world = self.world();
         let picks_of = |word: &str| self.macro_tab.get(&self.macro_key(word)).cloned();
         let c = paths::complete(&paths::CompleteIn {
-            line: before,
+            line: &before[from..],
             commands: &commands,
             world,
             cwd: &cwd,
             players: &players,
             macro_picks: Some(&picks_of),
         });
-        let Some(c) = c else {
+        let Some(mut c) = c else {
             if self.tab_when_ready.as_ref().map(|w| w.0.as_str()) != Some(line) {
                 self.tab_when_ready = None;
             }
             return;
         };
+        c.start += from;
         self.tab_when_ready = None;
         let tail = line[before.len()..].to_string();
         // One choice goes on the line. Several open the picker with the first lit and on the line
@@ -1859,6 +1873,19 @@ fn trim_to(segs: Vec<Seg>, cols: usize) -> Vec<Seg> {
 pub(crate) struct Cx {
     core: Rc<Core>,
     token: u32,
+    /// Where it prints, when that isn't the screen: a pipe, or what `watch` redraws.
+    caught: Option<Rc<Caught>>,
+    /// The folder it works in, when that isn't the prompt's (`at thu`).
+    folder: Option<Rc<[String]>>,
+}
+
+/// What a command printed that isn't on the screen (yet).
+struct Caught {
+    out: RefCell<Doc>,
+    /// What it shows while it runs: printed when it ends, as on the screen.
+    live: RefCell<Doc>,
+    /// Errors too; else they go to the screen, past the pipe.
+    errors: bool,
 }
 
 impl Cx {
@@ -1866,8 +1893,56 @@ impl Cx {
         st.job.as_ref().is_some_and(|j| j.token == self.token)
     }
 
+    /// The same command with what it prints kept ([`Cx::caught`]), and with nobody to ask: as it
+    /// runs into another program. Errors go to the screen, unless it is to keep them too.
+    pub fn catching(&self, errors: bool) -> Cx {
+        Cx {
+            caught: Some(Rc::new(Caught {
+                out: RefCell::default(),
+                live: RefCell::default(),
+                errors,
+            })),
+            ..self.clone()
+        }
+    }
+
+    /// What it printed since.
+    pub fn caught(&self) -> Doc {
+        let Some(c) = &self.caught else {
+            return vec![];
+        };
+        let mut doc = c.out.take();
+        doc.append(&mut c.live.borrow_mut());
+        doc
+    }
+
+    /// The same command in another folder than the prompt's.
+    pub fn in_folder(&self, folder: Vec<String>) -> Cx {
+        Cx {
+            folder: Some(folder.into()),
+            ..self.clone()
+        }
+    }
+
+    /// Its output is worked on, not read as it is printed.
+    pub fn piped(&self) -> bool {
+        self.caught.as_ref().is_some_and(|c| !c.errors)
+    }
+
     /// Prints above the live region (into the scrollback).
     pub fn print(&self, doc: Doc) {
+        let doc = match &self.caught {
+            None => doc,
+            Some(c) => {
+                let past = |b: &Block| matches!(b, Block::Err(_)) && !c.errors;
+                let (errors, kept): (Doc, Doc) = doc.into_iter().partition(past);
+                c.out.borrow_mut().extend(kept);
+                if errors.is_empty() {
+                    return;
+                }
+                errors
+            }
+        };
         self.core.update(|st| {
             if self.mine(st) {
                 st.print(&doc);
@@ -1884,6 +1959,10 @@ impl Cx {
     /// until it lands, as the words there may yet change (or move to another row). The doc only
     /// grows past what it settled: the blocks before keep their place and their words.
     pub fn live_until(&self, doc: Doc, settled: Mark) {
+        if let Some(c) = &self.caught {
+            c.live.replace(doc);
+            return;
+        }
         self.core.update(|st| {
             if let Some(j) = st.job.as_mut().filter(|j| j.token == self.token) {
                 j.live = doc;
@@ -1897,6 +1976,10 @@ impl Cx {
     /// taller than the screen has had its top printed already: the doc that lands starts the same
     /// way (an answer, then how it ended), so only the rest of it is printed.
     pub fn land(&self, doc: Doc) {
+        if let Some(c) = &self.caught {
+            c.live.take();
+            return self.print(doc);
+        }
         self.core.update(|st| {
             let Some(j) = st.job.as_mut().filter(|j| j.token == self.token) else {
                 return;
@@ -1938,6 +2021,11 @@ impl Cx {
     ) -> Result<T, Failure> {
         let v = self.call(kind, args).await?;
         serde_json::from_value(v).map_err(|e| Failure::new(format!("the answer didn't read: {e}")))
+    }
+
+    /// Runs a future beside the command: what it finds comes back as an event ([`Cx::push`]).
+    pub fn beside(&self, task: impl Future<Output = ()> + 'static) {
+        self.core.host.spawn(Box::pin(task));
     }
 
     /// Fires a call without waiting for it.
@@ -2071,7 +2159,7 @@ impl Cx {
 
     /// Nothing to draw on, nobody to ask ([`Init::batch`]).
     pub fn batch(&self) -> bool {
-        self.st(|s| s.batch)
+        self.caught.is_some() || self.st(|s| s.batch)
     }
 
     /// The command failed in words of its own (an error line says so by itself): a line run on its

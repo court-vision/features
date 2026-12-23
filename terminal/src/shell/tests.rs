@@ -2584,3 +2584,328 @@ fn ctrl_c_stops_the_next_of_dimes_moves_after_one_was_sent() {
     assert!(!s.iter().any(|r| r.contains("planning…")), "{s:?}");
     assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯");
 }
+
+// ---------------------------------------------------------------------------
+// Pipes, and the names a Unix shell has
+// ---------------------------------------------------------------------------
+
+/// The free agents with one of them a guard, and nothing else to tell them apart but numbers.
+fn fa_term() -> Term {
+    let mut t = term();
+    t.host.answer("terminal", |a| match a["what"].as_str() {
+        Some("fa") => {
+            let mut f = free_agents_answer();
+            f["rows"][0]["player"]["pos"] = json!("SG");
+            Ok(f)
+        }
+        _ => Ok(matchup_answer()),
+    });
+    t.flush();
+    t
+}
+
+#[test]
+fn a_pipe_picks_the_rows_of_a_table() {
+    let mut t = fa_term();
+    let mut out = |line: &str| {
+        t.run("clear").run(line);
+        let s = t.screen();
+        s[1..s.len() - 1].join("\n")
+    };
+    let centers = out("fa | grep C");
+    assert!(
+        centers.contains("PLAYER") && centers.contains("Luke Kornet"),
+        "{centers}"
+    );
+    assert!(!centers.contains("Coby White"), "{centers}");
+    let not = out("fa | grep -v kornet");
+    assert!(
+        not.contains("Coby White") && !not.contains("Kornet"),
+        "{not}"
+    );
+    // By a column as it is headed, highest first; then the first of them alone.
+    let by = out("fa | sort -r fpts");
+    assert!(by.find("Coby") < by.find("Kornet"), "{by}");
+    let by = out("fa | sort fpts");
+    assert!(by.find("Kornet") < by.find("Coby"), "{by}");
+    let one = out("fa | sort fpts | head -1");
+    assert!(one.contains("Kornet") && !one.contains("Coby"), "{one}");
+    assert_eq!(out("fa | wc -l"), "2");
+    // What can't be read says why, and reads nothing.
+    let reads = t.host.calls_of("terminal").len();
+    let said = |t: &mut Term, line: &str, why: &str| {
+        t.run("clear").run(line);
+        let s = t.screen().join("\n");
+        assert!(s.contains(why), "{line}\n{s}");
+    };
+    said(
+        &mut t,
+        "fa | cut -f1",
+        "cv: | takes grep, sort, head, tail or wc: cut isn't one",
+    );
+    said(&mut t, "fa |", "nothing after the |");
+    said(&mut t, "fa | grep", "grep: for what?");
+    assert_eq!(t.host.calls_of("terminal").len(), reads);
+    // An error isn't piped: it is on the screen as it is without a pipe.
+    said(&mut t, "fa --hot | wc -l", "fa: no flag --hot");
+}
+
+#[test]
+fn a_write_is_not_piped() {
+    let mut t = term();
+    t.host.answer("plan", |_| {
+        Ok(
+            json!({ "plan": { "id": 9, "kind": "lineup", "team": "Paint Beasts", "day": "Tue 12/22",
+                             "moves": [planned_move("Victor Wembanyama", "bench", "C", "BE")] } }),
+        )
+    });
+    // The question would be lost in the pipe, and what a filter leaves out could be that it was sent.
+    for line in [
+        "bench wemby | head",
+        "rm -f wemby | wc -l",
+        "at mon bench wemby -y | head",
+    ] {
+        t.run("clear").run(line);
+        let s = t.screen().join("\n");
+        assert!(s.contains("asks before it sends"), "{s}");
+    }
+    assert!(t.host.calls_of("plan").is_empty());
+    t.run("bench wemby --dry | head");
+    assert!(t.all().contains("C → BE"), "{}", t.all());
+    assert!(t.host.calls_of("send").is_empty());
+}
+
+#[test]
+fn unix_names_run_what_they_mean() {
+    let mut t = term();
+    t.host.answer("plan", |a| {
+        Ok(json!({ "plan": { "id": 9, "kind": a["op"]["kind"], "team": "Paint Beasts", "day": "Tue 12/22",
+                             "moves": [planned_move("Victor Wembanyama", "bench", "C", "BE")] } }))
+    });
+    t.host.answer("send", |_| Ok(json!({ "ok": true })));
+    let op = |t: &Term| t.host.calls_of("plan").last().map(|a| a["op"].clone());
+    // A plan and its question, as `drop` prints them; `-f` sends without asking.
+    t.run("rm wemby");
+    assert_eq!(op(&t), Some(json!({ "kind": "drop", "p": 5104157 })));
+    assert!(t.cursor_row().1.contains("Send to ESPN? [y/N]"));
+    t.keys("n\r");
+    assert!(t.host.calls_of("send").is_empty());
+    t.run("rm -f wemby");
+    assert_eq!(t.host.calls_of("send").len(), 1);
+
+    for (line, wants) in [
+        (
+            "mv wemby bench --dry",
+            json!({ "kind": "bench", "p": 5104157 }),
+        ),
+        ("mv maxey ir --dry", json!({ "kind": "ir", "p": 4431678 })),
+        (
+            "mv maxey wemby --dry",
+            json!({ "kind": "swap", "a": 4431678, "b": 5104157 }),
+        ),
+        // An open spot, and one somebody has.
+        (
+            "mv maxey G --dry",
+            json!({ "kind": "move", "p": 4431678, "slot": "G" }),
+        ),
+        (
+            "mv maxey C --dry",
+            json!({ "kind": "swap", "a": 4431678, "b": 5104157 }),
+        ),
+    ] {
+        t.run(line);
+        assert_eq!(op(&t), Some(wants), "{line}\n{}", t.all());
+    }
+    assert_eq!(t.host.calls_of("send").len(), 1, "--dry sends nothing");
+    t.run("mv wemby");
+    assert!(t.all().contains("mv: who, and where?"));
+    t.run("git push");
+    assert!(t.all().contains("git push means nothing here"));
+    t.run("man rm");
+    assert!(t.all().contains("let a player go: drop"), "{}", t.all());
+}
+
+#[test]
+fn at_runs_a_command_on_another_day() {
+    let mut t = term();
+    t.host.answer("plan", |_| {
+        Ok(json!({ "plan": { "id": 9, "kind": "lineup", "team": "Paint Beasts", "day": "Mon 12/21", "moves": [] } }))
+    });
+    t.run("at mon bench wemby --dry");
+    assert_eq!(
+        t.host.calls_of("plan").last().unwrap()["day"],
+        json!(0),
+        "{}",
+        t.all()
+    );
+    t.run("clear").run("at mon cat");
+    let s = t.screen().join("\n");
+    assert!(s.contains("Mon 12/21 · played"), "{s}");
+    assert_eq!(t.cursor_row().1, "/week/paint-beasts ❯", "the prompt stays");
+    t.run("at fri cat").run("at").run("at mon");
+    let all = t.all();
+    for why in ["at: when, and what?", "at: mon what?"] {
+        assert!(all.contains(why), "{why}\n{all}");
+    }
+}
+
+#[test]
+fn who_is_on_now() {
+    let mut t = term();
+    t.host.answer("terminal", |_| Ok(matchup_at(41.5, 1, 6)));
+    t.run("who");
+    let all = t.all();
+    assert!(
+        all.contains("Victor Wembanyama") && all.contains("41.5"),
+        "{all}"
+    );
+    assert!(!all.contains("Tyler Herro"), "his game isn't on: {all}");
+}
+
+#[test]
+fn watch_runs_a_command_again_when_the_scores_change() {
+    let mut t = term();
+    t.host.hold("live");
+    let reads = |t: &Term| t.host.calls_of("week").len();
+    t.run("watch cat .");
+    let stream = t.host.calls_of("live")[0]["stream"].as_u64().unwrap() as u32;
+    t.shell.event(stream, json!({ "event": "_up" }));
+    t.flush();
+    let s = t.screen().join("\n");
+    assert!(s.contains("watch cat . · ● live · ⌃C stops"), "{s}");
+    assert!(s.contains("Victor Wembanyama") && s.contains("41.5"), "{s}");
+    let before = reads(&t);
+    t.shell.event(stream, pushed(999));
+    t.flush();
+    assert_eq!(reads(&t), before, "nobody of theirs");
+    t.host.answer("week", |_| {
+        let mut w = week();
+        w["days"][1]["lineup"][0]["value"] = json!(44.5);
+        Ok(w)
+    });
+    t.shell.event(stream, pushed(1641705));
+    t.flush();
+    assert_eq!(reads(&t), before + 1);
+    let all = t.all();
+    assert!(
+        all.contains("44.5") && !all.contains("41.5"),
+        "in place: {all}"
+    );
+    // What comes while a run is out is one run after it.
+    t.host.hold("week");
+    for _ in 0..3 {
+        t.shell.event(stream, pushed(1641705));
+        t.flush();
+    }
+    assert_eq!(reads(&t), before + 2);
+    t.host.release("week", Ok(week()));
+    t.flush();
+    assert_eq!(reads(&t), before + 3);
+    t.keys("\u{3}");
+    let all = t.all();
+    assert!(all.contains("^C · stopped"), "{all}");
+    assert_eq!(all.matches("Victor Wembanyama").count(), 1, "{all}");
+    assert_eq!(
+        t.host.calls_of("plays_stop"),
+        vec![json!({ "stream": stream })]
+    );
+    // What the scores don't change isn't watched, and a write never is.
+    t.run("watch news")
+        .run("watch drop wemby")
+        .run("watch nothing")
+        .run("watch");
+    let all = t.all();
+    for why in [
+        "watch: the scores don't change news",
+        "watch: the scores don't change drop",
+        "watch: no command nothing",
+        "watch: what?",
+    ] {
+        assert!(all.contains(why), "{why}\n{all}");
+    }
+}
+
+#[test]
+fn tab_completes_past_a_pipe_and_after_watch() {
+    let mut t = term();
+    t.keys("fa | gr\t");
+    assert!(
+        t.cursor_row().1.ends_with("❯ fa | grep"),
+        "{:?}",
+        t.cursor_row()
+    );
+    t.keys("\x15").keys("watch gam\t");
+    assert!(t.cursor_row().1.ends_with("❯ watch games"));
+    t.keys("\x15").keys("rm wemb\t");
+    assert!(t.cursor_row().1.ends_with("❯ rm Victor Wembanyama"));
+    t.keys("\x15").keys("mv Victor Wembanyama ben\t");
+    assert!(t.cursor_row().1.ends_with("❯ mv Victor Wembanyama bench"));
+}
+
+#[test]
+fn git_log_lists_the_moves_made() {
+    let mut t = term();
+    t.host.answer("terminal", |_| {
+        Ok(json!({ "since": "12/9", "more": true, "espn_read": false, "entries": [
+            { "id": "w812", "at": "5:12P", "by": "you", "day": null, "ok": true, "why": null, "moves": [
+                { "name": "Derrick White", "nba_id": 1628401, "action": "start", "from_slot": "BE", "to_slot": "G", "why": null },
+                { "name": "Josh Hart", "nba_id": null, "action": "bench", "from_slot": "G", "to_slot": "BE", "why": "no game today" }] },
+            { "id": "p44", "at": "Tue 9:00A", "by": "scheduled pickup", "day": "Thu 12/24", "ok": false, "why": "drop locked",
+              "moves": [{ "name": "Jeremy Sochan", "nba_id": 1631110, "action": "add", "from_slot": null, "to_slot": null, "why": null }] }
+        ] }))
+    });
+    t.run("git log -2");
+    assert_eq!(
+        t.host.calls_of("terminal"),
+        vec![json!({ "teamId": 7, "what": "log", "query": { "n": 2 } })]
+    );
+    let all = t.all();
+    for row in [
+        "  w812  5:12P      you               ↑ Derrick White  BE → G",
+        "                                     ↓ Josh Hart      G → BE  no game today",
+        "  older ones: git log -4",
+        "  ESPN's own list couldn't be read",
+    ] {
+        assert!(all.contains(row), "{row}\n{all}");
+    }
+    assert!(
+        all.contains("+ Jeremy Sochan") && all.contains("for Thu 12/24"),
+        "{all}"
+    );
+    t.run("git log many");
+    assert!(t.all().contains("git: how many is \"many\"?"));
+}
+
+#[test]
+fn whereis_says_who_has_him() {
+    let mut t = term();
+    for (answer, says) in [
+        (
+            json!({ "place": "yours", "nba_team": "SAS", "holder": "Paint Beasts" }),
+            "Victor Wembanyama SAS  yours",
+        ),
+        (
+            json!({ "place": "taken", "nba_team": "SAS", "holder": "Lvl. 9 Ogres" }),
+            "Victor Wembanyama SAS  Lvl. 9 Ogres",
+        ),
+        (
+            json!({ "place": "waivers", "nba_team": "SAS", "until": "Thu 12/24" }),
+            "SAS  on waivers until Thu 12/24",
+        ),
+        (
+            json!({ "place": "free", "nba_team": "SAS" }),
+            "SAS  free · add wembanyama",
+        ),
+    ] {
+        t.host.answer("terminal", move |_| Ok(answer.clone()));
+        t.run("clear").run("whereis wemby");
+        let s = t.screen().join("\n");
+        assert!(s.contains(says), "{says}\n{s}");
+    }
+    let asked = &t.host.calls_of("terminal")[0];
+    assert_eq!(asked["what"], "whereis");
+    assert_eq!(
+        asked["query"],
+        json!({ "player": 1641705, "espn_id": 5104157 })
+    );
+}

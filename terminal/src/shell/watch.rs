@@ -17,11 +17,11 @@ use serde_json::{json, Value};
 use super::cmds::signed;
 use super::data::{Man, MatchDay, MatchupRead};
 use super::paths::ShellTeam;
-use super::print::{dim, down, live, note, up, warn, Block, Doc, Mark, Seg};
+use super::print::{dim, down, err, live, note, up, warn, Block, Doc, Mark, Seg};
 use super::team::{
     categories, day_line, day_table, finish_line, fitting, matchup_doc, para, remarks, score_line,
 };
-use super::{Cx, Interrupt};
+use super::{cmds, paths, paths::Where, pipe, unix, Cx, Interrupt};
 
 /// The players named on the line of what just changed, the biggest change first.
 const NEWS: usize = 5;
@@ -75,8 +75,7 @@ impl Watch {
                 false
             }
             "_ended" => {
-                let why = e["message"].as_str().unwrap_or("the stream ended");
-                self.ended = Some(why.to_string());
+                self.ended = Some(why_ended(e));
                 self.failed = e["failed"].as_bool().unwrap_or(false);
                 false
             }
@@ -136,11 +135,7 @@ impl Watch {
         let ours: HashSet<i64> = men(&self.now)
             .filter_map(|(m, _)| m.player.nba_id)
             .collect();
-        let lines = sheet["lines"].as_array().map_or(&[][..], Vec::as_slice);
-        lines
-            .iter()
-            .filter_map(|l| l["player_id"].as_i64())
-            .any(|id| ours.contains(&id))
+        players_in(sheet).any(|id| ours.contains(&id))
     }
 
     /// Nothing more can change today: no starter of either side is on or still to play.
@@ -233,6 +228,15 @@ fn changed(before: &MatchupRead, now: &MatchupRead) -> Vec<(String, bool, f64)> 
     out
 }
 
+/// Why there are no more scores to follow, and what to do about it where there is something to do.
+fn why_ended(e: &Value) -> String {
+    let why = e["message"].as_str().unwrap_or("the stream ended");
+    match e["code"].as_str() {
+        Some("NO_STREAM") => why.to_string(),
+        _ => format!("{why}: run it again to go on"),
+    }
+}
+
 /// Keeps `first`, today's matchup as it was just read, up to date until today's games are over.
 pub(super) async fn follow(cx: &Cx, team: &ShellTeam, first: MatchupRead) {
     let watch = RefCell::new(Watch::new(first));
@@ -253,7 +257,9 @@ pub(super) async fn follow(cx: &Cx, team: &ShellTeam, first: MatchupRead) {
     show();
     cx.call_into(stream, "live", json!({ "stream": stream }), |a| match a {
         Ok(_) => json!({ "event": "_ended" }),
-        Err(f) => json!({ "event": "_ended", "message": f.message, "failed": true }),
+        Err(f) => {
+            json!({ "event": "_ended", "message": f.message, "code": f.code, "failed": true })
+        }
     });
     let done = Rc::new(Cell::new(false));
     let over = done.clone();
@@ -294,11 +300,170 @@ pub(super) async fn follow(cx: &Cx, team: &ShellTeam, first: MatchupRead) {
             if watch.borrow().failed {
                 cx.fail();
             }
-            end(format!("{why}: run it again to go on"))
+            end(why)
         }
         None => {
             cx.tell("plays_stop", json!({ "stream": stream }));
             end("today's games are over".into());
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// `watch <command>`
+// ---------------------------------------------------------------------------
+
+/// What the scores change: the commands `watch` has something to redraw for.
+const MOVES: [&str; 7] = ["matchup", "games", "who", "roster", "cat", "ls", "today"];
+
+/// `watch <command>`: what it prints, printed again in place each time the scores change, until ⌃C.
+/// The box scores are pushed (as for [`follow`]), so nothing asks on a timer the way Unix's does;
+/// one run is out at a time, and what is pushed meanwhile has it run once more.
+pub(super) async fn command(cx: &Cx, args: &[String]) {
+    // `watch "games | grep SAS"`: a line of its own, in quotes.
+    let line = match args {
+        [] => {
+            let why = "what? watch games, watch cat ., watch \"roster | sort -r gm\"";
+            return cx.print(vec![err("watch", why)]);
+        }
+        [one] => one.clone(),
+        many => unix::line_of(many),
+    };
+    let words = paths::tokenize(pipe::stages(&line)[0]);
+    let words = unix::meant(&words).unwrap_or(words);
+    let name = words.first().map_or(String::new(), |w| paths::fold(w));
+    // `watch at thu games` is that line's own command.
+    let runs = match name.as_str() {
+        "at" => words.get(2).map_or(String::new(), |w| paths::fold(w)),
+        _ => name.clone(),
+    };
+    if !MOVES.contains(&runs.as_str()) {
+        let why = match cmds::find(&runs).is_some() || unix::knows(&runs) {
+            true => format!(
+                "the scores don't change {runs}: it takes {}",
+                MOVES.join(", ")
+            ),
+            false => format!("no command {runs}: it takes {}", MOVES.join(", ")),
+        };
+        return cx.print(vec![err("watch", why)]);
+    }
+    if name == "matchup" && pipe::stages(&line).len() == 1 {
+        let own = [&words[..], &["--watch".to_string()]].concat();
+        return cmds::run_line(cx.clone(), unix::line_of(&own)).await;
+    }
+    if cx.batch() {
+        return cx.print(pipe::output(cx, &line).await);
+    }
+    cx.live(vec![note(format!("{line}…"))]);
+    let first = pipe::output(cx, &line).await;
+    if first.iter().all(|b| matches!(b, Block::Err(_))) {
+        return cx.land(first);
+    }
+    let shown = Rc::new(RefCell::new(first));
+    // Someone of the matchup or of what is shown has to have scored, but for the night's games.
+    let ours = |id: i64| {
+        let side = |p: &paths::ShellPlayer| p.r#where != Where::Fa && p.nba_id == Some(id);
+        runs == "games" || cx.players().iter().any(side) || names(&shown.borrow(), id)
+    };
+    let stream = cx.stream();
+    cx.on_interrupt(Interrupt::Soft(Some((
+        "plays_stop",
+        json!({ "stream": stream }),
+    ))));
+    let lost = Cell::new(false);
+    let show = || {
+        let state = match lost.get() {
+            true => warn("the live scores dropped, getting them back"),
+            false => live("● live"),
+        };
+        let mut doc = vec![para(remarks(vec![
+            vec![dim(format!("watch {line}"))],
+            vec![state],
+            vec![dim("⌃C stops")],
+        ]))];
+        doc.push(Block::Line(vec![]));
+        doc.extend(shown.borrow().iter().cloned());
+        cx.live_until(doc, Mark::default());
+    };
+    show();
+    cx.call_into(stream, "live", json!({ "stream": stream }), |a| match a {
+        Ok(_) => json!({ "event": "_ended" }),
+        Err(f) => json!({ "event": "_ended", "message": f.message, "code": f.code }),
+    });
+    let ended: Rc<RefCell<Option<String>>> = Rc::default();
+    let over = ended.clone();
+    let ends = Box::pin(poll_fn(move |_| match over.borrow().is_some() {
+        true => Poll::Ready(Ok(Value::Null)),
+        false => Poll::Pending,
+    }));
+    let (mut running, mut behind, mut first) = (false, false, true);
+    let reading = cx.read_stream(stream, ends, |e| {
+        let stale = match e["event"].as_str().unwrap_or("") {
+            // What was pushed while it was down is unknown; it was only just run when it comes up first.
+            "_up" => !std::mem::take(&mut first) || lost.replace(false),
+            "_lost" => {
+                lost.set(true);
+                false
+            }
+            "lines" => players_in(&e["data"]).any(ours),
+            "final" => true,
+            "_ran" => {
+                running = false;
+                std::mem::take(&mut behind)
+            }
+            "_ended" => {
+                *ended.borrow_mut() = Some(why_ended(&e));
+                false
+            }
+            _ => false,
+        };
+        if stale && running {
+            behind = true;
+        } else if stale {
+            running = true;
+            run_into(cx, stream, line.clone(), shown.clone());
+        }
+        show();
+    });
+    let stopped = cx.or_stop(reading).await.is_none();
+    cx.st_mut(|st| st.streams.remove(&stream));
+    let mut doc = shown.take();
+    doc.push(match &*ended.borrow() {
+        Some(why) if !stopped => {
+            cx.fail();
+            note(why.clone())
+        }
+        _ => note("^C · stopped"),
+    });
+    cx.land(doc);
+}
+
+/// Runs the line beside the command, and says so on the stream once what it printed is in `shown`.
+fn run_into(cx: &Cx, stream: u32, line: String, shown: Rc<RefCell<Doc>>) {
+    let own = cx.clone();
+    cx.beside(async move {
+        let doc = pipe::output(&own, &line).await;
+        shown.replace(doc);
+        own.push(stream, json!({ "event": "_ran" }));
+    });
+}
+
+/// Whether a doc names this player: a name links to his page in Scout.
+fn names(doc: &Doc, nba_id: i64) -> bool {
+    let page = format!("/scout?p={nba_id}");
+    let his = |s: &Seg| {
+        let link = s.link.as_deref().and_then(|l| l.split_once(&page));
+        link.is_some_and(|(_, rest)| !rest.starts_with(|c: char| c.is_ascii_digit()))
+    };
+    doc.iter().any(|b| match b {
+        Block::Table(t) => t.rows.iter().flatten().flatten().any(his),
+        Block::Line(segs) | Block::Err(segs) | Block::Para { segs, .. } => segs.iter().any(his),
+        Block::Draw { .. } => false,
+    })
+}
+
+/// The NBA ids of the players a push has lines of.
+fn players_in(sheet: &Value) -> impl Iterator<Item = i64> + '_ {
+    let lines = sheet["lines"].as_array().map_or(&[][..], Vec::as_slice);
+    lines.iter().filter_map(|l| l["player_id"].as_i64())
 }

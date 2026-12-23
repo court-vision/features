@@ -40,7 +40,7 @@ const OLD: f64 = 90.0;
 // ---------------------------------------------------------------------------
 
 /// The server's answer to one command, or None with why printed.
-async fn read<T: DeserializeOwned>(
+pub(super) async fn read<T: DeserializeOwned>(
     cx: &Cx,
     what: &'static str,
     team: Option<&ShellTeam>,
@@ -61,7 +61,7 @@ async fn read<T: DeserializeOwned>(
 }
 
 /// The team the prompt is in, or None with what to do printed.
-fn my_team(cx: &Cx, cmd: &str) -> Option<ShellTeam> {
+pub(super) fn my_team(cx: &Cx, cmd: &str) -> Option<ShellTeam> {
     let team = cx.cwd_team();
     if team.is_none() {
         cx.print(vec![err(
@@ -163,7 +163,11 @@ pub(super) fn fitting(cx: &Cx, layouts: Vec<Table>) -> Block {
     let cols = cx.st(|s| s.cols);
     let last = layouts.len().saturating_sub(1);
     let mut layouts: Vec<Table> = layouts.into_iter().map(|t| t.tail(REMARK)).collect();
-    let i = layouts.iter().position(|t| t.fits(cols));
+    // What a pipe works on is the widest: `grep C` reads the positions a narrow one leaves out.
+    let i = match cx.piped() {
+        true => Some(0),
+        false => layouts.iter().position(|t| t.fits(cols)),
+    };
     Block::Table(layouts.swap_remove(i.unwrap_or(last)))
 }
 
