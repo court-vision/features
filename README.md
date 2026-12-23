@@ -44,9 +44,9 @@ here; see `terminal/README.md`.
 Every `/v1` route needs the shared token `FEATURES_TOKEN`, set on this service and on the api. Without
 it on this service, `/v1` answers 503: it never runs open. The api sends nothing without it either.
 
-The wire format is the backend's (`services/optimizer_client.py`): mappings (`slot_counts`,
-`position_room`) travel as lists of pairs in the dicts' own order, because that order sets the order
-of the model's rows, and with it the solver's path among equally good plans.
+Mappings a plan is asked with (`slot_counts`, `position_room`) travel as lists of pairs in the backend's
+dicts' own order, because that order sets the order of the model's rows, and with it the solver's path
+among equally good plans.
 
 Solves and trade searches, up to seconds each, run on blocking threads, at most one per CPU but the last
 at a time across every request (a burst queues rather than slowing every solve down). Every other question
@@ -65,6 +65,54 @@ the backend and adds up the same floats in the same order. Two things make that 
 of floats is compensated (Neumaier's, since 3.12), so the port's `py_sum` is too; and Python adds up a
 trade's days in the order it iterates a set of day indices, which the port rebuilds from CPython's
 hash table (`PySet`). A search runs on one CPU, as a solve does.
+
+### The contract
+
+What every route takes and answers is written once, as the Rust types its handler reads and writes. CI turns
+them into an OpenAPI document and publishes it to [typestry](https://github.com/court-vision/typestry), the
+type registry, and the backend and the data platform call this service through types generated from it. So a
+field's doc comment is what a Python developer reads beside it: write it for someone who has never opened
+this repo. To see the document:
+
+```bash
+cd optimizer
+cargo run --release --example contract --features contract > features.json
+```
+
+A handler takes its request's type and gives back `Answer<...>` (`src/answer.rs`), and `server::routes` lists it:
+
+```rust
+pub async fn projection(
+    State(config): State<Config>,
+    req: Result<Json<LeagueRequest>, JsonRejection>,
+) -> Answer<WithEngine<LeagueProjection>> {
+    let Json(req) = req.map_err(Refusal::unreadable(BAD))?;
+    // ... or `return Err(Refusal::coded(status, message, code))`
+    Ok(Json(WithEngine { answer, engine, ms }))
+}
+
+// in server::routes
+.post("/v1/league/projection", "league_projection", league_routes::projection)
+```
+
+- `WithMs`, `WithEngine` and `WithBuild` put the service's own fields beside an answer's. `Refusal` is every
+  status but 200, which the contract doesn't describe.
+- Every type on the way derives `JsonSchema` and has a doc comment. Two types of one name are an error, so
+  one called `Player` in its module takes a name of its own: `#[schemars(rename = "LeaguePlayer")]`.
+- A new route also gets a line in `tests/contract.rs`. One that no service calls is `.unlisted(...)`.
+- The route tests hold every request and answer they see to the contract (`tests/held`), so one real answer in
+  a test is what proves a new type.
+
+The backend, the data platform and this service deploy at different times, so a change has to suit a caller
+that doesn't have it yet. typestry refuses one that doesn't ([its rules](https://github.com/court-vision/typestry#changing-a-contract)):
+
+- An answer may gain a field, one that is always there too. A field it has keeps its type and never starts to
+  be null. To take one out, mark it `#[schemars(extend("deprecated" = true))]`, and delete it once that is on main.
+- A request may gain a field that has a default. It may lose any field, unless its struct is
+  `deny_unknown_fields` (the preseason's and the morning's are): then that field is deprecated first too.
+- A reader refuses a whole answer over a word it doesn't know. So the readers of a new one (a new case of an enum)
+  deploy before this service does, and the variant is marked `#[schemars(extend("x-readers-first" = true))]`,
+  which says that they will.
 
 ### How the backend uses it
 
