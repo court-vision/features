@@ -1,24 +1,53 @@
-//! The fitted coefficients: `static/live_projection_coefficients.json` in the data platform, fitted
-//! in Python (`scripts/fit_live_projection.py`, on its Python copy of the model in `fits/`) and
-//! only ever loaded here. Retuning a number is a new file, never a Rust change.
+//! The fitted coefficients: the file this build carries, and the refits of it adopted since.
+//!
+//! A new part of the model comes with a new file, in the pull request that adds it. Moving the
+//! numbers it already has takes none: a refit (`crate::fit`) is a row of `nba.model_versions`, and the
+//! newest one adopted is what the engine prices from (`load::Weights`), as long as it was fitted from
+//! the file this build carries. A build with another file starts from that file again, so a version
+//! never hides a part the model gained after it.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use serde::Deserialize;
+use serde_json::Value;
 
 use crate::model::{
     AST, BLK, BUCKETS, FG3A, FGA, FTA, HORIZON, MAX_POSITION_LIFT, PRE_DEBUT, REB, STL, TOV, VOLUME_KEYS,
 };
 
-/// The data platform's fitted file as this build carries it. A refit lands here as a copy of the new
-/// file; until it does, the shadow reports the version the stored snapshot was built with instead
-/// of comparing numbers fitted differently.
+/// The file this build carries.
 pub const BUNDLED: &str = include_str!("../coefficients/live_projection_coefficients.json");
+
+/// The bundled file, as a document.
+pub fn bundled_doc() -> Result<Value, String> {
+    serde_json::from_str(BUNDLED).map_err(|e| format!("coefficients: {e}"))
+}
 
 /// The bundled coefficients.
 pub fn bundled() -> Result<Coefficients, String> {
-    let doc: serde_json::Value = serde_json::from_str(BUNDLED).map_err(|e| format!("coefficients: {e}"))?;
-    Coefficients::from_json(&doc)
+    Coefficients::from_json(&bundled_doc()?)
+}
+
+/// Whether a part of the document only notes how a fit was made. No price reads it.
+pub(crate) fn is_record(part: &str) -> bool {
+    part.ends_with("_fit") || ["fitted_at", "fitted_on", "backtest"].contains(&part)
+}
+
+/// Where every value of the document sits that a price may read: `minutes.half_life`, `games.plays.0.3`.
+fn places(doc: &Value) -> BTreeSet<String> {
+    fn walk(at: String, value: &Value, out: &mut BTreeSet<String>) {
+        match value {
+            Value::Object(all) => all.iter().for_each(|(key, value)| walk(format!("{at}.{key}"), value, out)),
+            Value::Array(all) => all.iter().enumerate().for_each(|(i, value)| walk(format!("{at}.{i}"), value, out)),
+            _ => {
+                out.insert(at);
+            }
+        }
+    }
+    let mut out = BTreeSet::new();
+    let parts = doc.as_object().into_iter().flatten().filter(|(part, _)| !is_record(part));
+    parts.for_each(|(part, value)| walk(part.clone(), value, &mut out));
+    out
 }
 
 /// The three shooting percentages, in the model's order.
@@ -302,8 +331,23 @@ struct Doc {
 }
 
 impl Coefficients {
+    /// Version `id` of `nba.model_versions`, a refit of the file `own`: the same document, its numbers
+    /// moved. One that has a value `own` does not, or lacks one of its, is not that, and is refused:
+    /// the model would lose a part without a word.
+    pub fn refitted(own: &Value, doc: &Value, id: i64) -> Result<Self, String> {
+        let (ours, theirs) = (places(own), places(doc));
+        if let Some(place) = ours.symmetric_difference(&theirs).next() {
+            return Err(format!("model version {id}: {place} is not in both it and this build's own coefficients"));
+        }
+        let read = Self::from_json(doc)?;
+        if own["version"] != doc["version"] {
+            return Err(format!("model version {id}: fitted from {}, not from this build's own", read.version));
+        }
+        Ok(Coefficients { version: format!("{}+fit-{id}", read.version), ..read })
+    }
+
     /// Read the coefficients document, refusing one the model cannot run on.
-    pub fn from_json(doc: &serde_json::Value) -> Result<Self, String> {
+    pub fn from_json(doc: &Value) -> Result<Self, String> {
         let doc: Doc = serde_json::from_value(doc.clone()).map_err(|e| format!("coefficients: {e}"))?;
         let g = doc.games;
         let lift = doc.minutes.position_lift;
@@ -445,6 +489,31 @@ mod tests {
 
     fn doc() -> serde_json::Value {
         serde_json::from_str(BUNDLED).unwrap()
+    }
+
+    #[test]
+    fn a_refit_is_the_same_document_with_its_numbers_moved_or_it_is_refused() {
+        let own = doc();
+        let mut refit = own.clone();
+        refit["minutes"]["half_life"] = 5.0.into();
+        refit.as_object_mut().unwrap().retain(|part, _| !is_record(part));
+        let read = Coefficients::refitted(&own, &refit, 7).unwrap();
+        assert_eq!(read.minutes_half_life, 5.0);
+        assert_eq!(read.version, format!("{}+fit-7", own["version"].as_str().unwrap()));
+
+        let refused = |change: &dyn Fn(&mut Value)| {
+            let mut other = refit.clone();
+            change(&mut other);
+            Coefficients::refitted(&own, &other, 7).unwrap_err()
+        };
+        // a part this build does not know, one it would lose, and a curve of another length
+        assert!(refused(&|doc| doc["opponent"] = serde_json::json!({"games": 40.0})).contains("opponent.games"));
+        let lost = refused(&|doc| drop(doc["games"].as_object_mut().unwrap().remove("second_nights")));
+        assert!(lost.contains("games.second_nights"), "{lost}");
+        assert!(refused(&|doc| doc["games"]["plays"][0].as_array_mut().unwrap().push(0.9.into())).contains("plays.0"));
+        // fitted from another file, or not a number where one belongs
+        assert!(refused(&|doc| doc["version"] = "live-2025-26".into()).contains("live-2025-26"));
+        assert!(!refused(&|doc| doc["minutes"]["half_life"] = "six".into()).is_empty());
     }
 
     #[test]

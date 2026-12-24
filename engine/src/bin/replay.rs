@@ -5,6 +5,7 @@
 //!     replay seasons 2023-24..2025-26 ... --set minutes.half_life=2.5,4 --set minutes.near_slope=0.12
 //!     replay seasons 2023-24..2025-26 ... --out idea.jsonl --against main.jsonl
 //!     replay try 2019-20..2026-27 --idea shorter-memory ...    # an idea from experiments/ideas.json, on the scoreboard
+//!     replay fit 2019-20..2026-27 --preseason C.json --weights W.json   # the numbers fitted again, and the gate
 //!     replay saved 2026-27                                     # every saved morning built again, and compared
 //!     replay saved 2026-27 --weights W.json --set ...          # and scored, on what was really known
 //!
@@ -16,9 +17,10 @@ use std::io::Write;
 use std::process::ExitCode;
 use std::time::Instant;
 
-use engine::coefficients::{Coefficients, BUNDLED};
-use engine::experiments::{self, set, with, Figure, Idea, Tried, When};
-use engine::load::{adopted_table, StatusTable};
+use engine::coefficients::Coefficients;
+use engine::experiments::{self, set, with, Figure, GroupMark, Idea, Mark, Tried, When};
+use engine::fit::{refit, Refit};
+use engine::load::{adopted_table, StatusTable, Weights};
 use engine::preseason::CoefficientsDoc;
 use engine::replay::board::Replayed;
 use engine::replay::report::{by_days_ahead, compare, total, Compared, Night, Reads, MEASURES};
@@ -32,6 +34,8 @@ replay seasons FIRST[..LAST] [options]   price every morning of past seasons aga
 replay try FIRST..LAST [options]         try the ideas of experiments/ideas.json: each one's values are
                                          picked and the best put on the scoreboard, a season always
                                          on the values the others pick
+replay fit FIRST..LAST [options]         fit the model's numbers again (engine::fit), each season
+                                         scored on the ones the others ask for
 replay saved SEASON [options]            build each saved morning again and compare it with the rows
                                          that were stored; with --weights, score them too
 
@@ -39,7 +43,8 @@ replay saved SEASON [options]            build each saved morning again and comp
   --weights FILE          what a stat is worth in points: {\"pts\": 1, \"reb\": 1, ...}
   --preseason FILE        the data platform's static/cv_projection_coefficients.json: a past season's
                           preseason projection is made again on it
-  --coefficients FILE     the model's coefficients (default: the ones this build carries)
+  --coefficients FILE     the model's coefficients (default: the ones this build carries), or
+                          `adopted`: the ones in force in the database (nba.model_versions)
   --set PATH=V[,V...]     an idea: a coefficient changed, such as minutes.half_life=2.5. Several values,
                           or several --set, run every combination, each held to the unchanged model
   --at morning|evening    the injury report known: the evening before's (default), or the day's own
@@ -47,7 +52,8 @@ replay saved SEASON [options]            build each saved morning again and comp
                           or the ones set by hand
   --ahead 0,7,28          days from the morning to the night it is scored on (default 0)
   --against FILE          hold the unchanged model of this run to an earlier run's --out
-  --out FILE              write each night's sums of the unchanged model, a JSON line each
+  --out FILE              write each night's sums of the unchanged model, a JSON line each; of a fit,
+                          the coefficients it comes to
   --threads N             default: every core
  try:
   --idea ID               the idea to try, one or several (default: every one that can be)
@@ -59,6 +65,7 @@ enum What {
     Seasons,
     Saved,
     Try,
+    Fit,
 }
 
 struct Args {
@@ -73,6 +80,7 @@ impl Args {
             Some("seasons") => What::Seasons,
             Some("saved") => What::Saved,
             Some("try") => What::Try,
+            Some("fit") => What::Fit,
             _ => return Err(USAGE.into()),
         };
         let seasons = seasons(&args.next().ok_or(USAGE)?)?;
@@ -328,6 +336,23 @@ fn print_tried(idea: &Idea, found: &Tried) {
         found.agreed,
         found.seasons.len()
     );
+    print_board(&found.board, &found.groups);
+}
+
+fn print_refit(found: &Refit) {
+    println!("\n{}", found.held_to);
+    println!("fitted again on {}: {} nights and {} lines", found.seasons.join(", "), found.nights, found.lines);
+    println!("  {:<34}{:>12}{:>12}{:>8}", "moved", "was", "now", "steps");
+    for moved in &found.moved {
+        println!("  {:<34}{:>12}{:>12}{:>8.2}", moved.name, moved.was, moved.now, moved.steps);
+    }
+    print_board(&found.board, &found.groups);
+    let gate = if found.passes { "it may go live" } else { "it may not go live" };
+    println!("\n  {:?}: {gate}", found.verdict);
+}
+
+/// The scoreboard, one model held to another.
+fn print_board(board: &[Mark], groups: &[GroupMark]) {
     for when in [When::Tonight, When::Tipoff, When::Week, When::Month, When::RestOfSeason] {
         println!(
             "  {}",
@@ -339,7 +364,7 @@ fn print_tried(idea: &Idea, found: &Tried) {
                 When::RestOfSeason => "the rest of the season",
             }
         );
-        for mark in found.board.iter().filter(|mark| mark.when == when) {
+        for mark in board.iter().filter(|mark| mark.when == when) {
             let name = match mark.figure {
                 Figure::Points => "points",
                 Figure::Minutes => "minutes",
@@ -353,18 +378,20 @@ fn print_tried(idea: &Idea, found: &Tried) {
         }
     }
     println!("  tonight's points, by group");
-    for mark in &found.groups {
+    for mark in groups {
         println!("{}", beside(&format!("{} {}", mark.by, mark.key), &mark.held, mark.reads));
     }
 }
 
 /// Whether every saved morning asked about came out as it was stored; past seasons have none to hold to.
 async fn run(args: Args) -> Result<bool, String> {
-    let doc = match args.one("--coefficients") {
-        Some(path) => json(path)?,
-        None => serde_json::from_str(BUNDLED).map_err(|e| format!("coefficients: {e}"))?,
+    let own = Weights::bundled()?;
+    let model = match args.one("--coefficients") {
+        Some("adopted") => Weights::in_force(&connect().await?, &own).await?,
+        Some(path) => Weights::of(json(path)?)?,
+        None => own.clone(),
     };
-    let ideas = ideas(&doc, args.all("--set"))?;
+    let ideas = ideas(&model.doc, args.all("--set"))?;
     let weights: Option<BTreeMap<String, f64>> = match args.one("--weights") {
         Some(path) => Some(serde_json::from_value(json(path)?).map_err(|e| format!("{path}: {e}"))?),
         None => None,
@@ -398,12 +425,13 @@ async fn run(args: Args) -> Result<bool, String> {
         other => return Err(format!("--at {other}: morning or evening")),
     };
     let trying = args.what == What::Try;
-    if trying && ["--set", "--ahead", "--against", "--out", "--at"].iter().any(|name| args.options.contains_key(*name))
+    let given = |names: &[&str]| names.iter().any(|name| args.options.contains_key(*name));
+    if (trying || args.what == What::Fit) && given(&["--set", "--ahead", "--against", "--at"])
+        || trying && given(&["--out"])
     {
-        return Err(
-            "an idea is tried as its file has it, on the whole scoreboard: no --set, --ahead, --at, --against or --out"
-                .into(),
-        );
+        return Err("the whole scoreboard, on a model as its file has it: no --set, --ahead, --at or --against, nor \
+                    --out for an idea"
+            .into());
     }
     let to_try = if trying { to_try(&args)? } else { Vec::new() };
     let ahead = args.one("--ahead").unwrap_or("0").split(',').map(|d| d.trim().parse::<i64>());
@@ -456,6 +484,17 @@ async fn run(args: Args) -> Result<bool, String> {
     }
     eprintln!("read in {:.1} s", started.elapsed().as_secs_f64());
 
+    if args.what == What::Fit {
+        let started = Instant::now();
+        let found = refit(&seasons, &chances, &own.read.version, &model, &settings.weights, threads)?;
+        eprintln!("fitted and scored in {:.1} s", started.elapsed().as_secs_f64());
+        print_refit(&found);
+        if let Some(path) = args.one("--out") {
+            let doc = serde_json::to_string_pretty(&found.weights).map_err(|e| e.to_string())?;
+            fs::write(path, doc + "\n").map_err(|e| format!("{path}: {e}"))?;
+        }
+        return Ok(true);
+    }
     if trying {
         let [morning, tipoff] = Replayed::settings(&settings.weights);
         let run = |coeffs: &[Coefficients]| -> Result<Vec<Replayed>, String> {
@@ -463,7 +502,7 @@ async fn run(args: Args) -> Result<bool, String> {
             let tipoffs = replay(&seasons, coeffs, &chances, &tipoff, threads)?;
             Ok(mornings.into_iter().zip(tipoffs).map(|(morning, tipoff)| Replayed { morning, tipoff }).collect())
         };
-        return try_ideas(&doc, &to_try, run, args.one("--log")).map(|()| true);
+        return try_ideas(&model.doc, &to_try, run, args.one("--log")).map(|()| true);
     }
     let started = Instant::now();
     let coeffs: Vec<Coefficients> = ideas.iter().map(|(_, c)| c.clone()).collect();

@@ -21,6 +21,11 @@
 //! `POST /v1/experiments` (`engine::experiments`) tells what has been tried on the model and what came
 //! of it, from the files this build carries: it reads no table and no state.
 //!
+//! `POST /v1/refit` (`engine::fit::RefitRequest`) fits the model's numbers again on past seasons and
+//! says whether what comes out may go live. It is minutes of work, one at a time (409 beside another),
+//! and it changes nothing: the data platform stores the answer in `nba.model_versions`, and once a
+//! version there is adopted, every build prices on it.
+//!
 //! `POST /v1/morning/score` (`engine::scorecard::ScoreRequest`) says how a stored morning did: the
 //! rows of that morning and a night's box scores, both in the request, in; how far off the rows
 //! were out. It reads no table and no state, so it answers with the engine off.
@@ -37,16 +42,20 @@ use axum::Json;
 use chrono::NaiveDate;
 use engine::contract::{self, LinesRequest, LinesResponse};
 use engine::experiments::{ExperimentsAnswer, ExperimentsRequest};
+use engine::fit::{Refit, RefitRequest};
 use engine::morning::{self, MorningAnswer, MorningRequest, TryAnswer, TryRequest};
 use engine::replay::saved::Saved;
 use engine::scorecard::{self, ScoreAnswer, ScoreRequest};
-use engine::service::Engine;
-use engine::snapshot::Inputs;
+use engine::service::{Engine, NoRefit, Reads};
 use serde::Deserialize;
 use serde_json::json;
 
 use crate::answer::{Answer, Refusal, WithBuild};
+use crate::heap::give_back;
 use crate::server::Config;
+
+/// The threads a refit gets at most.
+const REFIT_THREADS: usize = 4;
 
 fn unavailable(why: &str) -> Refusal {
     Refusal::new(StatusCode::SERVICE_UNAVAILABLE, why)
@@ -169,27 +178,26 @@ pub async fn rerun(State(config): State<Config>, body: axum::body::Bytes) -> Res
 
 /// The reads of a morning built to order, and how long they took: 503 when the engine is off or
 /// the tables can't be read.
-async fn read(config: &Config, season: &str, as_of: NaiveDate, analyst: bool) -> Result<(Inputs, f64), Refusal> {
+async fn read(config: &Config, season: &str, as_of: NaiveDate, analyst: bool) -> Result<(Reads, f64), Refusal> {
     let engine = engine_of(config)?;
     let started = Instant::now();
-    let inputs = engine.read(season, as_of, analyst).await.map_err(|why| unavailable(&why))?;
-    Ok((inputs, started.elapsed().as_secs_f64() * 1000.0))
+    let reads = engine.read(season, as_of, analyst).await.map_err(|why| unavailable(&why))?;
+    Ok((reads, started.elapsed().as_secs_f64() * 1000.0))
 }
 
 /// A build worked out on a CPU of its own, as a solve is, and how long it took.
 async fn built<T, F>(config: &Config, work: F) -> Result<(T, f64), Refusal>
 where
     T: Send + 'static,
-    F: FnOnce(&Engine) -> T + Send + 'static,
+    F: FnOnce() -> T + Send + 'static,
 {
-    let engine = engine_of(config)?.clone();
     let Ok(permit) = config.permits.clone().acquire_owned().await else {
         return Err(unavailable("shutting down"));
     };
     let started = Instant::now();
     let answer = tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        work(&engine)
+        work()
     })
     .await
     .map_err(|e| {
@@ -206,10 +214,11 @@ pub async fn morning(
 ) -> Answer<WithBuild<MorningAnswer>> {
     let Json(req) = req.map_err(|e| bad(&e.body_text()))?;
     req.check().map_err(|refused| bad(&refused.0))?;
-    let (inputs, read_ms) = read(&config, &req.season, req.as_of, req.reads_analyst()).await?;
+    let (reads, read_ms) = read(&config, &req.season, req.as_of, req.reads_analyst()).await?;
     let (kinds, reading, saved) = (req.notes.clone(), req.reading, req.inputs);
-    let work = move |engine: &Engine| {
-        let answer = morning::morning(&inputs, &engine.coefficients, &kinds, reading);
+    let work = move || {
+        let Reads { inputs, coefficients } = reads;
+        let answer = morning::morning(&inputs, &coefficients, &kinds, reading);
         MorningAnswer { inputs: saved.then(|| Saved::from(&inputs)), ..answer }
     };
     let (answer, build_ms) = built(&config, work).await?;
@@ -241,9 +250,9 @@ pub async fn morning_try(
 ) -> Answer<WithBuild<TryAnswer>> {
     let Json(req) = req.map_err(|e| bad(&e.body_text()))?;
     req.check().map_err(|refused| bad(&refused.0))?;
-    let (inputs, read_ms) = read(&config, &req.season, req.as_of, req.analyst_notes).await?;
+    let (reads, read_ms) = read(&config, &req.season, req.as_of, req.analyst_notes).await?;
     let (player_id, note) = (req.player_id, req.note.clone());
-    let work = move |engine: &Engine| morning::tried(&inputs, &engine.coefficients, player_id, note.as_ref());
+    let work = move || morning::tried(&reads.inputs, &reads.coefficients, player_id, note.as_ref());
     let (answer, build_ms) = built(&config, work).await?;
     tracing::info!(
         event = "engine_note_tried",
@@ -262,6 +271,36 @@ pub async fn morning_try(
 pub async fn experiments(req: Result<Json<ExperimentsRequest>, JsonRejection>) -> Answer<ExperimentsAnswer> {
     let Json(_) = req.map_err(|e| bad(&e.body_text()))?;
     Ok(Json(engine::experiments::bundled().clone()))
+}
+
+/// The model's numbers fitted again on past seasons, and how they did on seasons they had not seen.
+/// Half the machine's CPUs at most: it runs beside everything else the service is asked.
+pub async fn refit(State(config): State<Config>, req: Result<Json<RefitRequest>, JsonRejection>) -> Answer<Refit> {
+    let Json(req) = req.map_err(|e| bad(&e.body_text()))?;
+    req.check().map_err(|why| bad(&why))?;
+    let engine = engine_of(&config)?;
+    let threads = std::thread::available_parallelism().map_or(1, |cpus| (cpus.get() / 2).clamp(1, REFIT_THREADS));
+    let started = Instant::now();
+    let done = engine.refit(req, threads).await;
+    give_back();
+    let answer = done.map_err(|why| match why {
+        NoRefit::Busy => Refusal::new(StatusCode::CONFLICT, "another refit is being worked out"),
+        NoRefit::Unread(why) => unavailable(&why),
+        NoRefit::Unfit(why) => Refusal::new(StatusCode::UNPROCESSABLE_ENTITY, &why),
+    })?;
+    let ms = started.elapsed().as_secs_f64() * 1000.0;
+    tracing::info!(
+        event = "engine_refit",
+        held_to = %answer.held_to,
+        seasons = ?answer.seasons,
+        nights = answer.nights,
+        moved = answer.moved.len(),
+        verdict = ?answer.verdict,
+        passes = answer.passes,
+        threads,
+        ms,
+    );
+    Ok(Json(answer))
 }
 
 /// A stored morning's rows against one night's box scores: how far off they were. Sums over a few
