@@ -3692,7 +3692,10 @@ fn a_line_can_close_the_shell() {
         t.host.calls_of("exit"),
         vec![json!({ "code": 0, "then": null })]
     );
-    assert_eq!(t.shell.cwd(), ["paint-beasts", "week", "tue"]);
+    assert_eq!(
+        t.shell.core.st.borrow().cwd.as_ref().unwrap(),
+        &["paint-beasts", "week", "tue"]
+    );
 }
 
 #[test]
