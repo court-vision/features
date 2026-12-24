@@ -10,7 +10,8 @@
 //! It is kept by matchup, not by window, so "this week" is answered by the "next 4" that held it.
 //!
 //! A solve belongs to no ask: when the one that started it hangs up (the backend waits 20 seconds), it
-//! goes on for the others and for the next try. A failure is told to those who waited for it and
+//! goes on for the others and for the next try. No more than `KEPT` go on that way: past it, an ask's
+//! solve is its own and ends with it. A failure is told to those who waited for it and
 //! forgotten, and so is a line whose solves ran out of time, which another try could better.
 
 use std::collections::VecDeque;
@@ -62,38 +63,54 @@ impl SharedLines {
         W: FnOnce(Arc<LineRequest>) -> F,
         F: Future<Output = Answer> + Send + 'static,
     {
-        let (mut answer, shared) = {
-            let mut asked = self.asked();
-            match asked.iter().position(|a| *a.part == part).and_then(|at| asked.remove(at)) {
-                Some(known) => {
-                    let answer = known.answer.clone();
-                    asked.push_back(known);
-                    (answer, true)
-                }
-                None => {
-                    let part = Arc::new(part);
-                    let (tell, answer) = watch::channel(None);
-                    if asked.len() >= KEPT {
-                        asked.pop_front();
-                    }
-                    asked.push_back(Asked { part: part.clone(), answer: answer.clone() });
-                    let forget = Forget { lines: self.clone(), part: part.clone(), keep: false };
-                    let work = work(part);
-                    tokio::spawn(async move {
-                        let mut forget = forget;
-                        let answer = work.await;
-                        forget.keep = matches!(&answer, Ok(solved) if solved.proven);
-                        // forgotten before it is told, so an ask that comes after a failure tries again
-                        drop(forget);
-                        tell.send_replace(Some(answer));
-                    });
-                    (answer, false)
-                }
-            }
+        let (mut answer, shared) = match self.find(part, work) {
+            Found::Alone(work) => return (work.await, false),
+            Found::Asked { answer, shared } => (answer, shared),
         };
         let told = answer.wait_for(Option::is_some).await.ok().and_then(|told| told.clone());
         (told.unwrap_or_else(|| Err(Failure::Failed("the line's solve ended without an answer".into()))), shared)
     }
+
+    /// The part among those asked for, its solve started if it wasn't there.
+    fn find<W, F>(&self, part: LineRequest, work: W) -> Found<F>
+    where
+        W: FnOnce(Arc<LineRequest>) -> F,
+        F: Future<Output = Answer> + Send + 'static,
+    {
+        let mut asked = self.asked();
+        if let Some(known) = asked.iter().position(|a| *a.part == part).and_then(|at| asked.remove(at)) {
+            let answer = known.answer.clone();
+            asked.push_back(known);
+            return Found::Asked { answer, shared: true };
+        }
+        let part = Arc::new(part);
+        if asked.len() >= KEPT {
+            // one still being solved is never let go: the next to ask for it would solve it again beside it
+            match asked.iter().position(|a| a.answer.borrow().is_some()) {
+                Some(oldest) => asked.remove(oldest),
+                None => return Found::Alone(work(part)),
+            };
+        }
+        let (tell, answer) = watch::channel(None);
+        asked.push_back(Asked { part: part.clone(), answer: answer.clone() });
+        let mut forget = Forget { lines: self.clone(), part: part.clone(), keep: false };
+        let work = work(part);
+        tokio::spawn(async move {
+            let answer = work.await;
+            forget.keep = matches!(&answer, Ok(solved) if solved.proven);
+            // forgotten before it is told, so an ask that comes after a failure tries again
+            drop(forget);
+            tell.send_replace(Some(answer));
+        });
+        Found::Asked { answer, shared: false }
+    }
+}
+
+enum Found<F> {
+    /// Solved, or being solved, for whoever asks; `shared` when another ask had started it.
+    Asked { answer: watch::Receiver<Option<Answer>>, shared: bool },
+    /// As many being solved as are remembered: this ask's to work out, and dropped with it.
+    Alone(F),
 }
 
 /// Forgets a part when its solve ends without an answer worth keeping, a panic's included.
@@ -241,5 +258,36 @@ mod tests {
         assert_eq!(lines.kept(), KEPT);
         assert!(solver.clone().ask(lines.clone(), 0.0, solved(true)).await.1);
         assert!(!solver.clone().ask(lines, 1.0, solved(true)).await.1);
+    }
+
+    #[tokio::test]
+    async fn one_being_solved_is_never_let_go_for_another() {
+        let (lines, solver) = (SharedLines::default(), Solver::new(0));
+        let asks: Vec<_> = (0..KEPT)
+            .map(|points| tokio::spawn(solver.clone().ask(lines.clone(), points as f64, solved(true))))
+            .collect();
+        while solver.started() < KEPT {
+            tokio::task::yield_now().await;
+        }
+        // one more is solved for its own ask, and ends with it
+        let own = tokio::spawn(solver.clone().ask(lines.clone(), 1000.0, solved(true)));
+        while solver.started() < KEPT + 1 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(lines.kept(), KEPT);
+        own.abort();
+        assert!(own.await.unwrap_err().is_cancelled());
+        // the first is still there to be shared
+        let again = tokio::spawn(solver.clone().ask(lines.clone(), 0.0, solved(true)));
+        solver.go.add_permits(KEPT);
+        assert!(again.await.unwrap().1);
+        for ask in asks {
+            assert!(ask.await.unwrap().0.is_ok());
+        }
+        assert_eq!(solver.started(), KEPT + 1);
+        // with some solved, a new one takes the oldest one's place
+        solver.go.add_permits(1);
+        assert!(!solver.clone().ask(lines.clone(), 1000.0, solved(true)).await.1);
+        assert_eq!(lines.kept(), KEPT);
     }
 }
