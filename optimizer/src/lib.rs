@@ -57,6 +57,7 @@ pub mod stats_routes;
 pub mod stream_line;
 pub mod stream_plan;
 pub mod stream_routes;
+mod stream_solver;
 pub mod terminal_routes;
 pub mod trade_find;
 pub mod week_routes;

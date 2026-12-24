@@ -1,11 +1,14 @@
 //! Parity with the backend's Python stream planner: every case in `corpus/stream_plan.jsonl.gz` is
 //! one call the Python planner answered (recorded by the backend's
-//! `scripts/dump_optimizer_corpus.py`), and the port must answer it the same way.
+//! `scripts/dump_optimizer_corpus.py`), and both solvers are held to it. A refused input must be
+//! refused with the same message.
 //!
-//! Every case must come back "same" as the backend's `services/optimizer_client.compare` reads it:
-//! the same holders every day and the same values. Both sides run the same solver on the same rows,
-//! so a "tie" (other holders, level on what this test can see) fails too, listed apart from the
-//! mismatches. A refused input must be refused with the same message.
+//! HiGHS alone must come back "same" as the backend's `services/optimizer_client.compare` reads it: the
+//! same holders every day and the same values. Both sides run the same solver on the same rows, so a
+//! "tie" (other holders, level on what this test can see) fails too, listed apart from the mismatches.
+//!
+//! Our own solver, with HiGHS behind it as the service runs them, must come back as good: level on
+//! points, adds and adds today, and proven best. When several plans are, it may pick another.
 //!
 //! Run it on the release build (HiGHS's debug build is slow): `cargo test --release --test corpus`.
 
@@ -15,7 +18,7 @@ use std::time::Instant;
 use flate2::read::GzDecoder;
 use serde_json::Value;
 
-use optimizer::stream_plan::{plan_streams, PlanRequest, UNIT};
+use optimizer::stream_plan::{plan_streams_by, PlanRequest, Solvers, UNIT};
 
 const CORPUS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/corpus/stream_plan.jsonl.gz");
 const CLOSE: f64 = 1e-6;
@@ -111,33 +114,39 @@ fn compare(python: &Value, rust: &Value) -> (&'static str, Vec<&'static str>) {
     }
 }
 
-#[test]
-fn the_port_answers_every_recorded_call_as_python_did() {
+/// How the solvers' answers to every recorded call compare with Python's.
+#[derive(Default)]
+struct Replay {
+    cases: usize,
+    ties: Vec<String>,
+    failures: Vec<String>,
+}
+
+fn replay(solvers: Solvers) -> Replay {
     let file = std::fs::File::open(CORPUS).expect("the corpus file");
-    let mut cases = 0;
-    let mut ties = Vec::new();
-    let mut failures = Vec::new();
+    let mut out = Replay::default();
     let started = Instant::now();
     for line in BufReader::new(GzDecoder::new(file)).lines() {
         let case: Value = serde_json::from_str(&line.unwrap()).unwrap();
         let name = case["name"].as_str().unwrap().to_string();
         let req: PlanRequest = serde_json::from_value(case["request"].clone()).unwrap();
-        cases += 1;
-        match (plan_streams(&req), case["error"].as_str()) {
+        out.cases += 1;
+        match (plan_streams_by(&req, solvers), case["error"].as_str()) {
             (Err(e), Some(expected)) => {
                 if e.0 != expected {
-                    failures.push(format!("{name}: refused with {:?}, Python said {:?}", e.0, expected));
+                    out.failures.push(format!("{name}: refused with {:?}, Python said {:?}", e.0, expected));
                 }
             }
-            (Err(e), None) => failures.push(format!("{name}: refused ({}) where Python planned", e.0)),
-            (Ok(_), Some(expected)) => failures.push(format!("{name}: planned where Python refused ({expected})")),
+            (Err(e), None) => out.failures.push(format!("{name}: refused ({}) where Python planned", e.0)),
+            (Ok(_), Some(expected)) => {
+                out.failures.push(format!("{name}: planned where Python refused ({expected})"));
+            }
             (Ok(plan), None) => {
                 let rust = serde_json::to_value(&plan).unwrap();
                 match compare(&case["expected"], &rust) {
                     ("same", _) => {}
-                    // both sides run the same solver on the same rows, so even a tie is a difference
-                    ("tie", _) => ties.push(name),
-                    (_, fields) => failures.push(format!(
+                    ("tie", _) => out.ties.push(name),
+                    (_, fields) => out.failures.push(format!(
                         "{name} ({}): {fields:?} differ; python value {} adds {}, rust value {} adds {}",
                         case["test"].as_str().unwrap_or("synthetic"),
                         case["expected"]["value"],
@@ -150,13 +159,27 @@ fn the_port_answers_every_recorded_call_as_python_did() {
         }
     }
     eprintln!(
-        "{cases} cases in {:.1} s: {} same, {} ties {ties:?}, {} mismatches",
+        "{solvers:?}: {} cases in {:.1} s: {} same, {} ties, {} mismatches",
+        out.cases,
         started.elapsed().as_secs_f64(),
-        cases - ties.len() - failures.len(),
-        ties.len(),
-        failures.len()
+        out.cases - out.ties.len() - out.failures.len(),
+        out.ties.len(),
+        out.failures.len()
     );
-    assert!(cases > 0, "the corpus is empty");
-    assert!(failures.is_empty(), "{} of {cases} cases differ:\n{}", failures.len(), failures.join("\n"));
+    assert!(out.cases > 0, "the corpus is empty");
+    let failures = &out.failures;
+    assert!(failures.is_empty(), "{} of {} cases differ:\n{}", failures.len(), out.cases, failures.join("\n"));
+    out
+}
+
+#[test]
+fn highs_answers_every_recorded_call_as_python_did() {
+    let Replay { cases, ties, .. } = replay(Solvers::Highs);
+    // both sides run the same solver on the same rows, so even a tie is a difference
     assert!(ties.is_empty(), "{} of {cases} cases picked other holders: {ties:?}", ties.len());
+}
+
+#[test]
+fn every_recorded_call_is_answered_as_well_as_python_did() {
+    replay(Solvers::OursThenHighs);
 }

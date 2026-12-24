@@ -1,8 +1,13 @@
 //! Several streamed roster spots planned together: who should hold each of K spots on each
 //! remaining day of the matchup, to make the most of the adds left.
 //!
-//! A port of the backend's `services/multi_stream_planner.py` (`plan_streams` and `_plan`), built
-//! to give the same plan for the same input: the same integer program, columns and rows in the same
+//! Two solvers can work the plan out. Our own (`stream_solver`) goes first and proves most plans best
+//! in milliseconds. What it can't prove with the work it is allowed goes to HiGHS, a general solver,
+//! which takes the plan as an integer program. Both make the most points, then the fewest adds, then the
+//! fewest of them today; when several plans are level on all three they may pick different ones.
+//!
+//! The integer program is a port of the backend's `services/multi_stream_planner.py` (`plan_streams`
+//! and `_plan`), built to give the same plan for the same input: the same columns and rows in the same
 //! order, the same objective weights, the same HiGHS options and start, and the plan read back the
 //! same way. The model and the reasoning behind it are documented there (as of backend commit
 //! `203c502`, the last that has it); the comments here say only where the port has to take care to
@@ -15,17 +20,21 @@
 //! ```
 
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::time::Instant;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::lineup::{best_lineup_value, is_active, seat_list, slot_mask, DayPlayer, EPS};
 use crate::milp::{self, Options, Rows, INF};
+use crate::stream_solver::{self, Held, Player, Problem, SLOTS};
 
 /// Points are compared to the nearest this: the objective's weights are whole numbers.
 pub const UNIT: f64 = 0.01;
 /// A plan HiGHS hasn't proven by then is returned as found (`optimal` false).
 pub const TIME_LIMIT_S: f64 = 10.0;
+/// A request with less time than this goes straight to HiGHS, which keeps to it.
+const OUR_TIME_S: f64 = 1.0;
 /// More active seats than any fantasy lineup has: the bound on a request's `slot_counts`.
 pub const MAX_SEATS: i64 = 64;
 /// No projection comes near this many points; past it a value's UNITs stop being a usable coefficient.
@@ -163,7 +172,22 @@ fn day_player(id: i64, value: f64, eligible: &[i64]) -> DayPlayer {
     DayPlayer { player_id: id, value, eligible: slot_mask(eligible) }
 }
 
+/// Who works the plan out.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Solvers {
+    /// Our own (`stream_solver`), and HiGHS for a plan it gives up on.
+    OursThenHighs,
+    /// Our own alone: a plan it gives up on comes back as every spot's player kept, not `optimal`.
+    Ours,
+    /// HiGHS alone: the answers the recorded plans hold, and the judge of ours.
+    Highs,
+}
+
 pub fn plan_streams(req: &PlanRequest) -> Result<Plan, PlanError> {
+    plan_streams_by(req, Solvers::OursThenHighs)
+}
+
+pub fn plan_streams_by(req: &PlanRequest, solvers: Solvers) -> Result<Plan, PlanError> {
     let horizon = req.rest_by_day.len();
     let spots = req.holders.len();
     if spots == 0 {
@@ -285,6 +309,29 @@ pub fn plan_streams(req: &PlanRequest) -> Result<Plan, PlanError> {
     let keep_all: Vec<Vec<i64>> = vec![holder_ids.clone(); horizon];
     if horizon == 0 || most_adds == 0 || players.len() == spots {
         return Ok(read_plan(req, &players, &keep_all, &rest, &lineup_seats, true, &considered));
+    }
+
+    if solvers != Solvers::Highs {
+        let started = Instant::now();
+        // our solver counts its work and not the time, so a request with less than a second goes to HiGHS
+        let problem =
+            (req.time_limit >= OUR_TIME_S).then(|| problem(req, &players, &seats, &day_caps, most_adds, &room));
+        if let Some(held) = problem.flatten().and_then(|p| stream_solver::solve(&p)) {
+            let ids = |day: &Held| day[..spots].iter().map(|&j| players[j as usize].player_id).collect();
+            let held: Vec<Vec<i64>> = held.iter().map(ids).collect();
+            return Ok(read_plan(req, &players, &held, &rest, &lineup_seats, true, &considered));
+        }
+        if solvers == Solvers::Ours {
+            return Ok(read_plan(req, &players, &keep_all, &rest, &lineup_seats, false, &considered));
+        }
+        tracing::info!(
+            event = "stream_plan_to_highs",
+            ms = started.elapsed().as_secs_f64() * 1000.0,
+            spots,
+            days = horizon,
+            adds = req.adds,
+            players = players.len()
+        );
     }
 
     let n = players.len();
@@ -453,6 +500,61 @@ pub fn plan_streams(req: &PlanRequest) -> Result<Plan, PlanError> {
         .map(|d| (0..n).filter(|&j| out.col_value[x[j][d]] > 0.5).map(|j| players[j].player_id).collect())
         .collect();
     Ok(read_plan(req, &players, &held, &rest, &lineup_seats, out.optimal, &considered))
+}
+
+/// The request as our solver takes it, in whole units; None when it can't. The rules are the ones the
+/// integer program's rows hold.
+fn problem(
+    req: &PlanRequest,
+    players: &[&Streamer],
+    seats: &[(i64, i64)],
+    day_caps: &[i64],
+    most_adds: i64,
+    room: &[(i64, Vec<i64>)],
+) -> Option<Problem> {
+    let (spots, days) = (req.holders.len(), day_caps.len());
+    // the backend sends a dict, so a position comes once
+    if room.iter().map(|r| r.0).collect::<HashSet<_>>().len() != room.len() {
+        return None;
+    }
+    let mut seats_of = [0i64; SLOTS];
+    seats.iter().for_each(|&(slot, n)| seats_of[slot as usize] = n);
+    let slots = |eligible: &[i64]| {
+        let there = eligible.iter().filter(|&&s| is_active(s) && seats_of[s as usize] > 0);
+        there.fold(0u16, |set, &s| set | 1 << s)
+    };
+    let bits = |of: &[i64]| of.iter().filter(|&&d| (0..64).contains(&d)).fold(0u64, |set, &d| set | 1 << d);
+    let whole = |value: f64, slots: u16| if slots == 0 { 0 } else { units(value).max(0.0) as i64 };
+    let players = players.iter().enumerate().map(|(j, p)| {
+        let (slots, holds) = (slots(&p.eligible), j < spots);
+        Player {
+            units: p.values.iter().map(|&v| whole(v, slots)).collect(),
+            slots,
+            from: if holds { 0 } else { p.available_from as usize },
+            no_add: bits(&p.no_add),
+            kept: if holds { bits(&p.kept) } else { 0 },
+            position: room.iter().position(|r| Some(r.0) == p.position),
+        }
+    });
+    let rest = req.rest_by_day.iter().map(|day| {
+        let player = |r: &RestPlayer| (whole(r.value, slots(&r.eligible)), slots(&r.eligible));
+        day.iter().map(player).filter(|r| r.0 > 0).collect()
+    });
+    let held_now = |position: i64| req.holders.iter().filter(|h| h.position == Some(position)).count() as i64;
+    let add_cost = (spots as i64).min(day_caps[0]).min(most_adds) + 1;
+    Some(Problem {
+        spots,
+        days,
+        players: players.collect(),
+        rest: rest.collect(),
+        seats: seats_of,
+        day_caps: day_caps.to_vec(),
+        adds: most_adds,
+        rehold: req.rehold_after.min(days as i64 + 1) as usize,
+        room: room.iter().map(|(at, days)| days.iter().map(|&r| r.max(held_now(*at))).collect()).collect(),
+        weight: (most_adds + 1) * add_cost,
+        add_cost,
+    })
 }
 
 /// The plan from who holds a spot each day, its values recomputed from the lineups (`_plan`). A
