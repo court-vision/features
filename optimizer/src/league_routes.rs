@@ -41,7 +41,7 @@ use serde::{Deserialize, Serialize};
 use crate::answer::{Answer, EngineState, Refusal, WithEngine};
 use crate::league_line::{line_request, LineIn, ShownPlayer};
 use crate::league_trades::{find_trades, FoundTrades, SearchIn};
-use crate::server::{solve_line, Config};
+use crate::server::{solve_line, Config, WindowLines};
 use crate::stream_line::{self, MatchupLine};
 
 /// Every player in a league priced over a window.
@@ -219,7 +219,7 @@ pub async fn trades(
 
 /// The streaming line: the league priced and the line's request built on a CPU of its own, then
 /// every matchup and lane count solved side by side as `/v1/stream/line` solves them (each solve
-/// takes its own CPU, so the pricing's is let go first).
+/// takes its own CPU, so the pricing's is let go first), and none that another ask had solved.
 pub async fn line(
     State(config): State<Config>,
     req: Result<Json<LineAsk>, JsonRejection>,
@@ -253,8 +253,8 @@ pub async fn line(
         }
     };
     let priced_ms = started.elapsed().as_secs_f64() * 1000.0;
-    let request = Arc::new(request);
-    let (matchups, solves) = solve_line(&config, request.clone()).await.map_err(|failure| failure.refusal(EVENT))?;
+    let WindowLines { matchups, solves, shared } =
+        solve_line(&config, &request).await.map_err(|failure| failure.refusal(EVENT))?;
     let ms = started.elapsed().as_secs_f64() * 1000.0;
     tracing::info!(
         event = EVENT,
@@ -263,6 +263,7 @@ pub async fn line(
         waited_ms,
         matchups = request.matchups.len(),
         solves,
+        shared,
         players = request.players.len(),
         free_agents = request.free_agents.len(),
         days = request.days.len(),

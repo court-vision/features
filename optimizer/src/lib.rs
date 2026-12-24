@@ -2,8 +2,9 @@
 //!
 //! Every optimizer endpoint is pure (no database, no ESPN) and gives the same answer for the same
 //! input, with one exception: a solve that reaches its time limit returns the best plan found by
-//! then, marked not optimal, and where that limit falls can differ from run to run. The backend keeps
-//! every read and every response. It has no Python of its own for these answers (steps 7 and 5d
+//! then, marked not optimal, and where that limit falls can differ from run to run. Since a streaming
+//! line's answer hangs on its input alone, the same one asked twice is solved once (`shared_lines`).
+//! The backend keeps every read and every response. It has no Python of its own for these answers (steps 7 and 5d
 //! deleted it): a question this service can't answer is an error there.
 //!
 //! The pricing engine (`../engine`, served by `engine_routes`) is the one part that reads: Postgres,
@@ -53,6 +54,7 @@ pub mod matchup_routes;
 pub mod milp;
 pub mod preseason_routes;
 pub mod server;
+pub mod shared_lines;
 pub mod stats_routes;
 pub mod stream_line;
 pub mod stream_plan;
