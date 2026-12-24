@@ -744,6 +744,12 @@ async fn cat(cx: &Cx, args: &[String]) {
         let line = [&paths::tokenize(f.line)[..], &args[1..]].concat();
         return run_line(cx.clone(), unix::line_of(&line)).await;
     }
+    // `cat cat`: the one that plays while a slow command works, for as long as you like, and one
+    // more cat for each more of them. A team by that name comes first.
+    let herd = args.iter().all(|a| fold(a) == "cat");
+    if herd && !args.is_empty() && lineup_at(cx, arg).await.is_err() {
+        return super::cat::show(cx, args.len()).await;
+    }
     if let Some(w) = args.get(1) {
         return cx.print(vec![err(
             "cat",
@@ -752,8 +758,6 @@ async fn cat(cx: &Cx, args: &[String]) {
     }
     let (team, day) = match lineup_at(cx, arg).await {
         Ok(found) => found,
-        // `cat cat`: the one that plays while a slow command works, for as long as you like.
-        Err(_) if fold(arg) == "cat" => return super::cat::show(cx).await,
         Err(why) => {
             let why = match cx.place(&segs) {
                 Ok(Place::Root | Place::Bin) => "that is a folder: ls lists what is in it".into(),

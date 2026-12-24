@@ -80,7 +80,8 @@ slips back past it, and turns around to do it at the other basket, until the ans
 and none is held back for it.
 
 It greets you too when you open the terminal (`Shell::greet`: `cv`, or the pane), under the prompt, once
-there and back or until you type. `cat cat` plays it until ⌃C.
+there and back or until you type. `cat cat` plays it until ⌃C, and every `cat` after that sends out one
+more, a little behind the one before it: `cat cat cat` has two.
 
 It stays in where there is no room for the court (56 columns, and 10 rows more than what is shown), into a
 pipe, and where the reader has asked for less motion.
