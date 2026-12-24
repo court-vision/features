@@ -4,8 +4,8 @@ Compute-heavy work for [Court Vision](https://github.com/court-vision), served t
 Railway service) over Railway's private network on **port 8080**.
 
 Since the 2026-27 season this is **`optimizer/`**, Court Vision's optimizers in Rust: the **stream
-planner**, a port of the backend's old `services/multi_stream_planner.plan_streams` that gives the same plan
-for the same input, the **streaming line**, a port of `services/streaming_line.matchup_line` that
+planner**, a port of the backend's old `services/multi_stream_planner.plan_streams` that gives a plan as
+good for the same input, the **streaming line**, a port of `services/streaming_line.matchup_line` that
 solves a whole window's plans at once, and the **trade finder**, a port of the search in
 `services/league_moves.find_trades` that finds the same trades to the last bit. The same binary serves
 the league math (**`fantasy/`**): the league projection, the boards, the move ledger, the day's lineup,
@@ -28,9 +28,11 @@ here; see `terminal/README.md`.
 ## The optimizer (`optimizer/`)
 
 - **Language**: Rust (axum, tokio, serde)
-- **Solver**: [HiGHS](https://highs.dev) 1.15.0 through `highs-sys`, built from source: the release that
-  `highspy` 1.15.1 wraps, which the recorded plans were solved with, single-threaded, from the same
-  start, on the same rows in the same order.
+- **Solvers**: stream plans go to a solver of our own first (`src/stream_solver/`, see
+  [The stream solver](#the-stream-solver)), and to [HiGHS](https://highs.dev) when it gives up on one.
+  HiGHS is 1.15.0 through `highs-sys`, built from source: the release that `highspy` 1.15.1 wraps, which
+  the recorded plans were solved with, single-threaded, from the same start, on the same rows in the same
+  order.
 - **Container**: the root `Dockerfile` (Rust builder with cmake and libclang, then `debian:trixie-slim`);
   the service's own settings on Railway name it, the `/health` healthcheck and the paths whose changes deploy.
 
@@ -124,6 +126,32 @@ The backend and the data platform ask this service and have no Python answer beh
 can't answer is an error the desk shows (`PRICING_UNAVAILABLE`). The Python that the three optimizers are
 ports of was deleted in backend commit `6b2fcf6`; `203c502` is the last that has it.
 
+### The stream solver
+
+A stream plan says who holds each of a few roster spots on each day. HiGHS solves it as an integer program
+of thousands of rows, a fifth of a second or more each time, and a streaming line asks for about 26. The
+solver in `src/stream_solver/` is written for this one problem. It puts a price on what the spots share
+(lineup seats, a player in two spots at once, one back too soon, a day's adds, a position's room), so that
+each spot can be planned alone, exactly. That gives a ceiling no plan can beat. It lowers the ceiling by
+moving the prices, builds plans along them, strikes out the players no better plan can use, and searches
+what is left. A plan is given back only when it is proven best. `stream_solver/mod.rs` explains it in full.
+
+- **How fast** (2026-12-24, 4 cores, the real projections and schedule, made-up teams): a streaming line of
+  four matchups, 26 plans, took a median of 48 ms, against 1,355 ms with HiGHS alone. Of 544 plans from such
+  lines and from two-week playoff matchups, it proved 542.
+- **When it gives up**: past half a second's work, or a tenth of that when the adds can't run out, where
+  HiGHS is quick. The work is counted, not timed, so the same question always gets the same plan. More than
+  8 spots, or more than 32 adds when they are limited, go to HiGHS at once, and so does a request that
+  gives less than a second. Every plan that goes on to HiGHS, a line's too, logs `stream_plan_to_highs`
+  with the `ms` this solver spent on it, `spots`, `days`, `adds` and `players`.
+- **Level plans**: both make the most points, then the fewest adds, then the fewest today. When several
+  plans are level on all three, the two may name different players, and a line, which averages over the
+  players picked up, can move a little with them.
+- **Changing it**: `tests/stream_solver.rs` holds it to HiGHS on made-up plans that use every rule, and
+  `tests/corpus.rs` on every recorded one. A new rule goes into the integer program in `stream_plan.rs` and
+  into `Problem` (its `check` and its prices), or `stream_plan::problem` turns such a request away and
+  HiGHS answers it.
+
 ### Parity
 
 `optimizer/tests/corpus/stream_plan.jsonl.gz` holds calls the Python planner answered: those its own
@@ -133,8 +161,10 @@ the calls to `matchup_line` among them, and more with protected and injured play
 under 1 and waiver claims. `trade_find.jsonl.gz` holds every call to `find_trades` in its own tests and
 48 seeded leagues of 4 to 12 teams, with the search's raw floats as Python added them up.
 `tests/corpus.rs`, `tests/line_corpus.rs` and `tests/trade_corpus.rs` replay every one and fail on any
-difference. They are frozen: the Python that answered them is deleted, and so is the script that recorded
-them (`scripts/dump_optimizer_corpus.py`, in backend commit `203c502`).
+difference, the plans and lines with HiGHS alone. They replay those with our own solver first too, and fail
+on a plan that isn't level with the recorded one or a lane that comes to something else. The recordings are
+frozen: the Python that answered them is deleted, and so is the script that recorded them
+(`scripts/dump_optimizer_corpus.py`, in backend commit `203c502`).
 
 ### Run and test
 

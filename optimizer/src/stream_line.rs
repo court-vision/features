@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::lineup::{best_lineup_value, seat_list, slot_mask, DayPlayer, EPS};
 use crate::stream_plan::{
-    plan_streams, Plan, PlanError, PlanRequest, RestPlayer, Streamer, MAX_SEATS, MAX_VALUE, TIME_LIMIT_S,
+    plan_streams_by, Plan, PlanError, PlanRequest, RestPlayer, Solvers, Streamer, MAX_SEATS, MAX_VALUE, TIME_LIMIT_S,
 };
 
 /// The most lanes tried for one matchup.
@@ -519,6 +519,12 @@ impl LowJob {
 
 /// Matchup `m`'s line, its plans solved one after another: the backend's `matchup_line`.
 pub fn matchup_line(req: &LineRequest, m: usize) -> Result<MatchupLine, PlanError> {
+    matchup_line_by(req, m, Solvers::OursThenHighs)
+}
+
+/// `matchup_line` with the plans worked out by these solvers.
+pub fn matchup_line_by(req: &LineRequest, m: usize, solvers: Solvers) -> Result<MatchupLine, PlanError> {
+    let plan_streams = |job: &PlanRequest| plan_streams_by(job, solvers);
     match start(req, m) {
         Stage::Done(line) => Ok(line),
         Stage::Lanes(job) => {
