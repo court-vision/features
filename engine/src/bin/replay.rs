@@ -143,9 +143,14 @@ fn json(path: &str) -> Result<Value, String> {
     serde_json::from_str(&text).map_err(|e| format!("{path}: {e}"))
 }
 
-/// The unchanged model first, then every combination of the values `--set` names.
-fn ideas(doc: &Value, sets: &[String]) -> Result<Vec<(String, Coefficients)>, String> {
-    let mut found = vec![(String::new(), doc.clone())];
+/// The unchanged model first, by the version its rows are stored under, then every combination of the
+/// values `--set` names.
+fn ideas(model: &Weights, sets: &[String]) -> Result<Vec<(String, Coefficients)>, String> {
+    let unchanged = (String::new(), model.read.clone());
+    if sets.is_empty() {
+        return Ok(vec![unchanged]);
+    }
+    let mut found = vec![(String::new(), model.doc.clone())];
     for named in sets {
         let (path, values) = named.split_once('=').ok_or_else(|| format!("--set {named}: PATH=VALUE"))?;
         let mut next = Vec::new();
@@ -159,10 +164,8 @@ fn ideas(doc: &Value, sets: &[String]) -> Result<Vec<(String, Coefficients)>, St
         }
         found = next;
     }
-    if !sets.is_empty() {
-        found.insert(0, (String::new(), doc.clone()));
-    }
-    found.into_iter().map(|(label, doc)| Ok((label, Coefficients::from_json(&doc)?))).collect()
+    let changed = found.into_iter().map(|(label, doc)| Ok((label, Coefficients::from_json(&doc)?)));
+    std::iter::once(Ok(unchanged)).chain(changed).collect()
 }
 
 async fn connect() -> Result<Client, String> {
@@ -391,7 +394,7 @@ async fn run(args: Args) -> Result<bool, String> {
         Some(path) => Weights::of(json(path)?)?,
         None => own.clone(),
     };
-    let ideas = ideas(&model.doc, args.all("--set"))?;
+    let ideas = ideas(&model, args.all("--set"))?;
     let weights: Option<BTreeMap<String, f64>> = match args.one("--weights") {
         Some(path) => Some(serde_json::from_value(json(path)?).map_err(|e| format!("{path}: {e}"))?),
         None => None,

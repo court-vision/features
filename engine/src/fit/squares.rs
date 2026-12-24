@@ -85,11 +85,18 @@ pub struct Solved {
     pub give: Vec<f64>,
 }
 
+/// How often every number on the wrong side is turned over without there being fewer of them.
+const TRIES: usize = 5;
+/// A pull this small, in steps, is rounding.
+const SAME: f64 = 1e-9;
+
 /// The steps the games of `stretches` ask for.
 ///
 /// `gone` is how far each number already is from where it is taken to be right, and `room` how far
-/// it may still go, down and up. One that would go further stops there, and the others are solved
-/// for again with it held.
+/// it may still go, down and up (never past where it is). One that would go further stops there, and the
+/// others are solved for again with it held; one that is held and would now rather be inside is let go.
+/// Which numbers end up held is found by turning over every one that is on the wrong side, and when
+/// that stops getting closer, one at a time, which always ends.
 pub fn solve(stretches: &[&Squares], gone: &[f64], room: &[(f64, f64)]) -> Option<Solved> {
     let all = Squares::together(stretches.iter().copied())?;
     let p = all.numbers;
@@ -105,6 +112,7 @@ pub fn solve(stretches: &[&Squares], gone: &[f64], room: &[(f64, f64)]) -> Optio
         toward[i] -= gone[i];
     }
     let mut held: Vec<Option<f64>> = vec![None; p];
+    let (mut fewest, mut tries) = (p + 1, TRIES);
     loop {
         // a held number's equation says where it is, and the others' know it
         let (mut a, mut b) = (bend.clone(), toward.clone());
@@ -120,9 +128,20 @@ pub fn solve(stretches: &[&Squares], gone: &[f64], room: &[(f64, f64)]) -> Optio
         }
         let root = cholesky(&a, p)?;
         let steps = substitute(&root, p, &b);
-        let past = (0..p).filter(|&i| held[i].is_none() && (steps[i] < room[i].0 || steps[i] > room[i].1));
-        let past: Vec<usize> = past.collect();
-        if past.is_empty() {
+        // where a held number would go from its bound, in steps, were it alone let go
+        let pull = |i: usize| {
+            let row = &bend[i * p..(i + 1) * p];
+            (toward[i] - row.iter().zip(&steps).map(|(bend, step)| bend * step).sum::<f64>()) / row[i]
+        };
+        let wrong = (0..p).filter(|&i| {
+            let (down, up) = room[i];
+            match held[i] {
+                None => steps[i] < down || steps[i] > up,
+                Some(at) => down < up && if at == down { pull(i) > SAME } else { pull(i) < -SAME },
+            }
+        });
+        let mut wrong: Vec<usize> = wrong.collect();
+        if wrong.is_empty() {
             let give = |i: usize| {
                 let mut unit = vec![0.0; p];
                 unit[i] = 1.0;
@@ -134,7 +153,16 @@ pub fn solve(stretches: &[&Squares], gone: &[f64], room: &[(f64, f64)]) -> Optio
             };
             return Some(Solved { give: (0..p).map(give).collect(), steps });
         }
-        past.into_iter().for_each(|i| held[i] = Some(steps[i].clamp(room[i].0, room[i].1)));
+        if wrong.len() < fewest {
+            (fewest, tries) = (wrong.len(), TRIES);
+        } else if tries > 0 {
+            tries -= 1;
+        } else {
+            wrong.drain(..wrong.len() - 1);
+        }
+        for i in wrong {
+            held[i] = if held[i].is_some() { None } else { Some(steps[i].clamp(room[i].0, room[i].1)) };
+        }
     }
 }
 
@@ -248,6 +276,51 @@ mod tests {
         let (at, found) = settled([(-0.5, 0.5), FREE, FREE]);
         assert_eq!((at[0], found.give[0]), (0.5, 0.0));
         assert!((at[1] + 0.5).abs() < 0.05 && at[1] != settled([FREE; 3]).0[1], "{at:?}");
+    }
+
+    #[test]
+    fn a_number_held_too_soon_is_let_go_again() {
+        // both would go too far, and with the second stopped the first belongs inside after all
+        let mut one = Squares::new(2, 1);
+        one.add(0, 1.0, &[(0, 1.0), (1, 1.0)]);
+        let found = solve(&[&one], &[1.0, -3.0], &[(-1.0, 1.0); 2]).unwrap();
+        assert!((found.steps[0] + 0.5).abs() < 1e-12 && found.steps[1] == 1.0, "{found:?}");
+        assert!(found.give[0] > 0.0 && found.give[1] == 0.0, "{found:?}");
+    }
+
+    /// However many numbers there are and however they go together: no number inside its room is pulled
+    /// anywhere, and none at a bound is pulled back inside.
+    #[test]
+    fn what_is_held_is_where_it_belongs() {
+        let mut seed = 11u64;
+        let mut luck = || {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (seed >> 33) as f64 / (1u64 << 31) as f64 - 0.5
+        };
+        for round in 0..200 {
+            let p = 2 + round % 9;
+            let mut one = Squares::new(p, 1);
+            for _ in 0..p * 3 {
+                let shared = 4.0 * luck();
+                let slopes: Vec<(usize, f64)> = (0..p).map(|i| (i, shared + luck())).collect();
+                one.add(0, 6.0 * luck(), &slopes);
+            }
+            let gone: Vec<f64> = (0..p).map(|_| 6.0 * luck()).collect();
+            let room: Vec<(f64, f64)> = (0..p).map(|_| (luck() - 0.5, luck() + 0.5)).collect();
+            let found = solve(&[&one], &gone, &room).unwrap();
+            let per = 1.0 / (one.kinds[0].typical() * strays(&[&one], &one));
+            for i in 0..p {
+                let told: f64 = (0..p).map(|j| one.kinds[0].bend[i * p + j] * found.steps[j]).sum();
+                let pull = (one.kinds[0].toward[i] - told) * per - gone[i] - found.steps[i];
+                let (down, up) = room[i];
+                let fine = match found.steps[i] {
+                    at if at == down => pull < 1e-6,
+                    at if at == up => pull > -1e-6,
+                    at => (down..up).contains(&at) && pull.abs() < 1e-6,
+                };
+                assert!(fine, "round {round}: {i} at {} of {down}..{up} is pulled {pull}", found.steps[i]);
+            }
+        }
     }
 
     #[test]

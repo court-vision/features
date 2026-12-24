@@ -14,7 +14,7 @@
 //!    idea is judged on (`replay::board`), against the numbers that are live. Those numbers come out
 //!    of the last pass's sums with the season's own left out, which is a step short of fitting again
 //!    without it. Done the long way for 2019-20 (Dec 24, 2026), the typical number came out within a
-//!    hundredth of a step of it.
+//!    hundredth of a step of it and the furthest within a third.
 //!
 //! What it says is a proposal (`Refit`). It is stored and adopted by the data platform, in
 //! `nba.model_versions`, which the engine then prices from (`service`).
@@ -163,17 +163,20 @@ impl<'a> Past<'a> {
         for pass in 1.. {
             let sums = self.squares(part, &numbers, doc)?;
             let gone: Vec<f64> = numbers.iter().map(|number| number.steps(live, doc)).collect();
-            let room = numbers.iter().map(|number| number.room(doc));
-            let room: Vec<(f64, f64)> = room.map(|(down, up)| (down.max(-STRIDE), up.min(STRIDE))).collect();
-            let solved = |keep: &dyn Fn(usize) -> bool| -> Result<Solved, String> {
+            let room: Vec<(f64, f64)> = numbers.iter().map(|number| number.room(doc)).collect();
+            let solved = |keep: &dyn Fn(usize) -> bool, room: &[(f64, f64)]| -> Result<Solved, String> {
                 let kept: Vec<&Squares> = sums.iter().filter(|(i, _)| keep(*i)).map(|(_, sums)| sums).collect();
-                solve(&kept, &gone, &room).ok_or_else(|| format!("{part:?}: the seasons say nothing of its numbers"))
+                solve(&kept, &gone, room).ok_or_else(|| format!("{part:?}: the seasons say nothing of its numbers"))
             };
-            let all = solved(&|_| true)?;
+            let ahead: Vec<(f64, f64)> = room.iter().map(|room| within(*room, 0.0)).collect();
+            let all = solved(&|_| true, &ahead)?;
             // another pass would move every number by less than it could be off by anyway
             let settled = all.steps.iter().zip(&all.give).all(|(step, give)| step.abs() <= *give);
             if settled || pass == PASSES {
-                let without = (0..self.seasons.len()).map(|out| Ok(solved(&|season| season != out)?.steps));
+                // the passes before this one had the season left out in them too: without it a number may
+                // go all the way back
+                let back: Vec<(f64, f64)> = room.iter().zip(&gone).map(|(room, gone)| within(*room, *gone)).collect();
+                let without = (0..self.seasons.len()).map(|out| Ok(solved(&|season| season != out, &back)?.steps));
                 return Ok(FittedPart { without: without.collect::<Result<_, String>>()?, numbers, steps: all.steps });
             }
             numbers.iter().zip(&all.steps).for_each(|(number, step)| number.moved(doc, *step));
@@ -213,6 +216,12 @@ struct FittedPart {
     steps: Vec<f64>,
     /// And where the others do, for each season left out.
     without: Vec<Vec<f64>>,
+}
+
+/// What a pass may use of the `room` a number has: a stride either way, and the whole way back from the
+/// `gone` steps it has come.
+fn within((down, up): (f64, f64), gone: f64) -> (f64, f64) {
+    (down.max((-gone).min(0.0) - STRIDE), up.min((-gone).max(0.0) + STRIDE))
 }
 
 /// `value` as a refit writes it: `DIGITS` digits, the rest being luck.
@@ -315,6 +324,17 @@ mod tests {
         let live = Weights::bundled().unwrap();
         let weights = BTreeMap::from([("pts".to_string(), 1.0), ("reb".to_string(), 1.2)]);
         refit(&seasons, &StatusTable::default(), &live.read.version, &live, &weights, threads).unwrap()
+    }
+
+    #[test]
+    fn a_season_left_out_takes_back_all_it_did() {
+        // three steps down by now: another pass goes one further, and a fit without the season that asked
+        // for them may go back up to where the number was, and a step past it
+        assert_eq!(within((-9.0, 9.0), 0.0), (-1.0, 1.0));
+        assert_eq!(within((-9.0, 9.0), -3.0), (-1.0, 4.0));
+        assert_eq!(within((-9.0, 9.0), 2.0), (-3.0, 1.0));
+        // never past the number's own bounds
+        assert_eq!(within((0.0, 3.5), -3.0), (0.0, 3.5));
     }
 
     #[test]
