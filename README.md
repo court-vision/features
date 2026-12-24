@@ -70,8 +70,8 @@ gets the same answer, waiting for it if it is still being solved. Any other numb
 is another question. The latest 64 matchups are remembered, in memory; `shared` in the log counts the
 window's matchups that another ask had solved. An answer whose solves ran out of time, or failed, is not
 remembered.
-A solve goes on when the ask that started it hangs up, for the retry to find; past 64 at once, an ask's
-solves are its own and end with it.
+A solve goes on when the ask that started it hangs up, for the retry to find; one started past 64 at once
+is shared too, but ends when nobody waits for it and is not remembered.
 
 The trade finder (`src/trade_find.rs`) solves nothing: it seats lineups by the same matroid greedy as
 the backend and adds up the same floats in the same order. Two things make that exact: Python's `sum()`
