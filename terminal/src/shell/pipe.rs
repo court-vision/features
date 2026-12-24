@@ -4,6 +4,7 @@
 //! headings stay above what is left and a name stays a link.
 
 use std::cmp::Ordering;
+use std::future::Future;
 
 use super::cmds;
 use super::paths::{fold, tokenize, ArgKind};
@@ -39,38 +40,44 @@ pub(crate) const FILTERS: [(&str, ArgKind, &str, &str); 5] = [
     ("wc", ArgKind::None, " [-l]", "how many rows"),
 ];
 
-/// Where each command of a line starts: after each `|` that no quote holds (a quote opens only
-/// where a word starts, as [`tokenize`] reads it).
-fn starts(line: &str) -> Vec<usize> {
-    let mut out = vec![0];
+/// A line's parts between each `mark` (a `|`, a `&&`) that no quote holds, and where each starts. A
+/// quote opens only while its word has nothing in it yet, as [`tokenize`] reads it.
+pub(crate) fn parts<'a>(line: &'a str, mark: &str) -> Vec<(usize, &'a str)> {
+    let mut out = vec![];
+    let mut from = 0;
     let mut quote: Option<char> = None;
     let mut fresh = true;
     for (i, ch) in line.char_indices() {
         match quote {
             Some(q) if ch == q => quote = None,
-            Some(_) => {}
+            Some(_) => fresh = false,
             None if (ch == '"' || ch == '\'') && fresh => quote = Some(ch),
-            None if ch == '|' => out.push(i + 1),
-            None => {}
+            None => {
+                if i >= from && line[i..].starts_with(mark) {
+                    out.push((from, &line[from..i]));
+                    from = i + mark.len();
+                }
+                // The rest of the mark is no word either.
+                fresh = ch.is_whitespace() || ch == '|' || i < from;
+            }
         }
-        fresh = ch.is_whitespace() || ch == '|';
     }
+    out.push((from, &line[from..]));
     out
 }
 
-/// A line's commands, in order: one, unless it pipes.
+/// A command and what it is piped into, in order: one, unless it pipes.
 pub(crate) fn stages(line: &str) -> Vec<&str> {
-    let at = starts(line);
-    let ends = at.iter().skip(1).map(|i| i - 1).chain([line.len()]);
-    at.iter()
-        .zip(ends)
-        .map(|(a, b)| line[*a..b].trim())
+    parts(line, "|")
+        .into_iter()
+        .map(|(_, s)| s.trim())
         .collect()
 }
 
 /// Where the command being typed starts, when the line pipes into it.
 pub(crate) fn last_start(line: &str) -> Option<usize> {
-    starts(line).pop().filter(|i| *i > 0)
+    let last = parts(line, "|").pop().map(|(at, _)| at);
+    last.filter(|at| *at > 0)
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -376,7 +383,7 @@ pub(crate) fn through(greps: &[Filter], doc: Doc) -> Doc {
     greps.iter().fold(doc, grep)
 }
 
-/// Runs a line that pipes.
+/// Runs a command that pipes.
 pub(crate) async fn run(cx: Cx, first: String, filters: Vec<Filter>) {
     let words = tokenize(&first);
     if let Some(name) = unix::sends(&words) {
@@ -396,13 +403,22 @@ pub(crate) async fn run(cx: Cx, first: String, filters: Vec<Filter>) {
         }
         return;
     }
+    into(cx, filters, |cx| cmds::run_line(cx, first)).await;
+}
+
+/// Runs a command with what it prints kept, and prints what the filters make of that.
+pub(crate) async fn into<F>(cx: Cx, filters: Vec<Filter>, command: impl FnOnce(Cx) -> F)
+where
+    F: Future<Output = ()>,
+{
     let caught = cx.catching(false, true);
     cx.wait("reading…");
-    cmds::run_line(caught.clone(), first).await;
+    command(caught.clone()).await;
     cx.live(vec![]);
     let mut doc = caught.caught();
-    // What went wrong is on the screen already; there is nothing to work on.
-    if doc.is_empty() {
+    // What went wrong is on the screen already, and there is nothing to work on. One that worked and
+    // printed nothing (`cd`) is no row: a `grep` finds none in it, and `wc` counts them.
+    if doc.is_empty() && cx.st(|s| s.code != 0 || s.interrupted) {
         return;
     }
     for f in &filters {

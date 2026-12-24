@@ -280,15 +280,12 @@ pub(crate) fn run_line(cx: Cx, line: String) -> Fut<()> {
             Some(cmd) => run(cx, cmd, words[1..].to_vec(), rest.to_string()).await,
             None if unix::knows(&name) => unix::run(cx, words).await,
             None if cx.file_here(&name).is_some() => print_file(cx, &words).await,
-            None => {
-                cx.fail();
-                cx.print(vec![no_such(first)]);
-            }
+            None => cx.missing(first),
         }
     })
 }
 
-/// What a line that names no command prints.
+/// What a command there isn't prints.
 pub(crate) fn no_such(name: &str) -> Block {
     let why = match pipe::FILTERS.iter().any(|(n, ..)| *n == fold(name)) {
         true => format!(" {name} works on what a command prints "),
@@ -1665,6 +1662,7 @@ fn help_all(cx: &Cx) {
         format!("⇥ completes commands, places and names (any letters of one), ⇥ again walks the choices · → takes the gray guess from your history · ↑↓ history · {keys}"),
         "places: ~ is the top, where your teams are; ~/team has its files, ~/team/week its days (cd thu will do from the team)".to_string(),
         nav.to_string(),
+        "a && b runs b once a has worked, where a left the prompt: cd team && view matchup".to_string(),
         "writes print what they do, then Send to ESPN? [y/N]: y sends · -y sends without asking · --dry sends nothing · in a day's folder they act on that day".to_string(),
     ] {
         doc.push(team::para(vec![dim(line)]));

@@ -21,6 +21,7 @@ pub mod paths;
 pub mod print;
 
 mod cat;
+mod chain;
 mod cmds;
 mod dime;
 mod files;
@@ -261,7 +262,7 @@ pub(crate) enum Interrupt {
     Cancel,
     /// It is told ([`Cx::stopped`]) and ends in its own words; the call, if any, tells the host.
     Soft(Option<(&'static str, Value)>),
-    /// It can't be stopped now (a send is out): ⌃C waits for it.
+    /// It can't be stopped now (a send is out): ⌃C waits for it, and stops what the line would run next.
     Hold,
 }
 
@@ -297,6 +298,8 @@ struct CancelFlag {
     set: Cell<bool>,
     /// ⌃C under [`Interrupt::Soft`].
     stop: Cell<bool>,
+    /// ⌃C under [`Interrupt::Hold`]: the job goes on, and the line ends with it.
+    held: Cell<bool>,
     waker: RefCell<Option<Waker>>,
 }
 
@@ -319,6 +322,8 @@ struct Job {
     ask: Option<Ask>,
     view: Option<ViewRun>,
     cancel: Rc<CancelFlag>,
+    /// It closes the shell when it ends (`exit`), and what the command line does then (`login`).
+    leaves: Option<Option<String>>,
 }
 
 /// Tab's choices under the prompt.
@@ -378,8 +383,9 @@ pub(crate) struct State {
     tz_name: String,
     once: bool,
     batch: bool,
-    /// The command in front (or the last one) printed an error, or said it failed.
-    failed: bool,
+    /// How the command in front (or the last one) went: 0, 1 once it printed an error or said it
+    /// failed, 127 when there is no such command.
+    code: i32,
     /// ⌃C was its answer, or closed its view.
     interrupted: bool,
     reader: Reader,
@@ -464,7 +470,7 @@ impl Shell {
             tz_name: init.tz_name,
             once: init.once,
             batch: init.batch,
-            failed: false,
+            code: 0,
             interrupted: false,
             reader: Reader::default(),
             line: Line::default(),
@@ -734,7 +740,10 @@ impl Shell {
                     flag.stop.set(true);
                     st.calls.extend(call);
                 }
-                Interrupt::Hold => return,
+                Interrupt::Hold => {
+                    flag.held.set(true);
+                    return;
+                }
             }
             let waker = flag.waker.borrow_mut().take();
             st.wake.extend(waker);
@@ -848,7 +857,7 @@ impl Shell {
         if early {
             return;
         }
-        let (line, home, once) = self.core.update(|st| {
+        let (line, once) = self.core.update(|st| {
             let line = st.line.text();
             if !st.once {
                 let mut segs = st.prompt_segs();
@@ -870,107 +879,44 @@ impl Shell {
                 }
                 st.persist();
             }
-            (line, st.home.clone(), st.once)
+            (line, st.once)
         });
-        let close = |code: i32, then: Option<&str>| {
-            self.core.update(|st| {
-                st.calls
-                    .push(("exit", json!({ "code": code, "then": then })))
-            })
+        let close = |code: i32| {
+            let end = ("exit", json!({ "code": code }));
+            self.core.update(|st| st.calls.extend(once.then_some(end)))
         };
         if line.trim().is_empty() {
-            if once {
-                close(0, None);
+            return close(0);
+        }
+        match chain::steps(&line, once) {
+            Ok(steps) => self.start(steps),
+            Err((name, why)) => {
+                self.core.update(|st| st.print(&[print::err(&name, why)]));
+                close(1);
             }
-            return;
-        }
-        // `cv ls`, typed in cv as it is typed outside it, is `ls`.
-        let line = match line.trim_start().strip_prefix("cv ") {
-            Some(l) if home == "cli" && !l.trim().is_empty() => l.trim_start().to_string(),
-            _ => line,
-        };
-        let stages = pipe::stages(&line);
-        let first = stages[0].to_string();
-        let filters: Result<Vec<_>, _> =
-            stages[1..].iter().map(|s| pipe::Filter::parse(s)).collect();
-        let words = paths::tokenize(&first);
-        let name = paths::fold(words.first().map(String::as_str).unwrap_or(""));
-        match name.as_str() {
-            "exit" | "quit" => return close(0, None),
-            // Signing in and out is the command line's own, outside the shell.
-            "login" | "logout" if home == "cli" => return close(0, Some(&name)),
-            "whoami" if home == "cli" => return self.start(cmds::whoami),
-            _ => {}
-        }
-        if name == "clear" {
-            self.core.update(|st| st.clear_screen());
-            if once {
-                close(0, None);
-            }
-            return;
-        }
-        let here = || self.core.update(|st| st.file_here(&name).is_some());
-        if cmds::find(&name).is_none() && !unix::knows(&name) && !here() {
-            let first = words.first().cloned().unwrap_or_default();
-            self.core.update(|st| st.print(&[cmds::no_such(&first)]));
-            if once {
-                close(127, None);
-            }
-            return;
-        }
-        match filters {
-            Ok(none) if none.is_empty() => self.start(move |cx| cmds::run_line(cx, first)),
-            Ok(filters) => self.start(move |cx| pipe::run(cx, first, filters)),
-            // What is wrong after a `|` is said before anything is read.
-            Err((name, why)) => self.start(move |cx| async move {
-                cx.print(vec![print::err(&name, why)]);
-            }),
         }
     }
 
-    /// Starts a command as the job in front: the prompt waits until it lands.
-    fn start<F, Fu>(&self, make: F)
-    where
-        F: FnOnce(Cx) -> Fu,
-        Fu: Future<Output = ()> + 'static,
-    {
-        let cancel = Rc::new(CancelFlag::default());
-        let token = self.core.update(|st| {
-            st.seq += 1;
-            let token = st.seq;
-            st.failed = false;
-            st.interrupted = false;
-            st.job = Some(Job {
-                token,
-                live: vec![],
-                printed: Mark::default(),
-                settled: Mark::END,
-                waits: false,
-                cat: None,
-                beating: false,
-                interrupt: Interrupt::Cancel,
-                ask: None,
-                view: None,
-                cancel: cancel.clone(),
-            });
-            token
-        });
-        let cx = Cx {
-            core: self.core.clone(),
-            token,
-            caught: None,
-            sieve: None,
-            folder: None,
-        };
+    /// Runs a line's commands: each is the job in front until it lands, and the next one starts
+    /// once it has worked. The prompt waits for the last.
+    fn start(&self, steps: Vec<chain::Step>) {
         let core = self.core.clone();
-        let run = make(cx);
+        let mut job = core.begin();
         let task = async move {
-            let done = Cancellable {
-                inner: Box::pin(run),
-                flag: cancel,
+            let mut steps = steps.into_iter().peekable();
+            while let Some(step) = steps.next() {
+                let (cx, flag) = job;
+                let token = cx.token;
+                let done = Cancellable {
+                    inner: Box::pin(step.run(cx)),
+                    flag,
+                }
+                .await;
+                if !core.finish(token, done.is_none(), steps.peek().is_some()) {
+                    break;
+                }
+                job = core.begin();
             }
-            .await;
-            core.finish(token, done.is_none());
             read_cwd_week(&core);
         };
         self.core.host.spawn(Box::pin(task));
@@ -1011,8 +957,11 @@ impl Shell {
         }
         let (line, before) = self.core.update(|st| (st.line.text(), st.line.before()));
         // An add names free agents: they are read the first time Tab asks for one.
-        let typed = &before[unix::inner_start(&before)..];
-        if paths::fold(typed).starts_with("add ") {
+        let own = &before[chain::last_start(&before)..];
+        let typed = &own[unix::inner_start(own)..];
+        // What a `cd` before a `&&` leads to isn't read yet: only what is needed here is.
+        let here = self.core.update(|st| st.runs_here(&before));
+        if here && paths::fold(typed).starts_with("add ") {
             let want = self
                 .core
                 .update(|st| st.cwd_week().filter(|w| !w.market_ready).map(|w| w.team_id));
@@ -1023,7 +972,7 @@ impl Shell {
             }
         }
         // A whole macro under the caret names players the host has to work out first.
-        if let Some(word) = macro_word(&before) {
+        if let Some(word) = macro_word(own).filter(|_| here) {
             let known = self
                 .core
                 .update(|st| st.macro_tab.contains_key(&st.macro_key(&word)));
@@ -1228,11 +1177,47 @@ impl Core {
         r
     }
 
-    /// A command ended (or ⌃C stopped it): what it left live lands, and the prompt comes back.
-    fn finish(&self, token: u32, cancelled: bool) {
+    /// Puts a command in front: what it reaches the shell with, and what ⌃C sets.
+    fn begin(self: &Rc<Self>) -> (Cx, Rc<CancelFlag>) {
+        let cancel = Rc::new(CancelFlag::default());
+        let token = self.update(|st| {
+            st.seq += 1;
+            let token = st.seq;
+            st.code = 0;
+            st.interrupted = false;
+            st.job = Some(Job {
+                token,
+                live: vec![],
+                printed: Mark::default(),
+                settled: Mark::END,
+                waits: false,
+                cat: None,
+                beating: false,
+                interrupt: Interrupt::Cancel,
+                ask: None,
+                view: None,
+                cancel: cancel.clone(),
+                leaves: None,
+            });
+            st.frame();
+            token
+        });
+        let cx = Cx {
+            core: self.clone(),
+            token,
+            caught: None,
+            sieve: None,
+            folder: None,
+        };
+        (cx, cancel)
+    }
+
+    /// A command ended (or ⌃C stopped it): what it left live lands, and the prompt comes back. True
+    /// when the line goes on instead: there is `more` of it, and this command worked.
+    fn finish(&self, token: u32, cancelled: bool, more: bool) -> bool {
         self.update(|st| {
             if st.job.as_ref().is_none_or(|j| j.token != token) {
-                return;
+                return false;
             }
             let e = st.erase();
             st.out.push_str(&e);
@@ -1252,16 +1237,24 @@ impl Core {
             }
             st.forget_macros();
             st.settle_cwd();
-            if st.once {
-                let stopped = cancelled || st.interrupted || job.cancel.stop.get();
-                let code = match (stopped, st.failed) {
-                    (true, _) => 130,
-                    (_, failed) => i32::from(failed),
-                };
+            let mut stopped = cancelled || st.interrupted || job.cancel.stop.get();
+            if more && !stopped && st.code == 0 && job.leaves.is_none() {
+                if !job.cancel.held.get() {
+                    return true;
+                }
+                // ⌃C came while this one couldn't be stopped: it was for the rest of the line.
+                stopped = true;
+                st.print(&[line_block(vec![dim("^C")])]);
+            }
+            if let Some(then) = job.leaves {
+                st.calls.push(("exit", json!({ "code": 0, "then": then })));
+            } else if st.once {
+                let code = if stopped { 130 } else { st.code };
                 st.calls.push(("exit", json!({ "code": code })));
             }
             st.frame();
-        });
+            false
+        })
     }
 
     /// The next picture of the cat that greets you, while the visit it came out for has it still.
@@ -1343,10 +1336,10 @@ impl State {
         files::find(paths::files_of(&self.cwd_place()?), name)
     }
 
-    /// The prompt's folder's files that no command is called after (`lineup`), as commands: their
-    /// names alone print them.
-    fn files_alone(&self) -> Vec<(&'static str, paths::ArgKind, &'static str)> {
-        let here = self.cwd_place();
+    /// A folder's files that no command is called after (`lineup`), as commands: their names alone
+    /// print them there.
+    fn files_alone(&self, folder: &[String]) -> Vec<(&'static str, paths::ArgKind, &'static str)> {
+        let here = place_of(&self.world(), folder).ok();
         let files = here.as_ref().map_or(&[][..], paths::files_of).iter();
         let alone = files.filter(|f| cmds::find(f.name).is_none());
         alone
@@ -1538,7 +1531,8 @@ impl State {
     /// Before any of `cd`'s folder is typed, only a folder under this one fits (a team at the top,
     /// not a desk).
     fn leads_somewhere(&self, line: &str, typed: &str) -> bool {
-        let words = paths::tokenize(line);
+        // The first of its commands says: what it leads to is where the rest of the line runs.
+        let words = paths::tokenize(chain::commands(line)[0]);
         let Some(cmd) = words.first().map(|w| paths::fold(w)) else {
             return true;
         };
@@ -1649,6 +1643,38 @@ impl State {
         self.frame();
     }
 
+    /// The folder the command being typed will run in: the prompt's, moved by each `cd` before it on
+    /// the line (`cd paint-beasts && view `).
+    fn folder_then(&self, before: &str) -> Vec<String> {
+        let mut at = self.cwd.clone().unwrap_or_default();
+        let mut prev = self.prev.clone();
+        for done in chain::commands(&before[..chain::last_start(before)]) {
+            let words = paths::tokenize(chain::bare(done, self.home == "cli"));
+            if words.first().is_none_or(|w| paths::fold(w) != "cd") {
+                continue;
+            }
+            let to = match words.get(1).map_or("", String::as_str) {
+                "-" => prev.clone(),
+                arg => Some(paths::resolve_path(&at, arg)),
+            };
+            if let Some(place) = to.and_then(|to| place_of(&self.world(), &to).ok()) {
+                prev = Some(std::mem::replace(&mut at, place_path(&place)));
+            }
+        }
+        at
+    }
+
+    /// Whether the command being typed will run where the prompt is.
+    fn runs_here(&self, before: &str) -> bool {
+        self.folder_then(before) == self.cwd.clone().unwrap_or_default()
+    }
+
+    /// The week of the team the command being typed will run in, if it is the one read.
+    fn week_then(&self, before: &str) -> Option<Rc<TeamWeek>> {
+        let place = place_of(&self.world(), &self.folder_then(before)).ok()?;
+        self.week_of(place_team(&place)?.id)
+    }
+
     /// What `f` makes of the command the caret is in, with these players to name, and where on the
     /// line that command starts.
     fn at_caret<R>(
@@ -1657,22 +1683,30 @@ impl State {
         players: &[ShellPlayer],
         f: impl FnOnce(&paths::CompleteIn) -> R,
     ) -> (usize, R) {
-        // The command the caret is in: after a `|`, or the one that `at thu` or `watch` runs.
-        let piped = pipe::last_start(before);
-        let from = piped.unwrap_or(0) + unix::inner_start(&before[piped.unwrap_or(0)..]);
+        // The command the caret is in: after a `&&` or a `|`, or the one that `at thu` or `watch`
+        // runs.
+        let own = chain::last_start(before);
+        let piped = pipe::last_start(&before[own..]);
+        let from = own + piped.unwrap_or(0);
+        let from = from + unix::inner_start(&before[from..]);
+        let cwd = self.folder_then(before);
         let commands = match piped {
             None => {
                 let mut all = cmds::commands(&self.home);
-                all.extend(self.files_alone());
+                all.extend(self.files_alone(&cwd));
                 all
             }
             Some(_) => pipe::FILTERS
                 .map(|(name, kind, _, about)| (name, kind, about))
                 .to_vec(),
         };
-        let cwd = self.cwd.clone().unwrap_or_default();
         let world = self.world();
-        let picks_of = |word: &str| self.macro_tab.get(&self.macro_key(word)).cloned();
+        // A macro's players are the prompt's folder's.
+        let here = self.runs_here(before);
+        let picks_of = |word: &str| {
+            let picks = self.macro_tab.get(&self.macro_key(word));
+            picks.filter(|_| here).cloned()
+        };
         let c = paths::CompleteIn {
             line: &before[from..],
             commands: &commands,
@@ -1684,9 +1718,9 @@ impl State {
         (from, f(&c))
     }
 
-    /// What Tab offers with the players here: the cwd's team's week's.
+    /// What Tab offers with the players here: the team's week's.
     fn offered_here(&self, before: &str) -> (usize, Option<paths::Completion>) {
-        let week = self.cwd_week();
+        let week = self.week_then(before);
         let players = week.as_ref().map_or(&[][..], |w| &w.players);
         self.at_caret(before, players, paths::complete)
     }
@@ -1699,7 +1733,7 @@ impl State {
             return None;
         }
         let name = self
-            .at_caret(before, &self.found(""), paths::name_typed)
+            .at_caret(before, &self.found(before, ""), paths::name_typed)
             .1?;
         let goes_on = |p: &ShellPlayer| {
             let rest = name.strip_prefix(&paths::fold(&p.name));
@@ -1716,18 +1750,19 @@ impl State {
         if here.is_some() {
             return (from, here);
         }
-        let Some(name) = self.at_caret(before, &self.found(""), paths::name_typed).1 else {
+        let known = self.found(before, "");
+        let Some(name) = self.at_caret(before, &known, paths::name_typed).1 else {
             return (from, None);
         };
-        self.at_caret(before, &self.found(&name), paths::complete)
+        self.at_caret(before, &self.found(before, &name), paths::complete)
     }
 
     /// Everyone the directory found, those for `name` first, then the week's: once a player stands
     /// on the line, Tab goes on from him (`plays victor wembanyama` and a space: what to see).
-    fn found(&self, name: &str) -> Vec<ShellPlayer> {
+    fn found(&self, before: &str, name: &str) -> Vec<ShellPlayer> {
         let own = self.name_tab.get(name).into_iter();
         let found = own.chain(self.name_tab.values()).flatten().flatten();
-        let week = self.cwd_week();
+        let week = self.week_then(before);
         let here = week.iter().flat_map(|w| &w.players);
         found.chain(here).cloned().collect()
     }
@@ -1943,7 +1978,9 @@ impl State {
 
     /// Marks the command failed when what it prints is an error.
     fn says(&mut self, doc: &[Block]) {
-        self.failed |= doc.iter().any(|b| matches!(b, Block::Err(_)));
+        if doc.iter().any(|b| matches!(b, Block::Err(_))) {
+            self.code = self.code.max(1);
+        }
     }
 
     pub(crate) fn print(&mut self, doc: &[Block]) {
@@ -2644,9 +2681,34 @@ impl Cx {
     }
 
     /// The command failed in words of its own (an error line says so by itself): a line run on its
-    /// own ends with 1.
+    /// own ends with 1, and one with more to run (`&&`) ends here.
     pub fn fail(&self) {
-        self.st_mut(|s| s.failed = true);
+        self.ends(1);
+    }
+
+    /// There is no command of this name.
+    pub fn missing(&self, name: &str) {
+        self.ends(127);
+        self.print(vec![cmds::no_such(name)]);
+    }
+
+    /// How the command went, unless another is in front by now: what one it left running beside it
+    /// (`watch`) comes to late is not that one's.
+    fn ends(&self, code: i32) {
+        self.st_mut(|s| {
+            if self.mine(s) {
+                s.code = s.code.max(code);
+            }
+        });
+    }
+
+    /// Closes the shell once this command ends: `then` is what the command line does next.
+    pub fn leave(&self, then: Option<String>) {
+        self.st_mut(|s| {
+            if let Some(j) = s.job.as_mut().filter(|j| j.token == self.token) {
+                j.leaves = Some(then);
+            }
+        });
     }
 
     /// ⌃C under [`Interrupt::Soft`] came.

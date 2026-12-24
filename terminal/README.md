@@ -114,6 +114,12 @@ command of the shell's own, and the writes among them print their plan and ask, 
   comes (the other filters need an end, so they get what has happened so far). In your own terminal
   `cv fa | grep C` is your shell's pipe, and gets plain text.
 
+- **One after another** (`src/shell/chain.rs`): `cd paint-beasts && view matchup`. Each command runs in the
+  folder the one before it left the prompt in, and only once that one worked: a command that fails, a write
+  answered no, one ESPN refuses and ⌃C each end the line there. Each has pipes and a `y/N` of its own, and
+  what is wrong with how the line is written is said before any of it runs. Tab after a `&&` completes
+  where the `cd` before it leads.
+
 What everyone calls a player names him too: `wemby`, `joker`, `sga` (`CALLED` in `src/shell/paths.rs`).
 
 ## The docs on the Developer desk
@@ -176,6 +182,7 @@ terminal's, decides how it looks.
 | `src/shell/cmds.rs` | the commands, and `help` |
 | `src/shell/team.rs` | a team day to day: `today`, `matchup`, `roster`, `fa`, `games`, `news`, `pickups` |
 | `src/shell/unix.rs`, `src/shell/pipe.rs` | the Unix names (`top`, `mv`, `at`, `git log`), and pipes (`grep`, `sort`, `head`, `wc`) |
+| `src/shell/chain.rs` | a line's commands, one after another (`&&`), and what runs each |
 | `src/shell/writes.rs` | `swap`, `start`, `bench`, `add`, `drop`, `ir`, `auto`, `cancel`, `protect`: the plan, `Send to ESPN? [y/N]`, the send |
 | `src/shell/dime.rs` | `dime`: Dime's answer as it streams |
 | `src/shell/watch.rs` | `matchup --watch`: the matchup redrawn as the live wire pushes box scores |
