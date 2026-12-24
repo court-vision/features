@@ -38,7 +38,7 @@ fn default_max_lanes() -> i64 {
 }
 
 /// One of your players (the backend's `LinePlayer`), with his expected points on each day of the window.
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 pub struct LinePlayer {
     pub player_id: i64,
     /// His points per game (`proj.value`): the tie-break when two players are worth the same.
@@ -52,7 +52,7 @@ pub struct LinePlayer {
 }
 
 /// A free agent (the backend's `LineFreeAgent`), with his expected points and games on each day.
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 pub struct LineFreeAgent {
     pub player_id: i64,
     pub eligible: Vec<i64>,
@@ -65,7 +65,7 @@ pub struct LineFreeAgent {
 }
 
 /// One matchup: its days are `days[start..end]` of the window.
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 pub struct LineMatchup {
     pub start: usize,
     pub end: usize,
@@ -74,7 +74,7 @@ pub struct LineMatchup {
 
 /// `matchup_line`'s arguments for every matchup of a window. Mappings travel as lists of pairs in
 /// the order the backend's dicts hold them.
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 pub struct LineRequest {
     /// The window's days as day numbers (any count of days from a fixed day, ascending).
     pub days: Vec<i64>,
@@ -88,6 +88,46 @@ pub struct LineRequest {
     pub max_lanes: i64,
     #[serde(default)]
     pub time_limit: Option<f64>,
+}
+
+impl LineRequest {
+    /// Matchup `m` alone: a request of its days and what everyone is worth on them, which is all its
+    /// line is worked out from. Its answer is the window's for that matchup.
+    pub fn part(&self, m: usize) -> LineRequest {
+        let LineMatchup { start, end, adds } = self.matchups[m];
+        let days = start..end;
+        LineRequest {
+            days: self.days[days.clone()].to_vec(),
+            players: self
+                .players
+                .iter()
+                .map(|p| LinePlayer {
+                    player_id: p.player_id,
+                    per_game: p.per_game,
+                    eligible: p.eligible.clone(),
+                    protected: p.protected,
+                    on_ir: p.on_ir,
+                    values: p.values[days.clone()].to_vec(),
+                })
+                .collect(),
+            free_agents: self
+                .free_agents
+                .iter()
+                .map(|f| LineFreeAgent {
+                    player_id: f.player_id,
+                    eligible: f.eligible.clone(),
+                    available_on: f.available_on,
+                    values: f.values[days.clone()].to_vec(),
+                    games: f.games[days.clone()].to_vec(),
+                })
+                .collect(),
+            matchups: vec![LineMatchup { start: 0, end: days.len(), adds }],
+            slot_counts: self.slot_counts.clone(),
+            rehold_after: self.rehold_after,
+            max_lanes: self.max_lanes,
+            time_limit: self.time_limit,
+        }
+    }
 }
 
 /// The kth lane: who holds it now, what the plan with k lanes totals and what the kth adds to it.

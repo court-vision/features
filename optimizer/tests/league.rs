@@ -318,6 +318,24 @@ async fn the_streaming_line_is_worked_out_on_the_engine_s_prices() {
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
 }
 
+#[tokio::test]
+async fn a_league_s_line_asked_twice_is_solved_once() {
+    let config = Config::new(Some("t".into()), 2, Some(engine()));
+    let ask = |body: Value| call(router(config.clone()), "/v1/league/line", body);
+    let (_, first) = ask(line_body()).await;
+    // the league is priced again, to the same numbers, and the matchup is known
+    let (_, again) = ask(line_body()).await;
+    assert_eq!((&again["matchups"], &again["players"]), (&first["matchups"], &first["players"]));
+    assert_eq!(config.lines.kept(), 1);
+
+    // a player let go of his protection is another question
+    let mut open = line_body();
+    open["line"]["players"][1]["protected"] = json!(false);
+    let (status, _) = ask(open).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(config.lines.kept(), 2);
+}
+
 /// A board for Dec 6 (SAS and OKC play): the PG slot held by a player with no game, Wemby and his
 /// teammate on the bench, each with the stored average the backend would send (the teammate's far
 /// higher, as a stale average can be).

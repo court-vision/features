@@ -58,13 +58,22 @@ Solves and trade searches, up to seconds each, run on blocking threads, at most 
 at a time across every request (a burst queues rather than slowing every solve down). Every other question
 takes milliseconds and has a queue of its own, one per CPU, so none waits behind a plan. A plan logs one JSON line, `stream_plan` with `ms`, `waited_ms`,
 `spots`, `candidates`, `days`, `optimal` and `adds`; a window logs `stream_line` with `ms`, `matchups`,
-`solves`, `players`, `free_agents` and `days`; a trade search logs `trades_find` with `ms`, `waited_ms`,
+`solves`, `shared`, `players`, `free_agents` and `days`; a trade search logs `trades_find` with `ms`, `waited_ms`,
 `rosters`, `players`, `free_agents`, `days`, `tried`, `valued`, `lineups`, `kept` and `complete`.
 
 A window's line runs each matchup in three stages (`src/stream_line.rs`): its players' worth and base,
 then every lane count's plan (independent of each other, so solved at once), then the plan for the bottom
 of its band. Matchups run side by side too, so a four-matchup window takes about as long as its slowest
 matchup's two rounds of solves when the CPUs are free.
+
+A matchup asked for twice is solved once (`src/shared_lines.rs`): its line hangs on nothing but its days,
+adds, slots and what the engine expects of everyone on those days, so whoever asks with the same numbers
+gets the same answer, waiting for it if it is still being solved. Any other number, a new price included,
+is another question. The latest 64 matchups are remembered, in memory; `shared` in the log counts the
+window's matchups that another ask had solved. An answer whose solves ran out of time, or failed, is not
+remembered.
+A solve goes on when the ask that started it hangs up, for the retry to find; one started past 64 at once
+is shared too, but ends when nobody waits for it and is not remembered.
 
 The trade finder (`src/trade_find.rs`) solves nothing: it seats lineups by the same matroid greedy as
 the backend and adds up the same floats in the same order. Two things make that exact: Python's `sum()`
@@ -556,7 +565,7 @@ doesn't parse as the request included (JSON `{"error", "code"}`, never axum's pl
 move the league can't take is a 422 with the backend's own code (`LEAGUE_VALUES_*`, `LEAGUE_MOVE_*`);
 without an engine state, 503. Logs: `league_projection`,
 `league_values`, `league_move`, `league_trades` (with `ms`, `waited_ms`, teams, players, runs, the
-state's version) and `league_line` (with `priced_ms`, matchups, solves, players, free agents, days).
+state's version) and `league_line` (with `priced_ms`, matchups, solves, shared, players, free agents, days).
 The line's and the trades' days are the engine's nights: a day's points are that night's line under
 the league's weights at its chance, where the backend's Python priced every night at one value a
 game.

@@ -171,6 +171,37 @@ async fn a_window_s_line_is_each_matchup_s_line_solved_at_once() {
 }
 
 #[tokio::test]
+async fn a_matchup_asked_before_is_not_solved_again() {
+    let config = Config::new(Some("t0ken".into()), 2, None);
+    let ask = |body: Value| call(router(config.clone()), "POST", "/v1/stream/line", Some("t0ken"), body);
+    let (_, first) = ask(line_request()).await;
+    assert_eq!(config.lines.kept(), 2);
+    let (_, again) = ask(line_request()).await;
+    assert_eq!((&again["matchups"], &again["solves"]), (&first["matchups"], &first["solves"]));
+
+    // the window's second matchup alone, asked as a window of its own days
+    let mut second = line_request();
+    second["days"] = json!([102, 103]);
+    second["matchups"] = json!([{"start": 0, "end": 2, "adds": 2}]);
+    for (who, days) in [("players", vec!["values"]), ("free_agents", vec!["values", "games"])] {
+        for player in second[who].as_array_mut().unwrap() {
+            for field in &days {
+                player[field].as_array_mut().unwrap().drain(..2);
+            }
+        }
+    }
+    let (_, alone) = ask(second.clone()).await;
+    assert_eq!(alone["matchups"], json!([first["matchups"][1]]));
+    assert_eq!(config.lines.kept(), 2);
+
+    // one add fewer is another question
+    second["matchups"][0]["adds"] = json!(1);
+    let (_, fewer) = ask(second).await;
+    assert_eq!(fewer["matchups"][0]["adds"], json!(1));
+    assert_eq!(config.lines.kept(), 3);
+}
+
+#[tokio::test]
 async fn a_window_the_backend_never_sends_is_refused() {
     for (field, value, reason) in [
         ("matchups", json!([{"start": 2, "end": 9, "adds": 1}]), "a matchup's days must be a run of the window's days"),

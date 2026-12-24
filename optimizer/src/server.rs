@@ -36,6 +36,7 @@ use crate::league_routes;
 use crate::ledger_routes;
 use crate::matchup_routes;
 use crate::preseason_routes;
+use crate::shared_lines::{SharedLines, Solved};
 use crate::stats_routes;
 use crate::stream_line::{self, AfterLanes, LineRequest, MatchupLine, Stage};
 use crate::stream_plan::{plan_streams, Plan, PlanRequest};
@@ -57,6 +58,8 @@ pub struct Config {
     /// Plans and searches worked out at once, up to seconds each: one per CPU but the last, so a burst
     /// queues instead of slowing every solve down, and a quick question never waits behind one.
     pub plans: Plans,
+    /// The streaming lines asked for lately, so the same question is solved once.
+    pub lines: SharedLines,
     /// The pricing engine, when the service has a database to read (`DATABASE_URL`).
     pub engine: Option<Arc<Engine>>,
 }
@@ -70,7 +73,13 @@ impl Config {
 
     pub fn new(token: Option<String>, cpus: usize, engine: Option<Arc<Engine>>) -> Self {
         let plans = cpus.saturating_sub(1).max(1);
-        Config { token, permits: Arc::new(Semaphore::new(cpus)), plans: Plans::new(plans), engine }
+        Config {
+            token,
+            permits: Arc::new(Semaphore::new(cpus)),
+            plans: Plans::new(plans),
+            lines: SharedLines::default(),
+            engine,
+        }
     }
 }
 
@@ -202,6 +211,7 @@ async fn stream_plan(State(config): State<Config>, Json(req): Json<PlanRequest>)
 }
 
 /// Why a solve gave no plan.
+#[derive(Clone, Debug)]
 pub(crate) enum Failure {
     Refused(String),
     Shutdown,
@@ -252,9 +262,8 @@ async fn solve_all(config: &Config, jobs: Vec<PlanRequest>) -> Result<Vec<Plan>,
     Ok(plans.into_iter().map(|p| p.expect("every plan solved")).collect())
 }
 
-/// One matchup's line: its lane counts solved side by side, then the bottom of its band. Returns
-/// the solves it took.
-async fn line_matchup(config: Config, req: Arc<LineRequest>, m: usize) -> Result<(MatchupLine, usize), Failure> {
+/// The line of a request of one matchup: its lane counts solved side by side, then the bottom of its band.
+async fn line_matchup(config: Config, req: Arc<LineRequest>) -> Result<Solved, Failure> {
     // the lineup math before the first solve runs off the async workers too, under a permit like
     // a solve, so a window of many matchups can't start more of them than there are CPUs; the
     // permit is let go before the solves, which take their own
@@ -263,44 +272,58 @@ async fn line_matchup(config: Config, req: Arc<LineRequest>, m: usize) -> Result
         let permit = config.plans.turn().await.map_err(|_| Failure::Shutdown)?;
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            stream_line::start(&req, m)
+            stream_line::start(&req, 0)
         })
         .await
         .map_err(|e| Failure::Failed(e.to_string()))?
     };
     let mut job = match start {
-        Stage::Done(line) => return Ok((line, 0)),
+        Stage::Done(line) => return Ok(Solved { line, solves: 0, proven: true }),
         Stage::Lanes(job) => job,
     };
     let requests = std::mem::take(&mut job.requests);
     let solves = requests.len();
     let plans = solve_all(&config, requests).await?;
+    let proven = plans.iter().all(|plan| plan.optimal);
     match job.after_lanes(&req, plans) {
-        AfterLanes::Done(line) => Ok((line, solves)),
+        AfterLanes::Done(line) => Ok(Solved { line, solves, proven }),
         AfterLanes::Low(low) => {
             let plan = solve(config, low.request.clone()).await?;
-            Ok((low.finish(&req, plan), solves + 1))
+            let proven = proven && plan.optimal;
+            Ok(Solved { line: low.finish(&req, plan), solves: solves + 1, proven })
         }
     }
 }
 
-/// A window's lines, one per matchup, every matchup and every lane count in it solved at once; and
-/// the solves it took. The request must have passed `stream_line::check`.
-pub(crate) async fn solve_line(config: &Config, req: Arc<LineRequest>) -> Result<(Vec<MatchupLine>, usize), Failure> {
+/// A window's lines.
+pub(crate) struct WindowLines {
+    /// One per matchup, in the window's order.
+    pub matchups: Vec<MatchupLine>,
+    /// The plans behind them.
+    pub solves: usize,
+    /// The matchups another ask had solved, or was solving (`shared_lines`).
+    pub shared: usize,
+}
+
+/// A window's lines, every matchup and every lane count in it solved at once, but for the matchups
+/// another ask already had. The request must have passed `stream_line::check`.
+pub(crate) async fn solve_line(config: &Config, req: &LineRequest) -> Result<WindowLines, Failure> {
     let mut set = JoinSet::new();
     for m in 0..req.matchups.len() {
-        let (config, req) = (config.clone(), req.clone());
-        set.spawn(async move { (m, line_matchup(config, req, m).await) });
+        let (config, part) = (config.clone(), req.part(m));
+        set.spawn(async move { (m, config.lines.answer(part, |part| line_matchup(config.clone(), part)).await) });
     }
     let mut lines: Vec<Option<MatchupLine>> = (0..req.matchups.len()).map(|_| None).collect();
-    let mut solves = 0;
+    let (mut solves, mut shared) = (0, 0);
     while let Some(done) = set.join_next().await {
-        let (m, answered) = done.map_err(|e| Failure::Failed(e.to_string()))?;
-        let (line, n) = answered?;
-        lines[m] = Some(line);
-        solves += n;
+        let (m, (answered, known)) = done.map_err(|e| Failure::Failed(e.to_string()))?;
+        let solved = answered?;
+        lines[m] = Some(solved.line);
+        solves += solved.solves;
+        shared += usize::from(known);
     }
-    Ok((lines.into_iter().map(|l| l.expect("every matchup answered")).collect(), solves))
+    let matchups = lines.into_iter().map(|l| l.expect("every matchup answered")).collect();
+    Ok(WindowLines { matchups, solves, shared })
 }
 
 /// The streaming line for a window: every matchup, and every lane count in it, solved at once.
@@ -308,19 +331,19 @@ async fn line(State(config): State<Config>, Json(req): Json<LineRequest>) -> Res
     let refused = |failure: Failure| failure.refusal("stream_line");
     stream_line::check(&req).map_err(|e| refused(Failure::Refused(e.0)))?;
     let started = Instant::now();
-    let req = Arc::new(req);
-    let (lines, solves) = solve_line(&config, req.clone()).await.map_err(refused)?;
+    let WindowLines { matchups, solves, shared } = solve_line(&config, &req).await.map_err(refused)?;
     let ms = started.elapsed().as_secs_f64() * 1000.0;
     tracing::info!(
         event = "stream_line",
         ms,
         matchups = req.matchups.len(),
         solves,
+        shared,
         players = req.players.len(),
         free_agents = req.free_agents.len(),
         days = req.days.len()
     );
-    Ok(Json(json!({"matchups": lines, "solves": solves, "ms": ms})).into_response())
+    Ok(Json(json!({"matchups": matchups, "solves": solves, "ms": ms})).into_response())
 }
 
 /// The trades both sides gain from: one search, on a CPU of its own as a solve is.
