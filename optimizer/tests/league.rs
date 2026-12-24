@@ -14,6 +14,7 @@ use tower::ServiceExt;
 
 use engine::coefficients::bundled;
 use engine::contract::State;
+use engine::load::Weights;
 use engine::model::{BoxLine, Prior};
 use engine::morning::{morning, tried, Notes, TriedNote};
 use engine::service::Engine;
@@ -93,7 +94,7 @@ fn engine() -> Arc<Engine> {
     let built = build(&inputs, &coefficients);
     let at = NaiveDateTime::new(inputs.as_of, NaiveTime::from_hms_opt(8, 0, 0).unwrap());
     let state = State::new(7, at, &inputs, built, &coefficients, &schedule());
-    let engine = Arc::new(Engine::new(coefficients));
+    let engine = Arc::new(Engine::new(Weights::bundled().unwrap()));
     engine.publish(state);
     engine
 }
@@ -243,7 +244,7 @@ async fn no_engine_no_answer() {
     let (status, answer) = call(app(None), "/v1/league/projection", league()).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     assert!(answer["error"].as_str().unwrap().contains("DATABASE_URL"));
-    let empty = Arc::new(Engine::new(bundled().unwrap()));
+    let empty = Arc::new(Engine::new(Weights::bundled().unwrap()));
     let (status, answer) = call(app(Some(empty)), "/v1/league/values", json!({"league": league()})).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     assert!(answer["error"].as_str().unwrap().contains("no state built yet"));
