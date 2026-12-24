@@ -805,6 +805,7 @@ dependencies = [
  "highs-sys",
  "http-body-util",
  "indexmap",
+ "libc",
  "schemars",
  "serde",
  "serde_json",

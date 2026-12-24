@@ -24,6 +24,8 @@ schemars = { version = "1.2", features = ["chrono04"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 socket2 = "0.6"
+# Hands the memory a burst of plans leaves free back to the system (src/heap.rs).
+libc = "0.2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["json", "env-filter"] }
 # HiGHS 1.15.0, built from source: the release the backend's highspy 1.15.1 wraps, so both sides run the same solver.
