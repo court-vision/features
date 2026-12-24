@@ -1452,12 +1452,15 @@ impl Screen for GameView {
             self.draw_head(f, head);
         }
         self.draw_tabs(f, tabs);
+        let placed = self.place(body);
+        let boxes = placed.iter().filter(|(p, _)| p.side().is_some());
+        let narrower = boxes.map(|(_, area)| area.width).min().unwrap_or(0);
         let mut seen = 0;
-        for (pane, area) in self.place(body) {
+        for (pane, area) in placed {
             seen |= pane.bit();
             match pane {
-                Pane::Away => self.draw_box(f, area, 0),
-                Pane::Home => self.draw_box(f, area, 1),
+                Pane::Away => self.draw_box(f, area, 0, narrower),
+                Pane::Home => self.draw_box(f, area, 1, narrower),
                 Pane::Plays => self.draw_plays(f, area),
                 Pane::Margin => self.draw_margin(f, area),
             }
@@ -1846,7 +1849,9 @@ impl GameView {
         Style::new().fg(name_color(&self.people, id, plain))
     }
 
-    fn draw_box(&self, f: &mut Frame, area: Rect, side: usize) {
+    /// A side's lines. Both boxes show the same columns, and names whole or by the initial, as the
+    /// `narrower` of the two has room for (an odd width leaves one a cell wider).
+    fn draw_box(&self, f: &mut Frame, area: Rect, side: usize, narrower: u16) {
         let h = self.held();
         if h.to_tip() {
             return self.draw_out(f, area, side);
@@ -1885,7 +1890,13 @@ impl GameView {
             };
             return empty(f, inner, &why);
         }
-        let (cols, name_w) = columns(inner.width, self.sort);
+        let spare = area.width - narrower;
+        let (cols, for_names) = columns(inner.width - spare, self.sort);
+        let short = [0, 1]
+            .iter()
+            .flat_map(|side| self.side(*side))
+            .any(|l| l.player_name.width() > for_names as usize);
+        let name_w = for_names + spare;
         let mark = |c: Col| match (c == self.sort, self.turned != (c == Col::Name)) {
             (false, _) => " ",
             (true, false) => "▾",
@@ -1918,9 +1929,6 @@ impl GameView {
         let at = self.row(side, &men);
         let start = if at < room { 0 } else { at + 1 - room };
         let focused = self.focus == pane;
-        let short = lines
-            .iter()
-            .any(|l| l.player_name.width() > name_w as usize);
         for (i, l) in lines.iter().enumerate().skip(start).take(room) {
             let here = focused && i == at;
             let mark = if here { "▸" } else { " " };
@@ -2613,7 +2621,7 @@ mod tests {
             "SAS 72% to win",
             "V. Wembanyama   28  24  11",
             "9/14   2/3   52",
-            "Cooper Flagg",
+            "C. Flagg",
             "Plays",
             "Margin",
             "largest lead 7",
@@ -2681,6 +2689,32 @@ mod tests {
         assert!(screen(&v, 80, 15)
             .lines()
             .any(|l| l.contains("▸Bench Player")));
+    }
+
+    #[test]
+    fn both_boxes_shorten_their_names_and_drop_their_columns_together() {
+        let mut v = live();
+        let mut seen = HashSet::new();
+        for focus in [Pane::Away, Pane::Home] {
+            for w in MIN_COLS..=260 {
+                // Alone on a narrow screen, a box is drawn as it would be beside the other.
+                v.focus = focus;
+                let s = screen(&v, w, 46);
+                let whole = |name: &str| s.contains(name);
+                let (away, home) = (whole("Victor Wembanyama"), whole("Cooper Flagg"));
+                let shorter = (whole("V. Wembanyama  "), whole("C. Flagg  "));
+                assert!(!(away && shorter.1), "{w}\n{s}");
+                assert!(!(home && shorter.0), "{w}\n{s}");
+                seen.insert((away, home));
+                if w >= TWO_BOXES {
+                    for head in ["REB", "STL", "BLK", "3PM"] {
+                        let n = s.matches(head).count();
+                        assert!(n == 0 || n == 2, "{w}: {n} {head}\n{s}");
+                    }
+                }
+            }
+        }
+        assert!(seen.contains(&(true, true)) && seen.contains(&(false, false)));
     }
 
     #[test]
