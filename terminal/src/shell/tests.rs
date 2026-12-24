@@ -3588,6 +3588,9 @@ fn a_line_ends_where_a_command_fails() {
         "cd nowhere && pwd",
         "frobnicate && pwd",
         "fa | grep nobody && pwd",
+        // What prints nothing has no row with that either.
+        "cd . | grep nobody && pwd",
+        "clear | grep nobody && pwd",
     ] {
         t.run("clear").run(line);
         let all = t.all();
@@ -3600,11 +3603,14 @@ fn a_line_ends_where_a_command_fails() {
         ("cd tue &&", "nothing after the &&"),
         ("&& cd tue", "nothing before the &&"),
         ("cd tue && fa | awk", "awk isn't one"),
+        ("cd tue && | wc", "nothing before the |"),
     ] {
         t.run("clear").run(line);
         assert!(t.all().contains(why), "{line}: {}", t.all());
         assert_eq!(t.cursor_row().1, "/paint-beasts ❯", "{line}");
     }
+    t.run("clear").run("cd . | wc && pwd");
+    assert!(t.all().contains("0\n/paint-beasts\n"), "{}", t.all());
     t.run("watch \"games && who\"");
     assert!(t.all().contains("one command at a time"), "{}", t.all());
     // In quotes it is the question's own.
@@ -3687,23 +3693,58 @@ fn a_line_can_close_the_shell() {
         vec![json!({ "code": 0, "then": null })]
     );
     assert_eq!(t.shell.cwd(), ["paint-beasts", "week", "tue"]);
-    // A line run on its own ends as its last command did.
-    for (line, code) in [
-        ("cd tue && pwd", 0),
-        ("cd tue && cd nowhere", 1),
-        ("cd tue && frobnicate", 127),
-        ("cd tue &&", 1),
-    ] {
-        let mut t = cv(Init {
-            once: true,
-            batch: true,
-            ..Init::default()
-        });
-        t.shell.run(line);
-        t.flush();
-        let ends = t.host.calls_of("exit");
-        assert_eq!(ends, vec![json!({ "code": code })], "{line}");
-    }
+}
+
+#[test]
+fn cvs_own_commands_take_pipes_and_ands() {
+    let mut t = cv(Init::default());
+    t.host.answer("whoami", |_| {
+        Ok(json!({ "email": "wemby@example.com", "name": "laptop" }))
+    });
+    t.run("whoami | grep nobody && pwd");
+    let all = t.all();
+    assert!(all.contains("no row has that"), "{all}");
+    assert!(!all.contains("\n/paint-beasts\n"), "{all}");
+    t.run("clear").run("whoami | grep wemby && pwd");
+    let all = t.all();
+    assert!(all.contains("wemby@example.com"), "{all}");
+    assert!(all.contains("\n/paint-beasts\n"), "{all}");
+    // Tab follows a `cd` typed with its `cv`.
+    t.run("cd ~").keys("cv cd paint-beasts && lineu\t");
+    assert!(t.cursor_row().1.ends_with("&& lineup"), "{:?}", t.screen());
+}
+
+#[test]
+fn a_line_from_your_own_shell_is_one_command() {
+    // Its `&&`s were your shell's: one that got here is in a word, whichever quotes are in there too.
+    let mut t = cv(Init {
+        once: true,
+        ..Init::default()
+    });
+    t.host.answer("dime_new", |_| Ok(json!({ "id": 44 })));
+    let asked = "a'\"&&pwd";
+    t.shell
+        .run(&super::unix::line_of(&["dime".into(), asked.into()]));
+    t.flush();
+    assert_eq!(
+        t.host.calls_of("dime_turn")[0]["question"],
+        json!(asked),
+        "{}",
+        t.all()
+    );
+}
+
+#[test]
+fn a_command_that_is_over_fails_nothing_after_it() {
+    let t = term();
+    let core = &t.shell.core;
+    let (old, _) = core.begin();
+    let (new, _) = core.begin();
+    old.fail();
+    old.missing("frobnicate");
+    assert_eq!(new.st(|s| s.code), 0);
+    new.fail();
+    assert_eq!(new.st(|s| s.code), 1);
 }
 
 #[test]

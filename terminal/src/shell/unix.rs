@@ -198,14 +198,13 @@ fn tail(args: &[String]) -> Vec<String> {
     out
 }
 
-/// Words as a line that reads back as them: one with a space, a `|` or a `&&` in it is quoted (a
-/// name, a question, a line for `watch`).
+/// Words as a line that reads back as them: one with a space or a `|` in it is quoted (a name, a
+/// question, a line for `watch`).
 pub(crate) fn line_of(words: &[String]) -> String {
     let quoted = words.iter().map(|w| {
         let w = w.replace(['\r', '\n'], " ");
         let apart = |c: char| c.is_whitespace() || c == '|';
-        let whole = !w.is_empty() && !w.contains(apart) && !w.contains("&&");
-        if whole && !w.starts_with(['"', '\'']) {
+        if !w.is_empty() && !w.contains(apart) && !w.starts_with(['"', '\'']) {
             w
         } else if w.contains('"') {
             format!("'{w}'")

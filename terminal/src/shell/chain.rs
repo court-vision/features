@@ -20,6 +20,12 @@ pub(crate) fn last_start(line: &str) -> usize {
     pipe::parts(line, AND).last().map_or(0, |(at, _)| *at)
 }
 
+/// A command without the `cv` it may have in front in cv, as it is typed outside it: `cv ls` is `ls`.
+pub(crate) fn bare(command: &str, cli: bool) -> &str {
+    let own = command.strip_prefix("cv ").map(str::trim_start);
+    own.filter(|c| cli && !c.is_empty()).unwrap_or(command)
+}
+
 /// One of a line's commands: what it runs, and what its pipes make of it.
 pub(crate) struct Step {
     line: String,
@@ -27,9 +33,13 @@ pub(crate) struct Step {
 }
 
 /// A line as what it runs. Err: what is wrong with how it is written, and whose word that is: it is
-/// said before any of the line runs.
-pub(crate) fn steps(line: &str) -> Result<Vec<Step>, (String, String)> {
-    let all = commands(line);
+/// said before any of the line runs. `once`: the line is the words your own shell gave `cv`, which
+/// kept its `&&`s for itself, so one in there is a word's own however it is quoted.
+pub(crate) fn steps(line: &str, once: bool) -> Result<Vec<Step>, (String, String)> {
+    let all = match once {
+        true => vec![line.trim()],
+        false => commands(line),
+    };
     if all.len() > 1 {
         if let Some(i) = all.iter().position(|c| c.is_empty()) {
             let side = if i == 0 { "before" } else { "after" };
@@ -38,6 +48,9 @@ pub(crate) fn steps(line: &str) -> Result<Vec<Step>, (String, String)> {
     }
     let step = |command: &str| {
         let stages = pipe::stages(command);
+        if stages.len() > 1 && stages[0].is_empty() {
+            return Err(("cv".into(), "nothing before the |".into()));
+        }
         let filters = stages[1..].iter().map(|s| Filter::parse(s));
         Ok(Step {
             line: stages[0].to_string(),
@@ -50,11 +63,8 @@ pub(crate) fn steps(line: &str) -> Result<Vec<Step>, (String, String)> {
 impl Step {
     pub(crate) async fn run(self, cx: Cx) {
         let cli = cx.home() == "cli";
-        // `cv ls`, typed in cv as it is typed outside it, is `ls`.
-        let line = match self.line.strip_prefix("cv ").map(str::trim_start) {
-            Some(l) if cli && !l.is_empty() => l.to_string(),
-            _ => self.line,
-        };
+        let line = bare(&self.line, cli).to_string();
+        let pipes = !self.filters.is_empty();
         let words = tokenize(&line);
         let first = words.first().map_or("", String::as_str);
         let name = fold(first);
@@ -62,8 +72,14 @@ impl Step {
             "exit" | "quit" => cx.leave(None),
             // Signing in and out is the command line's own, outside the shell.
             "login" | "logout" if cli => cx.leave(Some(name)),
+            "whoami" if cli && pipes => pipe::into(cx, self.filters, cmds::whoami).await,
             "whoami" if cli => cmds::whoami(cx).await,
-            "clear" => cx.st_mut(|st| st.clear_screen()),
+            "clear" => {
+                cx.st_mut(|st| st.clear_screen());
+                if pipes {
+                    pipe::into(cx, self.filters, |_| async {}).await;
+                }
+            }
             // Looked for only now: a file is a command where it is, and a `cd` may lead there.
             _ if cmds::find(&name).is_none()
                 && !unix::knows(&name)
@@ -71,8 +87,8 @@ impl Step {
             {
                 cx.missing(first)
             }
-            _ if self.filters.is_empty() => cmds::run_line(cx, line).await,
-            _ => pipe::run(cx, line, self.filters).await,
+            _ if pipes => pipe::run(cx, line, self.filters).await,
+            _ => cmds::run_line(cx, line).await,
         }
     }
 }
@@ -98,20 +114,24 @@ mod tests {
             "a quote inside a word is a letter"
         );
         assert_eq!(commands("dime this & that"), ["dime this & that"]);
-        // A word your own shell handed over stays one.
-        let word = unix::line_of(&["dime".into(), "this&&that".into()]);
-        assert_eq!(commands(&word).len(), 1, "{word}");
+        // A quote opens where `tokenize` opens it: after an empty pair the word is still to start.
+        assert_eq!(commands("clear \"\"'a && ls").len(), 1);
+        assert_eq!(commands("clear \" \"'a && ls'").len(), 2);
         assert_eq!(last_start("cd ~ && vi"), 7);
         assert_eq!(last_start("cd ~"), 0);
     }
 
     #[test]
     fn what_is_wrong_is_known_before_any_of_it_runs() {
-        let why = |line: &str| steps(line).err().unwrap().1;
+        let why = |line: &str| steps(line, false).err().unwrap().1;
         assert_eq!(why("&& ls"), "nothing before the &&");
         assert_eq!(why("ls &&"), "nothing after the &&");
         assert_eq!(why("ls && && fa"), "nothing after the &&");
         assert!(why("ls && fa | awk").contains("awk isn't one"));
-        assert_eq!(steps("cd tue && fa | grep C && ls").unwrap().len(), 3);
+        assert_eq!(why("ls && | wc"), "nothing before the |");
+        assert_eq!(why("| wc"), "nothing before the |");
+        let count = |line: &str, once: bool| steps(line, once).unwrap().len();
+        assert_eq!(count("cd tue && fa | grep C && ls", false), 3);
+        assert_eq!(count("dime 'a'\"&&pwd'", true), 1, "your shell's words");
     }
 }

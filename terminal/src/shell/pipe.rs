@@ -4,6 +4,7 @@
 //! headings stay above what is left and a name stays a link.
 
 use std::cmp::Ordering;
+use std::future::Future;
 
 use super::cmds;
 use super::paths::{fold, tokenize, ArgKind};
@@ -40,7 +41,7 @@ pub(crate) const FILTERS: [(&str, ArgKind, &str, &str); 5] = [
 ];
 
 /// A line's parts between each `mark` (a `|`, a `&&`) that no quote holds, and where each starts. A
-/// quote opens only where a word does, as [`tokenize`] reads it.
+/// quote opens only while its word has nothing in it yet, as [`tokenize`] reads it.
 pub(crate) fn parts<'a>(line: &'a str, mark: &str) -> Vec<(usize, &'a str)> {
     let mut out = vec![];
     let mut from = 0;
@@ -49,16 +50,17 @@ pub(crate) fn parts<'a>(line: &'a str, mark: &str) -> Vec<(usize, &'a str)> {
     for (i, ch) in line.char_indices() {
         match quote {
             Some(q) if ch == q => quote = None,
-            Some(_) => {}
+            Some(_) => fresh = false,
             None if (ch == '"' || ch == '\'') && fresh => quote = Some(ch),
-            None if i >= from && line[i..].starts_with(mark) => {
-                out.push((from, &line[from..i]));
-                from = i + mark.len();
+            None => {
+                if i >= from && line[i..].starts_with(mark) {
+                    out.push((from, &line[from..i]));
+                    from = i + mark.len();
+                }
+                // The rest of the mark is no word either.
+                fresh = ch.is_whitespace() || ch == '|' || i < from;
             }
-            None => {}
         }
-        // The rest of the mark is no word either.
-        fresh = ch.is_whitespace() || ch == '|' || i < from;
     }
     out.push((from, &line[from..]));
     out
@@ -401,13 +403,22 @@ pub(crate) async fn run(cx: Cx, first: String, filters: Vec<Filter>) {
         }
         return;
     }
+    into(cx, filters, |cx| cmds::run_line(cx, first)).await;
+}
+
+/// Runs a command with what it prints kept, and prints what the filters make of that.
+pub(crate) async fn into<F>(cx: Cx, filters: Vec<Filter>, command: impl FnOnce(Cx) -> F)
+where
+    F: Future<Output = ()>,
+{
     let caught = cx.catching(false, true);
     cx.wait("reading…");
-    cmds::run_line(caught.clone(), first).await;
+    command(caught.clone()).await;
     cx.live(vec![]);
     let mut doc = caught.caught();
-    // What went wrong is on the screen already; there is nothing to work on.
-    if doc.is_empty() {
+    // What went wrong is on the screen already, and there is nothing to work on. One that worked and
+    // printed nothing (`cd`) is no row: a `grep` finds none in it, and `wc` counts them.
+    if doc.is_empty() && cx.st(|s| s.code != 0 || s.interrupted) {
         return;
     }
     for f in &filters {

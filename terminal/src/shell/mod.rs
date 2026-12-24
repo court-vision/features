@@ -888,7 +888,7 @@ impl Shell {
         if line.trim().is_empty() {
             return close(0);
         }
-        match chain::steps(&line) {
+        match chain::steps(&line, once) {
             Ok(steps) => self.start(steps),
             Err((name, why)) => {
                 self.core.update(|st| st.print(&[print::err(&name, why)]));
@@ -1649,7 +1649,7 @@ impl State {
         let mut at = self.cwd.clone().unwrap_or_default();
         let mut prev = self.prev.clone();
         for done in chain::commands(&before[..chain::last_start(before)]) {
-            let words = paths::tokenize(done);
+            let words = paths::tokenize(chain::bare(done, self.home == "cli"));
             if words.first().is_none_or(|w| paths::fold(w) != "cd") {
                 continue;
             }
@@ -2683,13 +2683,23 @@ impl Cx {
     /// The command failed in words of its own (an error line says so by itself): a line run on its
     /// own ends with 1, and one with more to run (`&&`) ends here.
     pub fn fail(&self) {
-        self.st_mut(|s| s.code = s.code.max(1));
+        self.ends(1);
     }
 
     /// There is no command of this name.
     pub fn missing(&self, name: &str) {
-        self.st_mut(|s| s.code = 127);
+        self.ends(127);
         self.print(vec![cmds::no_such(name)]);
+    }
+
+    /// How the command went, unless another is in front by now: what one it left running beside it
+    /// (`watch`) comes to late is not that one's.
+    fn ends(&self, code: i32) {
+        self.st_mut(|s| {
+            if self.mine(s) {
+                s.code = s.code.max(code);
+            }
+        });
     }
 
     /// Closes the shell once this command ends: `then` is what the command line does next.
