@@ -9,7 +9,8 @@
 //! ([`greet`], James the same day), under a prompt that is yours to type on all the while.
 //!
 //! `cat cat` plays it for as long as you like, and every `cat` more sends out one more cat, a little
-//! behind the one before it (James, 2026-12-24).
+//! behind the one before it. Between the baskets sit the fans, cats too, who cheer every basket (James,
+//! 2026-12-24).
 
 use std::rc::Rc;
 
@@ -67,6 +68,12 @@ const GAP: i32 = 12;
 const APART: i32 = 12;
 /// The cells of a run on a court made wider for them.
 const SPRINT: i32 = 24;
+
+/// The fans: how many rows of them, how many cells each has with the one between it and the next, and
+/// how many beats a cheer takes from one basket to the other.
+const TIERS: i32 = 3;
+const SEAT: i32 = 6;
+const SPREADS: i32 = 18;
 
 /// The basket at the end the cat runs to, seen at an angle (James's drawing, 2026-12-23): the
 /// backboard's top and bottom slope away, and the rim hangs in front of its near half. The net goes
@@ -151,13 +158,14 @@ struct Court {
     w: i32,
     /// It runs to the left: everything lands on the other side, facing the other way.
     back: bool,
-    cells: Vec<(char, Style)>,
+    /// None where there is nothing, and what is behind shows.
+    cells: Vec<Option<(char, Style)>>,
 }
 
 impl Court {
     fn new(w: u16) -> Court {
         let w = i32::from(w);
-        let cells = vec![(' ', Style::default()); w as usize * ROWS];
+        let cells = vec![None; w as usize * ROWS];
         Court {
             w,
             back: false,
@@ -172,8 +180,16 @@ impl Court {
             (x, c)
         };
         if (0..self.w).contains(&x) && (0..ROWS as i32).contains(&y) {
-            self.cells[(y * self.w + x) as usize] = (c, style);
+            self.cells[(y * self.w + x) as usize] = Some((c, style));
         }
+    }
+
+    /// This in front of what is `behind` it.
+    fn over(mut self, behind: Court) -> Court {
+        for (cell, back) in self.cells.iter_mut().zip(behind.cells) {
+            *cell = cell.or(back);
+        }
+        self
     }
 
     /// Words read left to right whichever way the cat runs.
@@ -259,10 +275,11 @@ impl Court {
         let rows = self.cells.chunks(self.w as usize);
         rows.map(|row| {
             let mut segs: Vec<Seg> = vec![];
-            for (c, style) in row {
+            for cell in row {
+                let (c, style) = cell.unwrap_or((' ', Style::default()));
                 match segs.last_mut() {
-                    Some(s) if s.style == *style => s.text.push(*c),
-                    _ => segs.push(Seg::new(*c, *style)),
+                    Some(s) if s.style == style => s.text.push(c),
+                    _ => segs.push(Seg::new(c, style)),
                 }
             }
             segs
@@ -452,23 +469,26 @@ fn frame(t: usize, w: u16, cats: usize) -> Vec<Vec<Seg>> {
     // As many as there are beats in the loop: any more would only stand in for one another.
     let cats = cats.clamp(1, both_ways(w));
     let ways: Vec<Way> = (0..cats).map(|n| cat_at(t, w, n, cats)).collect();
+    let players = players(w, &ways);
+    let fans = fans(&players, &ways, (t % both_ways(w)) as i32);
+    players.over(confetti(w, &ways)).over(fans).rows()
+}
+
+/// The cats with their mouse, and the baskets.
+fn players(w: u16, ways: &[Way]) -> Court {
     let mut c = Court::new(w);
-    for way in &ways {
-        c.back = way.back;
-        confetti(&mut c, way);
-    }
     // One mouse, a step ahead of the first cat.
     if let Some((x, back)) = mouse(c.w, &ways[0]) {
         c.back = ways[0].back ^ back;
         c.mouse(x, ways[0].t);
     }
-    c.stage(ends(c.w, &ways));
+    c.stage(ends(c.w, ways));
     // The first is in front of the ones behind it.
     for (n, way) in ways.iter().enumerate().rev() {
         c.back = way.back;
         draw(&mut c, way, coat(n));
     }
-    c.rows()
+    c
 }
 
 /// The picture as printed, two cells in like the line it plays under.
@@ -621,13 +641,9 @@ fn draw(c: &mut Court, way: &Way, coat: Style) {
     }
 }
 
-/// Falls around a cat while it celebrates.
-fn confetti(c: &mut Court, way: &Way) {
-    let t = way.parts(c.w).party;
-    if !(0..PARTY).contains(&t) {
-        return;
-    }
-    let mid = run(c.w).0 - BACK - way.off + CAT / 2;
+/// Falls around each cat while it celebrates.
+fn confetti(w: u16, ways: &[Way]) -> Court {
+    let mut c = Court::new(w);
     let looks = [
         tone::up(),
         tone::warn(),
@@ -635,14 +651,76 @@ fn confetti(c: &mut Court, way: &Way) {
         tone::acc(),
         orange(),
     ];
-    for i in 0..22 {
-        let (x, starts) = (mid - 13 + (i * i * 7 + i * 4) % 27, (i * 7) % 12 - 3);
-        let y = (t - starts) / 2;
-        if t >= starts && y < FLOOR {
-            let bit = ['*', '\'', '+', '.', '°'][((i + y) % 5) as usize];
-            c.put(x, y, bit, looks[(i % 5) as usize]);
+    for way in ways {
+        let t = way.parts(c.w).party;
+        if !(0..PARTY).contains(&t) {
+            continue;
+        }
+        c.back = way.back;
+        let mid = run(c.w).0 - BACK - way.off + CAT / 2;
+        for i in 0..22 {
+            let (x, starts) = (mid - 13 + (i * i * 7 + i * 4) % 27, (i * 7) % 12 - 3);
+            let y = (t - starts) / 2;
+            if t >= starts && y < FLOOR {
+                let bit = ['*', '\'', '+', '.', '°'][((i + y) % 5) as usize];
+                c.put(x, y, bit, looks[(i % 5) as usize]);
+            }
         }
     }
+    c
+}
+
+/// The fans behind the `players`, at beat `t` of the loop: they sit still but for a blink, and cheer
+/// each basket.
+fn fans(players: &Court, ways: &[Way], t: i32) -> Court {
+    let w = players.w;
+    let mut c = Court::new(w as u16);
+    // Between the baskets, clear of both.
+    let (from, to) = (BOARD + 2, w - BOARD - 2);
+    let front = (to - from + 1) / SEAT;
+    let left = from + (to - from + 1 - front * SEAT) / 2;
+    for y in 0..TIERS {
+        // Every other row looks between the heads in front of it.
+        let odd = y % 2;
+        for n in 0..front - odd {
+            let x = left + n * SEAT + odd * SEAT / 2;
+            // One a player is in front of isn't seen at all, so that the player's outline stays clear.
+            let row = (y * w) as usize;
+            let around = row + x as usize - 1..row + (x + SEAT) as usize;
+            if players.cells[around].iter().any(Option::is_some) {
+                continue;
+            }
+            let who = chance(x, y);
+            let (fan, style) = if ways.iter().any(|way| cheers(w, way, x + SEAT / 2 - 1, who)) {
+                let up = (t / 2 + who) % 2 == 0;
+                (if up { "\\^o^/" } else { " ^o^ " }, tone::mid())
+            } else {
+                let blinks = chance(who, t / 3) % 14 == 0;
+                (if blinks { " -.- " } else { " ^.^ " }, tone::dim())
+            };
+            c.say(x, y, fan, style);
+        }
+    }
+    // What they lean on.
+    for x in from..to {
+        c.put(x, TIERS, '─', tone::dim());
+    }
+    c
+}
+
+/// Whether `who`, a fan in the seats at `x`, is cheering what the cat on this way did: those by the
+/// basket start as it scores, the rest as the cheer gets to them, and they stop one by one once its
+/// party is over.
+fn cheers(w: i32, way: &Way, x: i32, who: i32) -> bool {
+    let p = way.parts(w);
+    let far = if way.back { x } else { w - 1 - x };
+    p.hang > far * SPREADS / w && p.fetch < who % FETCH
+}
+
+/// A number that looks picked at random, and is the same for the same two.
+fn chance(a: i32, b: i32) -> i32 {
+    let n = a.wrapping_mul(73_856_093) ^ b.wrapping_mul(19_349_663);
+    (n ^ (n >> 7) ^ (n >> 13)).rem_euclid(997)
 }
 
 #[cfg(test)]
@@ -656,6 +734,14 @@ mod tests {
     fn text(t: usize, w: u16) -> Vec<String> {
         let row = |r: &Vec<Seg>| r.iter().map(|s| s.text.as_str()).collect::<String>();
         frame(t, w, 1).iter().map(row).collect()
+    }
+
+    /// The same without the fans, who are nobody's mirror image.
+    fn unwatched(t: usize, w: u16) -> Vec<String> {
+        let ways = [cat_at(t, w, 0, 1)];
+        let rows = players(w, &ways).over(confetti(w, &ways)).rows();
+        let row = |r: &Vec<Seg>| r.iter().map(|s| s.text.as_str()).collect::<String>();
+        rows.iter().map(row).collect()
     }
 
     /// The first cell of its ears.
@@ -677,8 +763,8 @@ mod tests {
                 let step = (ears(&text((t + 1) % (2 * way), w)) - ears(&there)).abs();
                 assert!(step <= 5, "{t} of {way} on {w}: {step}");
                 // The same thing the other way.
-                let back = text(t + way, w);
-                let seen: Vec<String> = there
+                let back = unwatched(t + way, w);
+                let seen: Vec<String> = unwatched(t, w)
                     .iter()
                     .map(|r| r.chars().rev().map(mirrored).collect())
                     .collect();
@@ -793,6 +879,53 @@ mod tests {
         };
         let best = (0..both_ways(w)).map(faces).find(|f| f.contains("+6"));
         assert_eq!(best.expect("three baskets").matches("/\\_/\\").count(), 3);
+    }
+
+    #[test]
+    fn the_fans_cheer_every_basket_and_never_get_in_the_way() {
+        for cats in [1, 3] {
+            for w in [NARROW, 61, WIDE, court(250, 40, 1, cats).unwrap()] {
+                let both = both_ways(w);
+                for t in both..2 * both {
+                    let ways: Vec<Way> = (0..cats).map(|n| cat_at(t, w, n, cats)).collect();
+                    let players = players(w, &ways).cells;
+                    let rows = frame(t, w, cats);
+                    let seen = rows.iter().flatten();
+                    let seen = seen.flat_map(|s| s.text.chars().map(|c| (c, s.style)));
+                    for (seen, player) in seen.zip(players) {
+                        assert!(player.is_none_or(|p| p == seen), "{t} on {w}: {rows:#?}");
+                    }
+                }
+            }
+        }
+        for w in NARROW..=WIDE {
+            // Where the cheering fans are, on the way to the right.
+            let cheering = |t: i32| {
+                let way = Way {
+                    back: false,
+                    t,
+                    off: 0,
+                };
+                let c = fans(&Court::new(w), &[way], t);
+                let faces = c.cells.iter().enumerate();
+                let glad = faces.filter(|(_, c)| c.is_some_and(|(c, _)| c == 'o'));
+                glad.map(|(i, _)| i as i32 % i32::from(w))
+                    .collect::<Vec<_>>()
+            };
+            let dunks = run(i32::from(w)).2 + FLY;
+            assert!((0..=dunks).all(|t| cheering(t).is_empty()), "{w}");
+            // From the basket outwards, until everybody is up.
+            let first = (dunks..).map(cheering).find(|c| !c.is_empty()).unwrap();
+            assert!(
+                first.iter().all(|x| *x > i32::from(w) / 2),
+                "{w}: {first:?}"
+            );
+            let front = (i32::from(w) - 2 * (BOARD + 2) + 1) / SEAT;
+            let parties = dunks + HANG + LAND + PARTY;
+            assert_eq!(cheering(parties - 1).len() as i32, 3 * front - 1, "{w}");
+            // And seated again before the cat runs back.
+            assert!(cheering(parties + FETCH).is_empty(), "{w}");
+        }
     }
 
     #[test]
