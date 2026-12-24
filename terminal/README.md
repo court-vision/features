@@ -230,4 +230,4 @@ first opens), so Vercel needs no Rust. Its `wasm.ts` names the commit the module
 the build leaves this machine's paths out, so the same toolchain at that commit builds the same
 bytes: `--check` there shows the app ships the reviewed shell, whose tests hold the y/N rule for
 writes. Nothing here deploys with the features service: the
-Dockerfile and `railway.json`'s watch patterns leave `terminal/` out.
+Dockerfile and the service's watch paths on Railway leave `terminal/` out.
