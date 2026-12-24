@@ -76,8 +76,9 @@ to do.
 A command that waits says what for (`cx.wait("reading the games…")`). When the answer takes longer than
 a second, a cat dribbles down a court under that line after a mouse, dunks and celebrates while the mouse
 slips back past it, and turns around to do it at the other basket, until the answer is in
-(`src/shell/cat.rs`). `dime` has it until the first word of its answer. A quicker command never shows it,
-and none is held back for it.
+(`src/shell/cat.rs`). More cats watch from the stands between the baskets, and cheer when it scores.
+`dime` has it until the first word of its answer. A quicker command never shows it, and none is held
+back for it.
 
 It greets you too when you open the terminal (`Shell::greet`: `cv`, or the pane), under the prompt, once
 there and back or until you type. `cat cat` plays it until ⌃C, and every `cat` after that sends out one
