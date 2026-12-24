@@ -481,8 +481,12 @@ pub(super) fn doc(t: usize, w: u16, cats: usize) -> Doc {
 /// White, ginger, gray: no cat looks like the next, in any theme, so you can tell them apart as they
 /// pass.
 fn coat(n: usize) -> Style {
-    let coats = [tone::plain(), tone::warn(), tone::mid()];
-    coats[n % coats.len()].add_modifier(Modifier::BOLD)
+    match n % 3 {
+        0 => tone::bold(),
+        1 => tone::warn().add_modifier(Modifier::BOLD),
+        // Not bold: a terminal may show bold gray as white.
+        _ => tone::mid(),
+    }
 }
 
 /// The baskets to the right and to the left, after what the cats have done at each.
