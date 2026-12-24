@@ -478,9 +478,10 @@ pub(super) fn doc(t: usize, w: u16, cats: usize) -> Doc {
         .collect()
 }
 
-/// Each cat its own color, so that you can tell them apart as they pass.
+/// White, ginger, gray: no cat looks like the next, in any theme, so you can tell them apart as they
+/// pass.
 fn coat(n: usize) -> Style {
-    let coats = [tone::plain(), tone::warn(), tone::acc(), tone::live()];
+    let coats = [tone::plain(), tone::warn(), tone::mid()];
     coats[n % coats.len()].add_modifier(Modifier::BOLD)
 }
 
