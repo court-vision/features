@@ -21,7 +21,7 @@ use super::print::{dim, down, err, live, note, up, warn, Block, Doc, Mark, Seg};
 use super::team::{
     categories, day_line, day_table, finish_line, fitting, matchup_doc, para, remarks, score_line,
 };
-use super::{cmds, paths, paths::Where, pipe, unix, Cx, Interrupt};
+use super::{chain, cmds, paths, paths::Where, pipe, unix, Cx, Interrupt};
 
 /// The players named on the line of what just changed, the biggest change first.
 const NEWS: usize = 5;
@@ -332,6 +332,10 @@ pub(super) async fn command(cx: &Cx, args: &[String]) {
         [one] => one.clone(),
         many => unix::line_of(many),
     };
+    if chain::commands(&line).len() > 1 {
+        let why = "one command at a time, not two with a &&: watch games";
+        return cx.print(vec![err("watch", why)]);
+    }
     let words = paths::tokenize(pipe::stages(&line)[0]);
     // A file by its name alone is the line that prints it: `watch lineup`.
     let file = words.first().and_then(|w| {

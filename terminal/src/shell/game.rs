@@ -997,6 +997,13 @@ mod tests {
         let mut t = matched();
         t.run("cd mon").run("view matchup");
         assert_eq!(t.host.calls_of("terminal")[0]["query"]["day"], json!(0));
+        // On one line with the `cd` that leads there (James, 2026-12-24).
+        let mut t = matched();
+        t.run("cd ~").run("cd paint-beasts && view matchup");
+        let named = json!({ "view": "Paint Beasts v Lvl. 9 Ogres" });
+        assert_eq!(t.host.calls_of("mode"), [named]);
+        t.keys("q");
+        assert!(t.cursor_row().1.starts_with("/paint-beasts ❯"));
     }
 
     #[test]

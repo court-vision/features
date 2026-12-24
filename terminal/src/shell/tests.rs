@@ -3537,3 +3537,219 @@ fn the_docs_get_every_command() {
     assert_eq!(docs["filters"].as_array().unwrap().len(), 5);
     assert_eq!(docs["plays"][1]["words"][0], "threes");
 }
+
+/// A pane whose writes plan a drop, and send it.
+fn dropping() -> Term {
+    let t = term();
+    t.host.answer("plan", |_| {
+        Ok(json!({ "plan": { "id": 3, "kind": "drop", "team": "Paint Beasts" } }))
+    });
+    t.host
+        .answer("send", |_| Ok(json!({ "ok": true, "message": "gone" })));
+    t
+}
+
+#[test]
+fn a_line_runs_each_command_where_the_last_one_led() {
+    let mut t = term();
+    // `lineup` is a command only in a team's folder, and `cd` leads there.
+    t.run("cd ~")
+        .run("cd paint-beasts && lineup && cd tue && pwd");
+    let all = t.all();
+    let at = |text: &str| all.find(text).unwrap_or_else(|| panic!("{text}: {all}"));
+    assert!(
+        at("❯ cd paint-beasts && lineup") < at("Victor Wembanyama"),
+        "{all}"
+    );
+    assert!(
+        at("Victor Wembanyama") < at("\n/paint-beasts/week/tue\n"),
+        "{all}"
+    );
+    assert_eq!(t.cursor_row().1, "/paint-beasts/week/tue ❯");
+    assert_eq!(
+        all.matches('❯').count(),
+        3,
+        "no prompt between two of its commands: {all}"
+    );
+    // It is one line of the history.
+    t.keys("\x1b[A");
+    assert!(t.cursor_row().1.ends_with("&& cd tue && pwd"));
+    // Each has pipes of its own.
+    t.keys("\x15").run("clear && help --all | wc && cd ~");
+    let all = t.all();
+    assert!(!all.contains("paint-beasts && lineup"), "{all}");
+    assert_eq!(t.cursor_row().1, "/ ❯");
+}
+
+#[test]
+fn a_line_ends_where_a_command_fails() {
+    let mut t = term();
+    for line in [
+        "cd nowhere && pwd",
+        "frobnicate && pwd",
+        "fa | grep nobody && pwd",
+    ] {
+        t.run("clear").run(line);
+        let all = t.all();
+        assert!(!all.contains("\n/paint-beasts\n"), "{line}: {all}");
+        assert_eq!(t.cursor_row().1, "/paint-beasts ❯", "{line}");
+    }
+    assert!(!t.all().contains("command not found"), "{}", t.all());
+    // What is wrong with how it is written is said before any of it runs.
+    for (line, why) in [
+        ("cd tue &&", "nothing after the &&"),
+        ("&& cd tue", "nothing before the &&"),
+        ("cd tue && fa | awk", "awk isn't one"),
+    ] {
+        t.run("clear").run(line);
+        assert!(t.all().contains(why), "{line}: {}", t.all());
+        assert_eq!(t.cursor_row().1, "/paint-beasts ❯", "{line}");
+    }
+    t.run("watch \"games && who\"");
+    assert!(t.all().contains("one command at a time"), "{}", t.all());
+    // In quotes it is the question's own.
+    t.host.answer("dime_new", |_| Ok(json!({ "id": 44 })));
+    t.run("dime \"ls && pwd\"");
+    let asked = &t.host.calls_of("dime_turn")[0];
+    assert_eq!(asked["question"], json!("ls && pwd"));
+}
+
+#[test]
+fn a_write_not_sent_ends_the_line() {
+    let mut t = dropping();
+    t.run("drop maxey && cd tue");
+    assert_eq!(t.cursor_row().1, "  Send to ESPN? [y/N]");
+    t.run("n");
+    assert!(t.host.calls_of("send").is_empty());
+    assert_eq!(t.cursor_row().1, "/paint-beasts ❯", "no is no to the rest");
+    // Nor does one that ESPN refused go on, whatever was to follow it.
+    t.host
+        .answer("send", |_| Ok(json!({ "ok": false, "message": "locked" })));
+    t.run("drop maxey -y && drop wembanyama -y");
+    assert!(t.all().contains("✗ not made"), "{}", t.all());
+    assert_eq!(t.host.calls_of("send").len(), 1);
+
+    // Each write asks for itself.
+    let mut t = dropping();
+    t.run("drop maxey && drop wembanyama").run("y");
+    assert_eq!(t.host.calls_of("send").len(), 1);
+    assert_eq!(t.cursor_row().1, "  Send to ESPN? [y/N]");
+    t.run("y");
+    assert_eq!(t.host.calls_of("send").len(), 2);
+    assert_eq!(t.cursor_row().1, "/paint-beasts ❯");
+}
+
+#[test]
+fn ctrl_c_ends_the_whole_line() {
+    // While a command reads, at a question, and in a view.
+    let mut t = dropping();
+    t.host.hold("search");
+    t.run("stats nobody here && cd tue").keys("\x03");
+    assert_eq!(t.cursor_row().1, "/paint-beasts ❯");
+    t.run("drop maxey && cd tue").keys("\x03");
+    assert_eq!(t.cursor_row().1, "/paint-beasts ❯");
+    t.host.answer("stats", |_| {
+        Ok(json!({ "id": 1641705, "name": "Victor Wembanyama", "team": "SAS", "games_played": 0 }))
+    });
+    t.run("view wembanyama && cd tue").keys("\x03");
+    assert_eq!(t.cursor_row().1, "/paint-beasts ❯");
+    t.run("view wembanyama && cd tue").keys("q");
+    assert_eq!(t.cursor_row().1, "/paint-beasts/week/tue ❯");
+
+    // A send that is out can't be stopped, but the one after it isn't made.
+    let mut t = dropping();
+    t.host.hold("send");
+    t.run("drop maxey -y && drop wembanyama -y").keys("\x03");
+    t.host
+        .release("send", Ok(json!({ "ok": true, "message": "gone" })));
+    t.flush();
+    let all = t.all();
+    assert!(all.contains("✓ sent · gone"), "{all}");
+    assert!(all.contains("\n^C\n"), "{all}");
+    assert_eq!(t.host.calls_of("send").len(), 1);
+    assert_eq!(t.cursor_row().1, "/paint-beasts ❯");
+    // Alone it was only late: there was nothing left to stop.
+    let mut t = dropping();
+    t.host.hold("send");
+    t.run("drop maxey -y").keys("\x03");
+    t.host
+        .release("send", Ok(json!({ "ok": true, "message": "gone" })));
+    t.flush();
+    assert!(!t.all().contains("^C"), "{}", t.all());
+}
+
+#[test]
+fn a_line_can_close_the_shell() {
+    let mut t = cv(Init::default());
+    t.run("cv cd tue && cv exit && cd ~");
+    assert_eq!(
+        t.host.calls_of("exit"),
+        vec![json!({ "code": 0, "then": null })]
+    );
+    assert_eq!(t.shell.cwd(), ["paint-beasts", "week", "tue"]);
+    // A line run on its own ends as its last command did.
+    for (line, code) in [
+        ("cd tue && pwd", 0),
+        ("cd tue && cd nowhere", 1),
+        ("cd tue && frobnicate", 127),
+        ("cd tue &&", 1),
+    ] {
+        let mut t = cv(Init {
+            once: true,
+            batch: true,
+            ..Init::default()
+        });
+        t.shell.run(line);
+        t.flush();
+        let ends = t.host.calls_of("exit");
+        assert_eq!(ends, vec![json!({ "code": code })], "{line}");
+    }
+}
+
+#[test]
+fn tab_completes_past_an_and() {
+    let mut t = term();
+    let typed = |t: &mut Term, keys: &str| {
+        t.keys("\x15").keys(keys).keys("\t");
+        t.cursor_row().1.split_once("❯ ").unwrap().1.to_string()
+    };
+    assert_eq!(typed(&mut t, "ls && matc"), "ls && matchup");
+    assert_eq!(
+        typed(&mut t, "ls && fa | gr"),
+        "ls && fa | grep",
+        "a pipe of the second"
+    );
+    assert_eq!(
+        typed(&mut t, "ls && stats vic"),
+        "ls && stats Victor Wembanyama"
+    );
+    // It completes where the `cd` before it leads: the files there, and the players of that team.
+    t.keys("\x15").run("cd ~");
+    assert_eq!(typed(&mut t, "lineu"), "lineu");
+    assert_eq!(
+        typed(&mut t, "cd paint-beasts && lineu"),
+        "cd paint-beasts && lineup"
+    );
+    assert_eq!(
+        typed(&mut t, "cd paint-beasts && cd wee"),
+        "cd paint-beasts && cd week/"
+    );
+    t.keys("\x15").run("cd paint-beasts");
+    assert_eq!(typed(&mut t, "drop vic"), "drop Victor Wembanyama");
+    assert_eq!(
+        typed(&mut t, "cd ../minomjep && drop vic"),
+        "cd ../minomjep && drop vic",
+        "he is on the team here, not there"
+    );
+    assert_eq!(
+        typed(&mut t, "cd ../minomjep && cd - && drop vic"),
+        "cd ../minomjep && cd - && drop Victor Wembanyama"
+    );
+    // The gray guess: a line of the history that leads somewhere from here.
+    t.keys("\x15").run("cd ~ && cd paint-beasts && pwd");
+    t.keys("cd ~");
+    assert!(t
+        .cursor_row()
+        .1
+        .ends_with("❯ cd ~ && cd paint-beasts && pwd"));
+}
