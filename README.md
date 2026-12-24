@@ -224,6 +224,19 @@ already give (above), which holds on a second night too. Each second night is a 
 season is some twenty runs. The numbers are `games.second_nights`; a file without them reads every night
 alike.
 
+**His newest games, for the games just ahead (`Role::recent`):** the minutes a player has been getting are
+read over about six games for the season to come, and over the last two or three for tonight: he is in
+the rotation or out of it now, and next month's is another matter. So each game ahead reads both, the
+newest games' share halving every so many games on, and smaller the more he usually plays, because a
+regular's minutes come back to his usual ones after an odd night. Whether a player down the bench gets in at
+all leans on the same newest games and fades at the same pace (`BenchShare`), without the part about
+regulars, whose chance has no bench in it. The numbers are `minutes.near_memory` (how fast an older game
+stops counting for tonight), `near_memory_half_life` and `near_memory_regular` (the usual minutes at which
+the newest games count for nothing more); a file without them reads every game ahead alike. They were picked
+on the replay below, not fitted by the data platform, whose fit carries them over. `role.recent_next` in
+`/v1/players/{id}/explain` is his recent minutes as his next game reads them, beside `role.recent_minutes`,
+the season's.
+
 **What a player gets in his first games back (`model::return_ramp`):** the role part reads his recent
 games and nothing about the hole in them, so on its own it gives a man back from three weeks out the
 minutes he had before. The ramp takes a share of them off: larger the more of his team's games he missed,
@@ -292,7 +305,7 @@ see what it is worth. `replay try` runs them:
 
 ```bash
 cargo run --release --bin replay -- try 2019-20..2026-27 --preseason $C --weights points.json \
-  --idea recent-minutes --log experiments/log.jsonl
+  --idea shorter-memory --log experiments/log.jsonl
 ```
 
 Every idea goes on the same scoreboard (`replay::board`): points, minutes, points at his real minutes and the
@@ -314,6 +327,9 @@ what was measured before the scoreboard, on the next game alone.
   an id of its own.
 - What wins here is a candidate, not yet a change. The coefficients were fitted on some of these same seasons,
   and past mornings knew a little less than a live one does. Adopting it is its own change to the coefficients.
+- An idea that goes live leaves the list with its runs (git keeps them) and comes back as a live part under
+  an id of its own, to be taken away like the others; its `why` says what was tried on the way. The other
+  ideas are then run again, because they are held to the live model.
 
 **A morning's inputs, saved:** asked with `"inputs": true`, `POST /v1/morning` also answers with everything
 the build read, as one document of the engine's own (`replay::saved`). The data platform stores it with the

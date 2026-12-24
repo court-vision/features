@@ -481,16 +481,19 @@ async fn what_has_been_tried_on_the_model_is_told_with_the_engine_off() {
     let (status, answer) = call(app(Some("t")), "POST", path, Some("t"), json!({})).await;
     assert_eq!(status, StatusCode::OK, "{answer}");
     let ideas = answer["ideas"].as_array().unwrap();
+    // whichever idea heads the list: one that goes live leaves it
     let first = &ideas[0];
-    assert_eq!((&first["id"], &first["kind"]), (&json!("recent-minutes"), &json!("new")));
+    assert!(first["id"].is_string() && first["kind"] == "new", "{first}");
     let run = &first["runs"][0];
-    assert!(run["values"]["minutes.near_memory"].is_number() && !run["groups"].as_array().unwrap().is_empty());
+    let values = run["values"].as_object().unwrap();
+    assert!(!values.is_empty() && values.values().all(Value::is_number), "{values:?}");
+    assert!(!run["groups"].as_array().unwrap().is_empty());
     let mark = &run["board"][0];
     assert_eq!((&mark["when"], &mark["figure"]), (&json!("tonight"), &json!("points")));
     assert!(mark["gain"].is_number() && mark["reads"].is_string());
     assert!(answer["earlier"].as_array().unwrap().iter().any(|e| e["name"] == "Home or away"));
 
-    let (status, _) = call(app(Some("t")), "POST", path, Some("t"), json!({"idea": "recent-minutes"})).await;
+    let (status, _) = call(app(Some("t")), "POST", path, Some("t"), json!({"idea": first["id"]})).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
 }
 

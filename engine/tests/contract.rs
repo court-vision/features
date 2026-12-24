@@ -96,10 +96,13 @@ fn near_rates(half_life: f64) -> Coefficients {
 }
 
 fn state_on(version: u64, known: HashMap<i64, Availability>, coeffs: &Coefficients) -> State {
-    let inputs = inputs(known);
-    let built = build(&inputs, coeffs);
+    state_from(version, &inputs(known), coeffs)
+}
+
+fn state_from(version: u64, inputs: &Inputs, coeffs: &Coefficients) -> State {
+    let built = build(inputs, coeffs);
     let at = NaiveDateTime::new(d("2026-12-06"), chrono::NaiveTime::from_hms_opt(8, 0, 0).unwrap());
-    State::new(version, at, &inputs, built, coeffs, &schedule())
+    State::new(version, at, inputs, built, coeffs, &schedule())
 }
 
 fn request(players: Vec<i64>, weights: Option<BTreeMap<String, f64>>) -> LinesRequest {
@@ -273,6 +276,7 @@ fn explain_reads_the_parts() {
     assert_eq!(e.skill.games_played, 4);
     assert_eq!(e.skill.season_minutes, Some(34.0));
     assert_eq!(e.role.minutes, p.minutes);
+    assert_eq!((e.role.recent_minutes, e.role.recent_next), (Some(34.0), Some(34.0)));
     assert_eq!(e.games.expected, p.games);
     assert_eq!(e.games.team_games_left, 4);
     assert!(explain(&s, 99).is_none());
@@ -281,6 +285,18 @@ fn explain_reads_the_parts() {
     let waiting = explain(&s, 5).unwrap();
     assert!(waiting.games.not_yet_played);
     assert_eq!(waiting.skill.prior_minutes, Some(18.0));
+    assert_eq!((waiting.role.recent_minutes, waiting.role.recent_next), (None, None));
+    // a player whose minutes just grew: his next game leans on the newest ones
+    let mut grown = inputs(HashMap::new());
+    for (line, minutes) in grown.lines.iter_mut().filter(|l| l.player_id == 2).zip([12.0, 12.0, 12.0, 24.0]) {
+        line.minutes = minutes;
+    }
+    let mut coeffs = coefficients();
+    (coeffs.near_memory, coeffs.near_memory_half_life, coeffs.near_memory_regular) = (Some(1.0), 20.0, None);
+    let role = explain(&state_from(1, &grown, &coeffs), 2).unwrap().role;
+    // the newest game's 24 minutes at a weight of 1, the ones before it at 1/2, 1/4 and 1/8
+    assert_eq!(role.recent_next, Some(18.4));
+    assert!(role.recent_minutes.unwrap() < 17.0, "{:?}", role.recent_minutes);
     // his first game will be short of the projection's minutes, and a player who never sat out is short of none
     assert!(waiting.role.short_next > 0.2 && e.role.short_next == 0.0);
     // unless a note says the minutes: they stand as they are

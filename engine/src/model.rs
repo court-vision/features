@@ -1402,6 +1402,9 @@ pub struct Projection {
     pub noted_gain: Option<(i64, Vec<f64>)>,
     /// The share of his next game's minutes he is short of, coming back from an absence.
     pub short_next: f64,
+    /// His recent minutes as his next game reads them, the newest first (`Role::recent`). `None`: no
+    /// game this season.
+    pub recent_next: Option<f64>,
     pub parts: Parts,
 }
 
@@ -1786,6 +1789,7 @@ pub fn project_player(
         available_minutes,
         noted_gain,
         short_next,
+        recent_next: role.as_ref().map(|r| pyfloat::round(r.recent(coeffs, Some(0)).base, 1)),
         parts: Parts {
             games_played: 0,
             season_minutes: None,
@@ -2249,10 +2253,11 @@ mod near_memory_tests {
         state
     }
 
-    /// The live model with a memory of `near` games for the next one, half of it gone five on.
+    /// The live model with a memory of `near` games for the next one, half of it gone five on, and
+    /// the same for everyone.
     fn coeffs(near: Option<f64>) -> Coefficients {
         let mut c = crate::coefficients::bundled().unwrap();
-        (c.near_memory, c.near_memory_half_life) = (near, 5.0);
+        (c.near_memory, c.near_memory_half_life, c.near_memory_regular) = (near, 5.0, None);
         c
     }
 
