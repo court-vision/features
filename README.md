@@ -32,7 +32,7 @@ here; see `terminal/README.md`.
   `highspy` 1.15.1 wraps, which the recorded plans were solved with, single-threaded, from the same
   start, on the same rows in the same order.
 - **Container**: the root `Dockerfile` (Rust builder with cmake and libclang, then `debian:trixie-slim`);
-  `railway.json` sets the Dockerfile build, the `/health` healthcheck, and keeps the service awake.
+  the service's own settings on Railway name it, the `/health` healthcheck and the paths whose changes deploy.
 
 ### Routes
 
