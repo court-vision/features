@@ -14,8 +14,8 @@ use std::time::Instant;
 use flate2::read::GzDecoder;
 use serde_json::Value;
 
-use optimizer::stream_line::{check, matchup_line_by, LineRequest};
-use optimizer::stream_plan::Solvers;
+use optimizer::stream_line::{check, matchup_line_by, start, AfterLanes, LineRequest, Stage};
+use optimizer::stream_plan::{plan_streams_by, PlanRequest, Solvers, UNIT};
 
 const CORPUS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/corpus/stream_line.jsonl.gz");
 const CLOSE: f64 = 1e-6;
@@ -47,6 +47,16 @@ fn compare(python: &Value, rust: &Value) -> (Vec<&'static str>, Vec<&'static str
     let mut picks = differ(&["lanes", "line", "line_low", "streamed"]);
     picks.extend(["games", "low_games"].into_iter().filter(|k| !close(&python[k], &rust[k])));
     (level, picks)
+}
+
+/// Whether the plan behind the bottom of the band, which no lane shows, is as good as HiGHS's.
+fn level_bottom(req: &LineRequest) -> bool {
+    let plan = |job: &PlanRequest, solvers| plan_streams_by(job, solvers).unwrap();
+    let Stage::Lanes(job) = start(req, 0) else { return true };
+    let lanes = job.requests.iter().map(|job| plan(job, Solvers::OursThenHighs)).collect();
+    let AfterLanes::Low(low) = job.after_lanes(req, lanes) else { return true };
+    let (ours, highs) = (plan(&low.request, Solvers::OursThenHighs), plan(&low.request, Solvers::Highs));
+    ours.optimal == highs.optimal && ours.adds == highs.adds && (ours.value - highs.value).abs() < UNIT
 }
 
 #[test]
@@ -85,7 +95,10 @@ fn replay(solvers: Solvers) -> Vec<String> {
                 let rust = serde_json::to_value(&answer).unwrap();
                 lines += usize::from(!rust["line"].is_null());
                 lanes += answer.lanes.len();
-                let (level, picks) = compare(&case["expected"], &rust);
+                let (mut level, picks) = compare(&case["expected"], &rust);
+                if !picks.is_empty() && !level_bottom(&req) {
+                    level.push("line_low");
+                }
                 let list = if level.is_empty() { &mut others } else { &mut failures };
                 let off = [level, picks].concat();
                 if !off.is_empty() {

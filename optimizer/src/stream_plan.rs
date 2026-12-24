@@ -311,6 +311,7 @@ pub fn plan_streams_by(req: &PlanRequest, solvers: Solvers) -> Result<Plan, Plan
         return Ok(read_plan(req, &players, &keep_all, &rest, &lineup_seats, true, &considered));
     }
 
+    let mut time_left = req.time_limit;
     if solvers != Solvers::Highs {
         let started = Instant::now();
         // our solver counts its work and not the time, so a request with less than a second goes to HiGHS
@@ -324,9 +325,11 @@ pub fn plan_streams_by(req: &PlanRequest, solvers: Solvers) -> Result<Plan, Plan
         if solvers == Solvers::Ours {
             return Ok(read_plan(req, &players, &keep_all, &rest, &lineup_seats, false, &considered));
         }
+        let spent = started.elapsed().as_secs_f64();
+        time_left = (time_left - spent).max(0.0);
         tracing::info!(
             event = "stream_plan_to_highs",
-            ms = started.elapsed().as_secs_f64() * 1000.0,
+            ms = spent * 1000.0,
             spots,
             days = horizon,
             adds = req.adds,
@@ -491,7 +494,7 @@ pub fn plan_streams_by(req: &PlanRequest, solvers: Solvers) -> Result<Plan, Plan
         &cost,
         &integer,
         &start,
-        &Options { time_limit: req.time_limit, mip_rel_gap: 0.0, mip_abs_gap: 1.0 - 1e-6 },
+        &Options { time_limit: time_left, mip_rel_gap: 0.0, mip_abs_gap: 1.0 - 1e-6 },
     );
     if !out.feasible {
         return Ok(read_plan(req, &players, &keep_all, &rest, &lineup_seats, false, &considered));

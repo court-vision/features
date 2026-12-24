@@ -10,12 +10,12 @@ const PER_GAIN: usize = 60;
 const TRIES: usize = 6;
 
 impl Solver<'_> {
-    /// The plan bettered as far as one spot at a time goes, and what it is worth.
+    /// The plan bettered as far as one spot at a time goes, or the work allowed, and what it is worth.
     pub(super) fn polish(&mut self, mut plan: Vec<Held>) -> (Vec<Held>, i64) {
         let spots = self.p.spots;
         let mut worth = self.days.worth(&plan);
         let (mut spot, mut unchanged) = (0, 0);
-        while unchanged < spots {
+        while unchanged < spots && !self.work.is_spent() {
             unchanged += 1;
             if let Some(better) = self.replan(&plan, spot) {
                 let new = self.days.worth(&better);
@@ -48,7 +48,7 @@ impl Solver<'_> {
     }
 
     /// The plan with this spot's run of players the best there is beside the others'. None when every
-    /// run tried breaks a rule.
+    /// run tried breaks a rule, or the work is spent.
     fn replan(&mut self, plan: &[Held], spot: usize) -> Option<Vec<Held>> {
         let (p, play) = (self.p, &self.play);
         let (days, n) = (p.days, play.n);
@@ -83,6 +83,9 @@ impl Solver<'_> {
 
         let mut barred: Vec<(usize, u16)> = Vec::new();
         for _ in 0..TRIES {
+            if self.work.is_spent() {
+                return None;
+            }
             self.work.spend(days * n * rungs * 3);
             // `stay[(d * rungs + a) * n + i]`: the best from day d on holding i that day with a adds left
             // after it; `switch[d * rungs + a]`: the same adding the best newcomer that day, and who he is

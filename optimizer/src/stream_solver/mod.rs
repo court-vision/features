@@ -42,6 +42,9 @@ const MAX_DAYS: usize = 63;
 pub(crate) const SLOTS: usize = 12;
 /// The most adds shared out among the spots when they can run out.
 const MOST_ADDS: usize = 32;
+/// The most cells in the largest table, by player, day and adds left: 16 MB. A wide league's whole
+/// season comes to half of it.
+const MOST_CELLS: usize = 2_000_000;
 /// Past this a plan's worth is too big for the ceiling, a sum of floats, to be trusted to `SLACK`.
 const TOO_BIG: f64 = 1e10;
 /// How far the ceiling may be off from rounding: a gap has to be this much under one to prove a plan.
@@ -110,7 +113,14 @@ impl Problem {
             && (1..=MAX_DAYS).contains(&self.days)
             && self.players.len() < NOBODY as usize
             && (self.adds_never_run_out() || self.adds <= MOST_ADDS as i64)
+            && self.cells() <= MOST_CELLS
             && (0..self.days).map(day).sum::<f64>() < TOO_BIG
+    }
+
+    /// How many cells the largest table has, a limited position taking a player's place.
+    fn cells(&self) -> usize {
+        let rows = if self.adds_never_run_out() { 1 } else { self.adds as usize + 1 };
+        (self.players.len() + self.room.len()) * self.days * rows
     }
 
     /// The limit on adds is no limit: every day could use all it allows.
