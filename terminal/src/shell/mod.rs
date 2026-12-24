@@ -316,6 +316,8 @@ struct Job {
     waits: bool,
     /// The picture the cat is at, once it is out.
     cat: Option<usize>,
+    /// How many cats are on the court (`cat cat cat`).
+    cats: usize,
     /// Someone counts the cat's beats ([`cat::play`]).
     beating: bool,
     interrupt: Interrupt,
@@ -1187,6 +1189,7 @@ impl Core {
                 settled: Mark::END,
                 waits: false,
                 cat: None,
+                cats: 1,
                 beating: false,
                 interrupt: Interrupt::Cancel,
                 ask: None,
@@ -1258,7 +1261,7 @@ impl Core {
             let Some((_, beat)) = st.door.filter(|d| d.0 == visit) else {
                 return false;
             };
-            let on = cat::court(st.cols, st.rows, 2).is_some_and(|w| beat < cat::both_ways(w));
+            let on = cat::court(st.cols, st.rows, 2, 1).is_some_and(|w| beat < cat::both_ways(w));
             st.door = on.then_some((visit, beat + 1));
             st.frame();
             on
@@ -2100,6 +2103,7 @@ impl State {
     /// The cat, under a command that waits for an answer or at the door, where the screen has room
     /// for it beside the `taken` rows it shows.
     fn cat_rows(&self, taken: usize) -> Vec<Row> {
+        let cats = self.job.as_ref().map_or(1, |j| j.cats);
         let beat = match &self.job {
             Some(j) => j.cat.filter(|_| j.waits && j.ask.is_none()),
             // Before its first beat nobody knows that anything may move.
@@ -2108,8 +2112,8 @@ impl State {
         let Some(beat) = beat else {
             return vec![];
         };
-        match cat::court(self.cols, self.rows, taken) {
-            Some(w) => rows(&paint(&cat::doc(beat, w), self.cols)),
+        match cat::court(self.cols, self.rows, taken, cats) {
+            Some(w) => rows(&paint(&cat::doc(beat, w, cats), self.cols)),
             None => vec![],
         }
     }
@@ -2461,6 +2465,15 @@ impl Cx {
         if let Some(ms) = plays {
             self.beside(cat::play(self.clone(), ms));
         }
+    }
+
+    /// How many cats come out while it waits, where it isn't one.
+    fn brings(&self, cats: usize) {
+        self.core.update(|st| {
+            if let Some(j) = st.job.as_mut().filter(|j| j.token == self.token) {
+                j.cats = cats;
+            }
+        });
     }
 
     /// The cat's next picture, if the command still waits; else it is gone.

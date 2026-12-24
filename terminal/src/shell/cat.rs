@@ -7,6 +7,9 @@
 //! ([`Cx::wait`]). It comes out only once the wait is a long one, and goes the moment the answer is
 //! in: no command is ever held back for it. It also greets you when you open the terminal
 //! ([`greet`], James the same day), under a prompt that is yours to type on all the while.
+//!
+//! `cat cat` plays it for as long as you like, and every `cat` more sends out one more cat, a little
+//! behind the one before it (James, 2026-12-24).
 
 use std::rc::Rc;
 
@@ -56,8 +59,14 @@ const LAND: i32 = 2;
 const PARTY: i32 = 17;
 const FETCH: i32 = 4;
 const TURN: i32 = 4;
-/// The beat of the party the mouse comes back at.
-const SNEAKS: i32 = 3;
+
+/// Several cats: how many beats after the one before it each scores, and how many cells apart they
+/// celebrate. The first to score goes furthest from the rim, so that the ones after it have room to
+/// land, and it is the first again on the way back.
+const GAP: i32 = 12;
+const APART: i32 = 12;
+/// The cells of a run on a court made wider for them.
+const SPRINT: i32 = 24;
 
 /// The basket at the end the cat runs to, seen at an angle (James's drawing, 2026-12-23): the
 /// backboard's top and bottom slope away, and the rim hangs in front of its near half. The net goes
@@ -90,6 +99,7 @@ const LEGS: [&str; 4] = ["    / \\    ", "    |\\     ", "    >|     ", "    /| 
 const TAILS: [&str; 4] = ["_.-", "-~-", "'-.", "-~-"];
 const EARS: &str = "    /\\_/\\  ";
 const FACE: &str = "   (=•.•=) ";
+const GLAD: &str = "   (=^.^=) ";
 const LEAPS: Pose = [
     "    /\\_/\\ ●",
     "   (=•o•=)/",
@@ -145,10 +155,14 @@ struct Court {
 }
 
 impl Court {
-    fn new(w: u16, back: bool) -> Court {
+    fn new(w: u16) -> Court {
         let w = i32::from(w);
         let cells = vec![(' ', Style::default()); w as usize * ROWS];
-        Court { w, back, cells }
+        Court {
+            w,
+            back: false,
+            cells,
+        }
     }
 
     fn put(&mut self, x: i32, y: i32, c: char, style: Style) {
@@ -173,7 +187,7 @@ impl Court {
         }
     }
 
-    fn pose(&mut self, x: i32, y: i32, pose: &Pose) {
+    fn pose(&mut self, x: i32, y: i32, pose: &Pose, coat: Style) {
         for (r, row) in pose.iter().enumerate() {
             // Nothing behind the cat shows through it.
             let from = row.len() - row.trim_start().len();
@@ -182,7 +196,7 @@ impl Court {
                     '●' => orange(),
                     // Whiskers.
                     '=' => tone::mid(),
-                    _ => tone::bold(),
+                    _ => coat,
                 };
                 self.put(x + (from + i) as i32, y + r as i32, c, style);
             }
@@ -203,14 +217,14 @@ impl Court {
         self.put(x, y, '●', orange());
     }
 
-    /// The floor and both baskets. The one ahead: how its net hangs, and the points its backboard
-    /// lights up with.
-    fn stage(&mut self, net: usize, points: bool) {
+    /// The floor, and the baskets at both ends.
+    fn stage(&mut self, ends: [End; 2]) {
         for x in 0..self.w {
             self.put(x, FLOOR, '─', tone::dim());
         }
-        for (far, net, points) in [(true, 0, false), (false, net, points)] {
-            self.back ^= far;
+        for (back, end) in [false, true].into_iter().zip(ends) {
+            self.back = back;
+            let points = end.party.then(|| format!("+{}", 2 * end.scored));
             let left = self.w - BOARD;
             for (y, row) in BASKET.iter().enumerate() {
                 for (x, c) in row.chars().enumerate().filter(|(_, c)| *c != ' ') {
@@ -218,7 +232,7 @@ impl Court {
                     // The square on the board goes where the points are.
                     let square = (RIM - 2..RIM).contains(&y) && (4..=6).contains(&x);
                     let style = match (x, y) {
-                        _ if square && points => continue,
+                        _ if square && end.party => continue,
                         (0..=3, RIM_BACK) | (0..=4, RIM) => orange(),
                         _ if y > RIM + 1 => tone::dim(),
                         _ => tone::mid(),
@@ -229,16 +243,15 @@ impl Court {
             for x in POLE {
                 self.put(left + x, FLOOR, '┴', tone::dim());
             }
-            for (y, row) in NETS[net].iter().enumerate() {
+            for (y, row) in NETS[end.net].iter().enumerate() {
                 for (x, c) in row.chars().enumerate().filter(|(_, c)| *c != ' ') {
                     self.put(left + x as i32, RIM + 1 + y as i32, c, tone::dim());
                 }
             }
-            if points {
+            if let Some(points) = points {
                 let style = tone::up().add_modifier(Modifier::BOLD);
-                self.say(left + 4, RIM - 2, "+2", style);
+                self.say(left + 4, RIM - 2, &points, style);
             }
-            self.back ^= far;
         }
     }
 
@@ -256,6 +269,16 @@ impl Court {
         })
         .collect()
     }
+}
+
+/// What the cats have done to the basket at one end.
+#[derive(Clone, Copy, Default)]
+struct End {
+    /// How its net hangs.
+    net: usize,
+    /// How many have scored there and not left yet, and whether any still celebrates.
+    scored: usize,
+    party: bool,
 }
 
 /// The same stroke seen from the other side.
@@ -294,24 +317,30 @@ pub async fn play(cx: Cx, patience: u32) {
     }
 }
 
-/// `cat cat`: the cat until ⌃C. Into a pipe, or on a screen that keeps still, one picture of it.
-pub async fn show(cx: &Cx) {
+/// `cat cat`: the cat until ⌃C, and one more for every `cat` after that. Into a pipe, or on a screen
+/// that keeps still, one picture of it.
+pub async fn show(cx: &Cx, cats: usize) {
     let (cols, rows) = cx.st(|s| (s.cols, s.rows));
-    let Some(w) = court(cols, rows, 1) else {
+    let Some(w) = court(cols, rows, 1, cats) else {
         let room = format!("{} columns and {} rows", NARROW + SIDES, ROWS + 2);
         return cx.print(vec![note(format!("the cat needs a bigger court: {room}"))]);
     };
     if cx.batch() || cx.call("beat", json!({ "ms": 0 })).await.is_err() {
-        return cx.print(doc(dunk(w), w));
+        return cx.print(doc(dunk(w, cats), w, cats));
     }
+    cx.brings(cats);
     cx.live_for(vec![note("⌃C stops")], Mark::END, Some(0));
     std::future::pending().await
 }
 
-/// How wide a court a screen of this size has room for under what is shown already; None: the
-/// words alone.
-pub fn court(cols: u16, rows: u16, shown: usize) -> Option<u16> {
-    let w = cols.saturating_sub(SIDES).min(WIDE);
+/// How wide a court a screen of this size has room for under what is shown already, wider the more
+/// cats there are; None: the words alone.
+pub fn court(cols: u16, rows: u16, shown: usize, cats: usize) -> Option<u16> {
+    // What a court has besides the run, and besides the places they celebrate at.
+    let rest = i32::from(WIDE) - reach(i32::from(WIDE)) + SPRINT;
+    let more = (cats.min(usize::from(cols)) as i32 - 1) * APART;
+    let wide = i32::from(WIDE).max(if more > 0 { rest + more } else { 0 });
+    let w = cols.saturating_sub(SIDES).min(wide as u16);
     (w >= NARROW && shown + ROWS < usize::from(rows)).then_some(w)
 }
 
@@ -320,8 +349,14 @@ pub fn court(cols: u16, rows: u16, shown: usize) -> Option<u16> {
 fn run(w: i32) -> (i32, i32, i32) {
     let hangs = w - BOARD - REACH;
     let starts = w - CAT - (hangs - BACK);
-    let beats = ((hangs - LEAP - starts) as f32 / STRIDE).ceil() as i32;
+    let beats = (reach(w) as f32 / STRIDE).ceil() as i32;
     (hangs, starts, beats)
+}
+
+/// How many cells the run is, from where a cat starts to where it takes off.
+fn reach(w: i32) -> i32 {
+    let hangs = w - BOARD - REACH;
+    hangs - LEAP - (w - CAT - (hangs - BACK))
 }
 
 /// How many beats one way takes on a court this wide; twice that is the loop.
@@ -330,38 +365,153 @@ fn one_way(w: u16) -> usize {
     (runs + FLY + HANG + LAND + PARTY + FETCH + TURN) as usize
 }
 
-/// The beat the ball goes through the net at.
-fn dunk(w: u16) -> usize {
-    (run(i32::from(w)).2 + FLY + 1) as usize
+/// The beat the ball goes through the net at. With more cats than one, the next time around: they
+/// are all on the court by then.
+fn dunk(w: u16, cats: usize) -> usize {
+    let way = cat_at(0, w, 0, cats);
+    let loops = if cats > 1 { both_ways(w) } else { 0 };
+    loops + (run(i32::from(w)).2 - way.trots() + FLY + 1) as usize
+}
+
+/// One cat on one way down the court.
+struct Way {
+    /// It runs to the left.
+    back: bool,
+    /// The beat of this way; below 0, it is still running in from off the court.
+    t: i32,
+    /// How far from the rim it goes to celebrate, past where it lands: room for the ones behind it.
+    off: i32,
+}
+
+/// Where a cat is in its way: the beat of each part, below 0 until the part starts.
+struct Parts {
+    fly: i32,
+    hang: i32,
+    land: i32,
+    trot: i32,
+    party: i32,
+    fetch: i32,
+    turn: i32,
+}
+
+impl Way {
+    /// How many beats it trots away from the rim: as many as its next run is shorter by.
+    fn trots(&self) -> i32 {
+        (self.off as f32 / STRIDE) as i32
+    }
+
+    /// How many beats its run takes.
+    fn runs(&self, w: i32) -> i32 {
+        run(w).2 - self.trots()
+    }
+
+    fn parts(&self, w: i32) -> Parts {
+        let fly = self.t - self.runs(w);
+        let hang = fly - FLY;
+        let land = hang - HANG;
+        let trot = land - LAND;
+        let party = trot - self.trots();
+        let fetch = party - PARTY;
+        let turn = fetch - FETCH;
+        Parts {
+            fly,
+            hang,
+            land,
+            trot,
+            party,
+            fetch,
+            turn,
+        }
+    }
+}
+
+/// The `n`th of the cats at beat `t` of the loop they are all in.
+fn cat_at(t: usize, w: u16, n: usize, cats: usize) -> Way {
+    let (way, both) = (one_way(w) as i32, both_ways(w) as i32);
+    // A whole number of strides, so that all of them keep their distance.
+    let last = cats as i32 - 1;
+    let off = |n: i32| (last * APART).min(reach(i32::from(w))) * (last - n) / last.max(1) / 3 * 3;
+    let mut cat = Way {
+        back: false,
+        t: 0,
+        off: off(n as i32),
+    };
+    let first = Way { off: off(0), ..cat };
+    // They score one after another, and a crowd closes up until it fills the loop.
+    let gap = (both / cats as i32).min(GAP);
+    let late = n as i32 * gap - (first.trots() - cat.trots());
+    let t = t as i32 - late;
+    let t = if t < 0 { t } else { t % both };
+    cat.back = t >= way;
+    cat.t = if t < 0 { t } else { t % way };
+    cat
 }
 
 /// The court at beat `t`, a row at a time.
-fn frame(t: usize, w: u16) -> Vec<Vec<Seg>> {
-    let way = one_way(w);
-    let mut c = Court::new(w, (t / way) % 2 == 1);
-    draw(&mut c, (t % way) as i32);
+fn frame(t: usize, w: u16, cats: usize) -> Vec<Vec<Seg>> {
+    // As many as there are beats in the loop: any more would only stand in for one another.
+    let cats = cats.clamp(1, both_ways(w));
+    let ways: Vec<Way> = (0..cats).map(|n| cat_at(t, w, n, cats)).collect();
+    let mut c = Court::new(w);
+    for way in &ways {
+        c.back = way.back;
+        confetti(&mut c, way);
+    }
+    // One mouse, a step ahead of the first cat.
+    if let Some((x, back)) = mouse(c.w, &ways[0]) {
+        c.back = ways[0].back ^ back;
+        c.mouse(x, ways[0].t);
+    }
+    c.stage(ends(c.w, &ways));
+    // The first is in front of the ones behind it.
+    for (n, way) in ways.iter().enumerate().rev() {
+        c.back = way.back;
+        draw(&mut c, way, coat(n));
+    }
     c.rows()
 }
 
 /// The picture as printed, two cells in like the line it plays under.
-pub(super) fn doc(t: usize, w: u16) -> Doc {
-    let rows = frame(t, w).into_iter();
+pub(super) fn doc(t: usize, w: u16, cats: usize) -> Doc {
+    let rows = frame(t, w, cats).into_iter();
     rows.map(|row| Block::Line([vec![plain("  ")], row].concat()))
         .collect()
 }
 
-/// How far the cat has run at beat `t` of its run.
-fn ran(t: i32) -> i32 {
-    (t as f32 * STRIDE) as i32
+/// Each cat its own color, so that you can tell them apart as they pass.
+fn coat(n: usize) -> Style {
+    let coats = [tone::plain(), tone::warn(), tone::acc(), tone::live()];
+    coats[n % coats.len()].add_modifier(Modifier::BOLD)
 }
 
-/// Where the mouse is at beat `t` of one way, and whether it is on its way back already (it is then
+/// The baskets to the right and to the left, after what the cats have done at each.
+fn ends(w: i32, ways: &[Way]) -> [End; 2] {
+    let mut ends = [End::default(); 2];
+    for way in ways {
+        let end = &mut ends[usize::from(way.back)];
+        let p = way.parts(w);
+        let swings = [0, 1, 2, 3, 0, 3, 0];
+        let net = usize::try_from(p.hang).ok().and_then(|i| swings.get(i));
+        end.net = net.copied().filter(|n| *n > 0).unwrap_or(end.net);
+        end.scored += usize::from(p.trot >= 0);
+        end.party |= p.trot >= 0 && p.fetch < 0;
+    }
+    ends
+}
+
+/// How far the cat has run at beat `t` of its run.
+fn ran(t: i32) -> i32 {
+    (t as f32 * STRIDE).floor() as i32
+}
+
+/// Where the mouse is on the first cat's way, and whether it is on its way back already (it is then
 /// placed as the next way sees it). It keeps just ahead of the cat, is off the court while the cat
 /// is at the basket, and slips back past the party to where the next chase starts.
-fn mouse(w: i32, t: i32) -> Option<(i32, bool)> {
-    let (_, starts, runs) = run(w);
+fn mouse(w: i32, way: &Way) -> Option<(i32, bool)> {
+    let (t, runs, starts) = (way.t, way.runs(w), run(w).1 + way.off);
     let ahead = |t| starts + ran(t) + CAT + (AHEAD - t / 4).max(CLOSE);
-    let back = t - (runs + FLY + HANG + LAND + SNEAKS);
+    // It is there as the cat turns around.
+    let back = way.parts(w).turn + (ahead(0) + MOUSE + SCURRY - 1) / SCURRY;
     if back >= 0 {
         return Some(((back * SCURRY - MOUSE).min(ahead(0)), true));
     }
@@ -372,50 +522,48 @@ fn mouse(w: i32, t: i32) -> Option<(i32, bool)> {
     (x < w).then_some((x, false))
 }
 
-fn draw(c: &mut Court, t: i32) {
-    let (hangs, starts, runs) = run(c.w);
+fn draw(c: &mut Court, way: &Way, coat: Style) {
+    let (hangs, starts, _) = run(c.w);
+    let t = way.t;
     let takes_off = hangs - LEAP;
     let lands = hangs - BACK;
     let basket = hangs + REACH + 2;
-    // Each part's own beat.
-    let fly = t - runs;
-    let hang = fly - FLY;
-    let land = hang - HANG;
-    let party = land - LAND;
-    let fetch = party - PARTY;
-    let turn = fetch - FETCH;
-
-    if (0..PARTY).contains(&party) {
-        confetti(c, party, lands + CAT / 2);
-    }
-    if let Some((x, back)) = mouse(c.w, t) {
-        c.back ^= back;
-        c.mouse(x, t);
-        c.back ^= back;
-    }
-    let swings = [0, 1, 2, 3, 0, 3, 0];
-    let net = usize::try_from(hang).map_or(0, |i| swings.get(i).copied().unwrap_or(0));
-    c.stage(net, (0..PARTY).contains(&party));
+    // Where it celebrates, waits for the ball and starts back from.
+    let spot = lands - way.off;
+    // The ball rolls after it, from where it fell to its feet.
+    let near = spot + CAT;
+    let rolls = |beat: i32, of: i32| basket - (basket - near) * beat.min(of) / of;
+    let after = way.trots() + PARTY + FETCH - 1;
+    let Parts {
+        fly,
+        hang,
+        land,
+        trot,
+        party,
+        fetch,
+        turn,
+    } = way.parts(c.w);
 
     if fly < 0 {
         // The run: the ball leaves the paw, meets the floor and comes back.
-        let x = (starts + ran(t)).min(takes_off);
-        let bounce = [1, 2, 3, 3, 2, 1][(t % 6) as usize];
+        let x = (starts + way.off + ran(t)).min(takes_off);
+        let bounce = [1, 2, 3, 3, 2, 1][t.rem_euclid(6) as usize];
         let paw = if bounce == 1 { "_/ " } else { "\\_ " };
-        let body = format!("{}(  {paw}  ", TAILS[(t / 2 % 4) as usize]);
-        c.pose(x, STANDS, &[EARS, FACE, &body, LEGS[(t % 4) as usize]]);
+        let body = format!("{}(  {paw}  ", TAILS[(t.div_euclid(2) & 3) as usize]);
+        let legs = LEGS[(t & 3) as usize];
+        c.pose(x, STANDS, &[EARS, FACE, &body, legs], coat);
         c.ball(x + CAT, STANDS + bounce);
     } else if hang < 0 {
         // Up, with the ball over its head.
         let x = takes_off + (fly + 1) * LEAP / (FLY + 1);
-        c.pose(x, STANDS - (fly + 1).min(3), &LEAPS);
+        c.pose(x, STANDS - (fly + 1).min(3), &LEAPS, coat);
     } else if land < 0 {
         // Down through the rim, and a swing on it.
         let pose = match hang {
             0 | 1 => &SLAM,
             _ => &HANGS[(hang / 2 % 2) as usize],
         };
-        c.pose(hangs, RIM - 1, pose);
+        c.pose(hangs, RIM - 1, pose, coat);
         let falls = [
             RIM - 1,
             RIM + 1,
@@ -426,30 +574,55 @@ fn draw(c: &mut Court, t: i32) {
             FLOOR - 2,
         ];
         c.ball(basket, falls[hang as usize]);
-    } else if party < 0 {
-        c.pose(hangs - (land + 1) * BACK / LAND, STANDS, &LANDS);
+    } else if trot < 0 {
+        c.pose(hangs - (land + 1) * BACK / LAND, STANDS, &LANDS, coat);
         c.ball(basket, FLOOR - 1);
+    } else if party < 0 {
+        // Off to where it has room to celebrate, looking where it goes.
+        let x = lands - ran(trot);
+        let body = format!("{}(  \\_   ", TAILS[(trot / 2 % 4) as usize]);
+        c.back = !c.back;
+        let pose = [EARS, GLAD, &body, LEGS[(trot % 4) as usize]];
+        c.pose(c.w - CAT - x, STANDS, &pose, coat);
+        c.back = !c.back;
+        c.ball(rolls(trot, after), FLOOR - 1);
     } else if fetch < 0 {
         let up = party / 2 % 2 == 0;
-        c.pose(lands, STANDS - i32::from(up), &CHEERS[usize::from(!up)]);
+        c.pose(
+            spot,
+            STANDS - i32::from(up),
+            &CHEERS[usize::from(!up)],
+            coat,
+        );
         let bounce = [1, 1, 0, 0, 1].get(party as usize).unwrap_or(&0);
-        c.ball(basket, FLOOR - 1 - bounce);
+        match way.off {
+            0 => c.ball(basket, FLOOR - 1 - bounce),
+            _ => c.ball(rolls(trot, after), FLOOR - 1),
+        }
     } else if turn < 0 {
-        // The ball rolls to it, and it turns around with it.
-        c.pose(lands, STANDS, &WAITS);
-        let near = lands + CAT;
-        c.ball(basket - (basket - near) * fetch / (FETCH - 1), FLOOR - 1);
+        // The ball is there, and it turns around with it.
+        c.pose(spot, STANDS, &WAITS, coat);
+        let x = match way.off {
+            0 => rolls(fetch, FETCH - 1),
+            _ => rolls(trot, after),
+        };
+        c.ball(x, FLOOR - 1);
     } else {
-        c.pose(lands, STANDS, if turn == 0 { &HOLDS } else { &STARES });
+        c.pose(spot, STANDS, if turn == 0 { &HOLDS } else { &STARES }, coat);
         if turn > 0 {
             let look = tone::warn().add_modifier(Modifier::BOLD);
-            c.put(lands + CAT / 2 + 1, STANDS - 1, '!', look);
+            c.put(spot + CAT / 2 + 1, STANDS - 1, '!', look);
         }
     }
 }
 
-/// Falls around the cat (its middle at `mid`) while it celebrates.
-fn confetti(c: &mut Court, t: i32, mid: i32) {
+/// Falls around a cat while it celebrates.
+fn confetti(c: &mut Court, way: &Way) {
+    let t = way.parts(c.w).party;
+    if !(0..PARTY).contains(&t) {
+        return;
+    }
+    let mid = run(c.w).0 - BACK - way.off + CAT / 2;
     let looks = [
         tone::up(),
         tone::warn(),
@@ -477,12 +650,11 @@ mod tests {
 
     fn text(t: usize, w: u16) -> Vec<String> {
         let row = |r: &Vec<Seg>| r.iter().map(|s| s.text.as_str()).collect::<String>();
-        frame(t, w).iter().map(row).collect()
+        frame(t, w, 1).iter().map(row).collect()
     }
 
     /// The first cell of its ears.
-    fn ears(t: usize, w: u16) -> i32 {
-        let rows = text(t, w);
+    fn ears(rows: &[String]) -> i32 {
         let at = |r: &String| r.find("/\\_/\\").map(|b| r[..b].chars().count() as i32);
         rows.iter().find_map(at).expect("a cat")
     }
@@ -497,7 +669,7 @@ mod tests {
                 assert!(there.iter().all(|r| r.chars().count() == usize::from(w)));
                 assert_eq!(there.concat().matches('●').count(), 1, "{t}: {there:#?}");
                 // It never leaves the court, and never skips across it, the turn and the loop's end included.
-                let step = (ears((t + 1) % (2 * way), w) - ears(t, w)).abs();
+                let step = (ears(&text((t + 1) % (2 * way), w)) - ears(&there)).abs();
                 assert!(step <= 5, "{t} of {way} on {w}: {step}");
                 // The same thing the other way.
                 let back = text(t + way, w);
@@ -509,7 +681,7 @@ mod tests {
                     assert_eq!(back, seen);
                 }
             }
-            assert!(text(dunk(w), w)[RIM as usize + 1].contains('●'));
+            assert!(text(dunk(w, 1), w)[RIM as usize + 1].contains('●'));
         }
     }
 
@@ -518,7 +690,15 @@ mod tests {
         for w in NARROW..=WIDE {
             let (_, starts, runs) = run(i32::from(w));
             let way = one_way(w) as i32;
-            let ran_from = |t| mouse(i32::from(w), t).expect("a mouse").0;
+            let seen = |t| {
+                let alone = Way {
+                    back: false,
+                    t,
+                    off: 0,
+                };
+                mouse(i32::from(w), &alone)
+            };
+            let ran_from = |t| seen(t).expect("a mouse").0;
             // Ahead of the cat and of its ball all the way down the court, and never far.
             for t in 0..runs {
                 let gap = ran_from(t) - (starts + ran(t) + CAT);
@@ -527,23 +707,102 @@ mod tests {
             }
             // Gone while the cat hangs from the rim and lands.
             for t in runs + FLY + 5..runs + FLY + HANG + LAND {
-                assert_eq!(mouse(i32::from(w), t), None, "{t} on {w}");
+                assert_eq!(seen(t), None, "{t} on {w}");
             }
             // Back where the next chase starts, waiting to be seen.
             for t in way - TURN..way {
-                assert_eq!(mouse(i32::from(w), t), Some((ran_from(0), true)));
+                assert_eq!(seen(t), Some((ran_from(0), true)));
                 assert_eq!(text(t as usize, w).concat().matches("<•__)").count(), 1);
             }
         }
     }
 
+    /// The `n`th of the cats alone on the court, as it is among the others.
+    fn only(t: usize, w: u16, n: usize, cats: usize) -> Vec<String> {
+        let way = cat_at(t, w, n, cats);
+        let mut c = Court::new(w);
+        c.back = way.back;
+        draw(&mut c, &way, coat(n));
+        let row = |r: &Vec<Seg>| r.iter().map(|s| s.text.as_str()).collect::<String>();
+        c.rows().iter().map(row).collect()
+    }
+
+    #[test]
+    fn each_cat_runs_a_little_behind_the_one_before_it() {
+        for cats in 2..=6 {
+            for w in [NARROW, 60, WIDE, court(250, 40, 1, cats).unwrap()] {
+                let both = both_ways(w);
+                let gap = (both / cats).min(GAP as usize);
+                let scored = |n: usize| {
+                    let hangs = |t: &usize| cat_at(*t, w, n, cats).parts(i32::from(w)).hang == 0;
+                    (0..both).find(hangs).expect("a dunk")
+                };
+                for n in 0..cats {
+                    // The first is there from the start, and every one of them scores in its turn.
+                    assert_eq!(scored(n), scored(0) + n * gap, "{n} of {cats} on {w}");
+                    let mut was = None;
+                    for t in 0..3 * both {
+                        let rows = only(t, w, n, cats);
+                        let on = rows.concat().contains("/\\_/\\");
+                        assert!(on || t < n * gap, "{n} of {cats} on {w} at {t}: {rows:#?}");
+                        let at = on.then(|| ears(&rows));
+                        // It never skips across the court, however it turns.
+                        if let (Some(at), Some(was)) = (at, was) {
+                            let step: i32 = at - was;
+                            assert!(step.abs() <= 5, "{n} of {cats} on {w} at {t}: {step}");
+                        }
+                        was = at;
+                    }
+                }
+                // Once they are all out, the loop closes.
+                for t in both..2 * both {
+                    let rows = frame(t, w, cats);
+                    assert!(
+                        rows.iter().flatten().map(|s| s.width()).sum::<usize>()
+                            == ROWS * usize::from(w)
+                    );
+                    assert_eq!(rows, frame(t + both, w, cats));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn cats_have_room_to_celebrate_side_by_side() {
+        for cats in 2..=6 {
+            let w = court(250, 40, 1, cats).unwrap();
+            let spot = |n| cat_at(0, w, n, cats).off;
+            for n in 1..cats {
+                assert_eq!(spot(n - 1) - spot(n), APART);
+            }
+            assert_eq!(spot(cats - 1), 0);
+        }
+        // All of them at once, and what they have scored between them.
+        let w = court(250, 40, 1, 3).unwrap();
+        let faces = |t| {
+            frame(t, w, 3)
+                .iter()
+                .flatten()
+                .map(|s| s.text.clone())
+                .collect::<String>()
+        };
+        let best = (0..both_ways(w)).map(faces).find(|f| f.contains("+6"));
+        assert_eq!(best.expect("three baskets").matches("/\\_/\\").count(), 3);
+    }
+
     #[test]
     fn a_court_needs_room() {
-        assert_eq!(court(80, 24, 1), Some(WIDE));
-        assert_eq!(court(56, 18, 1), Some(52));
-        assert_eq!(court(47, 24, 1), None);
-        assert_eq!(court(80, 9, 1), None);
-        assert_eq!(court(80, 18, 10), None);
+        assert_eq!(court(80, 24, 1, 1), Some(WIDE));
+        assert_eq!(court(56, 18, 1, 1), Some(52));
+        assert_eq!(court(47, 24, 1, 1), None);
+        assert_eq!(court(80, 9, 1, 1), None);
+        assert_eq!(court(80, 18, 10, 1), None);
+        // A crowd gets a longer one where there is room, and shares a short one.
+        assert_eq!(court(250, 24, 1, 1), Some(WIDE));
+        assert_eq!(court(250, 24, 1, 2), Some(82));
+        assert_eq!(court(250, 24, 1, 4), Some(106));
+        assert_eq!(court(80, 24, 1, 4), Some(WIDE));
+        assert_eq!(court(250, 24, 1, 5000), Some(246));
     }
 
     /// A shell whose `games` takes as long as the test says, with the cat's beats in its hands.
@@ -658,6 +917,36 @@ mod tests {
         t.keys("\x03");
         assert!(!out(&t));
         assert!(t.screen().contains(&"^C".to_string()));
+    }
+
+    #[test]
+    fn every_cat_more_is_one_more_cat() {
+        let cats = |line: &str| {
+            let mut t = no_teams();
+            t.host.hold("beat");
+            t.run(line);
+            beat(&mut t); // whether it may move
+            let mut most = 0;
+            for _ in 0..2 * one_way(WIDE) {
+                beat(&mut t);
+                most = most.max(t.screen().concat().matches("(=^").count());
+            }
+            most
+        };
+        assert_eq!(cats("cat cat"), 1);
+        assert_eq!(cats("cat cat cat"), 2);
+        assert_eq!(cats("cat cat CAT cat"), 3);
+
+        // Anything else after a cat is still one place too many.
+        let mut t = no_teams();
+        t.run("cat cat dog");
+        let all = t.all();
+        assert!(all.contains("one place at a time"), "{all}");
+
+        // More than could ever fit still play.
+        let mut t = no_teams();
+        t.run(&"cat ".repeat(400));
+        assert!(t.all().contains("/\\_/\\"));
     }
 
     #[test]
