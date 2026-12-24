@@ -87,9 +87,9 @@ const NODE_WEIGHTS: [f64; 16] = [
 pub const CATEGORY_VALUE_OFFSET: f64 = 25.0;
 pub const CATEGORY_VALUE_SCALE: f64 = 5.0;
 /// A pool whose spread is below this scores everyone 0 on that category (`category_rank._z_scores`).
-const DEGENERATE_SD: f64 = 1e-12;
+pub(crate) const DEGENERATE_SD: f64 = 1e-12;
 
-fn phi_normal(z: f64) -> f64 {
+pub(crate) fn phi_normal(z: f64) -> f64 {
     0.5 * (1.0 + erf(z / std::f64::consts::SQRT_2))
 }
 

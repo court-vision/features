@@ -5,59 +5,16 @@
 //! the same order, the same figures, and the same pickup and drop.
 
 use std::collections::{BTreeMap, HashMap};
-use std::io::Read;
 
 use chrono::NaiveDate;
-use fantasy::price::{Night, Projected, Source, Weights};
 use fantasy::stream::{answer, season_prices, Mode, SeasonRequest, StreamRequest, BAD};
-use flate2::read::GzDecoder;
-use serde::Deserialize;
 use serde_json::{json, Value};
 
-#[derive(Deserialize)]
-struct FixturePlayer {
-    team: String,
-    value: f64,
-    chance: BTreeMap<NaiveDate, f64>,
-}
+mod answers;
+mod prices;
 
-#[derive(Deserialize)]
-struct FixtureSource {
-    known_from: NaiveDate,
-    nights: BTreeMap<String, Vec<NaiveDate>>,
-    players: HashMap<i64, FixturePlayer>,
-}
-
-impl Source for FixtureSource {
-    fn known_from(&self) -> NaiveDate {
-        self.known_from
-    }
-
-    fn team_nights(&self, team: &str) -> &[NaiveDate] {
-        self.nights.get(team).map_or(&[][..], Vec::as_slice)
-    }
-
-    fn teams(&self) -> Vec<&str> {
-        self.nights.keys().map(String::as_str).collect()
-    }
-
-    fn projected(&self, player_id: i64, _weights: &Weights) -> Option<Projected> {
-        let p = self.players.get(&player_id)?;
-        let (value, chance) = (p.value, p.chance.clone());
-        Some(Projected {
-            team: Some(p.team.clone()),
-            on: Box::new(move |day| Night { value, chance: chance.get(&day).copied().unwrap_or(0.0) }),
-            per_game: value,
-        })
-    }
-}
-
-fn cases() -> Vec<Value> {
-    let path = format!("{}/tests/fixtures/stream_lists.json.gz", env!("CARGO_MANIFEST_DIR"));
-    let mut s = String::new();
-    GzDecoder::new(std::fs::File::open(&path).unwrap()).read_to_string(&mut s).unwrap();
-    serde_json::from_str(&s).unwrap()
-}
+use answers::one;
+use prices::{FixturePlayer, FixtureSource};
 
 fn close(a: &Value, b: &Value) -> bool {
     match (a.as_f64(), b.as_f64()) {
@@ -68,7 +25,7 @@ fn close(a: &Value, b: &Value) -> bool {
 
 #[test]
 fn every_list_and_swap_matches_the_backend() {
-    let cases = cases();
+    let cases = one::<Vec<Value>>("stream_lists.json.gz");
     assert_eq!(cases.len(), 600);
     let (mut players, mut swaps) = (0, 0);
     for (n, case) in cases.iter().enumerate() {
@@ -107,7 +64,7 @@ fn every_list_and_swap_matches_the_backend() {
 #[test]
 fn every_board_s_season_prices_match_the_backend() {
     let (mut priced, mut unpriced) = (0, 0);
-    for (n, case) in cases().iter().enumerate() {
+    for (n, case) in one::<Vec<Value>>("stream_lists.json.gz").iter().enumerate() {
         let req: SeasonRequest = serde_json::from_value(case["season"]["request"].clone()).unwrap();
         let source: FixtureSource = serde_json::from_value(case["source"].clone()).unwrap();
         let got = serde_json::to_value(season_prices(&req, Some(&source)).unwrap()).unwrap();

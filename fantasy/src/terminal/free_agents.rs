@@ -9,16 +9,16 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::macros::{free_agent, BASE_POSITIONS};
 use super::read::{health, refuse, who, DayTag, Read, WeekTag};
 use crate::adds::MatchupAdds;
+use crate::congestion::ESPN_POSITIONS;
 use crate::desk::market::{open_spots, FreeAgent, Gain, TeamGame, RANKED};
 use crate::desk::pool::{best_of, Drops};
 use crate::desk::view::{adds, schedulable};
 use crate::pickup_timing::one_day_target;
 use crate::week::grid::{round1, week_roster};
 use crate::week::source::{DayKind, WeekDay};
-use crate::week::terminal::{ShellPlayer, Who};
+use crate::week::terminal::{market_player, ShellPlayer, Who};
 use crate::Refused;
 
 /// `fa` with no count lists this many.
@@ -137,7 +137,7 @@ pub(super) fn free_agents(read: &Read, pool: &[FreeAgent], ask: &FreeAgentsAsk) 
     let first = weighed.first().and_then(|(_, g)| g.drop);
     let same = weighed.iter().all(|(_, g)| g.drop == first);
     let rows = weighed.iter().map(|(fa, g)| Row {
-        player: free_agent(fa),
+        player: market_player(fa),
         opp: day.and_then(|d| opponent(desk.facts.schedules.get(&fa.team)?, days.get(d)?)),
         day: day.map(|d| g.by_day.get(d).copied().unwrap_or(0.0)),
         week: g.week,
@@ -184,9 +184,9 @@ fn positions(asked: Option<&str>) -> Result<Vec<&'static str>, Refused> {
         match upper.as_str() {
             "G" => out.extend(["PG", "SG"]),
             "F" => out.extend(["SF", "PF"]),
-            one => match BASE_POSITIONS.iter().find(|p| **p == one) {
+            one => match ESPN_POSITIONS.iter().find(|p| **p == one) {
                 Some(p) => out.push(p),
-                None => return Err(refuse(format!("no position {word}: {}, G or F", BASE_POSITIONS.join(", ")))),
+                None => return Err(refuse(format!("no position {word}: {}, G or F", ESPN_POSITIONS.join(", ")))),
             },
         }
     }

@@ -10,19 +10,14 @@
 //! new cases: they pin these picks as the Python made them.
 
 use std::collections::BTreeSet;
-use std::io::Read;
 
 use fantasy::draft::Live;
 use fantasy::mock::{simulate, MockAnswer, MockRequest};
-use flate2::read::GzDecoder;
 use serde_json::{json, Value};
 
-fn load(name: &str) -> Value {
-    let path = format!("{}/tests/fixtures/{name}.json.gz", env!("CARGO_MANIFEST_DIR"));
-    let mut s = String::new();
-    GzDecoder::new(std::fs::File::open(&path).expect("fixture")).read_to_string(&mut s).expect("gzip");
-    serde_json::from_str(&s).expect("json")
-}
+mod answers;
+
+use answers::one;
 
 fn request(case: &Value) -> MockRequest {
     serde_json::from_value(case["request"].clone()).expect("the request reads")
@@ -34,7 +29,7 @@ fn run(name: &str, index: usize, case: &Value, live: Option<&Live>) -> MockAnswe
 
 /// Run every advance of one fixture; returns the reasons the Python's runs stopped for.
 fn check(name: &str) -> Vec<String> {
-    let fixture = load(name);
+    let fixture: Value = one(&format!("{name}.json.gz"));
     let live: Option<Live> = serde_json::from_value(fixture["live"].clone()).expect("the live rows read");
     let mut reasons = Vec::new();
     for (index, case) in fixture["cases"].as_array().unwrap().iter().enumerate() {
@@ -82,7 +77,7 @@ fn the_market_s_queue_drafts_the_python_s_draft() {
     assert_eq!(reasons.len(), 10);
     assert!(reasons.iter().any(|r| r == "end") && reasons.iter().any(|r| r == "my_turn"));
     // two rooms draft differently: the room is in the draw
-    let fixture = load("mock_market");
+    let fixture: Value = one("mock_market.json.gz");
     let cases = fixture["cases"].as_array().unwrap();
     assert_eq!(cases[0]["request"]["candidates"], cases[5]["request"]["candidates"]);
     assert_ne!(cases[0]["expected"]["picks"], cases[5]["expected"]["picks"]);
@@ -110,7 +105,7 @@ fn with_no_market_the_seats_draft_by_our_own_board() {
 /// makes. The second call is sent what the backend would send after writing the first's picks.
 #[test]
 fn a_room_advanced_in_two_calls_drafts_what_one_call_drafts() {
-    let fixture = load("mock_market");
+    let fixture: Value = one("mock_market.json.gz");
     let whole = request(&fixture["cases"][0]);
     let all = simulate(&whole, None).unwrap();
     assert!(all.stopped.is_none());
@@ -135,7 +130,7 @@ fn a_room_advanced_in_two_calls_drafts_what_one_call_drafts() {
 
 #[test]
 fn a_mock_the_backend_never_sends_is_refused() {
-    let fixture = load("mock_market");
+    let fixture: Value = one("mock_market.json.gz");
     let mut body = fixture["cases"][0]["request"].clone();
     body["candidates"] = Value::Null;
     let req: MockRequest = serde_json::from_value(body).unwrap();

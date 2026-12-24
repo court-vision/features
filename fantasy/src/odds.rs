@@ -1,5 +1,5 @@
 //! The rest of the season played many times: playoff, title and seed odds, projected wins, and a
-//! matchup's win chance (the backend's `league_projection.simulate` and `win_chance`).
+//! matchup's win chance.
 //!
 //! Each roster's projection carries a season-long error (`TEAM_SD`) and each matchup its own noise,
 //! whose spread grows with the points still to score (`WEEK_SD` of a typical week for a typical
@@ -9,8 +9,7 @@
 //! prototype's, not yet calibrated against this season's results.
 //!
 //! The runs draw a fixed number of numbers in a fixed order whatever the means are, so a move tested
-//! with the same seed changes the odds by what it changes, not by moving the dice. They are not
-//! numpy's draws: the same league gives odds within the runs' own noise of the Python's.
+//! with the same seed changes the odds by what it changes, not by moving the dice.
 
 use std::collections::HashMap;
 

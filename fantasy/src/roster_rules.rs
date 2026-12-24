@@ -50,12 +50,12 @@ pub fn roster_room(board: &LineupState) -> i64 {
 pub fn write_blocked(reason: Option<&str>) -> &'static str {
     match reason {
         Some("writes_disabled") => "Lineup changes from Court Vision are switched off right now.",
-        Some("no_credentials") => "Add your ESPN cookies in Manage Teams to edit your lineup here.",
+        Some("no_credentials") => "Add your ESPN cookies in Account to edit your lineup here.",
         Some("not_team_owner") => "The stored ESPN login doesn't own this team.",
         Some("no_scoring_period") => "ESPN hasn't opened today's lineup yet.",
         Some("provider_not_supported") => "Lineup editing is available for ESPN teams.",
         Some("provider_read_only") => "This Yahoo connection is read-only, so make lineup changes on Yahoo.",
-        Some("team_id_unresolved") => "Couldn't match this team on ESPN — check the team name in Manage Teams.",
+        Some("team_id_unresolved") => "Couldn't match this team on ESPN — check the team name in Account.",
         _ => "Lineup changes aren't available for this team right now.",
     }
 }

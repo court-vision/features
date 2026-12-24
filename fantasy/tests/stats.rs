@@ -9,40 +9,18 @@
 //! commit `fa0fdd3` is the last that has them), so `gen_stats.py` runs only against a checkout of
 //! that commit and nothing makes new cases: they pin these scores as the Python gave them.
 
-use std::io::Read;
-
 use fantasy::stats::{scores, StatsRequest, MAX_CATEGORIES, MAX_FIGURE, MAX_KEY_LEN, MAX_ROWS};
-use flate2::read::GzDecoder;
 use serde_json::{json, Value};
 
-fn load(name: &str) -> Value {
-    let path = format!("{}/tests/fixtures/{name}.json.gz", env!("CARGO_MANIFEST_DIR"));
-    let mut s = String::new();
-    GzDecoder::new(std::fs::File::open(&path).expect("fixture")).read_to_string(&mut s).expect("gzip");
-    serde_json::from_str(&s).expect("json")
-}
+mod answers;
 
-fn close(a: f64, b: f64) -> bool {
-    (a - b).abs() <= 1e-9 * a.abs().max(b.abs()).max(1.0)
-}
-
-/// The same JSON: numbers to the parity tolerance, everything else exactly.
-fn same(got: &Value, want: &Value) -> bool {
-    match (got, want) {
-        (Value::Number(a), Value::Number(b)) => close(a.as_f64().unwrap(), b.as_f64().unwrap()),
-        (Value::Array(a), Value::Array(b)) => a.len() == b.len() && a.iter().zip(b).all(|(x, y)| same(x, y)),
-        (Value::Object(a), Value::Object(b)) => {
-            a.len() == b.len() && a.iter().all(|(k, x)| b.get(k).is_some_and(|y| same(x, y)))
-        }
-        _ => got == want,
-    }
-}
+use answers::{one, same};
 
 const ROW_FIELDS: [&str; 6] = ["id", "values", "z", "score", "value", "matchup_value"];
 
 /// Run every case of one fixture; returns (cases, values checked).
 fn check(name: &str) -> (usize, usize) {
-    let fixture = load(name);
+    let fixture: Value = one(&format!("{name}.json.gz"));
     let cases = fixture["cases"].as_array().expect("cases");
     let mut checked = 0usize;
     let mut wrong: Vec<String> = Vec::new();

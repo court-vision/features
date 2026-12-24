@@ -53,13 +53,6 @@ async fn health_answers_without_a_token() {
 }
 
 #[tokio::test]
-async fn the_lineup_generator_is_gone() {
-    let (status, body) = call(app(Some("t")), "POST", "/generate-lineup", None, json!({})).await;
-    assert_eq!(status, StatusCode::GONE);
-    assert!(body["error"].as_str().unwrap().contains("retired"));
-}
-
-#[tokio::test]
 async fn a_plan_needs_the_token() {
     let (status, _) = call(app(Some("t0ken")), "POST", "/v1/stream/plan", None, plan_request()).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);

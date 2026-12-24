@@ -27,11 +27,10 @@ use engine::pyfloat;
 
 use crate::boards::Week;
 use crate::round;
+use crate::seat::{is_starting, seat};
 
 /// The five ESPN positions a player can be primary at.
 pub const ESPN_POSITIONS: [&str; 5] = ["PG", "SG", "SF", "PF", "C"];
-/// Lineup slots that hold no starter.
-pub const NON_STARTING_SLOTS: [&str; 4] = ["BE", "IR", "Rookie", ""];
 const VALUE_DECIMALS: usize = 1;
 /// What a sample is scaled to when the calendar can't say how long the season is.
 pub const DEFAULT_SEASON_WEEKS: i64 = 24;
@@ -147,7 +146,7 @@ pub fn active_slots(roster_slots: &[(String, i64)]) -> Vec<String> {
     let mut out = Vec::new();
     for (slot, count) in roster_slots {
         let name = slot.trim();
-        if NON_STARTING_SLOTS.contains(&name) {
+        if !is_starting(name) {
             continue;
         }
         for _ in 0..(*count).clamp(0, 64) {
@@ -179,24 +178,6 @@ fn seat_indices(player: &Player, slots: &[String]) -> Vec<usize> {
         .iter()
         .flat_map(|name| by_name.get(name.as_str()).cloned().unwrap_or_default())
         .collect()
-}
-
-fn seat(i: usize, seats: &[Vec<usize>], owner: &mut [Option<usize>], seen: &mut [bool]) -> bool {
-    for &j in &seats[i] {
-        if seen[j] {
-            continue;
-        }
-        seen[j] = true;
-        let free = match owner[j] {
-            None => true,
-            Some(holder) => seat(holder, seats, owner, seen),
-        };
-        if free {
-            owner[j] = Some(i);
-            return true;
-        }
-    }
-    false
 }
 
 /// The lineup that starts the most value: each player's seats, and who holds each seat.

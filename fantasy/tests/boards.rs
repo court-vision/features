@@ -4,22 +4,12 @@
 //! for the same facts (`gen_boards.py`). The port gives the same boards: every player in the same
 //! place, every number the same to the rounding the boards store.
 
-use std::io::Read;
-
 use fantasy::boards::{daily, standard, DailyRequest, Place, StandardRequest};
-use flate2::read::GzDecoder;
 use serde_json::Value;
 
-fn load(name: &str) -> Value {
-    let path = format!("{}/tests/fixtures/{name}.json.gz", env!("CARGO_MANIFEST_DIR"));
-    let mut s = String::new();
-    GzDecoder::new(std::fs::File::open(&path).expect("fixture")).read_to_string(&mut s).expect("gzip");
-    serde_json::from_str(&s).expect("json")
-}
+mod answers;
 
-fn close(a: f64, b: f64) -> bool {
-    (a - b).abs() <= 1e-9 * a.abs().max(b.abs()).max(1.0)
-}
+use answers::{close, one};
 
 fn same_place(got: &Place, want: &Value) -> bool {
     got.rank as u64 == want["rank"].as_u64().unwrap()
@@ -29,7 +19,7 @@ fn same_place(got: &Place, want: &Value) -> bool {
 }
 
 fn check_daily(name: &str, model: &str) {
-    let case = load(name);
+    let case: Value = one(&format!("{name}.json.gz"));
     let req: DailyRequest = serde_json::from_value(case["request"].clone()).expect("request");
     let answer = daily(&req).expect("an answer");
     let want = &case["expected"];
@@ -72,7 +62,7 @@ fn preseason_boards() {
 
 #[test]
 fn editor_ranks() {
-    let case = load("boards_standard");
+    let case: Value = one("boards_standard.json.gz");
     let req: StandardRequest = serde_json::from_value(case["request"].clone()).expect("request");
     let answer = standard(&req).expect("an answer");
     let want = &case["expected"];

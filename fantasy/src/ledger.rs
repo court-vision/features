@@ -19,6 +19,7 @@ use chrono::{Duration, NaiveDate};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::boards::{points_of, row_line};
 use crate::valuation::{check_categories, check_weights, Category, StatLine, Weights};
 use crate::{round, Refused};
 
@@ -181,24 +182,11 @@ pub struct LedgerAnswer {
 
 /// A one-game line from a stat row, with its double-double flags (`StatLine.from_game_row`).
 fn game_line(map: &BTreeMap<String, f64>) -> StatLine {
-    const ROW_KEYS: [&str; 13] =
-        ["pts", "reb", "ast", "stl", "blk", "tov", "fgm", "fga", "fg3m", "fg3a", "ftm", "fta", "min"];
-    let mut line = StatLine::default();
-    for key in ROW_KEYS {
-        if let Some(v) = map.get(key) {
-            line.set(key, *v);
-        }
-    }
-    line.set("gp", 1.0);
+    let mut line = row_line(map);
     let tens = ["pts", "reb", "ast", "stl", "blk"].iter().filter(|k| line.get(k) >= 10.0).count();
     line.set("dd", if tens >= 2 { 1.0 } else { 0.0 });
     line.set("td", if tens >= 3 { 1.0 } else { 0.0 });
     line
-}
-
-/// One game's points (`PointsScoring.score`: Python's `sum` over the weights in order).
-fn points_of(line: &StatLine, weights: &Weights) -> f64 {
-    engine::pyfloat::sum(weights.iter().filter(|(_, w)| *w != 0.0).map(|(k, w)| w * line.get(k)))
 }
 
 /// The lines summed field by field in order (`StatLine.sum`).

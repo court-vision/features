@@ -693,11 +693,6 @@ impl Shell {
         });
     }
 
-    /// The prompt's place (`/paint-beasts`), for the pane's head.
-    pub fn cwd(&self) -> Vec<String> {
-        self.core.st.borrow().cwd.clone().unwrap_or_default()
-    }
-
     // -----------------------------------------------------------------------
     // Keys
     // -----------------------------------------------------------------------

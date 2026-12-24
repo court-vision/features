@@ -2,9 +2,9 @@
 //! valued as what its lineups gain over the window, and the ones both sides gain from kept.
 //!
 //! A port of the backend's `services/league_moves.find_trades` search, built to give the same trades
-//! for the same input, to the last bit of every number. The reasoning is documented there; the
-//! comments here say only where the port has to take care to match it. Two places need care beyond
-//! following the code:
+//! for the same input, to the last bit of every number. The reasoning is documented there (as
+//! of backend commit `203c502`, the last that has it); the comments here say only where the port has
+//! to take care to match it. Two places need care beyond following the code:
 //!
 //! - Python's `sum()` of floats is compensated (Neumaier's, since 3.12), so every `sum()` there is
 //!   `py_sum` here, and a plain `+=` loop there is one here.

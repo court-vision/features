@@ -2,8 +2,9 @@
 //! streaming would pick up, with each matchup's adds.
 //!
 //! A port of the backend's `services/streaming_line.py` (`matchup_line` and what it calls), built to
-//! give the same line for the same input. The reasoning is documented there; the comments here say
-//! only where the port has to take care to match it.
+//! give the same line for the same input. The reasoning is documented there (as of backend
+//! commit `203c502`, the last that has it); the comments here say only where the port has to take
+//! care to match it.
 //!
 //! What the port adds is order: `matchup_line` solves one lane count after another and one matchup
 //! after another, but every lane count's plan depends only on the inputs, and so does every
@@ -31,10 +32,6 @@ pub const MIN_GAIN: f64 = 1.0;
 /// More matchups or lanes than any window asks for: the bounds on a request.
 pub const MAX_MATCHUPS: usize = 32;
 pub const MOST_LANES: i64 = 16;
-
-fn default_rehold() -> i64 {
-    2
-}
 
 fn default_max_lanes() -> i64 {
     MAX_LANES
@@ -85,7 +82,7 @@ pub struct LineRequest {
     pub free_agents: Vec<LineFreeAgent>,
     pub matchups: Vec<LineMatchup>,
     pub slot_counts: Vec<(i64, i64)>,
-    #[serde(default = "default_rehold")]
+    #[serde(default = "crate::stream_plan::default_rehold")]
     pub rehold_after: i64,
     #[serde(default = "default_max_lanes")]
     pub max_lanes: i64,

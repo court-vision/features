@@ -5,8 +5,8 @@
 //! the Week desk (the fantasy day, the games under way and how much of each is left, the live score
 //! of the current matchup). It names players by NBA id where it knows one, translates the league's
 //! scoring into the engine's stat keys, and sends the season calendar's week boundaries. It prices
-//! nobody: a player the engine has no projection of comes with the backend's stored-stats value as a
-//! fallback (`Fallback`), which retires with the stored averages (step 7).
+//! nobody: a player the engine has no projection of plays no games. Only the recorded leagues in the
+//! tests still send a value for one (`Fallback`).
 
 use std::collections::BTreeMap;
 

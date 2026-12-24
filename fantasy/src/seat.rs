@@ -63,7 +63,7 @@ pub fn lineup(players: &[(f64, &std::collections::BTreeSet<String>)], seats: &[S
     owner
 }
 
-fn seat(i: usize, fits: &[Vec<usize>], owner: &mut [Option<usize>], seen: &mut [bool]) -> bool {
+pub(crate) fn seat(i: usize, fits: &[Vec<usize>], owner: &mut [Option<usize>], seen: &mut [bool]) -> bool {
     for &j in &fits[i] {
         if seen[j] {
             continue;

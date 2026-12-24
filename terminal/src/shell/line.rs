@@ -27,11 +27,6 @@ impl Line {
         self.chars[..self.caret].iter().collect()
     }
 
-    /// The line after the caret.
-    pub fn after(&self) -> String {
-        self.chars[self.caret..].iter().collect()
-    }
-
     pub fn is_empty(&self) -> bool {
         self.chars.is_empty()
     }

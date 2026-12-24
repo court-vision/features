@@ -5,59 +5,17 @@
 //! with the case's engine, every player it prices counts his nights' expected points.
 
 use std::collections::{BTreeMap, HashMap};
-use std::io::Read;
 
 use chrono::NaiveDate;
 use fantasy::matchup::{answer, points_chance, MatchupRequest, BAD};
-use fantasy::price::{Night, Projected, Source, Weights};
-use flate2::read::GzDecoder;
-use serde::Deserialize;
+use fantasy::price::Source;
 use serde_json::{json, Value};
 
-#[derive(Deserialize)]
-struct FixturePlayer {
-    team: String,
-    value: f64,
-    chance: BTreeMap<NaiveDate, f64>,
-}
+mod answers;
+mod prices;
 
-#[derive(Deserialize)]
-struct FixtureSource {
-    known_from: NaiveDate,
-    nights: BTreeMap<String, Vec<NaiveDate>>,
-    players: HashMap<i64, FixturePlayer>,
-}
-
-impl Source for FixtureSource {
-    fn known_from(&self) -> NaiveDate {
-        self.known_from
-    }
-
-    fn team_nights(&self, team: &str) -> &[NaiveDate] {
-        self.nights.get(team).map_or(&[][..], Vec::as_slice)
-    }
-
-    fn teams(&self) -> Vec<&str> {
-        self.nights.keys().map(String::as_str).collect()
-    }
-
-    fn projected(&self, player_id: i64, _weights: &Weights) -> Option<Projected> {
-        let p = self.players.get(&player_id)?;
-        let (value, chance) = (p.value, p.chance.clone());
-        Some(Projected {
-            team: Some(p.team.clone()),
-            on: Box::new(move |day| Night { value, chance: chance.get(&day).copied().unwrap_or(0.0) }),
-            per_game: value,
-        })
-    }
-}
-
-fn cases() -> Vec<Value> {
-    let path = format!("{}/tests/fixtures/matchup_whatifs.json.gz", env!("CARGO_MANIFEST_DIR"));
-    let mut s = String::new();
-    GzDecoder::new(std::fs::File::open(&path).unwrap()).read_to_string(&mut s).unwrap();
-    serde_json::from_str(&s).unwrap()
-}
+use answers::one;
+use prices::{FixturePlayer, FixtureSource};
 
 /// The win chance is shown to 3 places; the port's error function is within 1.5e-7 of Python's.
 fn chance_close(got: &Value, want: &Value) -> bool {
@@ -96,7 +54,7 @@ fn same(n: usize, what: &str, got: &Value, want: &Value) {
 
 #[test]
 fn every_what_if_matches_the_backend() {
-    let cases = cases();
+    let cases = one::<Vec<Value>>("matchup_whatifs.json.gz");
     assert_eq!(cases.len(), 800);
     let (mut refused, mut moves, mut priced) = (0, 0, 0);
     for (n, case) in cases.iter().enumerate() {

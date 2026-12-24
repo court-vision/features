@@ -4,11 +4,14 @@ Compute-heavy work for [Court Vision](https://github.com/court-vision), served t
 Railway service) over Railway's private network on **port 8080**.
 
 Since the 2026-27 season this is **`optimizer/`**, Court Vision's optimizers in Rust: the **stream
-planner**, a port of the backend's `services/multi_stream_planner.plan_streams` that gives the same plan
+planner**, a port of the backend's old `services/multi_stream_planner.plan_streams` that gives the same plan
 for the same input, the **streaming line**, a port of `services/streaming_line.matchup_line` that
 solves a whole window's plans at once, and the **trade finder**, a port of the search in
-`services/league_moves.find_trades` that finds the same trades to the last bit. The Go lineup generator further down is a relic of Court Vision's origin:
-its code stays here, but nothing builds or runs it.
+`services/league_moves.find_trades` that finds the same trades to the last bit. The same binary serves
+the league math (**`fantasy/`**): the league projection, the boards, the move ledger, the day's lineup,
+the streamers, the matchup, the Draft lab, the category scores, the Week desk and the terminal's
+commands. The Go lineup generator further down is a relic of Court Vision's origin: its code stays here,
+but nothing builds, runs or calls it.
 
 Beside it is **`engine/`**, the pricing engine: one place that estimates what an NBA player will do, and
 knows nothing about fantasy. It is being built in steps (the "Pricing engine service" plan) and runs
@@ -25,8 +28,8 @@ here; see `terminal/README.md`.
 ## The optimizer (`optimizer/`)
 
 - **Language**: Rust (axum, tokio, serde)
-- **Solver**: [HiGHS](https://highs.dev) 1.15.0 through `highs-sys`, built from source: the release the
-  backend's `highspy` 1.15.1 wraps, so both sides run the same solver, single-threaded, from the same
+- **Solver**: [HiGHS](https://highs.dev) 1.15.0 through `highs-sys`, built from source: the release that
+  `highspy` 1.15.1 wraps, which the recorded plans were solved with, single-threaded, from the same
   start, on the same rows in the same order.
 - **Container**: the root `Dockerfile` (Rust builder with cmake and libclang, then `debian:trixie-slim`);
   `railway.json` sets the Dockerfile build, the `/health` healthcheck, and keeps the service awake.
@@ -39,7 +42,8 @@ here; see `terminal/README.md`.
 | `POST /v1/stream/plan` | `Authorization: Bearer $FEATURES_TOKEN` | `plan_streams`'s arguments in, its plan out. A refused input is a 400 with the planner's reason. |
 | `POST /v1/stream/line` | same | A window's players and free agents (each day's expected points, and a free agent's expected games) and its matchups in; each matchup's `matchup_line` out, every matchup and lane count solved side by side. |
 | `POST /v1/trades/find` | same | A league's rosters and free agents (each player's expected points on each window day he plays, and the seats he can fill) in; the trades both sides gain from, each side's own free-agent moves and the search's counts out, players named by their index in the request. |
-| `POST /generate-lineup` | none | 410 Gone: the lineup generator is retired |
+
+The pricing engine's and the league math's routes are in their own sections below.
 
 Every `/v1` route needs the shared token `FEATURES_TOKEN`, set on this service and on the api. Without
 it on this service, `/v1` answers 503: it never runs open. The api sends nothing without it either.
@@ -116,12 +120,9 @@ that doesn't have it yet. typestry refuses one that doesn't ([its rules](https:/
 
 ### How the backend uses it
 
-The rollout is the "Rust stream planner and trade finder" plan. For now the backend's Python still
-answers every request and asks this service the same question in the background:
-`services/optimizer_client.plan_streams` for the Week desk's lanes (step 1), `shadow_line` for the
-streaming line's whole window in one call (step 2), and `shadow_trades` for the Team desk's trade
-finder (step 3). Each logs `optimizer_parity` (endpoint `stream_plan`, `stream_line` or `trades_find`,
-the verdict, both timings) or `optimizer_shadow_failed`. Nothing a user sees depends on this service yet.
+The backend and the data platform ask this service and have no Python answer behind it: a question it
+can't answer is an error the desk shows (`PRICING_UNAVAILABLE`). The Python that the three optimizers are
+ports of was deleted in backend commit `6b2fcf6`; `203c502` is the last that has it.
 
 ### Parity
 
@@ -132,14 +133,8 @@ the calls to `matchup_line` among them, and more with protected and injured play
 under 1 and waiver claims. `trade_find.jsonl.gz` holds every call to `find_trades` in its own tests and
 48 seeded leagues of 4 to 12 teams, with the search's raw floats as Python added them up.
 `tests/corpus.rs`, `tests/line_corpus.rs` and `tests/trade_corpus.rs` replay every one and fail on any
-difference (`cargo run --release --example trade_bench` times the trade searches against Python's
-recorded times). Regenerate them from the backend whenever the Python planner, line or trade finder
-changes:
-
-```bash
-# from backend/
-python scripts/dump_optimizer_corpus.py ../features/optimizer/tests/corpus/
-```
+difference. They are frozen: the Python that answered them is deleted, and so is the script that recorded
+them (`scripts/dump_optimizer_corpus.py`, in backend commit `203c502`).
 
 ### Run and test
 
@@ -506,8 +501,7 @@ Rust" plan. The backend sends one **league request** (`fantasy/src/request.rs`),
 read: the league's scoring as weights on the engine's stat keys (and `min`), its lineup slots, the
 season calendar's week boundaries, the matchups (periods, schedule, the live score of the current one),
 standings, rosters with their ESPN slots, free agents, today's games under way, and the seed of the
-season's runs. Players are named by NBA id; one the engine doesn't project comes with the backend's
-stored-stats value as a `fallback`.
+season's runs. Players are named by NBA id; one the engine doesn't project plays no games.
 
 The crate prices every player in process from the engine's newest state (`price.rs`): each of his
 team's nights from the schedule the engine reads (`nba.games`), at the engine's line under the
@@ -530,7 +524,7 @@ Each answer adds `engine` (the state it was priced from: `version`, `as_of`, `bu
 `stored_run`) and `ms`. A request the backend never sends is a 400 `LEAGUE_BAD_REQUEST`, a body that
 doesn't parse as the request included (JSON `{"error", "code"}`, never axum's plain-text 422); a window or
 move the league can't take is a 422 with the backend's own code (`LEAGUE_VALUES_*`, `LEAGUE_MOVE_*`);
-without an engine state, 503, and the backend answers from its Python. Logs: `league_projection`,
+without an engine state, 503. Logs: `league_projection`,
 `league_values`, `league_move`, `league_trades` (with `ms`, `waited_ms`, teams, players, runs, the
 state's version) and `league_line` (with `priced_ms`, matchups, solves, players, free agents, days).
 The line's and the trades' days are the engine's nights: a day's points are that night's line under
@@ -542,11 +536,14 @@ backend's Python by `fantasy/tests/fixtures/gen_parity.py` with the request and 
 the Python read. Every number matches to the rounding the desks show, except what the runs draw
 (odds within 0.03, projected wins within 0.2 of numpy's draws). The same fixtures carry three trade
 searches and a streaming line per league, which `optimizer/tests/league_parity.rs` checks: the trades
-and the lines exactly as Python found them, and the line's request day for day. To refresh after a
-change to the Python, from `fantasy/`:
+and the lines exactly as Python found them, and the line's request day for day.
+
+**These fixtures are frozen**, and so are the boards', the ledger's, the day's, the streamers' and the
+matchup's below: they are whole answers of the backend's Python, which is deleted. The last backend commit
+with what each script imports is `99bf8af` for `gen_boards.py` and `gen_ledger.py`, and `203c502` for
+`gen_parity.py`, `gen_day.py`, `gen_stream.py` and `gen_matchup.py`.
 
 ```bash
-BACKEND=../../backend python tests/fixtures/gen_parity.py   # the backend's virtualenv
 cargo test --release
 cd ../optimizer && cargo test --release --test league_parity
 ```
@@ -569,15 +566,13 @@ answer with the engine off too.
 | `POST /v1/boards/daily` | `{season, today, in_season, calendar: [{number, start, days: [[teams]]}], scoring: {weights, categories, playoff_weight}, projections, season_rows, current_team, live: {as_of, rows}}` | both boards (`daily_boards.build`'s fields): `model`, `as_of`, `live_as_of`, `playoff_weeks`, `counts`, and per player `line_source`, `season_gp`, `points` and `categories` (`rank`, `value`, `score`, `games`), in points order |
 | `POST /v1/boards/standard` | `{calendar, scoring, players: [{player_id, line, games, team, dd_rate, td_rate}]}` | the projections editor's ranks (`standard.standard_ranks`' fields) in the order sent, with `league_size`, `rounds`, `playoff_weight`, `playoff_weeks` |
 
-A request the data platform never sends is a 400 `BOARD_BAD_REQUEST` and it asks the backend instead
-(the Python twin stays until step 7). Logs: `boards_daily`, `boards_standard` (`ms`, `waited_ms`,
-players). **Parity** (`fantasy/tests/boards.rs`): made-up pools run through the backend's own
+A request the data platform never sends is a 400 `BOARD_BAD_REQUEST`. Logs: `boards_daily`,
+`boards_standard` (`ms`, `waited_ms`, players). **Parity** (`fantasy/tests/boards.rs`): made-up pools run through the backend's own
 `DraftBoardService._fetch_inputs` (its reads swapped for the facts) and `daily.build`, on the live
 projection, on the blend and before opening night, and the editor's pool through `standard_ranks`
 (`fantasy/tests/fixtures/gen_boards.py`); every player in the same place, every number the same.
 
 ```bash
-BACKEND=../../backend python tests/fixtures/gen_boards.py   # from fantasy/, the backend's virtualenv
 cargo test --release --test boards
 ```
 
@@ -603,7 +598,6 @@ fails until the next poll. Log: `ledger_score` (`ms`, `waited_ms`, moves). **Par
 the same.
 
 ```bash
-BACKEND=../../backend python tests/fixtures/gen_ledger.py   # from fantasy/, the backend's virtualenv
 cargo test --release --test ledger
 ```
 
@@ -617,8 +611,7 @@ the day (his night's line under the league's weights, times the chance he plays)
 plays, and his expected points per game ahead when it doesn't; IR's choices read the second. A
 category league sends its `categories` instead of `weights` and is priced at category value (see
 "A league's scoring" below). A player the engine doesn't price (no NBA id it carries, or no engine
-state) keeps the value the backend sends, the stored average, so with the engine off every answer is
-the Python's own.
+state) keeps the value the backend sends.
 
 The backend keeps the board read from ESPN, our verdicts, Dime's holds (turned into `pinned` and
 `sitting`), validation and every write. Slot ids and status words come in `rules`, as cv-core
@@ -629,14 +622,13 @@ spells them.
 | `POST /v1/day/plan` | `{day, weights, categories, rules, slot_counts, players: [{player_id, nba_id, name, slot_id, eligible_slot_ids, has_game, locked, injured, game_note, status, verdict, value}], pinned, sitting, fill: {statuses, ir_first}, ir: {playing}, reaction: {trigger_player_id, statuses}}` | `values` (per player: `day`, `ahead`, `projected`), and the asked parts: `fill` and `reaction` (`moves`, `unfilled`, `summary`), `ir` (`kind`, `player_id`, `move`, `blocked_reason`); `engine` (null when it has no state) |
 
 `statuses` picks the board a part plans on: `espn` (ESPN's own statuses) or `verdicts` (ours where we
-have one). A request the backend never sends is a 400 `DAY_BAD_REQUEST`, and it plans in Python.
-Log: `day_plan` (`ms`, `waited_ms`, players, projected). **Parity** (`fantasy/tests/day.rs`): 900
+have one). A request the backend never sends is a 400 `DAY_BAD_REQUEST`, which the backend shows
+as an error. Log: `day_plan` (`ms`, `waited_ms`, players, projected). **Parity** (`fantasy/tests/day.rs`): 900
 seeded random boards (locks, verdicts, Dime's pins and overrides, full and empty IR) planned by the
 backend's own `steering.fill_with`, `plan_ir`, `ir_first` and `plan_reaction` on the values sent
 (`gen_day.py`); every move, unfilled slot, summary and IR action the same.
 
 ```bash
-BACKEND=../../backend python tests/fixtures/gen_day.py   # from fantasy/, the backend's virtualenv
 cargo test --release --test day
 ```
 
@@ -673,7 +665,6 @@ night, left to right, as the engine does: Python 3.12's `sum()` compensates and 
 on a rounding tie.
 
 ```bash
-BACKEND=../../backend python tests/fixtures/gen_stream.py   # from fantasy/, the backend's virtualenv
 cargo test --release --test stream
 ```
 
@@ -739,7 +730,6 @@ with the case's engine (nights that now and then differ from the calendar) the s
 night by night, the games each player counts for checked against `apply_moves`.
 
 ```bash
-BACKEND=../../backend python tests/fixtures/gen_matchup.py   # from fantasy/, the backend's virtualenv
 cargo test --release --test matchup
 ```
 
@@ -941,8 +931,9 @@ cargo test --release --test desk --test desk_parity
 
 # The Go lineup generator (retired)
 
-Everything below describes the Go service that ran here until 2026-11. It is kept as it was, unbuilt:
-the root `Dockerfile` now builds the optimizer, so its Docker instructions no longer apply.
+Everything below describes the Go service that ran here until 2026-11. Its code is kept as it was, unbuilt,
+and nothing calls it: the root `Dockerfile` now builds the optimizer, so its Docker instructions no longer
+apply.
 
 ## Tech Stack
 

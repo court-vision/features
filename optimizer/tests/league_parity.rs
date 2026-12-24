@@ -11,60 +11,22 @@
 //!
 //! Run it on the release build (HiGHS's debug build is slow): `cargo test --release --test league_parity`.
 
-use std::collections::{BTreeMap, HashMap};
 use std::io::Read;
 
-use chrono::NaiveDate;
-use fantasy::price::{price, Night, Projected, Source, Weights};
+use fantasy::price::price;
 use fantasy::request::LeagueRequest;
 use fantasy::values::WindowIn;
 use flate2::read::GzDecoder;
-use serde::Deserialize;
 use serde_json::{json, Value};
 
 use optimizer::league_line::{line_request, LineIn};
 use optimizer::league_trades::{find_trades, SearchIn};
 use optimizer::stream_line::{check, matchup_line};
 
-#[derive(Deserialize)]
-struct FixturePlayer {
-    team: String,
-    value: f64,
-    chance: BTreeMap<NaiveDate, f64>,
-}
+#[path = "../../fantasy/tests/prices/mod.rs"]
+mod prices;
 
-/// The engine's side of a fixture: each team's nights, and each projected player's value per game
-/// and chance each night (`fantasy/tests/parity.rs` reads it the same way).
-#[derive(Deserialize)]
-struct FixtureSource {
-    known_from: NaiveDate,
-    nights: BTreeMap<String, Vec<NaiveDate>>,
-    players: HashMap<i64, FixturePlayer>,
-}
-
-impl Source for FixtureSource {
-    fn known_from(&self) -> NaiveDate {
-        self.known_from
-    }
-
-    fn team_nights(&self, team: &str) -> &[NaiveDate] {
-        self.nights.get(team).map_or(&[][..], Vec::as_slice)
-    }
-
-    fn teams(&self) -> Vec<&str> {
-        self.nights.keys().map(String::as_str).collect()
-    }
-
-    fn projected(&self, player_id: i64, _weights: &Weights) -> Option<Projected> {
-        let p = self.players.get(&player_id)?;
-        let (value, chance) = (p.value, p.chance.clone());
-        Some(Projected {
-            team: Some(p.team.clone()),
-            on: Box::new(move |day| Night { value, chance: chance.get(&day).copied().unwrap_or(0.0) }),
-            per_game: value,
-        })
-    }
-}
+use prices::FixtureSource;
 
 fn load(name: &str) -> Value {
     let path = format!("{}/../fantasy/tests/fixtures/{name}.json.gz", env!("CARGO_MANIFEST_DIR"));

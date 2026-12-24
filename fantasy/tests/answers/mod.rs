@@ -75,3 +75,20 @@ pub fn check(what: &str, answers: impl IntoIterator<Item = Vec<String>>) {
     }
     assert_eq!(failed, 0, "{failed} of {all} {what} differ from the desk");
 }
+
+/// Two figures alike to the parity tolerance.
+pub fn close(a: f64, b: f64) -> bool {
+    (a - b).abs() <= 1e-9 * a.abs().max(b.abs()).max(1.0)
+}
+
+/// The same JSON: numbers to the parity tolerance, everything else exactly.
+pub fn same(got: &Value, want: &Value) -> bool {
+    match (got, want) {
+        (Value::Number(a), Value::Number(b)) => close(a.as_f64().unwrap(), b.as_f64().unwrap()),
+        (Value::Array(a), Value::Array(b)) => a.len() == b.len() && a.iter().zip(b).all(|(x, y)| same(x, y)),
+        (Value::Object(a), Value::Object(b)) => {
+            a.len() == b.len() && a.iter().all(|(k, x)| b.get(k).is_some_and(|y| same(x, y)))
+        }
+        _ => got == want,
+    }
+}

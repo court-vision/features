@@ -11,8 +11,8 @@
 //!   records, with the categories' win chance.
 //!
 //! The answer carries `engine` and `ms`. Without an engine state every player counts his stored
-//! average and `engine` is null, and the backend answers in Python. A request the backend never
-//! sends answers 400 `MATCHUP_BAD_REQUEST`.
+//! average and `engine` is null. A request the backend never sends answers 400
+//! `MATCHUP_BAD_REQUEST`.
 
 use axum::extract::rejection::JsonRejection;
 use axum::extract::State;

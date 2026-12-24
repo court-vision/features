@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use super::grid::{CellState, GridCell, Incoming, SeatGroup, WeekGrid};
 use super::source::{DayKind, StatLine, WeekSource};
+use crate::congestion::ESPN_POSITIONS;
 use crate::desk::market::FreeAgent;
 
 /// Who the layout is for: the team as our app names it, and the reader's time zone.
@@ -142,7 +143,6 @@ pub struct TeamWeek {
 }
 
 const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-const BASE_POSITIONS: [&str; 5] = ["PG", "SG", "SF", "PF", "C"];
 
 fn read_date(date: &str) -> Option<NaiveDate> {
     let ok = date.len() == 10 && date.as_bytes()[4] == b'-' && date.as_bytes()[7] == b'-';
@@ -245,7 +245,7 @@ pub(crate) fn day_keys(source: &WeekSource) -> Vec<(String, String)> {
 
 pub(crate) fn positions_of(eligible: &[i64]) -> Option<String> {
     let names: Vec<&str> =
-        BASE_POSITIONS.iter().enumerate().filter(|(i, _)| eligible.contains(&(*i as i64))).map(|(_, p)| *p).collect();
+        ESPN_POSITIONS.iter().enumerate().filter(|(i, _)| eligible.contains(&(*i as i64))).map(|(_, p)| *p).collect();
     (!names.is_empty()).then(|| names.join("/"))
 }
 
@@ -273,7 +273,7 @@ pub fn shell_players(source: &WeekSource) -> Vec<ShellPlayer> {
 
 /// A free agent as the shell names him: "PG/SG" from the positions he may play.
 pub fn market_player(fa: &FreeAgent) -> ShellPlayer {
-    let pos: Vec<&str> = fa.valid_positions.iter().map(String::as_str).filter(|p| BASE_POSITIONS.contains(p)).collect();
+    let pos: Vec<&str> = fa.valid_positions.iter().map(String::as_str).filter(|p| ESPN_POSITIONS.contains(p)).collect();
     ShellPlayer {
         name: fa.name.clone(),
         team: Some(fa.team.clone()),

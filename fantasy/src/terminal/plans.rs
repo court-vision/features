@@ -21,8 +21,9 @@ use chrono_tz::Tz;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::macros::{day_label, game_label, BASE_POSITIONS, MAX_TEAM_NAME};
+use super::macros::{day_label, game_label, MAX_TEAM_NAME};
 use crate::adds::matchup_adds;
+use crate::congestion::ESPN_POSITIONS;
 use crate::desk::autoslot::{whole_lineup, with_lineup};
 use crate::desk::check_days;
 use crate::desk::choices::{apply, Act, Acted, Choices};
@@ -507,7 +508,7 @@ impl<'d, 'a> Planner<'d, 'a> {
         let pending: Vec<NaiveDate> = desk.facts.pickups.iter().map(|p| p.date).collect();
         let adds_left = desk.facts.adds.as_ref().and_then(|limits| matchup_adds(limits, &pending, &[]).left);
         let pos: Vec<&str> =
-            f.valid_positions.iter().map(String::as_str).filter(|p| BASE_POSITIONS.contains(p)).collect();
+            f.valid_positions.iter().map(String::as_str).filter(|p| ESPN_POSITIONS.contains(p)).collect();
         let team =
             [pos.join("/"), f.team.clone()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
         let gain = desk.finish_with(&[desk.coming(f, drop, from)]).week - self.now;

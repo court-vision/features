@@ -1,6 +1,6 @@
 //! A move tested against the league: a trade, an add or a drop re-projected for both teams it
 //! touches (the backend's `league_moves.apply_move` and `move_test`, whose docstring has the
-//! reasoning). Nothing here sends a move.
+//! reasoning, as of backend commit `203c502`, the last that has it). Nothing here sends a move.
 //!
 //! The move counts from `from_day`, tomorrow by default. The players received sit on the bench
 //! until a lineup is set. Each roster must fit the league's spots (every lineup slot and the bench;
@@ -15,13 +15,12 @@ use chrono::{Duration, NaiveDate};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::congestion::ESPN_POSITIONS;
 use crate::price::{Player, Priced, Roster};
 use crate::projection::{project, MatchupProjection, MatchupStatus, Moved, TeamProjection};
 use crate::request::LeagueRequest;
 use crate::values::{final_matchup, window_days, Day};
 use crate::{r1, round, Refused};
-
-const POSITIONS: [&str; 5] = ["PG", "SG", "SF", "PF", "C"];
 
 /// A move named by ESPN ids. `partner` is the league team on the other side of a trade.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -363,7 +362,7 @@ pub fn apply_move(
 
 /// The positions a player is listed at, off the lineup slots he can fill.
 pub fn positions(slots: &BTreeSet<String>) -> Vec<&'static str> {
-    POSITIONS.iter().copied().filter(|p| slots.contains(*p)).collect()
+    ESPN_POSITIONS.iter().copied().filter(|p| slots.contains(*p)).collect()
 }
 
 /// A player in a move: his points per game and his worth over the rest of the season.

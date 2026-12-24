@@ -19,10 +19,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::stream_line::{LineFreeAgent, LineMatchup, LinePlayer, LineRequest, MAX_LANES};
 
-fn default_rehold() -> i64 {
-    2
-}
-
 /// One matchup of the window: its days (consecutive, ascending) and the adds its lanes may use
 /// (None: no limit).
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
@@ -61,7 +57,7 @@ pub struct LineIn {
     pub matchups: Vec<LineMatchupIn>,
     /// (ESPN slot id, count) in the league's own order, which sets the order of the model's rows.
     pub slot_counts: Vec<(i64, i64)>,
-    #[serde(default = "default_rehold")]
+    #[serde(default = "crate::stream_plan::default_rehold")]
     pub rehold_after: i64,
     #[serde(default)]
     pub max_lanes: Option<i64>,

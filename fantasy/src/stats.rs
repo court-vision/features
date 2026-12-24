@@ -33,7 +33,8 @@ use engine::pyfloat;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::valuation::{fmean, pvariance, Category, StatLine, LINE_FIELDS};
+use crate::scoring::{CATEGORY_VALUE_OFFSET, CATEGORY_VALUE_SCALE, DEGENERATE_SD};
+use crate::valuation::{clean, fmean, pvariance, Category, StatLine, LINE_FIELDS};
 use crate::{round, Refused};
 
 const BAD: &str = "STATS_BAD_REQUEST";
@@ -49,12 +50,7 @@ pub const MAX_FIGURE: f64 = 1e9;
 const Z_DECIMALS: usize = 3;
 const VALUE_DECIMALS: usize = 2;
 const RATE_DECIMALS: usize = 4;
-/// The category value's scale (`category_value.py`).
-const CATEGORY_VALUE_OFFSET: f64 = 25.0;
-const CATEGORY_VALUE_SCALE: f64 = 5.0;
 const CATEGORY_VALUE_DECIMALS: usize = 1;
-/// A pool whose spread is at or below this scores everyone 0 on the category.
-const DEGENERATE_SD: f64 = 1e-12;
 /// The least a streamed spot is taken to swing a category by.
 const MIN_SWING: f64 = 1e-9;
 const MARGIN_DECIMALS: usize = 2;
@@ -129,16 +125,6 @@ pub struct StatsAnswer {
     pub rows: Vec<RowOut>,
     /// In the categories' order; None without a matchup.
     pub weights: Option<Vec<WeightOut>>,
-}
-
-/// Python's `round(x, digits) or 0.0`: a figure never reads as negative zero.
-fn clean(x: f64, digits: usize) -> f64 {
-    let r = round(x, digits);
-    if r == 0.0 {
-        0.0
-    } else {
-        r
-    }
 }
 
 /// The score on the fantasy-points-like scale, never below zero (`category_value`).
