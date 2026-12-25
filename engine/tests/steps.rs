@@ -143,6 +143,17 @@ fn what_a_night_has_shows_in_the_step_it_belongs_to() {
     }
     assert_ne!(wemby[5].1, wemby[6].1, "at home, by the opponent's defense");
 
+    // more a minute over his last few games is in the same step as more minutes, and in no other
+    let mut hot = inputs();
+    let since = hot.as_of - Duration::days(10);
+    hot.lines.iter_mut().filter(|l| l.player_id == WEMBY && l.game_date >= since).for_each(|l| l.stats[1] *= 1.5);
+    let hot = &on(&hot)[&WEMBY];
+    let rebounds = |climb: &Climb, at: usize| climb[at].1[1] / climb[at].0;
+    let over: Vec<f64> = (0..STEPS.len()).map(|at| rebounds(hot, at) / rebounds(wemby, at) - 1.0).collect();
+    assert!(over[0] > 0.0 && over[1] > 2.0 * over[0], "his season has some of it, his form more: {over:?}");
+    // up to the opponent, whose night is sized by what these games had in them
+    assert!(over[1..6].iter().all(|more| (more - over[1]).abs() < 0.01), "{over:?}");
+
     // a teammate out is worth minutes in one step; the ones before it know nothing of him
     let mut out = inputs();
     out.known.insert(WEMBY + 1, Availability { out_next: true, ..Default::default() });

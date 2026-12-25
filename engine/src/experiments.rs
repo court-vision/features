@@ -31,10 +31,12 @@ const EARLIER: &str = include_str!("../experiments/earlier.json");
 
 /// The numbers the engine reads when the coefficients have them, and does without when they do not.
 /// An idea may set one that is not there; any other path must name a number that is.
-pub const OPTIONAL: [&str; 6] = [
+pub const OPTIONAL: [&str; 8] = [
     "minutes.near_memory",
     "minutes.near_memory_half_life",
     "minutes.near_memory_regular",
+    "near_rates.form_games",
+    "near_rates.form_weight",
     "opponent.games",
     "opponent.home",
     "opponent.lopsided",

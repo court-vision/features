@@ -23,11 +23,16 @@
     "grid": { "opponent.lopsided": [0.02, 0.04, 0.08, 0.12] }
   },
   {
-    "id": "recent-form",
-    "name": "Let a hot or cold stretch move his numbers a little",
-    "why": "About a quarter of what he did above or below his usual per minute lately carries on, and it is gone within 40 games.",
-    "kind": "new",
-    "needs": "The engine counts every game of the season the same, per minute."
+    "id": "part-form",
+    "name": "What he has done per minute lately counts once more",
+    "short": "Recent form",
+    "why": "A starter keeps about half of what he did above or below his usual per minute over his last ten games or so, less of it in steals and blocks, a bench player less, and it fades over the next weeks. Young players and the ones who play 10 to 30 minutes gain the most. Without it, every game of the season counts the same, per minute.",
+    "kind": "live",
+    "step": "recent",
+    "part": "form",
+    "since": "2026-12-25",
+    "aim": "points",
+    "try": [{ "near_rates.form_games": 0.0 }]
   },
   {
     "id": "part-opponent",

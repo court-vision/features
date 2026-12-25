@@ -220,15 +220,15 @@ cargo test --features cli                    # and `cv`
 CV_API=http://localhost:8000 cargo run --features cli -- login   # against a backend you run
 
 # The web app's copy (commit the frontend's changes it makes):
-rustup target add wasm32-unknown-unknown
-cargo install wasm-bindgen-cli --version 0.2.130   # the version Cargo.toml pins
+cargo install --locked wasm-bindgen-cli --version 0.2.130   # the version Cargo.toml pins
 ./build-web.sh ../../frontend           # from a committed tree; the copy names the commit
 ./build-web.sh --check ../../frontend   # is the app's copy exactly this commit's build?
 ```
 
 The frontend carries the built module (about 1.3 MB, 450 KB gzipped, loaded only when the pane
 first opens), so Vercel needs no Rust. Its `wasm.ts` names the commit the module was built from, and
-the build leaves this machine's paths out, so the same toolchain at that commit builds the same
-bytes: `--check` there shows the app ships the reviewed shell, whose tests hold the y/N rule for
-writes. Nothing here deploys with the features service: the
+the build leaves this machine's paths out and pins its Rust (`rust-toolchain.toml`), so any machine
+builds the same bytes at that commit: `--check` there shows the app ships the reviewed shell, whose
+tests hold the y/N rule for writes. The frontend's "Terminal module" workflow runs it for every change
+to its copy. Nothing here deploys with the features service: the
 Dockerfile and the service's watch paths on Railway leave `terminal/` out.
