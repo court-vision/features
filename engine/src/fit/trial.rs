@@ -49,6 +49,7 @@ impl TrialRequest {
         if self.nights.is_empty() {
             return Err("nights: one or more".into());
         }
+        crate::load::season_start(&self.season)?;
         crate::contract::weight_line(&self.weights).map(|_| ()).map_err(|refused| refused.reason)
     }
 }
@@ -135,6 +136,10 @@ pub fn trial(
         let held = hold(&tally(was, figure), &tally(is, figure), shown).filter(|held| held.noise.is_finite());
         board.extend(held.map(|held| Mark { when: When::Tonight, figure, held, reads: held.reads(shown) }));
     }
+    // what could not be compared was not seen to do no harm
+    if was.len() >= NIGHTS && board.len() < FIGURES.len() {
+        return Err(format!("{} of {} figures could be compared on {} nights", board.len(), FIGURES.len(), was.len()));
+    }
     Ok(Trial {
         version: refit.version.clone(),
         held_to: live.version.clone(),
@@ -197,9 +202,10 @@ mod tests {
         stuck.near_prior_games = Some(5000.0);
         let weights = BTreeMap::from([("pts".to_string(), 1.0)]);
         // nine mornings, two of them with no games
-        let run = |refit: &Coefficients, days: std::ops::Range<i64>| {
-            trial(&season, &saved(&season, days), &live, refit, &weights, 3).unwrap()
+        let held_on = |refit: &Coefficients, days: std::ops::Range<i64>, weights: &BTreeMap<String, f64>| {
+            trial(&season, &saved(&season, days), &live, refit, weights, 3)
         };
+        let run = |refit: &Coefficients, days: std::ops::Range<i64>| held_on(refit, days, &weights).unwrap();
         let found = run(&stuck, 20..36);
         assert_eq!((found.version.as_str(), &found.held_to), ("stuck", &live.version));
         assert_eq!(found.nights, (20..36).step_by(2).map(day).collect::<Vec<_>>());
@@ -214,18 +220,24 @@ mod tests {
         let first = run(&stuck, 20..21);
         assert_eq!((first.nights.len(), first.board.len(), first.outcome), (1, 0, Outcome::Running));
         assert_eq!((run(&stuck, 21..22).nights.len(), run(&stuck, 21..22).outcome), (0, Outcome::Running));
+        // points too large to square can't be held to each other, and that is not "no harm"
+        let vast = BTreeMap::from([("pts".to_string(), 1e200)]);
+        assert!(held_on(&stuck, 20..36, &vast).unwrap_err().contains("2 of 3 figures"));
     }
 
     #[test]
     fn a_question_needs_a_night_and_stats_it_knows() {
-        let ask = |nights: &[i64], stat: &str| TrialRequest {
+        let ask = |season: &str, nights: &[i64], stat: &str| TrialRequest {
             version: 3,
-            season: "2025-26".into(),
+            season: season.into(),
             nights: nights.iter().map(|n| day(*n)).collect(),
             weights: BTreeMap::from([(stat.to_string(), 1.0)]),
         };
-        assert!(ask(&[1], "pts").check().is_ok());
-        assert!(ask(&[], "pts").check().unwrap_err().contains("nights"));
-        assert!(ask(&[1], "dunks").check().unwrap_err().contains("dunks"));
+        assert!(ask("2025-26", &[1], "pts").check().is_ok());
+        assert!(ask("2025-26", &[], "pts").check().unwrap_err().contains("nights"));
+        assert!(ask("2025-26", &[1], "dunks").check().unwrap_err().contains("dunks"));
+        for season in ["not-a-season", "2025", "2025-27", ""] {
+            assert!(ask(season, &[1], "pts").check().unwrap_err().contains("not a season"), "{season}");
+        }
     }
 }

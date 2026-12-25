@@ -72,7 +72,8 @@ fn stat_columns() -> String {
 
 /// `2026-27` -> 2026.
 pub(crate) fn season_start(season: &str) -> Result<i32, LoadError> {
-    season.get(..4).and_then(|y| y.parse().ok()).ok_or_else(|| format!("not a season: {season}"))
+    let start = season.get(..4).and_then(|y| y.parse().ok());
+    start.filter(|start| season_label(*start) == season).ok_or_else(|| format!("not a season: {season}"))
 }
 
 /// 2025 -> `2025-26`.

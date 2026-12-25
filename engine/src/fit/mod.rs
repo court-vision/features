@@ -71,6 +71,9 @@ impl RefitRequest {
         if seasons.len() < 2 || seasons.len() != self.seasons.len() {
             return Err("seasons: two or more, each once: every season is scored on what the others ask for".into());
         }
+        for season in seasons {
+            crate::load::season_start(season)?;
+        }
         crate::contract::weight_line(&self.weights).map(|_| ()).map_err(|refused| refused.reason)
     }
 }

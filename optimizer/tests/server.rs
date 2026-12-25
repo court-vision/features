@@ -546,6 +546,7 @@ async fn a_refits_trial_needs_the_token_a_night_and_the_engine() {
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{answer}");
     for (key, value, why) in [
         ("nights", json!([]), "nights"),
+        ("season", json!("2026"), "not a season"),
         ("weights", json!({"dunks": 2.0}), "dunks"),
         ("takes", json!(3), "unknown field"),
     ] {
