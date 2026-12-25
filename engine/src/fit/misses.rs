@@ -136,7 +136,7 @@ fn says(part: Part, him: &Him, priced: &Priced, level: Option<&Level>, coeffs: &
             let near = level.map(|level| rates_of(state, coeffs, priced.generic.as_ref(), Some(level)));
             for (game, (minutes, line)) in played() {
                 let rates = near.as_ref().map_or(season, |near| {
-                    let share = near_share(priced.morning.as_of, game.day, coeffs.near_rates_half_life);
+                    let share = near_share(priced.morning.as_of, game.day, coeffs.near_days());
                     blend_rates(&season, near, share)
                 });
                 let rates = night(game).map_or(rates, |night| night.rates(&rates));
@@ -277,7 +277,10 @@ mod tests {
         let (season, live) = (season_of(60), bundled().unwrap());
         let with = |opponent| Coefficients { opponent, ..live.clone() };
         let lopsided = Opponent { lopsided: 0.5, ..live.opponent.clone().unwrap() };
-        for coeffs in [live.clone(), with(None), with(Some(lopsided))] {
+        // his form without the league's level has a pace of its own
+        let form = Coefficients { near_rates_half_life: 0.0, ..live.clone() };
+        assert!(form.form_games > 0.0);
+        for coeffs in [live.clone(), with(None), with(Some(lopsided)), form] {
             priced_as_the_model_does(&season, &coeffs);
         }
     }

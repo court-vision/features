@@ -525,6 +525,7 @@ mod tests {
             vacated: vec![0.0; minutes.len()],
             vacated_usage: vec![0.0; minutes.len()],
             current: vec![true; minutes.len()],
+            lines: vec![[0.0; 12]; minutes.len()],
             totals: [0.0; 12],
             total_minutes: minutes.iter().sum(),
             streak,

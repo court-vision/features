@@ -167,6 +167,8 @@ pub struct PlayerState {
     pub vacated_usage: Vec<f64>,
     /// Whether the game was for his current team.
     pub current: Vec<bool>,
+    /// What he did in each.
+    pub lines: Vec<Line>,
     /// This season's totals.
     pub totals: Line,
     pub total_minutes: f64,
@@ -193,6 +195,7 @@ impl PlayerState {
             vacated: Vec::new(),
             vacated_usage: Vec::new(),
             current: Vec::new(),
+            lines: Vec::new(),
             totals: [0.0; 12],
             total_minutes: 0.0,
             streak,
@@ -555,6 +558,7 @@ pub fn build_morning(
             state.vacated.push(abs.vacated_for(pid, &key, positions));
             state.vacated_usage.push(abs.vacated_usage.get(&key).copied().unwrap_or(0.0));
             state.current.push(&l.team == team);
+            state.lines.push(l.stats);
             for k in 0..12 {
                 state.totals[k] += l.stats[k];
             }
@@ -1169,6 +1173,19 @@ pub fn prior_totals(prior: &Prior) -> Totals {
     Totals::with_twos(line, prior.minutes * games)
 }
 
+/// His season's totals with the newer games counting for more: one counts half as much every `half`
+/// games after it.
+fn newest_totals(state: &PlayerState, half: f64) -> Totals {
+    let fade = pyfloat::pow(0.5, 1.0 / half);
+    let (mut line, mut min, mut weight) = ([0.0; 12], 0.0, 1.0);
+    for (stats, minutes) in state.lines.iter().zip(&state.minutes).rev() {
+        min += weight * minutes;
+        line.iter_mut().zip(stats).for_each(|(sum, stat)| *sum += weight * stat);
+        weight *= fade;
+    }
+    Totals::with_twos(line, min)
+}
+
 /// How the league has produced so far this season against its projections: what a projection's
 /// per-minute volumes and percentages are multiplied by to sit at the league's level.
 #[derive(Clone, Debug, PartialEq)]
@@ -1201,15 +1218,19 @@ fn prior_pct(prior: &Totals, which: usize) -> f64 {
     (made + PCT_PAD * LEAGUE_PCT[which]) / (tried + PCT_PAD)
 }
 
-/// The league's level on the morning; `None` when the coefficients have no near rates.
+/// The league's level on the morning; `None` when the coefficients have no near rates. Where form is all
+/// there is to them, a projection is at the level as it stands.
 ///
 /// Every projected player's season so far, against what his projection says for the minutes he has
 /// played, summed over the league: a stat the whole league is short of its projections in is one
 /// they are high in, whoever they are about. The first nights say little, so the level counts half
 /// at `near_level_minutes` of play.
 pub fn league_level(morning: &Morning, coeffs: &Coefficients) -> Option<Level> {
-    if coeffs.near_rates_half_life == 0.0 {
+    if coeffs.near_days() == 0.0 {
         return None;
+    }
+    if coeffs.near_rates_half_life == 0.0 {
+        return Some(Level { as_of: morning.as_of, volumes: [1.0; 12], shooting: [1.0; 3] });
     }
     let (mut made, mut said) = ([0.0; 12], [0.0; 12]);
     let (mut hit, mut due) = ([0.0; 3], [0.0; 3]);
@@ -1253,7 +1274,8 @@ pub fn league_level(morning: &Morning, coeffs: &Coefficients) -> Option<Level> {
 ///
 /// With the league's `level` they are his near rates, what he does now: the projection's part is
 /// taken at that level, and a young player has the growth of tonight's game (`near_development`)
-/// instead of the rest of the season's.
+/// instead of the rest of the season's. His form comes on top: his newest games (`newest_totals`) count
+/// once more, set against those rates as his season is against the projection.
 pub fn rates_of(state: &PlayerState, coeffs: &Coefficients, generic: Option<&Totals>, level: Option<&Level>) -> Line {
     let season = Totals::with_twos(state.totals, state.total_minutes);
     let prior = match (&state.prior, generic) {
@@ -1262,7 +1284,9 @@ pub fn rates_of(state: &PlayerState, coeffs: &Coefficients, generic: Option<&Tot
         (None, None) => season,
     };
     let prior_minutes = pyfloat::max(prior.min, 1.0);
-    let grow = development_of(state.age, if level.is_some() { &coeffs.near_development } else { &coeffs.development });
+    let now = level.is_some() && coeffs.near_rates_half_life != 0.0;
+    let grow = development_of(state.age, if now { &coeffs.near_development } else { &coeffs.development });
+    let form = level.filter(|_| coeffs.form_games != 0.0).map(|_| newest_totals(state, coeffs.form_games));
     let mut rate = [0.0; 12];
     for &k in &VOLUME_KEYS {
         let w = coeffs.volume_weights[k];
@@ -1270,6 +1294,10 @@ pub fn rates_of(state: &PlayerState, coeffs: &Coefficients, generic: Option<&Tot
         rate[k] = (season.line[k] + before) / (season.min + w);
         if k != TOV {
             rate[k] *= grow;
+        }
+        if let Some(form) = &form {
+            let w = w * coeffs.form_weight;
+            rate[k] = (form.line[k] + w * rate[k]) / (form.min + w);
         }
     }
     if level.is_some() {
@@ -1284,6 +1312,11 @@ pub fn rates_of(state: &PlayerState, coeffs: &Coefficients, generic: Option<&Tot
         let before = level.map_or(before, |l| pyfloat::min(before * l.shooting[which], 1.0));
         let (s_made, s_tried) = season.shooting(which);
         *p = (s_made + w * before) / (s_tried + w);
+        if let Some(form) = &form {
+            let (made, tried) = form.shooting(which);
+            let w = w * coeffs.form_weight;
+            *p = (made + w * *p) / (tried + w);
+        }
     }
     let (fg2m, fg3m, ftm) = (fg2a * pct[FG2], rate[FG3A] * pct[FG3], rate[FTA] * pct[FT]);
     let mut out = [0.0; 12];
@@ -1762,9 +1795,9 @@ pub fn project_player(
 ) -> Projection {
     let role = role_of(state, coeffs);
     let rates = rates_of(state, coeffs, generic, None);
-    let near = level.filter(|_| coeffs.near_rates_half_life != 0.0).map(|level| NearRates {
+    let near = level.filter(|_| coeffs.near_days() != 0.0).map(|level| NearRates {
         rates: rates_of(state, coeffs, generic, Some(level)),
-        half_life: coeffs.near_rates_half_life,
+        half_life: coeffs.near_days(),
         as_of: level.as_of,
     });
     let n = days.len().min(outlook.chances.len()).min(outlook.missing.len()).min(outlook.missing_usage.len());
@@ -2406,6 +2439,79 @@ mod near_rates_tests {
         let (season, near) = (rates_of(&state, &c, None, None), rates_of(&state, &c, None, Some(&level(1.0))));
         assert!(season[FTM] > season[FTA]);
         assert_eq!(near[FTM], near[FTA]);
+    }
+
+    /// Thirty minutes a night for twenty nights as he was projected, but for `hot` of them.
+    fn played(hot: std::ops::Range<usize>) -> PlayerState {
+        let mut state = waiting(4.0, 1.5, 4.0, 3.0);
+        for night in 0..20 {
+            let mut stats = state.prior.as_ref().unwrap().per_game;
+            if hot.contains(&night) {
+                stats[REB] += 6.0;
+                stats[FG3M] += 1.0;
+                stats[FGM] += 1.0;
+            }
+            state.lines.push(stats);
+            state.minutes.push(30.0);
+            state.total_minutes += 30.0;
+            state.totals.iter_mut().zip(stats).for_each(|(sum, stat)| *sum += stat);
+        }
+        state
+    }
+
+    #[test]
+    fn a_hot_stretch_moves_the_near_rates_part_of_the_way_and_an_old_one_hardly() {
+        let c = Coefficients { form_games: 5.0, form_weight: 1.0, ..coeffs() };
+        let level = level(1.0);
+        let near = |state: &PlayerState| rates_of(state, &c, None, Some(&level));
+        let (even, late, early) = (played(0..0), played(15..20), played(0..5));
+        let usual = near(&even)[REB];
+        // the season's rates don't know when he did it, and no form is the season's
+        assert!((rates_of(&late, &c, None, None)[REB] - rates_of(&early, &c, None, None)[REB]).abs() < 1e-12);
+        let without = Coefficients { form_games: 0.0, ..c.clone() };
+        assert_eq!(rates_of(&late, &without, None, Some(&level)), rates_of(&late, &c, None, None));
+        // he did 0.2 a minute more over the last five
+        let over = |state: &PlayerState| near(state)[REB] - usual;
+        let season = rates_of(&late, &c, None, None)[REB] - usual;
+        assert!(over(&late) > 1.5 * season && over(&late) < 0.2, "{} against {season}", over(&late));
+        assert!(over(&early) < season, "it is behind him: {} against {season}", over(&early));
+        // more goes in too, on the shots he took, and a line still adds up
+        let (hot, even) = (near(&late), near(&even));
+        assert!(hot[FG3M] > even[FG3M] && (hot[FG3A] - even[FG3A]).abs() < 1e-12);
+        assert!((hot[PTS] - 2.0 * hot[FGM] - hot[FG3M] - hot[FTM]).abs() < 1e-12);
+        // a rate he keeps is no form, and the more it takes to move him the less it does
+        let steady = Coefficients { form_weight: 3.0, ..c.clone() };
+        assert!(rates_of(&late, &steady, None, Some(&level))[REB] < near(&late)[REB]);
+        assert!((even[REB] - rates_of(&played(0..0), &c, None, None)[REB]).abs() < 1e-12);
+        // and one who has not played has none
+        let waiting = waiting(4.0, 1.5, 4.0, 3.0);
+        assert_eq!(near(&waiting), rates_of(&waiting, &without, None, Some(&level)));
+    }
+
+    #[test]
+    fn form_stands_without_the_leagues_level() {
+        // the level taken away: a young player's growth is the season's again, and his form is still his
+        let live = Coefficients { form_games: 5.0, form_weight: 1.0, ..coeffs() };
+        let alone = Coefficients { near_rates_half_life: 0.0, ..live.clone() };
+        let neither = Coefficients { form_games: 0.0, ..alone.clone() };
+        assert!((live.near_days(), neither.near_days()) == (live.near_rates_half_life, 0.0) && alone.near_days() > 0.0);
+        let mut state = played(0..0);
+        state.age = Some(21.0);
+        let of = Morning {
+            as_of: "2026-12-06".parse().unwrap(),
+            players: [(1, state.clone())].into_iter().collect(),
+            rosters: IndexMap::new(),
+            ahead: HashMap::new(),
+            last: HashMap::new(),
+            positions: Positions { of: HashMap::new(), lift: 0.0 },
+        };
+        assert_eq!(league_level(&of, &neither), None);
+        let level = league_level(&of, &alone).unwrap();
+        assert_eq!((level.volumes, level.shooting), ([1.0; 12], [1.0; 3]));
+        let season = rates_of(&state, &alone, None, None);
+        let near = rates_of(&state, &alone, None, Some(&level));
+        assert!(near[REB] < season[REB], "his newest games have not grown yet");
+        assert!(near[REB] > rates_of(&state, &live, None, Some(&level))[REB], "the rest of him has");
     }
 }
 

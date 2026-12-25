@@ -258,6 +258,8 @@ pub fn numbers(doc: &Value) -> Vec<Number> {
         (Rates, "/near_rates/development/u24", Amount(0.03), -0.2, 0.5),
         (Rates, "/near_rates/level_minutes", Ratio, over_0, no_end),
         (Rates, "/near_rates/half_life_days", Ratio, 0.5, 200.0),
+        (Rates, "/near_rates/form_games", Ratio, 1.0, 200.0),
+        (Rates, "/near_rates/form_weight", Ratio, 0.1, 100.0),
     ] {
         if has(pointer) {
             add(part, Whom::All, at(pointer), scale, low, high);

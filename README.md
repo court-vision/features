@@ -269,6 +269,15 @@ on the replay below, not fitted by the data platform, whose fit carries them ove
 `/v1/players/{id}/explain` is his recent minutes as his next game reads them, beside `role.recent_minutes`,
 the season's.
 
+**His form (`model::rates_of`):** what a player does per minute is read off his whole season, every game alike,
+and set against his projection. For the games just ahead his newest games count once more: a game half as much
+every seven games after it, set against his rates as his season is against the projection, stat by stat. So a
+starter keeps about half of what he did above or below his usual over his last ten games or so, less of it in
+the stats that say little in a few games (steals, blocks), and a bench player keeps less. It is a part of the
+near rates and fades with them, half every seven days ahead. The numbers are `near_rates.form_games` and
+`near_rates.form_weight`; a file without them has no form. They were picked on the replay below, and a refit
+moves them with the rest.
+
 **What a player gets in his first games back (`model::return_ramp`):** the role part reads his recent
 games and nothing about the hole in them, so on its own it gives a man back from three weeks out the
 minutes he had before. The ramp takes a share of them off: larger the more of his team's games he missed,
@@ -540,9 +549,9 @@ ENGINE_TEST_DATABASE_URL="host=localhost user=postgres dbname=cv" \
 ```
 
 A new coefficients file goes to the data platform's `static/live_projection_coefficients.json` too, in the same
-change, for as long as its Python copy of the model is kept in step. Keep the `opponent` and `opponent_fit`
-blocks of the file here: that copy knows nothing of an opponent, so its file has neither (a test here asks for
-them).
+change, for as long as its Python copy of the model is kept in step. Keep the `opponent`, `opponent_fit` and
+`form_fit` blocks and the two form numbers of `near_rates` here: that copy knows nothing of an opponent or of
+form, so its file has none of them (tests here ask for them).
 
 To refresh the corpus after a change to the model (here and in the data platform's Python copy, together),
 run the dump from the data platform under Python 3.12 and commit the new files with the matching Rust change:
