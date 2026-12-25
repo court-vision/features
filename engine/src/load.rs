@@ -688,6 +688,14 @@ impl Weights {
             }
         })
     }
+
+    /// Version `id` of `nba.model_versions`, in force or not. An error when there is none, or it is no
+    /// refit of `own`.
+    pub async fn version(client: &Client, own: &Weights, id: i64) -> Result<Weights, LoadError> {
+        let row = client.query_opt("SELECT weights FROM nba.model_versions WHERE id = $1", &[&id]).await.map_err(db)?;
+        let doc: Value = row.ok_or_else(|| format!("there is no model version {id}"))?.get(0);
+        Ok(Weights { read: Coefficients::refitted(&own.doc, &doc, id)?, doc })
+    }
 }
 
 /// Whether he is a regular on `day`: `ROLE_GAMES` or more games in the `ROLE_DAYS` days before it,

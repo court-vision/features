@@ -24,7 +24,9 @@
 //! `POST /v1/refit` (`engine::fit::RefitRequest`) fits the model's numbers again on past seasons and
 //! says whether what comes out may go live. It is minutes of work, one at a time (409 beside another),
 //! and it changes nothing: the data platform stores the answer in `nba.model_versions`, and once a
-//! version there is adopted, every build prices on it.
+//! version there is adopted, every build prices on it. `POST /v1/refit/trial`
+//! (`engine::fit::trial::TrialRequest`) holds such a version to the one in force on the nights since it
+//! was made, and says whether it did harm. It changes nothing either.
 //!
 //! `POST /v1/morning/score` (`engine::scorecard::ScoreRequest`) says how a stored morning did: the
 //! rows of that morning and a night's box scores, both in the request, in; how far off the rows
@@ -43,6 +45,7 @@ use axum::Json;
 use chrono::NaiveDate;
 use engine::contract::{self, LinesRequest, LinesResponse};
 use engine::experiments::{ExperimentsAnswer, ExperimentsRequest};
+use engine::fit::trial::{Trial, TrialRequest};
 use engine::fit::{Refit, RefitRequest};
 use engine::morning::{self, MorningAnswer, MorningRequest, TryAnswer, TryRequest};
 use engine::replay::saved::Saved;
@@ -274,6 +277,14 @@ pub async fn experiments(req: Result<Json<ExperimentsRequest>, JsonRejection>) -
     Ok(Json(engine::experiments::bundled().clone()))
 }
 
+fn no_refit(why: NoRefit) -> Refusal {
+    match why {
+        NoRefit::Busy => Refusal::new(StatusCode::CONFLICT, "another refit is being worked out"),
+        NoRefit::Unread(why) => unavailable(&why),
+        NoRefit::Unfit(why) => Refusal::new(StatusCode::UNPROCESSABLE_ENTITY, &why),
+    }
+}
+
 /// The model's numbers fitted again on past seasons, and how they did on seasons they had not seen.
 /// Half the machine's CPUs at most: it runs beside everything else the service is asked.
 pub async fn refit(State(config): State<Config>, req: Result<Json<RefitRequest>, JsonRejection>) -> Answer<Refit> {
@@ -284,11 +295,7 @@ pub async fn refit(State(config): State<Config>, req: Result<Json<RefitRequest>,
     let started = Instant::now();
     let done = engine.refit(req, threads).await;
     give_back();
-    let answer = done.map_err(|why| match why {
-        NoRefit::Busy => Refusal::new(StatusCode::CONFLICT, "another refit is being worked out"),
-        NoRefit::Unread(why) => unavailable(&why),
-        NoRefit::Unfit(why) => Refusal::new(StatusCode::UNPROCESSABLE_ENTITY, &why),
-    })?;
+    let answer = done.map_err(no_refit)?;
     let ms = started.elapsed().as_secs_f64() * 1000.0;
     tracing::info!(
         event = "engine_refit",
@@ -299,6 +306,31 @@ pub async fn refit(State(config): State<Config>, req: Result<Json<RefitRequest>,
         verdict = ?answer.verdict,
         passes = answer.passes,
         threads,
+        ms,
+    );
+    Ok(Json(answer))
+}
+
+/// A refit beside the numbers in force, on the nights since it was made. A week of mornings, so one
+/// thread is enough.
+pub async fn refit_trial(
+    State(config): State<Config>,
+    req: Result<Json<TrialRequest>, JsonRejection>,
+) -> Answer<Trial> {
+    let Json(req) = req.map_err(|e| bad(&e.body_text()))?;
+    req.check().map_err(|why| bad(&why))?;
+    let started = Instant::now();
+    let done = engine_of(&config)?.trial(req, 1).await;
+    give_back();
+    let answer = done.map_err(no_refit)?;
+    let ms = started.elapsed().as_secs_f64() * 1000.0;
+    tracing::info!(
+        event = "engine_refit_trial",
+        version = %answer.version,
+        held_to = %answer.held_to,
+        nights = answer.nights.len(),
+        lines = answer.lines,
+        outcome = ?answer.outcome,
         ms,
     );
     Ok(Json(answer))

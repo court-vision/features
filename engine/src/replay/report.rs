@@ -265,7 +265,8 @@ pub enum Reads {
 /// The noise a change must stand clear of to be told from luck. Three times, not the usual two:
 /// a board is some twenty comparisons, and many ideas go through it.
 pub const CLEAR: f64 = 3.0;
-const MAYBE: f64 = 2.0;
+/// And the one it must stand clear of to be more than luck usually does.
+pub const MAYBE: f64 = 2.0;
 /// A typical miss that changes by a smaller share than this has not changed, however sure it is:
 /// nobody would see it in a price.
 pub const MATTERS: f64 = 0.0005;

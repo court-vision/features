@@ -397,9 +397,18 @@ when it is better at something and worse at nothing, and for no group of players
 cargo run --release --bin replay -- fit 2019-20..2026-27 --preseason $C --weights points.json --out fitted.json
 ```
 
-The live service does the same on `POST /v1/refit` (two minutes on four cores), which the data platform's Refit
-button calls. The answer is a row of `nba.model_versions`; once it is adopted there, the next build prices on it,
-and drops back to the version adopted before it, or to the file in `engine/coefficients/`, when it is dropped. No deploy is
+The live service does the same on `POST /v1/refit` (two minutes on four cores), which the data platform asks for
+when four weeks of new games are in, when a miss lasts, or when its Refit button is pressed. The answer is a row
+of `nba.model_versions`.
+
+**A refit's trial (`engine/src/fit/trial.rs`):** a refit that passes goes live on its own, after a week beside the
+numbers in force on nights nobody had seen. Each morning the data platform asks `POST /v1/refit/trial` with the
+nights that are over: both sets of numbers price the mornings that were saved, and both are scored on what
+happened. After seven nights it held, unless its points, minutes or chances are worse by 0.2% or more and by more
+than twice what luck moves them from night to night. On past seasons that let a good refit (0.12% closer on
+points) through 91% of the time, and stopped one that was 0.3% further off 98% of the time.
+
+Once a version is adopted, the next build prices on it, and drops back to the version adopted before it, or to the file in `engine/coefficients/`, when it is dropped. No deploy is
 involved, and every stored row names the version it was priced on (`raw.version`, `...+fit-<id>`).
 
 - A new part of the model still comes as code and a new file with a new `version`. Adopted versions are of the
@@ -480,6 +489,7 @@ with no position (so his minutes count as before). The lift is `position_lift` i
 | `POST /v1/morning` | The data platform's morning: `{season, as_of, notes: ["hand"], ["analyst"] or both, reading?, inputs?}` -> every player's stored-shape row per build, what was read, with `"reading": true` the season as the model reads it, and with `"inputs": true` everything the build read, to be stored (400 for a request it can't build, 503 when Postgres can't be read) |
 | `POST /v1/morning/try` | One player as he stands and as a note would leave him: `{season, as_of, analyst_notes, player_id, note}` -> `before`, `after` (line, games, timeline) and how the note stands; both sides null when he is not projected |
 | `POST /v1/refit` | The model's numbers fitted again on past seasons: `{seasons, weights, preseason}` -> the coefficients they come to, every number that moved, and the scoreboard against the ones in force with whether it passes the gate. Minutes of work, one at a time (409 beside another; 400 for a request it can't fit, 422 for seasons it can't fit on, 503 when Postgres can't be read); it changes nothing |
+| `POST /v1/refit/trial` | A refit beside the numbers in force, on the nights since it was made: `{version, season, nights, weights}` -> the nights both were scored on, points, minutes and the chance to play against each other, and whether it is still running, held or did harm. A few seconds; it takes its turn with the refits (409 beside one, 422 for a version that is no refit of the engine's file) and changes nothing |
 | `POST /v1/experiments` | What has been tried on the model: `{}` -> every idea with its runs on past seasons, the newest first, and what was measured before the scoreboard (reads no table) |
 | `POST /v1/morning/score` | How a stored morning did on a night: `{as_of, game_date, weights, players: [{player_id, line, raw, age, average, had}]}` -> sums of the misses in points, minutes and each stat, his season's average scored beside them, the chance to play in bins, the same by group, and each player's night with his whole line and box score, as lists in the order of `figures`. With `steps: {season}`, also the line after each step of the model, for each player and summed (`no_steps` says why when they can't be told; the score stands without them) (400 for a request it can't score; 503 when the inputs saved with that morning can't be read; answers with the engine off, on the rows as they are) |
 

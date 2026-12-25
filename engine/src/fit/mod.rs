@@ -16,12 +16,14 @@
 //!    without it. Done the long way for 2019-20 (Dec 24, 2026), the typical number came out within a
 //!    hundredth of a step of it and the furthest within a third.
 //!
-//! What it says is a proposal (`Refit`). It is stored and adopted by the data platform, in
-//! `nba.model_versions`, which the engine then prices from (`service`).
+//! What it says is a proposal (`Refit`). The data platform stores it in `nba.model_versions`, has it
+//! tried on the nights that follow (`trial`), and adopts one that held: the engine then prices from it
+//! (`service`).
 
 pub mod misses;
 pub mod numbers;
 pub mod squares;
+pub mod trial;
 
 use std::collections::{BTreeMap, BTreeSet};
 

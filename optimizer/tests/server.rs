@@ -537,6 +537,27 @@ async fn a_refit_needs_the_token_a_question_it_can_fit_and_the_engine() {
 }
 
 #[tokio::test]
+async fn a_refits_trial_needs_the_token_a_night_and_the_engine() {
+    let path = "/v1/refit/trial";
+    let ask = json!({"version": 3, "season": "2026-27", "nights": ["2026-12-26"], "weights": {"pts": 1.0}});
+    let (status, _) = call(app(Some("t")), "POST", path, None, ask.clone()).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, answer) = call(app(Some("t")), "POST", path, Some("t"), ask.clone()).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{answer}");
+    for (key, value, why) in [
+        ("nights", json!([]), "nights"),
+        ("weights", json!({"dunks": 2.0}), "dunks"),
+        ("takes", json!(3), "unknown field"),
+    ] {
+        let mut body = ask.clone();
+        body[key] = value;
+        let (status, answer) = call(app(Some("t")), "POST", path, Some("t"), body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(answer["error"].as_str().unwrap().contains(why), "{answer}");
+    }
+}
+
+#[tokio::test]
 async fn what_has_been_tried_on_the_model_is_told_with_the_engine_off() {
     let path = "/v1/experiments";
     let (status, _) = call(app(Some("t")), "POST", path, None, json!({})).await;
