@@ -40,9 +40,9 @@ fn places(doc: &Value) -> BTreeSet<String> {
         match value {
             Value::Object(all) => all.iter().for_each(|(key, value)| walk(format!("{at}.{key}"), value, out)),
             Value::Array(all) => all.iter().enumerate().for_each(|(i, value)| walk(format!("{at}.{i}"), value, out)),
-            _ => {
-                out.insert(at);
-            }
+            // a value left empty is a part switched off, not the same value moved
+            Value::Null => drop(out.insert(format!("{at} (empty)"))),
+            _ => drop(out.insert(at)),
         }
     }
     let mut out = BTreeSet::new();
@@ -519,6 +519,7 @@ mod tests {
         assert!(refused(&|doc| doc["opponent"] = serde_json::json!({"games": 40.0})).contains("opponent.games"));
         let lost = refused(&|doc| drop(doc["games"].as_object_mut().unwrap().remove("second_nights")));
         assert!(lost.contains("games.second_nights"), "{lost}");
+        assert!(refused(&|doc| doc["minutes"]["near_memory"] = Value::Null).contains("minutes.near_memory"));
         assert!(refused(&|doc| doc["games"]["plays"][0].as_array_mut().unwrap().push(0.9.into())).contains("plays.0"));
         // fitted from another file, or not a number where one belongs
         assert!(refused(&|doc| doc["version"] = "live-2025-26".into()).contains("live-2025-26"));

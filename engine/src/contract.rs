@@ -402,7 +402,8 @@ pub struct Window {
     pub value: Option<f64>,
 }
 
-pub(crate) fn weight_line(weights: &BTreeMap<String, f64>) -> Result<Line, Refused> {
+/// What each stat is worth, in the line's order. A stat it does not know is refused.
+pub fn weight_line(weights: &BTreeMap<String, f64>) -> Result<Line, Refused> {
     let mut out = [0.0; 12];
     for (stat, w) in weights {
         let Some(k) = LINE_KEYS.iter().position(|s| s == stat) else {

@@ -5,6 +5,8 @@
 //! table's numbers are as many as its rows. What a table is read at (the minutes a share is fitted
 //! for, the games missed that make a bucket) stays as it is: only what it says there moves.
 
+use std::collections::BTreeMap;
+
 use serde_json::Value;
 
 use crate::model::{Told, BUCKETS, HORIZON, MAX_POSITION_LIFT, PRE_DEBUT};
@@ -113,19 +115,21 @@ impl Number {
         }
     }
 
-    /// `doc` with the number moved by `steps`, as far as its bounds let it.
-    pub fn moved(&self, doc: &mut Value, steps: f64) {
-        let to = |was: f64, share: f64| {
-            let moved = match self.scale {
-                Scale::Ratio => was * (RATIO_STEP * steps * share).exp(),
-                Scale::Amount(step) => was + step * steps * share,
-            };
-            moved.clamp(self.low, self.high)
+    /// `was` moved by `steps`, as far as its bounds let it.
+    fn to(&self, was: f64, steps: f64) -> f64 {
+        let moved = match self.scale {
+            Scale::Ratio => was * (RATIO_STEP * steps).exp(),
+            Scale::Amount(step) => was + step * steps,
         };
+        moved.clamp(self.low, self.high)
+    }
+
+    /// `doc` with the number moved by `steps`.
+    pub fn moved(&self, doc: &mut Value, steps: f64) {
         match &self.place {
             Place::At(pointer) => {
                 if let Some(value) = doc.pointer_mut(pointer) {
-                    *value = to(value.as_f64().unwrap_or(0.0), 1.0).into();
+                    *value = self.to(value.as_f64().unwrap_or(0.0), steps).into();
                 }
             }
             Place::Curve { bucket, at } => {
@@ -136,10 +140,36 @@ impl Number {
                 for (game, value) in curve.iter_mut().enumerate().skip(1) {
                     let share = near(*at, game);
                     if share > 0.0 {
-                        *value = to(value.as_f64().unwrap_or(0.0), share).into();
+                        *value = self.to(value.as_f64().unwrap_or(0.0), steps * share).into();
                     }
                 }
             }
+        }
+    }
+}
+
+/// `doc` with each of `numbers` where its `steps` take it from `live`, whatever `doc` had there. What the
+/// points of a curve do to a game is added up before the bounds hold it, so a move that is taken back
+/// leaves nothing behind.
+pub fn place(doc: &mut Value, live: &Value, numbers: &[Number], steps: &[f64]) {
+    let mut curves: BTreeMap<usize, Vec<(usize, f64, &Number)>> = BTreeMap::new();
+    let set = |value: Option<&mut Value>, was: Option<&Value>, number: &Number, steps: f64| {
+        if let (Some(value), Some(was)) = (value, was) {
+            *value = if steps == 0.0 { was.clone() } else { number.to(was.as_f64().unwrap_or(0.0), steps).into() };
+        }
+    };
+    for (number, &steps) in numbers.iter().zip(steps) {
+        match &number.place {
+            Place::At(pointer) => set(doc.pointer_mut(pointer), live.pointer(pointer), number, steps),
+            Place::Curve { bucket, at } => curves.entry(*bucket).or_default().push((*at, steps, number)),
+        }
+    }
+    for (bucket, points) in curves {
+        let curve = format!("/games/plays/{bucket}");
+        for game in 1..live.pointer(&curve).and_then(Value::as_array).map_or(0, Vec::len) {
+            let pointer = format!("{curve}/{game}");
+            let by = points.iter().map(|(at, steps, _)| steps * near(*at, game)).sum();
+            set(doc.pointer_mut(&pointer), live.pointer(&pointer), points[0].2, by);
         }
     }
 }
@@ -158,12 +188,18 @@ fn near(at: usize, game: usize) -> f64 {
     }
 }
 
-/// Every number of `doc` a fit may move.
+/// Every number of `doc` a fit may move. A half-life or a weight of 0 is a part switched off, and no share
+/// of it is a way out of that: it is left as it is.
 pub fn numbers(doc: &Value) -> Vec<Number> {
     use Part::*;
     use Scale::*;
     let mut out = Vec::new();
-    let mut add = |part, whom, place, scale, low, high| out.push(Number { part, whom, place, scale, low, high });
+    let mut add = |part, whom, place, scale, low, high| {
+        let number = Number { part, whom, place, scale, low, high };
+        if scale != Ratio || number.value(doc) > 0.0 {
+            out.push(number);
+        }
+    };
     let at = |pointer: &str| Place::At(pointer.to_string());
     let has = |pointer: &str| doc.pointer(pointer).is_some_and(Value::is_number);
     let rows = |pointer: &str| doc.pointer(pointer).and_then(Value::as_array).map_or(0, Vec::len);
@@ -296,6 +332,43 @@ mod tests {
             assert!((all - 1.0).abs() < 1e-9, "{game}");
         }
         assert_eq!(moved["games"]["plays"][3], doc["games"]["plays"][3]);
+    }
+
+    #[test]
+    fn a_move_taken_back_leaves_nothing_behind() {
+        let mut live = doc();
+        for (game, value) in live["games"]["plays"][2].as_array_mut().unwrap().iter_mut().enumerate() {
+            *value = if game == 1 { 0.8 } else { 0.99 }.into();
+        }
+        let numbers = [number("games.plays.2.1"), number("games.plays.2.3"), number("minutes.half_life")];
+        let mut there = live.clone();
+        place(&mut there, &live, &numbers, &[1.0, 0.0, 0.5]);
+        // the second game was as high as it goes, and what the first point asked of it past that is not kept
+        assert!((numbers[0].value(&there) - 0.9).abs() < 1e-9);
+        assert_eq!(there["games"]["plays"][2][2], 1.0);
+        assert!((numbers[2].steps(&live, &there) - 0.5).abs() < 1e-9);
+        let mut back = there.clone();
+        place(&mut back, &live, &numbers, &[0.0; 3]);
+        assert_eq!(back, live);
+        // two points that pull a game either way are added up before it is held
+        place(&mut there, &live, &numbers, &[1.0, -1.0, 0.0]);
+        let share = near(0, 2);
+        let second = there["games"]["plays"][2][2].as_f64().unwrap();
+        assert!((second - (0.99 + 0.1 * (share - near(1, 2)))).abs() < 1e-9, "{second}");
+    }
+
+    #[test]
+    fn a_part_switched_off_stays_off() {
+        let mut doc = doc();
+        doc["games"]["words"]["half_life"] = 0.0.into();
+        doc["minutes"]["near_memory_half_life"] = 0.into();
+        let names: Vec<String> = numbers(&doc).iter().map(Number::name).collect();
+        assert!(!names.contains(&"games.words.half_life".to_string()));
+        assert!(!names.contains(&"minutes.near_memory_half_life".to_string()));
+        assert!(names.contains(&"minutes.near_memory".to_string()));
+        // a slope of 0 is one that may turn out not to be
+        doc["usage_slope"] = 0.0.into();
+        assert!(numbers(&doc).iter().any(|number| number.name() == "usage_slope"));
     }
 
     #[test]

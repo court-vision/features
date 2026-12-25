@@ -18,6 +18,7 @@ use std::process::ExitCode;
 use std::time::Instant;
 
 use engine::coefficients::Coefficients;
+use engine::contract::weight_line;
 use engine::experiments::{self, set, with, Figure, GroupMark, Idea, Mark, Tried, When};
 use engine::fit::{refit, Refit};
 use engine::load::{adopted_table, StatusTable, Weights};
@@ -290,16 +291,16 @@ fn to_try(args: &Args) -> Result<Vec<Idea>, String> {
     }
 }
 
-/// Try each idea against the model of `doc`, print what it came to and add it to `log`.
+/// Try each idea against `model`, under the version it is known by, print what it came to and add it to `log`.
 fn try_ideas(
-    doc: &Value,
+    model: &Weights,
     ideas: &[Idea],
     run: impl Fn(&[Coefficients]) -> Result<Vec<Replayed>, String>,
     log: Option<&str>,
 ) -> Result<(), String> {
-    let live = Coefficients::from_json(doc)?;
+    let Weights { read: live, doc } = model;
     let started = Instant::now();
-    let base = Base::of(&live.version, &run(std::slice::from_ref(&live))?[0]);
+    let base = Base::of(&live.version, &run(std::slice::from_ref(live))?[0]);
     eprintln!("the live model in {:.1} s", started.elapsed().as_secs_f64());
     for idea in ideas {
         let started = Instant::now();
@@ -399,6 +400,10 @@ async fn run(args: Args) -> Result<bool, String> {
         Some(path) => Some(serde_json::from_value(json(path)?).map_err(|e| format!("{path}: {e}"))?),
         None => None,
     };
+    if let Some(weights) = &weights {
+        // a stat it does not know is told before the minutes of work, not after
+        weight_line(weights).map_err(|refused| refused.reason)?;
+    }
     let preseason: Option<CoefficientsDoc> = match args.one("--preseason") {
         Some(path) => {
             // the file also holds how it was fitted and tested: only what the projection reads
@@ -505,7 +510,7 @@ async fn run(args: Args) -> Result<bool, String> {
             let tipoffs = replay(&seasons, coeffs, &chances, &tipoff, threads)?;
             Ok(mornings.into_iter().zip(tipoffs).map(|(morning, tipoff)| Replayed { morning, tipoff }).collect())
         };
-        return try_ideas(&model.doc, &to_try, run, args.one("--log")).map(|()| true);
+        return try_ideas(&model, &to_try, run, args.one("--log")).map(|()| true);
     }
     let started = Instant::now();
     let coeffs: Vec<Coefficients> = ideas.iter().map(|(_, c)| c.clone()).collect();

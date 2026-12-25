@@ -33,7 +33,7 @@ use serde_json::Value;
 use crate::coefficients::{is_record, Coefficients};
 use crate::experiments::{GroupMark, Mark, Verdict, TOLERATED};
 use crate::fit::misses::{kinds, Nudged};
-use crate::fit::numbers::{numbers, Number, Part, PARTS};
+use crate::fit::numbers::{numbers, place, Number, Part, PARTS};
 use crate::fit::squares::{solve, Solved, Squares};
 use crate::load::{StatusTable, Weights};
 use crate::preseason::CoefficientsDoc;
@@ -160,9 +160,10 @@ impl<'a> Past<'a> {
     /// otherwise. `doc` is left where the last pass priced it.
     fn part(&self, part: Part, live: &Value, doc: &mut Value) -> Result<FittedPart, String> {
         let numbers: Vec<Number> = numbers(live).into_iter().filter(|number| number.part == part).collect();
+        // the steps each has come from `live`
+        let mut gone = vec![0.0; numbers.len()];
         for pass in 1.. {
             let sums = self.squares(part, &numbers, doc)?;
-            let gone: Vec<f64> = numbers.iter().map(|number| number.steps(live, doc)).collect();
             let room: Vec<(f64, f64)> = numbers.iter().map(|number| number.room(doc)).collect();
             let solved = |keep: &dyn Fn(usize) -> bool, room: &[(f64, f64)]| -> Result<Solved, String> {
                 let kept: Vec<&Squares> = sums.iter().filter(|(i, _)| keep(*i)).map(|(_, sums)| sums).collect();
@@ -176,10 +177,13 @@ impl<'a> Past<'a> {
                 // the passes before this one had the season left out in them too: without it a number may
                 // go all the way back
                 let back: Vec<(f64, f64)> = room.iter().zip(&gone).map(|(room, gone)| within(*room, *gone)).collect();
-                let without = (0..self.seasons.len()).map(|out| Ok(solved(&|season| season != out, &back)?.steps));
-                return Ok(FittedPart { without: without.collect::<Result<_, String>>()?, numbers, steps: all.steps });
+                let without = (0..self.seasons.len())
+                    .map(|out| Ok(on(&gone, &solved(&|season| season != out, &back)?.steps)))
+                    .collect::<Result<_, String>>()?;
+                return Ok(FittedPart { steps: on(&gone, &all.steps), without, numbers });
             }
-            numbers.iter().zip(&all.steps).for_each(|(number, step)| number.moved(doc, *step));
+            gone = on(&gone, &all.steps);
+            place(doc, live, &numbers, &gone);
         }
         unreachable!("the last pass returns")
     }
@@ -212,10 +216,15 @@ impl<'a> Past<'a> {
 /// One part's numbers fitted.
 struct FittedPart {
     numbers: Vec<Number>,
-    /// Where all the seasons put them, in steps from the file the last pass priced.
+    /// Where all the seasons put them, in steps from the live ones.
     steps: Vec<f64>,
     /// And where the others do, for each season left out.
     without: Vec<Vec<f64>>,
+}
+
+/// The steps come so far with a pass's own on top.
+fn on(gone: &[f64], steps: &[f64]) -> Vec<f64> {
+    gone.iter().zip(steps).map(|(gone, step)| gone + step).collect()
 }
 
 /// What a pass may use of the `room` a number has: a stride either way, and the whole way back from the
@@ -269,11 +278,8 @@ pub fn refit(
     }
     let mut without = vec![doc.clone(); seasons.len()];
     for FittedPart { numbers, steps, without: others } in &parts {
-        let land = |doc: &mut Value, steps: &[f64]| {
-            numbers.iter().zip(steps).for_each(|(number, step)| number.moved(doc, *step));
-        };
-        without.iter_mut().zip(others).for_each(|(doc, steps)| land(doc, steps));
-        land(&mut doc, steps);
+        without.iter_mut().zip(others).for_each(|(doc, steps)| place(doc, live, numbers, steps));
+        place(&mut doc, live, numbers, steps);
     }
     shorten(&mut doc, live);
     Coefficients::from_json(&doc)?;
