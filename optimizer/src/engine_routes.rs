@@ -344,6 +344,7 @@ pub async fn morning_score(
     req: Result<Json<ScoreRequest>, JsonRejection>,
 ) -> Answer<ScoreAnswer> {
     let Json(req) = req.map_err(|e| bad(&e.body_text()))?;
+    scorecard::check(&req).map_err(|refused| bad(&refused.reason))?;
     let started = Instant::now();
     let against = match &config.engine {
         Some(engine) => engine.nights_told(req.as_of, req.game_date).await.map_err(|why| unavailable(&why))?,
