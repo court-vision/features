@@ -30,7 +30,14 @@ const EARLIER: &str = include_str!("../experiments/earlier.json");
 
 /// The numbers the engine reads when the coefficients have them, and does without when they do not.
 /// An idea may set one that is not there; any other path must name a number that is.
-pub const OPTIONAL: [&str; 3] = ["minutes.near_memory", "minutes.near_memory_half_life", "minutes.near_memory_regular"];
+pub const OPTIONAL: [&str; 6] = [
+    "minutes.near_memory",
+    "minutes.near_memory_half_life",
+    "minutes.near_memory_regular",
+    "opponent.games",
+    "opponent.home",
+    "opponent.lopsided",
+];
 
 /// The most models one idea may be run as.
 pub const MOST_VARIANTS: usize = 24;
@@ -128,6 +135,10 @@ pub fn with(doc: &Value, values: &Values) -> Result<Coefficients, String> {
 pub fn set(doc: &mut Value, path: &str, value: f64) -> Result<(), String> {
     let mut keys: Vec<&str> = path.split('.').collect();
     let key = keys.pop().unwrap_or_default();
+    if let (true, [block], Value::Object(map)) = (OPTIONAL.contains(&path), &keys[..], &mut *doc) {
+        // the whole block may be one the live file leaves out
+        map.entry(*block).or_insert_with(|| Value::Object(Default::default()));
+    }
     let inside = keys.into_iter().try_fold(doc, |at, key| match at {
         Value::Object(map) => map.get_mut(key),
         Value::Array(list) => key.parse::<usize>().ok().and_then(|i| list.get_mut(i)),
@@ -386,6 +397,7 @@ pub fn bundled() -> &'static ExperimentsAnswer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::opponent::Opponent;
     use serde_json::json;
 
     #[test]
@@ -448,16 +460,21 @@ mod tests {
         set(&mut doc, "usage_slope", 0.001).unwrap();
         set(&mut doc, "games.role.shares.0", 0.25).unwrap();
         set(&mut doc, "minutes.near_memory", 3.0).unwrap();
+        // into a block the live file leaves out whole
+        set(&mut doc, "opponent.games", 10.0).unwrap();
+        set(&mut doc, "opponent.home", 0.02).unwrap();
         let c = Coefficients::from_json(&doc).unwrap();
         assert_eq!(
             (c.minutes_half_life, c.usage_slope, c.role_shares[0].1, c.near_memory),
             (2.0, 0.001, 0.25, Some(3.0))
         );
+        assert_eq!(c.opponent.unwrap(), Opponent { games: Some(10.0), home: 0.02, lopsided: 0.0 });
         for (path, why) in [
             ("minutes.near_memry", "not in the coefficients"),
             ("games.role.shares.99", "not in the coefficients"),
             ("minutes", "not a number"),
             ("nothing.at.all", "not in the coefficients"),
+            ("opponent.gmes", "not in the coefficients"),
         ] {
             assert!(set(&mut doc, path, 1.0).unwrap_err().contains(why), "{path}");
         }
