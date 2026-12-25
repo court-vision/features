@@ -43,18 +43,20 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use chrono::NaiveDate;
-use engine::contract::{self, LinesRequest, LinesResponse};
+use engine::contract::{self, LinesRequest, LinesResponse, StateRef};
 use engine::experiments::{ExperimentsAnswer, ExperimentsRequest};
 use engine::fit::trial::{Trial, TrialRequest};
 use engine::fit::{Refit, RefitRequest};
 use engine::morning::{self, MorningAnswer, MorningRequest, TryAnswer, TryRequest};
 use engine::replay::saved::Saved;
 use engine::scorecard::{self, ScoreAnswer, ScoreRequest};
-use engine::service::{Engine, NoRefit, Reads};
-use serde::Deserialize;
+use engine::service::{Engine, NoRefit, Reads, Refreshed};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::answer::{Answer, Refusal, WithBuild};
+use crate::contract::OrNone;
 use crate::heap::give_back;
 use crate::server::Config;
 
@@ -138,46 +140,69 @@ pub async fn rows(State(config): State<Config>) -> Result<Response, Refusal> {
     .into_response())
 }
 
-/// A batch of events from gofer: `{"trigger": "event", "events": [{"id", "kind", "keys", "at"}]}`,
-/// or no body at all on a clock run (the day turning). Every kind is answered alike (a new stored
-/// morning is built and compared, anything else reruns on the day as it stands), so the events are
-/// only counted and named in the log.
-#[derive(Deserialize)]
-pub struct Rerun {
+/// Why the engine is asked to price again. gofer's event bus sends the events it is for, a clock run
+/// (the day turning) sends no body at all, and a durable flow says only that it asks. Every one is
+/// answered alike (a new stored morning is built and compared, anything else reruns on the day as it
+/// stands), so what is sent is only counted and named in the log.
+#[derive(Default, Deserialize, JsonSchema)]
+pub struct RerunRequest {
     #[serde(default)]
     trigger: Option<String>,
     #[serde(default)]
-    events: Vec<serde_json::Value>,
+    events: Vec<RerunEvent>,
+}
+
+/// An event a rerun is for, by its kind.
+#[derive(Deserialize, JsonSchema)]
+pub struct RerunEvent {
+    #[serde(default)]
+    kind: Option<String>,
+}
+
+/// What came of asking the engine to price again.
+#[derive(Serialize, JsonSchema)]
+pub struct RerunAnswer {
+    /// Whether the engine has new prices to answer from. gofer has the night's kept when it does.
+    new_prices: bool,
+    /// Why nothing was done: the engine is off.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    skipped: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    refreshed: Option<Refreshed>,
+    /// The state the engine answers from now.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    state: Option<StateRef>,
+    /// How many events were sent.
+    events: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ms: Option<f64>,
 }
 
 /// Rebuild from what the tables hold now, and answer once the new state is published: 200 with what
-/// was done, 503 when the database could not be read (gofer keeps the events and asks again).
-pub async fn rerun(State(config): State<Config>, body: axum::body::Bytes) -> Result<Response, Refusal> {
-    // gofer's clock runs send an empty body (with its JSON content type)
-    let req = if body.iter().all(u8::is_ascii_whitespace) {
-        Rerun { trigger: Some("clock".into()), events: Vec::new() }
-    } else {
-        serde_json::from_slice::<Rerun>(&body).map_err(|e| bad(&format!("not a batch of events: {e}")))?
-    };
-    let mut kinds: Vec<&str> = req.events.iter().filter_map(|e| e.get("kind").and_then(|k| k.as_str())).collect();
+/// was done, 503 when the database could not be read (gofer asks again).
+pub async fn rerun(State(config): State<Config>, OrNone(req): OrNone<RerunRequest>) -> Answer<RerunAnswer> {
+    let events = req.events.len();
+    let mut kinds: Vec<&str> = req.events.iter().filter_map(|e| e.kind.as_deref()).collect();
     kinds.sort_unstable();
     kinds.dedup();
     let Some(engine) = config.engine.as_ref() else {
-        return Ok(Json(json!({"skipped": "engine off", "events": req.events.len()})).into_response());
+        let skipped = Some("engine off");
+        return Ok(Json(RerunAnswer { new_prices: false, skipped, refreshed: None, state: None, events, ms: None }));
     };
     let started = Instant::now();
     let done = engine.refresh().await.map_err(|why| unavailable(&why))?;
     let ms = started.elapsed().as_secs_f64() * 1000.0;
     tracing::info!(
         event = "engine_rerun_request",
-        trigger = req.trigger.as_deref().unwrap_or(""),
-        events = req.events.len(),
+        trigger = req.trigger.as_deref().unwrap_or("clock"),
+        events,
         kinds = ?kinds,
         refreshed = ?done,
         ms,
     );
     let state = engine.current().map(|s| s.reference());
-    Ok(Json(json!({"refreshed": done, "state": state, "events": req.events.len(), "ms": ms})).into_response())
+    let new_prices = done.published();
+    Ok(Json(RerunAnswer { new_prices, skipped: None, refreshed: Some(done), state, events, ms: Some(ms) }))
 }
 
 /// The reads of a morning built to order, and how long they took: 503 when the engine is off or

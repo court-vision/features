@@ -3,7 +3,7 @@
 //! A route is added once, with `Routes::post`: that serves the handler and puts it in the contract
 //! under what its own types say it takes and answers, so the two can't disagree. `document` writes the
 //! contract as OpenAPI (`examples/contract.rs`), CI publishes it to the type registry (typestry), and the
-//! backend and the data platform read types generated from it.
+//! services that call this one read types generated from it.
 //!
 //! What a route takes is read off `Deserialize` and what it answers off `Serialize`: a field with a
 //! default may be left out of the one and is always there in the other. A type on both sides that
@@ -13,16 +13,19 @@
 use std::collections::BTreeSet;
 use std::future::Future;
 
+use axum::body::Bytes;
 use axum::extract::rejection::JsonRejection;
-use axum::extract::State;
+use axum::extract::{FromRequest, Request, State};
 use axum::handler::Handler;
+use axum::http::StatusCode;
 use axum::routing::{self, MethodRouter};
 use axum::{Json, Router};
 use schemars::generate::SchemaSettings;
 use schemars::{JsonSchema, SchemaGenerator};
+use serde::de::DeserializeOwned;
 use serde_json::{json, Map, Value};
 
-use crate::answer::Answer;
+use crate::answer::{Answer, Refusal};
 use crate::server::Config;
 
 /// The router with the contract of what it serves.
@@ -223,6 +226,26 @@ impl<Q: JsonSchema> Body for Json<Q> {
 
 impl<Q: JsonSchema> Body for Result<Json<Q>, JsonRejection> {
     type Of = Q;
+}
+
+/// A JSON body, or none at all, which is the type's default.
+pub struct OrNone<Q>(pub Q);
+
+impl<Q: JsonSchema> Body for OrNone<Q> {
+    type Of = Q;
+}
+
+impl<Q: DeserializeOwned + Default, S: Send + Sync> FromRequest<S> for OrNone<Q> {
+    type Rejection = Refusal;
+
+    async fn from_request(req: Request, state: &S) -> Result<Self, Refusal> {
+        let body = Bytes::from_request(req, state).await.map_err(|e| Refusal::new(e.status(), &e.body_text()))?;
+        if body.iter().all(u8::is_ascii_whitespace) {
+            return Ok(OrNone(Q::default()));
+        }
+        let refused = |e| Refusal::new(StatusCode::BAD_REQUEST, &format!("not the request this route takes: {e}"));
+        serde_json::from_slice(&body).map(OrNone).map_err(refused)
+    }
 }
 
 #[cfg(test)]
