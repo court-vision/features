@@ -104,8 +104,14 @@ pub struct Coefficients {
     pub near_development: HashMap<String, f64>,
     /// Minutes of league play at which the league's level so far counts half (`model::league_level`).
     pub near_level_minutes: f64,
-    /// Days ahead after which the near rates count half (0: no near rates, the season's every day).
+    /// Days ahead after which the near rates count half (0: the league's level and the young's growth are
+    /// the season's every day).
     pub near_rates_half_life: f64,
+    /// Games after which a game counts half in a player's form, a part of the near rates
+    /// (`model::rates_of`; 0: no form).
+    pub form_games: f64,
+    /// How much his rates weigh against those games, over what the projection weighs against his season.
+    pub form_weight: f64,
     /// Recent minutes a game, rising, and at each a player's chances as a share of a regular's
     /// (`model::play_share`). None: everyone a regular.
     pub role_shares: Vec<(f64, f64)>,
@@ -122,6 +128,9 @@ pub struct Coefficients {
     pub opponent: Option<Opponent>,
     pub version: String,
 }
+
+/// How the near rates fade when a player's form is all there is to them: as they do in the live file.
+const FORM_DAYS: f64 = 7.0;
 
 /// Above this a fitted second night's share is a mistake, not a bench's night.
 const MAX_SECOND_NIGHT_SHARE: f64 = 2.0;
@@ -318,6 +327,10 @@ struct NearRatesDoc {
     level_minutes: f64,
     #[serde(default)]
     half_life_days: f64,
+    #[serde(default)]
+    form_games: f64,
+    #[serde(default)]
+    form_weight: f64,
 }
 
 #[derive(Deserialize)]
@@ -337,6 +350,15 @@ struct Doc {
 }
 
 impl Coefficients {
+    /// Days ahead after which the near rates count half. 0: there are none, and every day reads the season's.
+    pub fn near_days(&self) -> f64 {
+        if self.near_rates_half_life == 0.0 && self.form_games != 0.0 {
+            FORM_DAYS
+        } else {
+            self.near_rates_half_life
+        }
+    }
+
     /// Version `id` of `nba.model_versions`, a refit of the file `own`: the same document, its numbers
     /// moved. One that has a value `own` does not, or lacks one of its, is not that, and is refused:
     /// the model would lose a part without a word.
@@ -404,6 +426,13 @@ impl Coefficients {
         let half = near_rates.half_life_days;
         if !(half.is_finite() && half >= 0.0) {
             return Err(format!("coefficients: near_rates half_life_days {half} is below 0 or not a number"));
+        }
+        let (form_games, form_weight) = (near_rates.form_games, near_rates.form_weight);
+        if !(form_games.is_finite() && form_games >= 0.0) {
+            return Err(format!("coefficients: near_rates form_games {form_games} is below 0 or not a number"));
+        }
+        if !(form_weight.is_finite() && (form_weight > 0.0 || form_games == 0.0 && form_weight == 0.0)) {
+            return Err(format!("coefficients: near_rates form_weight {form_weight} is not above 0"));
         }
         let role = g.role.unwrap_or_default();
         if role.minutes.len() != role.shares.len() || !role.minutes.windows(2).all(|w| w[0] < w[1]) {
@@ -481,6 +510,8 @@ impl Coefficients {
             near_development,
             near_level_minutes: level,
             near_rates_half_life: half,
+            form_games,
+            form_weight,
             role_shares: role.minutes.into_iter().zip(role.shares).collect(),
             words: g.words.unwrap_or_default(),
             second_nights: g.second_nights.unwrap_or_default(),
@@ -631,11 +662,19 @@ mod tests {
     #[test]
     fn the_near_rates_are_read() {
         let mut d = doc();
+        let live = Coefficients::from_json(&d).unwrap();
+        assert!(live.form_games > 1.0 && live.form_weight > 0.0, "the live file reads a player's form");
         d["near_rates"] =
             serde_json::json!({"development": {"u22": 0.01}, "level_minutes": 5000.0, "half_life_days": 7.0});
         let c = Coefficients::from_json(&d).unwrap();
         assert_eq!(c.near_development, HashMap::from([("u22".to_string(), 0.01)]));
         assert_eq!((c.near_level_minutes, c.near_rates_half_life), (5000.0, 7.0));
+        assert_eq!((c.form_games, c.form_weight), (0.0, 0.0), "and no form");
+        d["near_rates"]["form_games"] = 7.0.into();
+        assert!(Coefficients::from_json(&d).unwrap_err().contains("form_weight 0"), "nothing to set it against");
+        d["near_rates"]["form_weight"] = 1.5.into();
+        let c = Coefficients::from_json(&d).unwrap();
+        assert_eq!((c.form_games, c.form_weight), (7.0, 1.5));
         // a file from before them has none
         d.as_object_mut().unwrap().remove("near_rates");
         let c = Coefficients::from_json(&d).unwrap();
@@ -731,6 +770,8 @@ mod tests {
             ("development", serde_json::json!({"u22": -1.0})),
             ("level_minutes", serde_json::json!(-1.0)),
             ("half_life_days", serde_json::json!(-7.0)),
+            ("form_games", serde_json::json!(-7.0)),
+            ("form_weight", serde_json::json!(-1.0)),
         ] {
             let mut d = doc();
             d["near_rates"] = serde_json::json!({"level_minutes": 5000.0, "half_life_days": 7.0});
