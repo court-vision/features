@@ -173,6 +173,13 @@ pub async fn season_games(client: &Client, season: &str) -> Result<(Vec<Game>, V
     Ok((regular, other))
 }
 
+/// All of them in one list: what a night is priced on.
+pub async fn every_game(client: &Client, season: &str) -> Result<Vec<Game>, LoadError> {
+    let (mut games, cup_final) = season_games(client, season).await?;
+    games.extend(cup_final);
+    Ok(games)
+}
+
 /// Each team's game days from the morning on, sorted.
 fn ahead_of(games: &[Game], as_of: NaiveDate) -> HashMap<String, Vec<NaiveDate>> {
     let mut out: HashMap<String, Vec<NaiveDate>> = HashMap::new();

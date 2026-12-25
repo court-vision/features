@@ -11,8 +11,8 @@ use tokio_postgres::Client;
 use crate::coefficients::Coefficients;
 use crate::compare::{first_difference, same};
 use crate::load::{
-    self, box_lines, db, player_ages, player_positions, preseason_priors, season_games, season_label, season_start,
-    LoadError,
+    self, box_lines, db, every_game, player_ages, player_positions, preseason_priors, season_games, season_label,
+    season_start, LoadError,
 };
 use crate::model::Prior;
 use crate::preseason::{self, CoefficientsDoc, HistoryRow, PreseasonRequest, LINE_KEYS, RATE_KEYS};
@@ -124,7 +124,7 @@ pub async fn season(client: &Client, label: &str, preseason: Option<&Coefficient
     let (mut source, mut priors) = preseason_priors(client, label).await?;
     if priors.is_empty() {
         let coefficients = preseason.ok_or_else(|| {
-            format!("{label} has no stored preseason projection: name the data platform's coefficients for it (--preseason)")
+            format!("{label} has no stored preseason projection, and no coefficients were given to make it again on")
         })?;
         priors = remade_priors(client, label, coefficients).await?;
         source = Some(REMADE.to_string());
@@ -147,13 +147,15 @@ pub async fn morning_read(client: &Client, label: &str, as_of: NaiveDate) -> Res
         .map_err(db)?;
     let Some(row) = saved else {
         let season = season(client, label, None).await?;
-        return Ok((season.morning(as_of, At::Morning, &load::adopted_table(client).await?), false));
+        let mut inputs = season.morning(as_of, At::Morning, &load::adopted_table(client).await?);
+        inputs.games = every_game(client, label).await?;
+        return Ok((inputs, false));
     };
     let saved: Saved = serde_json::from_value(row.get(0)).map_err(|e| format!("{as_of}'s saved inputs: {e}"))?;
     let mut inputs = saved.inputs().map_err(|e| format!("{as_of}: {e}"))?;
     if inputs.games.is_empty() {
         // saved before the schedule was a part of it
-        inputs.games = season_games(client, label).await?.0;
+        inputs.games = every_game(client, label).await?;
     }
     Ok((inputs, row.get(1)))
 }
