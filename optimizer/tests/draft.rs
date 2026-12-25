@@ -15,6 +15,7 @@ use tower::ServiceExt;
 
 use engine::coefficients::bundled;
 use engine::contract::State;
+use engine::load::Weights;
 use engine::model::{BoxLine, Prior};
 use engine::service::Engine;
 use engine::snapshot::{build, Inputs};
@@ -89,7 +90,7 @@ fn engine() -> Arc<Engine> {
     let built = build(&inputs, &coefficients);
     let at = NaiveDateTime::new(as_of, NaiveTime::from_hms_opt(8, 0, 0).unwrap());
     let state = State::new(7, at, &inputs, built, &coefficients, &schedule());
-    let engine = Arc::new(Engine::new(coefficients));
+    let engine = Arc::new(Engine::new(Weights::bundled().unwrap()));
     engine.publish(state);
     engine
 }

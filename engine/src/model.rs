@@ -714,7 +714,7 @@ pub fn second_night_share(
 
 /// The return curve a player is on. One ruled out of the next game is on that of a player who has
 /// missed one more, and one a note has out before the box scores can on that of one missed.
-fn absence_bucket(streak: i64, pre: bool, known: Option<&Availability>) -> usize {
+pub(crate) fn absence_bucket(streak: i64, pre: bool, known: Option<&Availability>) -> usize {
     if pre {
         PRE_DEBUT
     } else if known.is_some_and(|k| k.out_next) {
@@ -750,23 +750,38 @@ fn games_missed(streak: i64, pre: bool, known: Option<&Availability>) -> Option<
 /// his team filed and he is not on the report, he was out and it has not filed, or he missed the last
 /// game without ever being on one. `None` where they say nothing the curve does not.
 pub fn word_chance(b: usize, word: Option<&Word>, coeffs: &Coefficients) -> Option<f64> {
-    let word = word?;
-    if b >= PRE_DEBUT {
-        return None;
-    }
     let words = &coeffs.words;
-    let by = if word.available {
-        &words.available
-    } else if b > 0 && !word.was_out {
-        &words.quiet
-    } else if word.filed {
-        &words.cleared
-    } else if b > 0 {
-        &words.carried
-    } else {
-        return None;
+    let by = match word_said(b, word?)? {
+        Told::Available => &words.available,
+        Told::Quiet => &words.quiet,
+        Told::Cleared => &words.cleared,
+        Told::Carried => &words.carried,
     };
     by.get(b).copied().flatten()
+}
+
+/// What the injury reports come to for a player: which of the coefficients' `words` speaks for him.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Told {
+    Available,
+    Quiet,
+    Cleared,
+    Carried,
+}
+
+/// Which word speaks for a player on curve `b`; `None` where the curve alone does.
+pub fn word_said(b: usize, word: &Word) -> Option<Told> {
+    if b >= PRE_DEBUT {
+        None
+    } else if word.available {
+        Some(Told::Available)
+    } else if b > 0 && !word.was_out {
+        Some(Told::Quiet)
+    } else if word.filed {
+        Some(Told::Cleared)
+    } else {
+        (b > 0).then_some(Told::Carried)
+    }
 }
 
 /// The chance he plays each of his team's remaining games (see the Python for the rules).
@@ -1476,8 +1491,50 @@ impl Outlook {
     }
 }
 
-fn days_of<'a>(morning: &'a Morning, state: &PlayerState) -> &'a [NaiveDate] {
+pub(crate) fn days_of<'a>(morning: &'a Morning, state: &PlayerState) -> &'a [NaiveDate] {
     state.team.as_ref().and_then(|t| morning.ahead.get(t)).map_or(&[], |d| d.as_slice())
+}
+
+/// What has been said of one player on a morning.
+#[derive(Clone, Copy, Default)]
+pub struct Said<'a> {
+    pub known: Option<&'a Availability>,
+    pub status: Option<&'a Status>,
+    pub word: Option<&'a Word>,
+}
+
+/// The part of a player's `Outlook` that is his alone: the chance he plays each of `days`, his team's
+/// next games, and the share of his minutes he is short of in each.
+pub fn own_games(
+    morning: &Morning,
+    state: &PlayerState,
+    days: &[NaiveDate],
+    said: Said,
+    coeffs: &Coefficients,
+) -> (Vec<f64>, Vec<f64>) {
+    let (role, lean) = (role_of(state, coeffs), play_lean(state, coeffs));
+    let share = BenchShare::of(role.as_ref(), coeffs);
+    let second = second_nights(days, state.team.as_ref().and_then(|t| morning.last.get(t)).copied());
+    let missed = games_missed(state.streak, state.pre, said.known);
+    let minutes = role.as_ref().map(|role| role.base);
+    let night = second_night_share(minutes, lean, state.age, missed.is_some(), state.nights, coeffs);
+    let chances = play_chances(
+        state.streak,
+        state.pre,
+        days,
+        lean,
+        coeffs,
+        said.known,
+        Some(morning.as_of),
+        said.status.map(Vec::as_slice),
+        said.word,
+        share,
+        &second,
+        night,
+    );
+    let again = once_back(absence_bucket(state.streak, state.pre, said.known), lean, coeffs, share.at(0));
+    let short = return_ramp(state, role.as_ref(), &chances, missed, again, coeffs);
+    (chances, short)
 }
 
 /// Every player's `Outlook`, with the league-wide drift between the minutes expected to be missing
@@ -1518,34 +1575,8 @@ pub fn outlooks(
     let mut raw: IndexMap<i64, Outlook> = IndexMap::new();
     for (&pid, state) in &morning.players {
         let days = days_of(morning, state);
-        let (role, lean) = (role_of(state, coeffs), play_lean(state, coeffs));
-        let share = BenchShare::of(role.as_ref(), coeffs);
-        let second = second_nights(days, state.team.as_ref().and_then(|t| morning.last.get(t)).copied());
-        let missed = games_missed(state.streak, state.pre, known.get(&pid));
-        let minutes = role.as_ref().map(|role| role.base);
-        let night = second_night_share(minutes, lean, state.age, missed.is_some(), state.nights, coeffs);
-        let chances = play_chances(
-            state.streak,
-            state.pre,
-            days,
-            lean,
-            coeffs,
-            known.get(&pid),
-            Some(morning.as_of),
-            statuses.get(&pid).map(Vec::as_slice),
-            words.get(&pid),
-            share,
-            &second,
-            night,
-        );
-        let short = return_ramp(
-            state,
-            role.as_ref(),
-            &chances,
-            missed,
-            once_back(absence_bucket(state.streak, state.pre, known.get(&pid)), lean, coeffs, share.at(0)),
-            coeffs,
-        );
+        let said = Said { known: known.get(&pid), status: statuses.get(&pid), word: words.get(&pid) };
+        let (chances, short) = own_games(morning, state, days, said, coeffs);
         let team = state.team.as_deref().unwrap_or("");
         let mut missing = team_missing.get(team).cloned().unwrap_or_else(|| vec![0.0; days.len()]);
         let mut usage = team_usage.get(team).cloned().unwrap_or_else(|| vec![0.0; days.len()]);
@@ -1696,7 +1727,7 @@ pub fn generic_prior(morning: &Morning) -> Option<Totals> {
 }
 
 /// His share of the offense in a game, against his usual one.
-fn usage_factor(state: &PlayerState, missing_usage: Option<f64>, coeffs: &Coefficients) -> f64 {
+pub(crate) fn usage_factor(state: &PlayerState, missing_usage: Option<f64>, coeffs: &Coefficients) -> f64 {
     match (usage_seen(state), missing_usage) {
         (Some(seen), Some(missing)) if coeffs.usage_slope != 0.0 => 1.0 + coeffs.usage_slope * (missing - seen),
         _ => 1.0,

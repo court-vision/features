@@ -36,8 +36,12 @@ use tokio_postgres::{Client, NoTls};
 use crate::coefficients::Coefficients;
 use crate::compare::{first_difference, same};
 use crate::contract::{Basis, MorningRef, State};
-use crate::load::{eastern, load_inputs, newest_stored, nights_told, stored_rows, LoadError, Stored};
+use crate::fit::{refit, Refit, RefitRequest};
+use crate::load::{
+    adopted_table, eastern, load_inputs, newest_stored, nights_told, stored_rows, LoadError, Stored, Weights,
+};
 use crate::opponent::Night;
+use crate::replay;
 use crate::snapshot::{build, projection_version, Inputs};
 
 /// States kept for `changes`, newest last.
@@ -132,9 +136,18 @@ struct Link {
     seen: Option<Stored>,
 }
 
+/// What a morning built to order is worked out from.
+pub struct Reads {
+    pub inputs: Inputs,
+    /// The coefficients in force when it was read.
+    pub coefficients: Coefficients,
+}
+
 /// The engine's states and its last comparison, shared with the HTTP side.
 pub struct Engine {
-    pub coefficients: Coefficients,
+    /// The coefficients this build carries. It prices on the newest refit of them adopted since,
+    /// when there is one: `Weights::in_force`, asked anew by every build.
+    own: Weights,
     states: RwLock<Vec<Arc<State>>>,
     shadow: RwLock<Option<Shadow>>,
     /// Why there is no state yet, or what the last check failed on.
@@ -143,6 +156,8 @@ pub struct Engine {
     settings: Option<Settings>,
     /// One refresh at a time.
     link: tokio::sync::Mutex<Link>,
+    /// One refit at a time.
+    refitting: Arc<tokio::sync::Semaphore>,
 }
 
 /// Connect `link`, or reconnect it when its connection has closed.
@@ -150,6 +165,12 @@ async fn connect(link: &mut Link, settings: &Settings) -> Result<(), String> {
     if link.client.as_ref().is_some_and(|client| !client.is_closed()) {
         return Ok(());
     }
+    link.client = Some(open(settings).await?);
+    Ok(())
+}
+
+/// A connection of its own.
+async fn open(settings: &Settings) -> Result<Client, String> {
     match tokio_postgres::connect(&settings.database_url, NoTls).await {
         Ok((client, connection)) => {
             tokio::spawn(async move {
@@ -157,8 +178,7 @@ async fn connect(link: &mut Link, settings: &Settings) -> Result<(), String> {
                     tracing::warn!(event = "engine_db_connection_lost", error = %e);
                 }
             });
-            link.client = Some(client);
-            Ok(())
+            Ok(client)
         }
         Err(e) => {
             tracing::warn!(event = "engine_db_unreachable", error = %e);
@@ -167,21 +187,33 @@ async fn connect(link: &mut Link, settings: &Settings) -> Result<(), String> {
     }
 }
 
+/// Why a refit came to nothing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NoRefit {
+    /// Another is being worked out.
+    Busy,
+    /// The engine is off, or the seasons can't be read.
+    Unread(String),
+    /// The seasons can't be fitted on.
+    Unfit(String),
+}
+
 impl Engine {
-    pub fn new(coefficients: Coefficients) -> Self {
+    pub fn new(own: Weights) -> Self {
         Engine {
-            coefficients,
+            own,
             states: RwLock::new(Vec::new()),
             shadow: RwLock::new(None),
             problem: RwLock::new(Some("starting: no state built yet".to_string())),
             settings: None,
             link: tokio::sync::Mutex::new(Link::default()),
+            refitting: Arc::new(tokio::sync::Semaphore::new(1)),
         }
     }
 
     /// An engine that reads Postgres on `refresh`.
-    pub fn reading(coefficients: Coefficients, settings: Settings) -> Self {
-        Engine { settings: Some(settings), ..Engine::new(coefficients) }
+    pub fn reading(own: Weights, settings: Settings) -> Self {
+        Engine { settings: Some(settings), ..Engine::new(own) }
     }
 
     /// Bring the state up to what the tables hold now: one call per batch of events. Connects (or
@@ -209,18 +241,23 @@ impl Engine {
     }
 
     /// What a morning of `season` priced from `as_of` reads, from what the tables hold now, with
-    /// the analyst's notes when `analyst` asks for them: the reads behind a morning built to order
-    /// (`morning`). It takes its turn with `refresh` on the one connection, and leaves the state
+    /// the analyst's notes when `analyst` asks for them, and the coefficients in force: the reads
+    /// behind a morning built to order (`morning`). It takes its turn with `refresh` on the one connection, and leaves the state
     /// answered from, and what is known about it, as they are.
-    pub async fn read(&self, season: &str, as_of: NaiveDate, analyst: bool) -> Result<Inputs, String> {
+    pub async fn read(&self, season: &str, as_of: NaiveDate, analyst: bool) -> Result<Reads, String> {
         let Some(settings) = &self.settings else {
             return Err("this engine reads no database".into());
         };
         let mut link = self.link.lock().await;
         connect(&mut link, settings).await?;
         let client = link.client.as_ref().expect("connected above");
-        match load_inputs(client, season, as_of, analyst).await {
-            Ok((inputs, _games)) => Ok(inputs),
+        let reads = async {
+            let coefficients = Weights::in_force(client, &self.own).await?.read;
+            let (inputs, _games) = load_inputs(client, season, as_of, analyst).await?;
+            Ok::<_, LoadError>(Reads { inputs, coefficients })
+        };
+        match reads.await {
+            Ok(reads) => Ok(reads),
             Err(e) => {
                 tracing::warn!(event = "engine_read_failed", season, as_of = %as_of, error = %e);
                 Err(format!("the morning's reads failed: {e}"))
@@ -241,6 +278,36 @@ impl Engine {
             tracing::warn!(event = "engine_saved_morning_unread", as_of = %as_of, error = %e);
             format!("the morning's saved inputs failed: {e}")
         })
+    }
+
+    /// The model's numbers fitted again on past seasons, held to the ones in force (`fit::refit`):
+    /// minutes of work on `threads` threads. It reads through a connection of its own, so no price
+    /// waits for it, and one is worked out at a time.
+    pub async fn refit(&self, req: RefitRequest, threads: usize) -> Result<Refit, NoRefit> {
+        let Some(settings) = &self.settings else {
+            return Err(NoRefit::Unread("this engine reads no database".into()));
+        };
+        let turn = self.refitting.clone().try_acquire_owned().map_err(|_| NoRefit::Busy)?;
+        let client = open(settings).await.map_err(NoRefit::Unread)?;
+        let reads = async {
+            let live = Weights::in_force(&client, &self.own).await?;
+            let chances = adopted_table(&client).await?;
+            let mut seasons = Vec::new();
+            for label in &req.seasons {
+                seasons.push(replay::load::season(&client, label, Some(&req.preseason)).await?);
+            }
+            Ok::<_, LoadError>((live, chances, seasons))
+        };
+        let (live, chances, seasons) =
+            reads.await.map_err(|e| NoRefit::Unread(format!("the seasons' reads failed: {e}")))?;
+        drop(client);
+        let own = self.own.read.version.clone();
+        let work = tokio::task::spawn_blocking(move || {
+            // held until the work ends, also when nobody waits for its answer any more
+            let _turn = turn;
+            refit(&seasons, &chances, &own, &live, &req.weights, threads)
+        });
+        work.await.map_err(|e| NoRefit::Unfit(format!("the refit failed: {e}")))?.map_err(NoRefit::Unfit)
     }
 
     /// The newest state, which every call is answered from.
@@ -354,6 +421,7 @@ pub async fn check(
     }
     let started = Instant::now();
     let as_of = settings.day_from(stored.as_of);
+    let coefficients = Weights::in_force(client, &engine.own).await?.read;
     let (inputs, games) = load_inputs(client, &stored.season, as_of, settings.analyst_live).await?;
     let python = stored_rows(client, &stored).await?;
     let load_ms = started.elapsed().as_secs_f64() * 1000.0;
@@ -362,17 +430,11 @@ pub async fn check(
         return Ok(Checked::Replaced);
     }
     let started = Instant::now();
-    let built = build(&inputs, &engine.coefficients);
+    let built = build(&inputs, &coefficients);
     // what this build's rows are named: the coefficients and the status table it read
-    let built_version = projection_version(&engine.coefficients, inputs.status_table);
-    let mut state = State::new(
-        engine.next_version(),
-        eastern(Utc::now().naive_utc()),
-        &inputs,
-        built,
-        &engine.coefficients,
-        &games,
-    );
+    let built_version = projection_version(&coefficients, inputs.status_table);
+    let mut state =
+        State::new(engine.next_version(), eastern(Utc::now().naive_utc()), &inputs, built, &coefficients, &games);
     state.stored_run = stored.run_id.clone();
     state.basis = Basis::Morning;
     let build_ms = started.elapsed().as_secs_f64() * 1000.0;
@@ -453,16 +515,11 @@ pub async fn rerun(engine: &Engine, client: &Client, settings: &Settings) -> Res
     };
     let started = Instant::now();
     let as_of = settings.day_from(current.as_of);
+    let coefficients = Weights::in_force(client, &engine.own).await?.read;
     let (inputs, games) = load_inputs(client, &current.season, as_of, settings.analyst_live).await?;
-    let built = build(&inputs, &engine.coefficients);
-    let mut state = State::new(
-        engine.next_version(),
-        eastern(Utc::now().naive_utc()),
-        &inputs,
-        built,
-        &engine.coefficients,
-        &games,
-    );
+    let built = build(&inputs, &coefficients);
+    let mut state =
+        State::new(engine.next_version(), eastern(Utc::now().naive_utc()), &inputs, built, &coefficients, &games);
     state.stored_run = current.stored_run.clone();
     state.basis = Basis::Rerun;
     state.morning = current.morning.clone();

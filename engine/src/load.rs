@@ -17,6 +17,7 @@ use indexmap::IndexMap;
 use serde_json::{json, Map, Value};
 use tokio_postgres::Client;
 
+use crate::coefficients::{bundled_doc, Coefficients};
 use crate::model::{Availability, BoxLine, Prior, Status, Word, LINE_KEYS};
 use crate::notes::Note;
 use crate::opponent::Night;
@@ -629,6 +630,57 @@ pub async fn adopted_table(client: &Client) -> Result<StatusTable, LoadError> {
         chances.entry(r.get(0)).or_default().insert(r.get(1), r.get(2));
     }
     Ok(StatusTable { id: Some(id), chances })
+}
+
+/// Coefficients, and the document they were read from.
+#[derive(Clone, Debug)]
+pub struct Weights {
+    pub read: Coefficients,
+    pub doc: Value,
+}
+
+impl Weights {
+    /// The file this build carries.
+    pub fn bundled() -> Result<Weights, String> {
+        Weights::of(bundled_doc()?)
+    }
+
+    /// The ones in `doc`, a file.
+    pub fn of(doc: Value) -> Result<Weights, String> {
+        Ok(Weights { read: Coefficients::from_json(&doc)?, doc })
+    }
+
+    /// The ones in force: the newest adopted refit of `own` in `nba.model_versions`, `own` being the
+    /// file this build carries, else `own` itself: when none is adopted, or there is no table yet (the
+    /// backend's migration has not run). One that is no refit of it (`Coefficients::refitted`) is left
+    /// out, and said so in the log: a price on the build's own numbers beats none.
+    pub async fn in_force(client: &Client, own: &Weights) -> Result<Weights, LoadError> {
+        let exists: bool =
+            client.query_one("SELECT to_regclass('nba.model_versions') IS NOT NULL", &[]).await.map_err(db)?.get(0);
+        if !exists {
+            return Ok(own.clone());
+        }
+        let Some(row) = client
+            .query_opt(
+                "SELECT id::int8, weights FROM nba.model_versions \
+                 WHERE base = $1 AND adopted_at IS NOT NULL AND dropped_at IS NULL \
+                 ORDER BY adopted_at DESC, id DESC LIMIT 1",
+                &[&own.read.version],
+            )
+            .await
+            .map_err(db)?
+        else {
+            return Ok(own.clone());
+        };
+        let (id, doc): (i64, Value) = (row.get(0), row.get(1));
+        Ok(match Coefficients::refitted(&own.doc, &doc, id) {
+            Ok(read) => Weights { read, doc },
+            Err(why) => {
+                tracing::error!(event = "engine_weights_refused", model_version = id, why);
+                own.clone()
+            }
+        })
+    }
 }
 
 /// Whether he is a regular on `day`: `ROLE_GAMES` or more games in the `ROLE_DAYS` days before it,

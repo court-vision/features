@@ -371,11 +371,36 @@ what was measured before the scoreboard, on the next game alone.
   (`experiments::OPTIONAL`), so trying it is a number like any other and the morning's build does not change.
 - A run belongs to an idea by its id. More values may be added to one, but an idea that becomes another one gets
   an id of its own.
+- An idea is held to the file this build carries, also while a refit of it is live.
 - What wins here is a candidate, not yet a change. The coefficients were fitted on some of these same seasons,
   and past mornings knew a little less than a live one does. Adopting it is its own change to the coefficients.
 - An idea that goes live leaves the list with its runs (git keeps them) and comes back as a live part under
   an id of its own, to be taken away like the others; its `why` says what was tried on the way. The other
   ideas are then run again, because they are held to the live model.
+
+**The numbers fitted again (`engine/src/fit/`):** the model's rules are code, and the 140 or so numbers in them
+were fitted. A refit asks every one of them again what it should be, on the mornings the replay prices: each
+miss is put beside what moving a number would have done to it, and least squares does the rest, first for the
+chances, then the minutes, then the rates. A number the games say little about stays near where it is. The two
+of who a game is against (`opponent`) are not asked: a night is sized with them as they are. Then the
+gate: each season is priced on what the *other* seasons ask for, on the scoreboard above, and the refit passes
+when it is better at something and worse at nothing, and for no group of players, by more than 0.2%.
+
+```bash
+cargo run --release --bin replay -- fit 2019-20..2026-27 --preseason $C --weights points.json --out fitted.json
+```
+
+The live service does the same on `POST /v1/refit` (two minutes on four cores), which the data platform's Refit
+button calls. The answer is a row of `nba.model_versions`; once it is adopted there, the next build prices on it,
+and drops back to the version adopted before it, or to the file in `engine/coefficients/`, when it is dropped. No deploy is
+involved, and every stored row names the version it was priced on (`raw.version`, `...+fit-<id>`).
+
+- A new part of the model still comes as code and a new file with a new `version`. Adopted versions are of the
+  file they were fitted from, so they stop counting the moment that build is live: start the new file from the
+  numbers of the version in force (`weights` in its row), or the refits since the last file are lost.
+- The engine takes no version that has a value its own file does not, or lacks one of its. It logs
+  `engine_weights_refused` and prices on its file.
+- `replay ... --coefficients adopted` replays the version in force in the database it reads.
 
 **A morning's inputs, saved:** asked with `"inputs": true`, `POST /v1/morning` also answers with everything
 the build read, as one document of the engine's own (`replay::saved`). The data platform stores it with the
@@ -447,6 +472,7 @@ with no position (so his minutes count as before). The lift is `position_lift` i
 | `POST /v1/rerun` | gofer's events: rebuild, and answer once the new state is published (503 when Postgres can't be read) |
 | `POST /v1/morning` | The data platform's morning: `{season, as_of, notes: ["hand"], ["analyst"] or both, reading?, inputs?}` -> every player's stored-shape row per build, what was read, with `"reading": true` the season as the model reads it, and with `"inputs": true` everything the build read, to be stored (400 for a request it can't build, 503 when Postgres can't be read) |
 | `POST /v1/morning/try` | One player as he stands and as a note would leave him: `{season, as_of, analyst_notes, player_id, note}` -> `before`, `after` (line, games, timeline) and how the note stands; both sides null when he is not projected |
+| `POST /v1/refit` | The model's numbers fitted again on past seasons: `{seasons, weights, preseason}` -> the coefficients they come to, every number that moved, and the scoreboard against the ones in force with whether it passes the gate. Minutes of work, one at a time (409 beside another; 400 for a request it can't fit, 422 for seasons it can't fit on, 503 when Postgres can't be read); it changes nothing |
 | `POST /v1/experiments` | What has been tried on the model: `{}` -> every idea with its runs on past seasons, the newest first, and what was measured before the scoreboard (reads no table) |
 | `POST /v1/morning/score` | How a stored morning did on a night: `{as_of, game_date, weights, players: [{player_id, line, raw, age, average, had}]}` -> sums of the misses in points, minutes and each stat, his season's average scored beside them, the chance to play in bins, the same by group, and each player's night (400 for a request it can't score; 503 when the inputs saved with that morning can't be read; answers with the engine off, on the rows as they are) |
 
@@ -460,7 +486,8 @@ with no position (so his minutes count as before). The lift is `position_lift` i
 | `scorecard` | A stored morning's rows against a night's box scores: the misses summed, by measure, by group and player by player |
 | `replay` | Past mornings priced again and scored the same way: a season put together as it was known, a stored morning's inputs, two runs compared (`src/bin/replay.rs`) |
 | `preseason` | The preseason projection, from the request alone: the statistical line, the blend with ESPN's, the adjustments |
-| `coefficients` | The fitted coefficients: the data platform's file, bundled (`coefficients/`) |
+| `fit` | The coefficients fitted again on past seasons, and whether the result may go live |
+| `coefficients` | The fitted coefficients: the file this build carries (`coefficients/`), or a refit of it |
 | `load` | A morning's inputs and the stored rows, read from Postgres as the data platform reads them |
 | `service` | Refresh on request: a new stored morning is built and compared, anything else reruns on the day as it stands; keep the states |
 | `compare` | Two stored rows compared as their JSON numbers |
@@ -504,10 +531,10 @@ ENGINE_TEST_DATABASE_URL="host=localhost user=postgres dbname=cv" \
   cargo test --release --test postgres -- --ignored --nocapture
 ```
 
-When the data platform refits the coefficients, copy its `static/live_projection_coefficients.json` to
-`engine/coefficients/` in the same change; until then the shadow names the stored version as
-`coefficients_differ`. Keep the `opponent` and `opponent_fit` blocks of the file here: the data platform's copy
-of the model knows nothing of an opponent, so its file has neither (a test here asks for them).
+A new coefficients file goes to the data platform's `static/live_projection_coefficients.json` too, in the same
+change, for as long as its Python copy of the model is kept in step. Keep the `opponent` and `opponent_fit`
+blocks of the file here: that copy knows nothing of an opponent, so its file has neither (a test here asks for
+them).
 
 To refresh the corpus after a change to the model (here and in the data platform's Python copy, together),
 run the dump from the data platform under Python 3.12 and commit the new files with the matching Rust change:

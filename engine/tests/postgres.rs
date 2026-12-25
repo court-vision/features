@@ -8,18 +8,23 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use chrono::NaiveDate;
-use engine::coefficients::bundled;
+use engine::coefficients::Coefficients;
 use engine::compare::{first_difference, same};
 use engine::contract::{priced_on, Basis};
-use engine::load::{newest_stored, stored_rows};
+use engine::load::{newest_stored, stored_rows, Weights};
 use engine::morning::{morning, tried, Notes, TriedNote};
 use engine::replay::saved::Saved;
-use engine::service::{check, refresh_with, Checked, Engine, Refreshed, Settings};
+use engine::service::{check, refresh_with, Checked, Engine, Reads, Refreshed, Settings};
 use engine::snapshot::Row;
 use tokio_postgres::{Client, NoTls};
 
 /// One test at a time on the database: the second writes a game the first would read.
 static DB: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// The coefficients this build carries.
+fn own() -> Weights {
+    Weights::bundled().expect("bundled coefficients")
+}
 
 /// A connection, and settings that price from the stored morning's day (not the clock's).
 async fn connect() -> (Client, Settings, NaiveDate) {
@@ -36,7 +41,7 @@ async fn connect() -> (Client, Settings, NaiveDate) {
 async fn the_engine_builds_what_the_data_platform_stored() {
     let _db = DB.lock().await;
     let (client, settings, _day) = connect().await;
-    let engine = Engine::new(bundled().expect("bundled coefficients"));
+    let engine = Engine::new(own());
     let mut seen = None;
     let checked = check(&engine, &client, &settings, &mut seen).await.expect("check");
     assert_eq!(checked, Checked::New { matched: true }, "no stored snapshot was checked, or it differed");
@@ -83,7 +88,7 @@ async fn the_engine_builds_what_the_data_platform_stored() {
 async fn a_game_written_after_the_build_is_served_on_the_next_rerun() {
     let _db = DB.lock().await;
     let (client, settings, _day) = connect().await;
-    let engine = Engine::new(bundled().expect("bundled coefficients"));
+    let engine = Engine::new(own());
     let mut seen = None;
     assert!(matches!(check(&engine, &client, &settings, &mut seen).await.expect("check"), Checked::New { .. }));
     let morning = engine.current().expect("a state");
@@ -135,7 +140,7 @@ async fn a_game_written_after_the_build_is_served_on_the_next_rerun() {
 async fn a_position_written_after_the_build_is_served_on_the_next_rerun() {
     let _db = DB.lock().await;
     let (client, settings, _day) = connect().await;
-    let engine = Engine::new(bundled().expect("bundled coefficients"));
+    let engine = Engine::new(own());
     let mut seen = None;
     assert!(matches!(check(&engine, &client, &settings, &mut seen).await.expect("check"), Checked::New { .. }));
     let morning = engine.current().expect("a state");
@@ -162,7 +167,7 @@ async fn a_position_written_after_the_build_is_served_on_the_next_rerun() {
 async fn a_game_final_after_the_build_counts_as_played_on_the_next_rerun() {
     let _db = DB.lock().await;
     let (client, settings, day) = connect().await;
-    let engine = Engine::new(bundled().expect("bundled coefficients"));
+    let engine = Engine::new(own());
     let mut seen = None;
     assert!(matches!(check(&engine, &client, &settings, &mut seen).await.expect("check"), Checked::New { .. }));
     let morning = engine.current().expect("a state");
@@ -222,7 +227,7 @@ async fn a_game_final_after_the_build_counts_as_played_on_the_next_rerun() {
 async fn the_day_turning_moves_the_state_on() {
     let _db = DB.lock().await;
     let (client, mut settings, day) = connect().await;
-    let engine = Engine::new(bundled().expect("bundled coefficients"));
+    let engine = Engine::new(own());
     let mut seen = None;
     assert!(matches!(check(&engine, &client, &settings, &mut seen).await.expect("check"), Checked::New { .. }));
     let morning = engine.current().expect("a state");
@@ -241,7 +246,7 @@ async fn the_day_turning_moves_the_state_on() {
     assert_eq!(refresh_with(&engine, &client, &settings, &mut seen).await.expect("refresh"), Refreshed::Unchanged);
 
     // a morning stored for a day the clock has passed is built on the clock's day, not compared
-    let behind = Engine::new(bundled().expect("bundled coefficients"));
+    let behind = Engine::new(own());
     let mut seen = None;
     assert_eq!(check(&behind, &client, &settings, &mut seen).await.expect("check"), Checked::New { matched: false });
     let state = behind.current().expect("a state");
@@ -255,7 +260,7 @@ async fn the_day_turning_moves_the_state_on() {
 async fn a_status_table_adopted_after_the_build_is_served_on_the_next_rerun() {
     let _db = DB.lock().await;
     let (client, settings, day) = connect().await;
-    let engine = Engine::new(bundled().expect("bundled coefficients"));
+    let engine = Engine::new(own());
     let mut seen = None;
     assert!(matches!(check(&engine, &client, &settings, &mut seen).await.expect("check"), Checked::New { .. }));
     let morning = engine.current().expect("a state");
@@ -298,6 +303,73 @@ async fn a_status_table_adopted_after_the_build_is_served_on_the_next_rerun() {
     assert_eq!((after.coefficients.as_str(), &after.rows), (morning.coefficients.as_str(), &morning.rows));
 }
 
+/// A refit of the model adopted after the build is what the next rerun prices on; dropped, the one before
+/// it is, down to the build's own file. One that is no refit of that file never is.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn a_model_version_adopted_after_the_build_is_priced_on_until_it_is_dropped() {
+    let _db = DB.lock().await;
+    let (client, settings, day) = connect().await;
+    let engine = Engine::new(own());
+    let mut seen = None;
+    assert!(matches!(check(&engine, &client, &settings, &mut seen).await.expect("check"), Checked::New { .. }));
+    let morning = engine.current().expect("a state");
+    let own = own();
+    let base = own.read.version.clone();
+    let adopt = |doc: serde_json::Value, base: String| {
+        let client = &client;
+        async move {
+            let row = client
+                .query_one(
+                    "INSERT INTO nba.model_versions (base, held_to, weights, moved, seasons, nights, lines, board, \
+                     groups, verdict, passes, adopted_at, adopted_by) \
+                     VALUES ($1, $1, $2, '[]', '[]', 0, 0, '[]', '[]', 'better', true, now(), 'test') RETURNING id",
+                    &[&base, &doc],
+                )
+                .await
+                .expect("adopt a version");
+            row.get::<_, i64>(0)
+        }
+    };
+    let mut lighter = own.doc.clone();
+    lighter["minutes"]["near_prior_games"] = 5.0.into();
+    let mut short = lighter.clone();
+    short["games"].as_object_mut().unwrap().remove("second_nights");
+
+    let id = adopt(lighter.clone(), base.clone()).await;
+    let refreshed = refresh_with(&engine, &client, &settings, &mut seen).await;
+    let later = engine.current().expect("a state");
+    let read = Engine::reading(own.clone(), settings.clone()).read("2026-27", day, false).await;
+    // neither a version of another file nor one that lost a part takes its place
+    let other = adopt(lighter, "live-of-another-file".into()).await;
+    let lost = adopt(short.clone(), "live-of-another-file".into()).await;
+    let still = refresh_with(&engine, &client, &settings, &mut seen).await;
+    client.execute("UPDATE nba.model_versions SET base = $1 WHERE id = $2", &[&base, &lost]).await.expect("rename");
+    let refused = refresh_with(&engine, &client, &settings, &mut seen).await;
+    let without = engine.current().expect("a state");
+    client.execute("UPDATE nba.model_versions SET dropped_at = now() WHERE id = $1", &[&lost]).await.expect("drop");
+    let again = refresh_with(&engine, &client, &settings, &mut seen).await;
+    let back = engine.current().expect("a state");
+    client
+        .execute("DELETE FROM nba.model_versions WHERE id = ANY($1)", &[&vec![id, other, lost]])
+        .await
+        .expect("clean");
+
+    assert!(matches!(refreshed.expect("refresh"), Refreshed::Rerun { players, .. } if players > 0));
+    let named = |version: &str| version.starts_with(&format!("{base}+fit-{id}"));
+    assert!(named(&later.coefficients), "{}", later.coefficients);
+    assert!(later.rows.values().all(|r| r.raw.version == later.coefficients));
+    let moved = later.rows.iter().filter(|(pid, row)| row.line != morning.rows[*pid].line).count();
+    assert!(moved > later.rows.len() / 2, "{moved} lines moved");
+    assert!(named(&read.expect("the morning's reads").coefficients.version));
+    assert_eq!(still.expect("refresh"), Refreshed::Unchanged);
+    // a version it can't read leaves it on its own file
+    assert!(matches!(refused.expect("refresh"), Refreshed::Rerun { .. }));
+    assert_eq!((&without.coefficients, &without.rows), (&morning.coefficients, &morning.rows));
+    assert!(matches!(again.expect("refresh"), Refreshed::Rerun { .. }));
+    assert_eq!((&back.coefficients, &back.rows), (&later.coefficients, &later.rows));
+}
+
 /// A morning built to order (step 6a) reads the tables as the engine's own state does: asked for
 /// the stored morning's day with the analyst's notes, it answers with the rows the data platform
 /// stored, and it leaves the engine's state alone.
@@ -308,10 +380,11 @@ async fn a_morning_built_to_order_is_the_one_the_data_platform_stored() {
     let (client, settings, day) = connect().await;
     let stored = newest_stored(&client).await.expect("read").expect("a stored morning");
     let python = stored_rows(&client, &stored).await.expect("the stored rows");
-    let engine = Engine::reading(bundled().expect("bundled coefficients"), settings);
+    let engine = Engine::reading(own(), settings);
 
-    let inputs = engine.read(&stored.season, day, true).await.expect("the morning's reads");
-    let answer = morning(&inputs, &engine.coefficients, &[Notes::Analyst, Notes::Hand], true);
+    let reads = engine.read(&stored.season, day, true).await.expect("the morning's reads");
+    let Reads { inputs, coefficients } = reads;
+    let answer = morning(&inputs, &coefficients, &[Notes::Analyst, Notes::Hand], true);
     let analyst = answer.builds.analyst.as_ref().expect("the build with the analyst's notes");
     let hand = answer.builds.hand.as_ref().expect("the build on the notes by hand");
     assert_eq!(analyst.rows.len(), python.len(), "not as many players as were stored");
@@ -334,9 +407,9 @@ async fn a_morning_built_to_order_is_the_one_the_data_platform_stored() {
     );
 
     // read without the analyst's notes, the same build by hand, and no other
-    let by_hand = engine.read(&stored.season, day, false).await.expect("the morning's reads");
+    let by_hand = engine.read(&stored.season, day, false).await.expect("the morning's reads").inputs;
     assert!(by_hand.analyst_notes.is_none());
-    let alone = morning(&by_hand, &engine.coefficients, &[Notes::Hand], false);
+    let alone = morning(&by_hand, &coefficients, &[Notes::Hand], false);
     assert_eq!(alone.builds.hand.as_ref(), Some(hand));
 
     // the season as read, asked for with the builds: every stored player is in it as his row has him
@@ -360,7 +433,7 @@ async fn a_morning_built_to_order_is_the_one_the_data_platform_stored() {
         "out_for_season": true,
     }))
     .unwrap();
-    let preview = tried(&inputs, &engine.coefficients, plays.player, Some(&out));
+    let preview = tried(&inputs, &coefficients, plays.player, Some(&out));
     let before = preview.before.expect("as he stands");
     assert_eq!((&before.line, &before.timeline), (&plays.line, &plays.raw.timeline));
     assert_eq!(preview.after.expect("with the note").games, 0.0);
@@ -375,10 +448,10 @@ async fn a_morning_built_to_order_is_the_one_the_data_platform_stored() {
 async fn a_saved_morning_tells_its_nights_again() {
     let _db = DB.lock().await;
     let (client, settings, day) = connect().await;
-    let engine = Engine::reading(bundled().expect("bundled coefficients"), settings);
+    let engine = Engine::reading(own(), settings);
     engine.refresh().await.expect("refresh");
     let state = engine.current().expect("a state");
-    let inputs = engine.read(&state.season, day, true).await.expect("read");
+    let Reads { inputs, coefficients } = engine.read(&state.season, day, true).await.expect("read");
     let later = day + chrono::Duration::days(7);
 
     // before it is saved, and on a morning whose nights were not sized, there is nothing to tell
@@ -389,11 +462,10 @@ async fn a_saved_morning_tells_its_nights_again() {
         let saved = serde_json::to_value(saved).expect("saved");
         client.execute(sql, &[&state.season, &day, &saved]).await.expect("save the inputs");
     };
-    let mut without = engine.coefficients.clone();
-    without.opponent = None;
+    let without = Coefficients { opponent: None, ..coefficients.clone() };
     save(Saved::of(&inputs, &without)).await;
     let unsized_nights = engine.nights_told(day, later).await;
-    save(Saved::of(&inputs, &engine.coefficients)).await;
+    save(Saved::of(&inputs, &coefficients)).await;
     let told = engine.nights_told(day, later).await;
     client.execute("DELETE FROM nba.morning_inputs WHERE as_of_date = $1", &[&day]).await.expect("clean up");
     assert!(unsized_nights.expect("told").is_empty());

@@ -59,8 +59,8 @@ fn start_engine() -> Option<std::sync::Arc<engine::service::Engine>> {
         tracing::warn!(event = "engine_off", "DATABASE_URL is not set: the pricing engine does not run");
         return None;
     };
-    let coefficients = match engine::coefficients::bundled() {
-        Ok(c) => c,
+    let own = match engine::load::Weights::bundled() {
+        Ok(own) => own,
         Err(e) => {
             tracing::error!(event = "engine_off", error = %e, "the bundled coefficients do not load");
             return None;
@@ -73,8 +73,8 @@ fn start_engine() -> Option<std::sync::Arc<engine::service::Engine>> {
         retry: std::time::Duration::from_secs(30),
         today: None,
     };
-    let engine = std::sync::Arc::new(engine::service::Engine::reading(coefficients, settings));
-    tracing::info!(event = "engine_on", analyst_live, coefficients = %engine.coefficients.version);
+    tracing::info!(event = "engine_on", analyst_live, coefficients = %own.read.version);
+    let engine = std::sync::Arc::new(engine::service::Engine::reading(own, settings));
     tokio::spawn(engine::service::run(engine.clone()));
     Some(engine)
 }
