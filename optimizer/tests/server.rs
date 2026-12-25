@@ -486,6 +486,17 @@ async fn a_stored_morning_is_scored_from_its_request_alone() {
     assert_eq!(answer["score"]["against_average"]["points"]["average"]["off"], json!(3.0));
     assert_eq!(answer["nights"][0]["had_points"], json!(28.0));
 
+    assert_eq!(answer["nights"][0]["line"][1], json!(30.0));
+    assert_eq!((&answer["steps"], &answer["no_steps"]), (&json!(null), &json!(null)));
+
+    // the steps behind the lines need the engine; the score does not wait for them
+    let mut steps = night.clone();
+    steps["steps"] = json!({"season": "2026-27"});
+    let (status, answer) = call(app(Some("t")), "POST", path, Some("t"), steps).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(answer["score"]["points"]["off"], json!(4.0));
+    assert_eq!((&answer["steps"], &answer["no_steps"]), (&json!(null), &json!("the engine is off")));
+
     let mut backwards = night.clone();
     backwards["game_date"] = json!("2026-12-05");
     let mut extra = night.clone();

@@ -128,6 +128,13 @@ pub fn build_trying(inputs: &Inputs, coeffs: &Coefficients, player_id: i64, note
     build_noted(inputs, coeffs, tried, analyst_notes)
 }
 
+/// `build_reading` with nobody's minutes or usage taken from his note. What a note says of his games
+/// stands: whoever is out is out for the teammates too.
+pub fn build_unnoted(inputs: &Inputs, coeffs: &Coefficients, analyst: bool) -> Build {
+    let (noted, analyst_notes) = noted_reading(inputs, analyst);
+    build_noted(inputs, coeffs, Noted { role_notes: HashMap::new(), ..noted }, analyst_notes)
+}
+
 /// The morning under the notes as `noted` has them.
 fn build_noted(inputs: &Inputs, coeffs: &Coefficients, noted: Noted, analyst_notes: usize) -> Build {
     let positions = Positions { of: inputs.positions.clone(), lift: coeffs.position_lift };

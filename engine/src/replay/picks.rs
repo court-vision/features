@@ -89,7 +89,17 @@ mod tests {
     use crate::snapshot::{StatLine, StoredLine};
 
     fn night(player_id: i64, chance: f64, points: f64, had_points: Option<f64>) -> Night {
-        Night { player_id, chance, minutes: 20.0, points, had_minutes: had_points.map(|_| 20.0), had_points }
+        Night {
+            player_id,
+            chance,
+            minutes: 20.0,
+            points,
+            had_minutes: had_points.map(|_| 20.0),
+            had_points,
+            line: Vec::new(),
+            had: None,
+            steps: None,
+        }
     }
 
     #[test]

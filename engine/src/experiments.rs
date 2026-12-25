@@ -23,6 +23,7 @@ use serde_json::Value;
 use crate::coefficients::{self, Coefficients};
 use crate::replay::board::shown;
 use crate::replay::report::{Compared, Reads, MATTERS};
+use crate::steps::Step;
 
 const IDEAS: &str = include_str!("../experiments/ideas.json");
 const LOG: &str = include_str!("../experiments/log.jsonl");
@@ -73,8 +74,18 @@ pub enum Aim {
 pub struct Idea {
     pub id: String,
     pub name: String,
+    /// The name again in a few words, for a `live` one: what it is called inside its step.
+    #[serde(default)]
+    pub short: Option<String>,
     pub why: String,
     pub kind: Kind,
+    /// The step of a night's line a `live` one belongs to (`steps`).
+    #[serde(default)]
+    pub step: Option<Step>,
+    /// The piece of the coefficients' version that changed when a `live` one was adopted: `near` for
+    /// `near-2026-12-20`.
+    #[serde(default)]
+    pub part: Option<String>,
     /// The day the part went live, for a `live` one.
     #[serde(default)]
     pub since: Option<NaiveDate>,
@@ -287,8 +298,13 @@ pub struct Tried {
 pub struct Listed {
     pub id: String,
     pub name: String,
+    /// What a live part is called inside its step, the step, and the piece of the coefficients' version
+    /// that changed when it was adopted (`near` for `near-2026-12-20`).
+    pub short: Option<String>,
     pub why: String,
     pub kind: Kind,
+    pub step: Option<Step>,
+    pub part: Option<String>,
     pub since: Option<NaiveDate>,
     pub aim: Aim,
     pub needs: Option<String>,
@@ -370,8 +386,11 @@ fn listing(ideas_file: &str, log: &str, earlier: &str) -> Result<ExperimentsAnsw
             variants: idea.variants().len(),
             id: idea.id,
             name: idea.name,
+            short: idea.short,
             why: idea.why,
             kind: idea.kind,
+            step: idea.step,
+            part: idea.part,
             since: idea.since,
             aim: idea.aim,
             needs: idea.needs,
@@ -416,6 +435,17 @@ mod tests {
             }
         }
         assert!(found.earlier.iter().all(|e| e.low <= e.gain && e.gain <= e.high));
+    }
+
+    #[test]
+    fn a_live_part_says_where_it_shows() {
+        let found = bundled();
+        let named = |part: &str| found.model.split('+').any(|piece| piece.starts_with(&format!("{part}-")));
+        for idea in &found.ideas {
+            let shows = idea.step.is_some() && idea.short.is_some() && idea.part.as_deref().is_some_and(named);
+            assert_eq!(shows, idea.kind == Kind::Live, "{}: its step, its short name and its part", idea.id);
+            assert!(idea.kind == Kind::Live || (idea.step, &idea.short, &idea.part) == (None, &None, &None));
+        }
     }
 
     #[test]

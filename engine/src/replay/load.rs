@@ -18,7 +18,7 @@ use crate::model::Prior;
 use crate::preseason::{self, CoefficientsDoc, HistoryRow, PreseasonRequest, LINE_KEYS, RATE_KEYS};
 use crate::replay::rows_of;
 use crate::replay::saved::Saved;
-use crate::replay::season::{Listed, Season};
+use crate::replay::season::{At, Listed, Season};
 use crate::snapshot::{Inputs, Row};
 
 /// The seasons a preseason projection reads.
@@ -133,6 +133,29 @@ pub async fn season(client: &Client, label: &str, preseason: Option<&Coefficient
     let positions = player_positions(client).await?;
     let listed = listed(client, from, to).await?;
     Ok(Season::new(label.to_string(), lines, games, priors, source, ages, positions, listed))
+}
+
+/// What one morning read, and whether its rows read the analyst's notes: the inputs saved with it, or
+/// what a replay knows of it when none were (`Season::morning`).
+pub async fn morning_read(client: &Client, label: &str, as_of: NaiveDate) -> Result<(Inputs, bool), LoadError> {
+    let saved = client
+        .query_opt(
+            "SELECT inputs, notes = 'analyst' FROM nba.morning_inputs WHERE season = $1 AND as_of_date = $2",
+            &[&label, &as_of],
+        )
+        .await
+        .map_err(db)?;
+    let Some(row) = saved else {
+        let season = season(client, label, None).await?;
+        return Ok((season.morning(as_of, At::Morning, &load::adopted_table(client).await?), false));
+    };
+    let saved: Saved = serde_json::from_value(row.get(0)).map_err(|e| format!("{as_of}'s saved inputs: {e}"))?;
+    let mut inputs = saved.inputs().map_err(|e| format!("{as_of}: {e}"))?;
+    if inputs.games.is_empty() {
+        // saved before the schedule was a part of it
+        inputs.games = season_games(client, label).await?.0;
+    }
+    Ok((inputs, row.get(1)))
 }
 
 /// A morning as it was stored: what it was built from, and the rows that were.

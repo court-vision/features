@@ -39,3 +39,4 @@ pub mod replay;
 pub mod scorecard;
 pub mod service;
 pub mod snapshot;
+pub mod steps;

@@ -17,6 +17,10 @@
 //!   it happened, by how sure it was, with the squared gap (Brier's score);
 //! - **who it misses on**: both again for each `Group` (minutes, age, games played, games missed).
 //!
+//! Every player's line and box score come back too, whole (`FIGURES`), and when the caller asks for them
+//! the steps his line was built in (`steps`), summed for the night like the rest: how far off the lines
+//! were after each step says what the step is worth.
+//!
 //! The engine keeps no fantasy scoring: points are whatever weights the request sends, as on
 //! `contract::lines`. Nothing here reads a table or a state, so a morning replayed from a past
 //! season can be scored by the same code. The rows do not say who a night is against, so the caller
@@ -33,11 +37,27 @@ use crate::model::{Line, LINE_KEYS};
 use crate::opponent::Night as Against;
 use crate::pyfloat;
 use crate::snapshot::{stored_rates_on, Run, StatLine, StoredLine, StoredNear};
+use crate::steps::{Climb, Step, STEPS};
 
 /// The games a season's average needs before the line is held against it.
 pub const SEASONED: i64 = 5;
 /// Where the bins of the chance to play start; the last one ends at certainty, included.
 pub const CHANCE_FROM: [f64; 8] = [0.0, 0.1, 0.3, 0.5, 0.7, 0.8, 0.9, 0.97];
+
+/// What a whole line holds as a list, in order: points under the weights sent, minutes, the twelve stats.
+pub const FIGURES: [&str; 14] =
+    ["points", "min", "pts", "reb", "ast", "stl", "blk", "tov", "fgm", "fga", "fg3m", "fg3a", "ftm", "fta"];
+type Figures = [f64; FIGURES.len()];
+
+fn figures(minutes: f64, line: &Line, weights: &Line) -> Figures {
+    let mut out = [weigh(line, weights), minutes, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+    out[2..].copy_from_slice(line);
+    out
+}
+
+fn told(figures: &Figures) -> Vec<f64> {
+    figures.iter().map(|v| pyfloat::round(*v, 3)).collect()
+}
 
 /// The parts of a row's `raw` that price a day, and what it says of the morning he was priced on.
 /// A stored row holds more, and older ones less: only the first three are always there.
@@ -101,6 +121,16 @@ pub struct ScoreRequest {
     /// What a stat is worth in points.
     pub weights: BTreeMap<String, f64>,
     pub players: Vec<Said>,
+    /// Sent: the steps of every line are worked out too, which takes the morning's build seven times over.
+    #[serde(default)]
+    pub steps: Option<StepsOf>,
+}
+
+/// Which season's tables a morning is put together from when its inputs were not saved.
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct StepsOf {
+    pub season: String,
 }
 
 /// A measure summed over the lines it was read on: what was said, what happened, the size of each
@@ -200,6 +230,22 @@ pub struct Night {
     /// Null: he did not play.
     pub had_minutes: Option<f64>,
     pub had_points: Option<f64>,
+    /// The whole line, and what he did, in the order of the answer's `figures`.
+    pub line: Vec<f64>,
+    pub had: Option<Vec<f64>>,
+    /// The line after each of the answer's `steps`. Null: not asked for, or the morning has none for him.
+    pub steps: Option<Vec<Vec<f64>>>,
+}
+
+/// The night's lines after each step, summed over the players who played, a list of `figures` a step.
+/// Where the last step ends is today's model on that morning: what was said that day can differ.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+#[schemars(rename = "NightSteps")]
+pub struct Steps {
+    pub steps: Vec<Step>,
+    pub said: Vec<Vec<f64>>,
+    /// The squares of the misses left after it.
+    pub squared: Vec<Vec<f64>>,
 }
 
 /// How the morning's projections did on the night.
@@ -212,6 +258,11 @@ pub struct ScoreAnswer {
     pub players: usize,
     pub played: usize,
     pub score: Score,
+    /// What the lists of a line hold, in order.
+    pub figures: Vec<&'static str>,
+    /// Null when they were not asked for, or could not be worked out (`no_steps` says why).
+    pub steps: Option<Steps>,
+    pub no_steps: Option<String>,
     /// Every player sent, in the request's order.
     pub nights: Vec<Night>,
 }
@@ -277,7 +328,13 @@ fn bin_of(chance: f64) -> usize {
 
 /// Score a night. The rows are read as stored, and sized by `against` as they were that morning: what is
 /// judged is what every reader was told. A player it leaves out was told his line in a game like his others.
-pub fn score(req: &ScoreRequest, against: &HashMap<i64, Against>) -> Result<ScoreAnswer, Refused> {
+/// `climbs`: the steps of each player's line (`steps::climbs`), when they were asked for. One it leaves out
+/// counts in the night's sums with the line he was told, at every step.
+pub fn score(
+    req: &ScoreRequest,
+    against: &HashMap<i64, Against>,
+    climbs: Option<&HashMap<i64, Climb>>,
+) -> Result<ScoreAnswer, Refused> {
     if req.game_date < req.as_of {
         return refuse(format!("the night, {}, is before the morning, {}", req.game_date, req.as_of));
     }
@@ -297,6 +354,8 @@ pub fn score(req: &ScoreRequest, against: &HashMap<i64, Against>) -> Result<Scor
         groups: empty_groups(),
     };
     let mut nights = Vec::with_capacity(req.players.len());
+    let mut after = [[0.0; FIGURES.len()]; STEPS.len()];
+    let mut squared = after;
     for p in &req.players {
         if !seen.insert(p.player_id) {
             return refuse(format!("player {} is sent twice", p.player_id));
@@ -345,6 +404,20 @@ pub fn score(req: &ScoreRequest, against: &HashMap<i64, Against>) -> Result<Scor
                 }
             }
         }
+        let whole = figures(said.minutes, &said.line, &weights);
+        let did = had.as_ref().map(|(minutes, line)| figures(*minutes, line, &weights));
+        let climb: Option<Vec<Figures>> = climbs
+            .and_then(|of| of.get(&p.player_id))
+            .map(|climb| climb.iter().map(|(minutes, line)| figures(*minutes, line, &weights)).collect());
+        if let Some(did) = did.as_ref().filter(|_| climbs.is_some()) {
+            for step in 0..STEPS.len() {
+                let line = climb.as_ref().map_or(&whole, |climb| &climb[step]);
+                for k in 0..FIGURES.len() {
+                    after[step][k] += line[k];
+                    squared[step][k] += (line[k] - did[k]) * (line[k] - did[k]);
+                }
+            }
+        }
         nights.push(Night {
             player_id: p.player_id,
             chance: said.chance,
@@ -352,6 +425,9 @@ pub fn score(req: &ScoreRequest, against: &HashMap<i64, Against>) -> Result<Scor
             points: pyfloat::round(points, 2),
             had_minutes: had.as_ref().map(|(minutes, _)| *minutes),
             had_points: had.as_ref().map(|(_, line)| pyfloat::round(weigh(line, &weights), 2)),
+            line: told(&whole),
+            had: did.as_ref().map(told),
+            steps: climb.map(|climb| climb.iter().map(told).collect()),
         });
     }
     Ok(ScoreAnswer {
@@ -361,6 +437,13 @@ pub fn score(req: &ScoreRequest, against: &HashMap<i64, Against>) -> Result<Scor
         players: nights.len(),
         played: out.points.n,
         score: out,
+        figures: FIGURES.to_vec(),
+        steps: climbs.map(|_| Steps {
+            steps: STEPS.to_vec(),
+            said: after.map(Vec::from).to_vec(),
+            squared: squared.map(Vec::from).to_vec(),
+        }),
+        no_steps: None,
         nights,
     })
 }
@@ -418,7 +501,7 @@ mod tests {
             "as_of": "2026-12-06", "game_date": game_date, "weights": {"pts": 1.0, "reb": 2.0}, "players": players,
         }))
         .map_err(|e| e.to_string())?;
-        score(&req, &against).map_err(|r| r.reason)
+        score(&req, &against, None).map_err(|r| r.reason)
     }
 
     #[test]
@@ -477,6 +560,48 @@ mod tests {
         more["raw"]["timeline"] = json!([["2026-12-06", "2026-12-10", 3, 0.9, 0.0, 1.5]]);
         let s = ask("2026-12-06", vec![more]).unwrap().score;
         assert!((s.points_at_his_minutes.said - 20.0).abs() < 1e-9, "{:?}", s.points_at_his_minutes);
+    }
+
+    #[test]
+    fn the_steps_of_a_line_are_summed_over_those_who_played() {
+        let req: ScoreRequest = serde_json::from_value(json!({
+            "as_of": "2026-12-06", "game_date": "2026-12-06", "weights": {"pts": 1.0, "reb": 2.0},
+            "players": [
+                row(WEMBY, json!({"had": box_score(25.0, 20.0, 10.0)})),
+                row(2, json!({"had": box_score(30.0, 24.0, 12.0)})),
+                row(3, json!({})),
+            ],
+        }))
+        .unwrap();
+        let none = HashMap::new();
+        let asked = score(&req, &none, None).unwrap();
+        assert_eq!((asked.steps, asked.nights[0].steps.clone()), (None, None));
+        assert_eq!(asked.figures[..4], ["points", "min", "pts", "reb"]);
+        // said thirty minutes, 24 points and 12 rebounds: 48 under these weights
+        assert_eq!(asked.nights[0].line[..4], [48.0, 30.0, 24.0, 12.0]);
+        assert_eq!(asked.nights[0].had.as_ref().unwrap()[..4], [40.0, 25.0, 20.0, 10.0]);
+        assert_eq!(asked.nights[2].had, None);
+
+        // after the first step he was at 20 minutes and 10 points, then at 28 and 22
+        let at = |minutes: f64, pts: f64| {
+            let mut line = [0.0; 12];
+            line[0] = pts;
+            (minutes, line)
+        };
+        let mut climb = vec![at(20.0, 10.0)];
+        climb.resize(STEPS.len(), at(28.0, 22.0));
+        let climbs = HashMap::from([(WEMBY, climb.clone()), (3, climb)]);
+        let told = score(&req, &none, Some(&climbs)).unwrap();
+        let steps = told.steps.unwrap();
+        assert_eq!((steps.steps.len(), steps.said.len(), steps.squared.len()), (STEPS.len(), STEPS.len(), STEPS.len()));
+        // the second has no steps, and counts with his line; the third sat, and does not
+        assert_eq!(steps.said[0][..3], [10.0 + 48.0, 20.0 + 30.0, 10.0 + 24.0]);
+        assert_eq!(steps.said[6][..3], [22.0 + 48.0, 28.0 + 30.0, 22.0 + 24.0]);
+        assert_eq!(steps.squared[0][1], 25.0);
+        assert_eq!(steps.squared[6][2], 4.0);
+        let his = |i: usize| told.nights[i].steps.as_ref();
+        assert_eq!(his(0).unwrap()[0][..3], [10.0, 20.0, 10.0]);
+        assert!(his(1).is_none() && his(2).is_some());
     }
 
     #[test]
@@ -585,7 +710,7 @@ mod tests {
         let many = (0..=MAX_PLAYERS as i64).map(|id| row(id, json!({}))).collect();
         assert!(ask("2026-12-06", many).unwrap_err().contains("players a call"));
         let odd = json!({"as_of": "2026-12-06", "game_date": "2026-12-06", "weights": {"dunks": 1.0}, "players": []});
-        assert!(score(&serde_json::from_value(odd).unwrap(), &HashMap::new())
+        assert!(score(&serde_json::from_value(odd).unwrap(), &HashMap::new(), None)
             .unwrap_err()
             .reason
             .contains("no stat named dunks"));

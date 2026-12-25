@@ -473,6 +473,7 @@ async fn a_saved_morning_tells_its_nights_again() {
     let unsized_nights = engine.nights_told(day, later).await;
     save(Saved::of(&inputs, &coefficients)).await;
     let told = engine.nights_told(day, later).await;
+    let climbs = engine.climbs(&state.season, day, later).await;
     let clean = "DELETE FROM nba.morning_inputs WHERE season = $1 AND as_of_date = $2";
     client.execute(clean, &[&state.season, &day]).await.expect("clean up");
     client.batch_execute("INSERT INTO nba.morning_inputs SELECT * FROM kept").await.expect("put it back");
@@ -492,4 +493,12 @@ async fn a_saved_morning_tells_its_nights_again() {
         moved += usize::from(priced != usual);
     }
     assert!(moved > 0 && told.len() >= moved, "{moved} of {}", told.len());
+
+    // and the steps of his line end where he was told
+    let climbs = climbs.expect("the steps");
+    assert_eq!(climbs.len(), state.rows.len());
+    for (player, climb) in &climbs {
+        let priced = state.priced_on(*player, later).expect("a price");
+        assert_eq!(climb.last(), Some(&(priced.minutes, priced.line)), "player {player}");
+    }
 }
