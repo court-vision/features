@@ -10,13 +10,14 @@
 #                                              copy is exactly this commit's build
 #
 # The app's copy names the commit it was built from (CV_TERMINAL_SOURCE in wasm.ts), and the build
-# is the same on any machine with the same toolchain (paths are taken out of it), so a reviewer can
+# is the same on any machine (the versions below are pinned, paths are taken out of it), so anyone can
 # check that the module the app ships is the reviewed source: check out that commit and run --check.
+# The frontend's "Terminal module" workflow does so for every change to its copy.
 # The shell's own rules, writes asking `Send to ESPN? [y/N]` before any send among them, are tested
 # here (cargo test); the app only answers the shell's calls.
 #
-# Needs: rustup target add wasm32-unknown-unknown; cargo install wasm-bindgen-cli --version 0.2.130
-# (the same version Cargo.toml pins). Uses wasm-opt when it is installed; the build works without it.
+# Needs: rustup, which gets the Rust that rust-toolchain.toml pins; and
+# cargo install --locked wasm-bindgen-cli --version 0.2.130 (the same version Cargo.toml pins).
 set -euo pipefail
 
 check=
@@ -26,6 +27,8 @@ if [ "${1:-}" = "--check" ]; then
 fi
 here=$(cd "$(dirname "$0")" && pwd)
 web=$(cd "${1:-$here/../../frontend}" && pwd)
+# rustup reads rust-toolchain.toml from where it is run, not from beside the manifest.
+cd "$here"
 
 # The commit the module is built from. Uncommitted changes under terminal/ have none: they build
 # only for a local try (CV_TERMINAL_DIRTY=1), and say so.
@@ -37,10 +40,16 @@ if [ -n "$(git -C "$here" status --porcelain -- . 2>/dev/null)" ]; then
   fi
   src="$src+dirty"
 fi
+want=$(sed -n 's/^channel = "\(.*\)"/\1/p' "$here/rust-toolchain.toml")
+have=$(rustc --version 2>/dev/null | awk '{print $2}' || true)
+if [ "$have" != "$want" ]; then
+  echo "Rust $want is needed (found ${have:-none}): install rustup, and leave RUSTUP_TOOLCHAIN unset" >&2
+  exit 1
+fi
 want=$(sed -n 's/^wasm-bindgen = "=\(.*\)"/\1/p' "$here/Cargo.toml")
 have=$(wasm-bindgen --version 2>/dev/null | awk '{print $2}' || true)
 if [ "$have" != "$want" ]; then
-  echo "wasm-bindgen-cli $want is needed (found ${have:-none}): cargo install wasm-bindgen-cli --version $want" >&2
+  echo "wasm-bindgen-cli $want is needed (found ${have:-none}): cargo install --locked wasm-bindgen-cli --version $want" >&2
   exit 1
 fi
 
@@ -54,10 +63,6 @@ out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
 wasm-bindgen --target web --remove-name-section --remove-producers-section --out-dir "$out" \
   "$here/target/wasm32-unknown-unknown/wasm/cv_terminal.wasm"
-if command -v wasm-opt >/dev/null; then
-  wasm-opt -Oz --enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext \
-    "$out/cv_terminal_bg.wasm" -o "$out/cv_terminal_bg.wasm"
-fi
 
 if command -v sha256sum >/dev/null; then sum=sha256sum; else sum="shasum -a 256"; fi
 hash=$($sum "$out/cv_terminal_bg.wasm" | cut -c1-12)
