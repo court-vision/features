@@ -304,8 +304,9 @@ pub async fn refit(State(config): State<Config>, req: Result<Json<RefitRequest>,
     Ok(Json(answer))
 }
 
-/// A stored morning's rows against one night's box scores: how far off they were. Sums over a few
-/// hundred players, so it runs on the request's own thread with no permit.
+/// A stored morning's rows against one night's box scores: how far off they were, and the steps behind
+/// each line when they are asked for. Sums over a few hundred players, so they run on the request's own
+/// thread with no permit; the steps, a few tenths of a second, on one that may block.
 pub async fn morning_score(
     State(config): State<Config>,
     req: Result<Json<ScoreRequest>, JsonRejection>,
@@ -316,7 +317,18 @@ pub async fn morning_score(
         Some(engine) => engine.nights_told(req.as_of, req.game_date).await.map_err(|why| unavailable(&why))?,
         None => HashMap::new(),
     };
-    let answer = scorecard::score(&req, &against).map_err(|refused| bad(&refused.reason))?;
+    // a night's score stands without the steps behind its lines, so what stops them is said, not raised
+    let climbs = match (&req.steps, &config.engine) {
+        (None, _) => None,
+        (Some(_), None) => Some(Err("the engine is off".to_string())),
+        (Some(of), Some(engine)) => Some(engine.climbs(&of.season, req.as_of, req.game_date).await),
+    };
+    let found = climbs.as_ref().and_then(|climbs| climbs.as_ref().ok());
+    let mut answer = scorecard::score(&req, &against, found).map_err(|refused| bad(&refused.reason))?;
+    if let Some(Err(why)) = climbs {
+        tracing::warn!(event = "engine_no_steps", as_of = %req.as_of, game_date = %req.game_date, why);
+        answer.no_steps = Some(why);
+    }
     let ms = started.elapsed().as_secs_f64() * 1000.0;
     tracing::info!(
         event = "engine_morning_scored",

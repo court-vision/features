@@ -13,6 +13,7 @@ use engine::compare::{first_difference, same};
 use engine::contract::{priced_on, Basis};
 use engine::load::{newest_stored, stored_rows, Weights};
 use engine::morning::{morning, tried, Notes, TriedNote};
+use engine::replay::load::morning_read;
 use engine::replay::saved::Saved;
 use engine::service::{check, refresh_with, Checked, Engine, Reads, Refreshed, Settings};
 use engine::snapshot::Row;
@@ -473,6 +474,7 @@ async fn a_saved_morning_tells_its_nights_again() {
     let unsized_nights = engine.nights_told(day, later).await;
     save(Saved::of(&inputs, &coefficients)).await;
     let told = engine.nights_told(day, later).await;
+    let climbs = engine.climbs(&state.season, day, later).await;
     let clean = "DELETE FROM nba.morning_inputs WHERE season = $1 AND as_of_date = $2";
     client.execute(clean, &[&state.season, &day]).await.expect("clean up");
     client.batch_execute("INSERT INTO nba.morning_inputs SELECT * FROM kept").await.expect("put it back");
@@ -492,4 +494,58 @@ async fn a_saved_morning_tells_its_nights_again() {
         moved += usize::from(priced != usual);
     }
     assert!(moved > 0 && told.len() >= moved, "{moved} of {}", told.len());
+
+    // and the steps of his line end where he was told
+    let climbs = climbs.expect("the steps");
+    assert_eq!(climbs.len(), state.rows.len());
+    for (player, climb) in &climbs {
+        let priced = state.priced_on(*player, later).expect("a price");
+        assert_eq!(climb.last(), Some(&(priced.minutes, priced.line)), "player {player}");
+    }
+}
+
+#[tokio::test]
+#[ignore]
+async fn the_cup_final_is_a_game_of_a_morning_read_again() {
+    let _db = DB.lock().await;
+    let (client, settings, day) = connect().await;
+    let engine = Engine::reading(own(), settings);
+    engine.refresh().await.expect("refresh");
+    let season = engine.current().expect("a state").season.clone();
+    let final_day = day + chrono::Duration::days(3);
+    let game = (final_day, "CPA".to_string(), "CPB".to_string());
+    let keep = "CREATE TEMP TABLE kept (LIKE nba.morning_inputs)";
+    client.batch_execute(keep).await.expect("a place for the saved morning");
+    let take = "WITH gone AS (DELETE FROM nba.morning_inputs WHERE season = $1 AND as_of_date = $2 RETURNING *) \
+                INSERT INTO kept SELECT * FROM gone";
+    client.execute(take, &[&season, &day]).await.expect("set the saved morning aside");
+    for team in [&game.1, &game.2] {
+        let add = "INSERT INTO nba.teams (id, name, conference, division, created_at, updated_at) \
+                   VALUES ($1, $1, 'East', 'Cup', now(), now())";
+        client.execute(add, &[team]).await.expect("a team");
+    }
+    let add = "INSERT INTO nba.games (game_id, game_date, season, home_team_id, away_team_id, status, updated_at) \
+               VALUES ('0062600001', $1, $2, $3, $4, 'scheduled', now())";
+    client.execute(add, &[&final_day, &season, &game.1, &game.2]).await.expect("the final");
+
+    // with nothing saved, and with inputs saved before they held the schedule
+    let unsaved = morning_read(&client, &season, day).await;
+    let Reads { mut inputs, coefficients } = engine.read(&season, day, true).await.expect("read");
+    inputs.games.clear();
+    let saved = serde_json::to_value(Saved::of(&inputs, &coefficients)).expect("saved");
+    let save = "INSERT INTO nba.morning_inputs (season, as_of_date, notes, inputs) VALUES ($1, $2, 'analyst', $3)";
+    client.execute(save, &[&season, &day, &saved]).await.expect("save the inputs");
+    let older = morning_read(&client, &season, day).await;
+
+    let clean = "DELETE FROM nba.morning_inputs WHERE season = $1 AND as_of_date = $2";
+    client.execute(clean, &[&season, &day]).await.expect("clean up");
+    client.batch_execute("INSERT INTO nba.morning_inputs SELECT * FROM kept").await.expect("put it back");
+    let clean = "DELETE FROM nba.games WHERE game_id = '0062600001'; DELETE FROM nba.teams WHERE id IN ('CPA', 'CPB')";
+    client.batch_execute(clean).await.expect("clean up");
+
+    for read in [unsaved, older] {
+        let (inputs, _) = read.expect("a morning");
+        assert!(inputs.games.contains(&game), "a night is priced on it");
+        assert!(!inputs.ahead.contains_key(&game.1), "and no games ahead count it");
+    }
 }

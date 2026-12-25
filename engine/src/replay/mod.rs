@@ -248,9 +248,10 @@ fn score_morning(
         if players.is_empty() {
             continue;
         }
-        let request = ScoreRequest { as_of: facts.as_of, game_date, weights: settings.weights.clone(), players };
+        let request =
+            ScoreRequest { as_of: facts.as_of, game_date, weights: settings.weights.clone(), players, steps: None };
         let against = opponents.as_ref().map(|of| of.nights(teams(), game_date)).unwrap_or_default();
-        let answer = score(&request, &against).map_err(|refused| format!("{game_date}: {}", refused.reason))?;
+        let answer = score(&request, &against, None).map_err(|refused| format!("{game_date}: {}", refused.reason))?;
         nights.push(Scored {
             season: season.label.clone(),
             as_of: facts.as_of,

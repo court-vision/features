@@ -32,8 +32,11 @@
   {
     "id": "part-opponent",
     "name": "Size the line by the opponent, stat by stat",
+    "short": "What the opponent gives up",
     "why": "Against the tenth of teams that give up the most, players beat their line by about 8%, and against the toughest they fall 7% short. Blocks, steals and free throws move most. At home a little more goes in. Without it, every game alike.",
     "kind": "live",
+    "step": "opponent",
+    "part": "opponent",
     "since": "2026-12-25",
     "aim": "points",
     "try": [{ "opponent.games": 0.0, "opponent.home": 0.0 }]
@@ -41,8 +44,11 @@
   {
     "id": "part-recent-minutes",
     "name": "Tonight's minutes lean on his last few games, a regular's by less",
+    "short": "Last two or three games",
     "why": "His last two or three games say more about tonight, and less about next month. Leaning on them alike for everyone helped players off the bench and hurt the ones who play 30 minutes, whose minutes come back to their usual ones after an odd night. Without it, about six games of minutes for every game ahead.",
     "kind": "live",
+    "step": "recent",
+    "part": "memory",
     "since": "2026-12-24",
     "aim": "points",
     "grid": { "minutes.near_memory_half_life": [0.0] }
@@ -50,24 +56,33 @@
   {
     "id": "part-projection-weight",
     "name": "The preseason projection counts for less in the next games",
+    "short": "Preseason fades sooner",
     "why": "Its minutes are worth half a game he has played tonight, and three games far ahead. Without it, three for every game.",
     "kind": "live",
+    "step": "recent",
+    "part": "prior",
     "since": "2026-12-20",
     "grid": { "minutes.near_prior_half_life": [0.0] }
   },
   {
     "id": "part-teammates-out",
     "name": "More minutes tonight when teammates are out",
+    "short": "Teammates count more tonight",
     "why": "A teammate's lost minutes move his by more tonight than for games further on. Without it, the same for every game.",
     "kind": "live",
+    "step": "teammates",
+    "part": "near",
     "since": "2026-12-20",
     "grid": { "minutes.near_half_life": [0.0] }
   },
   {
     "id": "part-return-ramp",
     "name": "Fewer minutes in the first games back from an absence",
+    "short": "Fewer minutes at first",
     "why": "A regular back from a long absence plays about a quarter less in his first game, and closer to his usual in each one after. Without it, his usual minutes at once.",
     "kind": "live",
+    "step": "back",
+    "part": "return",
     "since": "2026-12-23",
     "try": [
       {
@@ -86,24 +101,33 @@
   {
     "id": "part-positions",
     "name": "A lost teammate's minutes go to players of his position",
+    "short": "Minutes by position",
     "why": "A missing center helps the other centers most. Without it, everyone on the team alike.",
     "kind": "live",
+    "step": "teammates",
+    "part": "positions",
     "since": "2026-12-11",
     "grid": { "minutes.position_lift": [0.0] }
   },
   {
     "id": "part-level",
     "name": "Hold the near games to how the league is scoring",
+    "short": "The league's level",
     "why": "The next games read what players have really done against their projections this season, and no growth for young players yet. Without it, the whole season's numbers for every game.",
     "kind": "live",
+    "step": "league",
+    "part": "rates",
     "since": "2026-12-22",
     "grid": { "near_rates.half_life_days": [0.0] }
   },
   {
     "id": "part-bench-chance",
     "name": "A lower chance to play for the end of the bench",
+    "short": "Bench players sit more",
     "why": "A healthy player who gets ten minutes a night sits out more often than a regular. Without it, the same chance for both.",
     "kind": "live",
+    "step": "chance",
+    "part": "chances",
     "since": "2026-12-23",
     "aim": "chance",
     "try": [
@@ -120,8 +144,11 @@
   {
     "id": "part-back-to-backs",
     "name": "A lower chance for a regular on the second night of a back-to-back",
+    "short": "Back-to-backs",
     "why": "Regulars sit some second nights, older ones and those who have sat before the most, and the bench plays more. Without it, the same chance as any other night.",
     "kind": "live",
+    "step": "chance",
+    "part": "chances",
     "since": "2026-12-23",
     "aim": "chance",
     "try": [
@@ -141,8 +168,11 @@
   {
     "id": "part-return-word",
     "name": "Let what the injury report says of his next game carry on",
+    "short": "The injury report's word",
     "why": "What is said of his next game also moves the chance for the ones after it, half as much two games on. Without it, his next game alone.",
     "kind": "live",
+    "step": "chance",
+    "part": "chances",
     "since": "2026-12-23",
     "aim": "chance",
     "grid": { "games.words.half_life": [0.0] }
@@ -150,16 +180,22 @@
   {
     "id": "part-own-slope",
     "name": "His own record of what he does with teammates out",
+    "short": "His own record without them",
     "why": "A player with six games or more is read partly on how his own minutes moved when teammates sat. Without it, on what players like him do.",
     "kind": "live",
+    "step": "teammates",
+    "part": "live",
     "since": "2026-11-15",
     "grid": { "minutes.own_slope_ridge": [0.0] }
   },
   {
     "id": "part-growth",
     "name": "Young players get better as the season goes",
+    "short": "Young players grow",
     "why": "Players of 24 and under are given 4 to 6% more per minute over the rest of the season. Without it, none.",
     "kind": "live",
+    "step": "league",
+    "part": "live",
     "since": "2026-11-15",
     "grid": { "development.u22": [0.0], "development.u24": [0.0] }
   }

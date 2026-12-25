@@ -313,6 +313,15 @@ was told. The answer is sums, so any
 stretch of nights is scored by adding them up. The data platform stores each night's in
 `nba.model_scores` and shows them on its Model page.
 
+**The steps behind a line (`engine/src/steps.rs`):** asked with `steps`, that call also says how each line
+came to be: his usual line, then what his last few games moved it by, then teammates out, the first games
+back from an absence, how the league is scoring, a note on him, and the opponent. The steps add up. Each is
+found by building the morning with its parts and every later step's taken away, on the inputs saved with the
+morning, or on what a replay knows of it when none were, so seven builds: a quarter of a second a night. A
+line's parts are the `live` ideas below, and each names its step, so an idea that is adopted shows up in its
+step with no other change. The model in force is what is taken apart: where the last step ends can differ
+from what was told on a morning priced by an older one.
+
 **Past seasons through the engine (`engine/src/replay/`):** a program, not a route, that prices any past
 morning again and scores it against what happened, so an idea for the model is tried on eight seasons in
 seconds before anyone builds it. The mornings are built by the code that builds tonight's, and
@@ -472,7 +481,7 @@ with no position (so his minutes count as before). The lift is `position_lift` i
 | `POST /v1/morning/try` | One player as he stands and as a note would leave him: `{season, as_of, analyst_notes, player_id, note}` -> `before`, `after` (line, games, timeline) and how the note stands; both sides null when he is not projected |
 | `POST /v1/refit` | The model's numbers fitted again on past seasons: `{seasons, weights, preseason}` -> the coefficients they come to, every number that moved, and the scoreboard against the ones in force with whether it passes the gate. Minutes of work, one at a time (409 beside another; 400 for a request it can't fit, 422 for seasons it can't fit on, 503 when Postgres can't be read); it changes nothing |
 | `POST /v1/experiments` | What has been tried on the model: `{}` -> every idea with its runs on past seasons, the newest first, and what was measured before the scoreboard (reads no table) |
-| `POST /v1/morning/score` | How a stored morning did on a night: `{as_of, game_date, weights, players: [{player_id, line, raw, age, average, had}]}` -> sums of the misses in points, minutes and each stat, his season's average scored beside them, the chance to play in bins, the same by group, and each player's night (400 for a request it can't score; 503 when the inputs saved with that morning can't be read; answers with the engine off, on the rows as they are) |
+| `POST /v1/morning/score` | How a stored morning did on a night: `{as_of, game_date, weights, players: [{player_id, line, raw, age, average, had}]}` -> sums of the misses in points, minutes and each stat, his season's average scored beside them, the chance to play in bins, the same by group, and each player's night with his whole line and box score, as lists in the order of `figures`. With `steps: {season}`, also the line after each step of the model, for each player and summed (`no_steps` says why when they can't be told; the score stands without them) (400 for a request it can't score; 503 when the inputs saved with that morning can't be read; answers with the engine off, on the rows as they are) |
 
 | Module | What it holds |
 |---|---|
@@ -482,6 +491,7 @@ with no position (so his minutes count as before). The lift is `position_lift` i
 | `contract` | `lines`, `explain`, `state` and `changes`: what a caller asks and what comes back |
 | `morning` | A morning built to order for the data platform (its rows, by hand and with the analyst's notes; the season as the model reads it), and a note tried on a player |
 | `scorecard` | A stored morning's rows against a night's box scores: the misses summed, by measure, by group and player by player |
+| `steps` | A night's lines taken apart: what each part of the model moves them by |
 | `replay` | Past mornings priced again and scored the same way: a season put together as it was known, a stored morning's inputs, two runs compared (`src/bin/replay.rs`) |
 | `preseason` | The preseason projection, from the request alone: the statistical line, the blend with ESPN's, the adjustments |
 | `fit` | The coefficients fitted again on past seasons, and whether the result may go live |

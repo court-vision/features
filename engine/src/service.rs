@@ -36,6 +36,7 @@ use tokio_postgres::{Client, NoTls};
 use crate::coefficients::Coefficients;
 use crate::compare::{first_difference, same};
 use crate::contract::{Basis, MorningRef, State};
+use crate::experiments::bundled_ideas;
 use crate::fit::{refit, Refit, RefitRequest};
 use crate::load::{
     adopted_table, eastern, load_inputs, newest_stored, nights_told, stored_rows, LoadError, Stored, Weights,
@@ -43,6 +44,7 @@ use crate::load::{
 use crate::opponent::Night;
 use crate::replay;
 use crate::snapshot::{build, projection_version, Inputs};
+use crate::steps::{climbs, Climb};
 
 /// States kept for `changes`, newest last.
 const KEPT: usize = 8;
@@ -278,6 +280,30 @@ impl Engine {
             tracing::warn!(event = "engine_saved_morning_unread", as_of = %as_of, error = %e);
             format!("the morning's saved inputs failed: {e}")
         })
+    }
+
+    /// The steps behind every player's line on `night`, as the morning of `as_of` knew it, on the
+    /// coefficients in force (`steps::climbs`). It reads through a connection of its own: a morning
+    /// whose inputs were not saved takes a whole season's tables, and no price waits for that.
+    pub async fn climbs(
+        &self,
+        season: &str,
+        as_of: NaiveDate,
+        night: NaiveDate,
+    ) -> Result<HashMap<i64, Climb>, String> {
+        let Some(settings) = &self.settings else {
+            return Err("this engine reads no database".into());
+        };
+        let client = open(settings).await?;
+        let reads = async {
+            let live = Weights::in_force(&client, &self.own).await?;
+            let (inputs, analyst) = replay::load::morning_read(&client, season, as_of).await?;
+            Ok::<_, LoadError>((live, inputs, analyst))
+        };
+        let (live, inputs, analyst) = reads.await.map_err(|e| format!("the morning's reads failed: {e}"))?;
+        drop(client);
+        let work = tokio::task::spawn_blocking(move || climbs(&inputs, &live.doc, &bundled_ideas()?, analyst, night));
+        work.await.map_err(|e| format!("the steps failed: {e}"))?
     }
 
     /// The model's numbers fitted again on past seasons, held to the ones in force (`fit::refit`):
