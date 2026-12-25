@@ -458,7 +458,7 @@ async fn run(args: Args) -> Result<bool, String> {
     let mut whole = true;
     if args.what == What::Saved {
         for season in &args.seasons {
-            saved.push(load::saved_mornings(&client, season).await?);
+            saved.push(load::saved_mornings(&client, season, None).await?);
         }
         for morning in saved.iter().flatten() {
             let found = morning.check(&ideas[0].1);
