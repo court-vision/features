@@ -23,10 +23,11 @@
 //!
 //! `POST /v1/morning/score` (`engine::scorecard::ScoreRequest`) says how a stored morning did: the
 //! rows of that morning and a night's box scores, both in the request, in; how far off the rows
-//! were out. It reads no table and no state, so it answers with the engine off.
+//! were out. Who each night was against is read from the inputs saved with that morning, so that a line
+//! is judged as it was told. It still answers with the engine off, on the rows as they are.
 
+use std::collections::HashMap;
 use std::sync::Arc;
-
 use std::time::Instant;
 
 use axum::extract::rejection::JsonRejection;
@@ -210,7 +211,7 @@ pub async fn morning(
     let (kinds, reading, saved) = (req.notes.clone(), req.reading, req.inputs);
     let work = move |engine: &Engine| {
         let answer = morning::morning(&inputs, &engine.coefficients, &kinds, reading);
-        MorningAnswer { inputs: saved.then(|| Saved::from(&inputs)), ..answer }
+        MorningAnswer { inputs: saved.then(|| Saved::of(&inputs, &engine.coefficients)), ..answer }
     };
     let (answer, build_ms) = built(&config, work).await?;
     // every build of a morning prices the same players
@@ -266,10 +267,17 @@ pub async fn experiments(req: Result<Json<ExperimentsRequest>, JsonRejection>) -
 
 /// A stored morning's rows against one night's box scores: how far off they were. Sums over a few
 /// hundred players, so it runs on the request's own thread with no permit.
-pub async fn morning_score(req: Result<Json<ScoreRequest>, JsonRejection>) -> Answer<ScoreAnswer> {
+pub async fn morning_score(
+    State(config): State<Config>,
+    req: Result<Json<ScoreRequest>, JsonRejection>,
+) -> Answer<ScoreAnswer> {
     let Json(req) = req.map_err(|e| bad(&e.body_text()))?;
     let started = Instant::now();
-    let answer = scorecard::score(&req).map_err(|refused| bad(&refused.reason))?;
+    let against = match &config.engine {
+        Some(engine) => engine.nights_told(req.as_of, req.game_date).await.map_err(|why| unavailable(&why))?,
+        None => HashMap::new(),
+    };
+    let answer = scorecard::score(&req, &against).map_err(|refused| bad(&refused.reason))?;
     let ms = started.elapsed().as_secs_f64() * 1000.0;
     tracing::info!(
         event = "engine_morning_scored",
@@ -277,6 +285,7 @@ pub async fn morning_score(req: Result<Json<ScoreRequest>, JsonRejection>) -> An
         game_date = %answer.game_date,
         players = answer.players,
         played = answer.played,
+        sized = against.len(),
         ms,
     );
     Ok(Json(answer))

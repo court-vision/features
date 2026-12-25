@@ -88,7 +88,8 @@ pub struct Coefficients {
     pub volume_weights: [f64; 12],
     /// Prior weight of each shooting percentage, in attempts (`FG2`, `FG3`, `FT`).
     pub shooting_weights: [f64; 3],
-    /// What a game does to a line for who it is against (`None`: every game alike). Only a replay reads it.
+    /// What a game does to a line for who it is against (`None`: every game alike). It is in no row: whoever
+    /// prices a night from one sizes it (`opponent::Night`).
     pub opponent: Option<Opponent>,
     pub version: String,
 }

@@ -34,7 +34,7 @@ impl Source for FixtureSource {
         self.nights.keys().map(String::as_str).collect()
     }
 
-    fn projected(&self, player_id: i64, _weights: &Weights) -> Option<Projected> {
+    fn projected(&self, player_id: i64, _weights: &Weights) -> Option<Projected<'_>> {
         let p = self.players.get(&player_id)?;
         let (value, chance) = (p.value, p.chance.clone());
         Some(Projected {

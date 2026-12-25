@@ -460,7 +460,8 @@ mod tests {
         set(&mut doc, "usage_slope", 0.001).unwrap();
         set(&mut doc, "games.role.shares.0", 0.25).unwrap();
         set(&mut doc, "minutes.near_memory", 3.0).unwrap();
-        // into a block the live file leaves out whole
+        // into a block that is not there at all
+        doc.as_object_mut().unwrap().remove("opponent");
         set(&mut doc, "opponent.games", 10.0).unwrap();
         set(&mut doc, "opponent.home", 0.02).unwrap();
         let c = Coefficients::from_json(&doc).unwrap();
@@ -468,7 +469,7 @@ mod tests {
             (c.minutes_half_life, c.usage_slope, c.role_shares[0].1, c.near_memory),
             (2.0, 0.001, 0.25, Some(3.0))
         );
-        assert_eq!(c.opponent.unwrap(), Opponent { games: Some(10.0), home: 0.02, lopsided: 0.0 });
+        assert_eq!(c.opponent.unwrap(), Opponent { games: 10.0, home: 0.02, lopsided: 0.0 });
         for (path, why) in [
             ("minutes.near_memry", "not in the coefficients"),
             ("games.role.shares.99", "not in the coefficients"),

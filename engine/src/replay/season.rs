@@ -226,6 +226,7 @@ impl Season {
             lines,
             finished: HashSet::new(),
             ahead,
+            games: self.games.clone(),
             priors: self.priors.clone(),
             prior_source: self.prior_source.clone(),
             teams,

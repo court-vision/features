@@ -7,9 +7,12 @@ use indexmap::IndexMap;
 use serde_json::{json, Value};
 
 use engine::coefficients::Coefficients;
-use engine::contract::{changes, explain, lines, priced_on, state_info, ChangeKind, LinesRequest, State, View};
+use engine::contract::{
+    changes, explain, lines, priced_on, state_info, ChangeKind, Game, LinesRequest, PlayerLines, State, View,
+};
 use engine::model::{Availability, BoxLine, Prior};
 use engine::notes::Note;
+use engine::opponent::Opponent;
 use engine::snapshot::{build, Inputs};
 
 fn d(s: &str) -> NaiveDate {
@@ -66,6 +69,7 @@ fn inputs(known: HashMap<i64, Availability>) -> Inputs {
         lines,
         finished: HashSet::new(),
         ahead,
+        games: schedule(),
         priors: [(1, prior(33.0, 25.0)), (3, prior(34.0, 31.0)), (5, prior(18.0, 7.0))].into_iter().collect(),
         prior_source: Some("cv".to_string()),
         teams: [(5, "SAS".to_string())].into_iter().collect::<IndexMap<_, _>>(),
@@ -103,6 +107,12 @@ fn state_from(version: u64, inputs: &Inputs, coeffs: &Coefficients) -> State {
     let built = build(inputs, coeffs);
     let at = NaiveDateTime::new(d("2026-12-06"), chrono::NaiveTime::from_hms_opt(8, 0, 0).unwrap());
     State::new(version, at, inputs, built, coeffs, &schedule())
+}
+
+/// The same morning with `games` for the season's.
+fn on_schedule(version: u64, at: NaiveDateTime, games: &[Game]) -> State {
+    let (inputs, coeffs) = (Inputs { games: games.to_vec(), ..inputs(HashMap::new()) }, coefficients());
+    State::new(version, at, &inputs, build(&inputs, &coeffs), &coeffs, games)
 }
 
 fn request(players: Vec<i64>, weights: Option<BTreeMap<String, f64>>) -> LinesRequest {
@@ -440,7 +450,7 @@ fn a_game_added_after_the_build_is_served_on_the_morning_rows() {
     games.push((d("2026-12-09"), "SAS".to_string(), "NYK".to_string()));
     assert_eq!(morning.schedule_changes(&games), ["NYK", "SAS"]);
     let at = NaiveDateTime::new(d("2026-12-06"), chrono::NaiveTime::from_hms_opt(14, 0, 0).unwrap());
-    let later = morning.with_schedule(2, at, &games);
+    let later = on_schedule(2, at, &games);
     assert!(later.schedule_changes(&games).is_empty());
     // the morning's projections and rows, untouched
     assert_eq!(format!("{:?}", later.projections), format!("{:?}", morning.projections));
@@ -477,7 +487,7 @@ fn a_game_added_after_the_build_is_served_on_the_morning_rows() {
         )
         .collect();
     assert_eq!(morning.schedule_changes(&swapped), ["NYK", "OKC", "SAS"]);
-    let faced = morning.with_schedule(3, at, &swapped);
+    let faced = on_schedule(3, at, &swapped);
     assert_eq!(faced.nights["SAS"], morning.nights["SAS"]);
     let moved = changes(&morning, &faced);
     assert!(
@@ -489,6 +499,51 @@ fn a_game_added_after_the_build_is_served_on_the_morning_rows() {
     // a game dropped: the night goes, and OKC is named too
     let dropped: Vec<_> = schedule().into_iter().filter(|(day, _, _)| *day != d("2026-12-08")).collect();
     assert_eq!(morning.schedule_changes(&dropped), ["OKC", "SAS"]);
+}
+
+/// The coefficients with an opponent that counts for half of what four games say of it, and home a little.
+fn against() -> Coefficients {
+    Coefficients { opponent: Some(Opponent { games: 4.0, home: 0.02, lopsided: 0.0 }), ..coefficients() }
+}
+
+#[test]
+fn a_night_is_priced_for_who_it_is_against() {
+    let (plain, sized) = (state(1, HashMap::new()), state_on(2, HashMap::new(), &against()));
+    // the rows, and so the rest of a season, are the same: only a night knows whom it is against
+    assert_eq!(sized.rows, plain.rows);
+    let of = |s: &State| lines(s, &request(vec![1, 3], None)).unwrap().players;
+    let (usual, told) = (of(&plain), of(&sized));
+    for (before, after) in usual.iter().zip(&told) {
+        for (was, is) in before.nights.iter().zip(&after.nights) {
+            assert_eq!((was.chance, was.minutes), (is.chance, is.minutes));
+            assert_eq!(is.line.unwrap().to_line(), sized.priced_on(after.player_id, is.date).unwrap().line);
+        }
+    }
+    // SAS makes 35 points a game and OKC 41: Wemby plays the team that gives up less
+    let points = |p: &PlayerLines, n: usize| p.nights[n].line.unwrap().to_line()[0];
+    assert!(points(&told[0], 0) < points(&usual[0], 0) && points(&told[1], 0) > points(&usual[1], 0));
+    // the blocks are even, so there it is home (Dec 6) or away (Dec 8) alone
+    let blocks =
+        |n: usize| told[0].nights[n].line.unwrap().to_line()[4] / usual[0].nights[n].line.unwrap().to_line()[4];
+    assert!((blocks(0) - 1.01).abs() < 1e-9 && (blocks(1) - 0.99).abs() < 1e-9);
+    // and what the week comes to, in a line or under weights, is the sized nights
+    let window = |p: &PlayerLines| p.window.as_ref().unwrap().line.unwrap().to_line()[0];
+    let summed: f64 = told[0].nights.iter().map(|n| n.expected_line.unwrap().to_line()[0]).sum();
+    assert!((window(&told[0]) - summed).abs() < 1e-9 && window(&told[0]) != window(&usual[0]));
+}
+
+#[test]
+fn a_final_moves_the_nights_against_the_teams_that_played() {
+    let before = state_on(1, HashMap::new(), &against());
+    // the same rows, on a last game OKC gave up more rebounds in
+    let mut inputs = inputs(HashMap::new());
+    inputs.lines.iter_mut().filter(|l| l.player_id == 2).last().unwrap().stats[1] += 12.0;
+    let mut after = state_from(2, &inputs, &against());
+    (after.rows, after.projections) = (before.rows.clone(), before.projections.clone());
+    let moved = changes(&before, &after).players;
+    let moved: Vec<i64> = moved.iter().map(|c| c.player_id).collect();
+    assert!(moved.contains(&1) && moved.contains(&2), "their rebounds against OKC: {moved:?}");
+    assert_ne!(before.against, after.against);
 }
 
 #[test]
@@ -563,7 +618,8 @@ fn a_state_says_whether_it_is_a_morning_or_a_rerun() {
     assert_eq!(s.basis, engine::contract::Basis::Morning);
     let answer = serde_json::to_value(lines(&s, &request(vec![1], None)).unwrap()).unwrap();
     assert_eq!(answer["state"]["basis"], json!("morning"));
-    let later = s.with_schedule(2, s.built_at, &schedule());
-    assert_eq!(later.basis, engine::contract::Basis::Rerun);
+    let later = State { version: 2, basis: engine::contract::Basis::Rerun, ..s.clone() };
+    let answer = serde_json::to_value(lines(&later, &request(vec![1], None)).unwrap()).unwrap();
+    assert_eq!(answer["state"]["basis"], json!("rerun"));
     assert_eq!(later.rows_moved(&s), 0);
 }

@@ -14,6 +14,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::coefficients::Coefficients;
+use crate::contract::Game;
 use crate::model::{
     blend_rates, build_morning, near_share, project, Availability, BoxLine, GameAhead, Line, Morning, Parts, Positions,
     Prior, Projection, Status, Word,
@@ -40,6 +41,9 @@ pub struct Inputs {
     pub finished: HashSet<String>,
     /// Each team's regular-season game days from the morning on.
     pub ahead: HashMap<String, Vec<NaiveDate>>,
+    /// Every game of the season fantasy counts, played or not, the Cup final included: who each night is
+    /// against, and what the teams have given up so far (`opponent`).
+    pub games: Vec<Game>,
     /// The preseason projection, and which source it came from.
     pub priors: HashMap<i64, Prior>,
     pub prior_source: Option<String>,

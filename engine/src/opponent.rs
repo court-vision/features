@@ -1,9 +1,10 @@
 //! Who a game is against: what that team gives up, stat by stat, and how lopsided the game looks.
 //!
-//! Something the replay can try and the model does not have: the live coefficients leave `Opponent`
-//! out, and every reader of a stored row prices his games alike whoever they are against. It says
-//! what a night does to a line that is already priced (`Night`), so the rows stay as they are and
-//! adopting it is the readers' to do.
+//! A player's row says what he does in a game like his others, and stays that way: the rest of a season
+//! is against everybody. A night is one game against one team, so whoever prices a night from a row
+//! sizes it with `Night`: the engine's own calls (`contract::State::priced_on`), the scorecard and the
+//! replay. A stored row prices no night by itself; the morning's saved inputs say what its nights were
+//! sized on (`replay::saved`).
 //!
 //! - *What a team gives up*: the total of each stat the teams it has played made against it, over what
 //!   a team makes in a game of the league's, with `games` league games mixed in. The shots go as twos,
@@ -12,15 +13,16 @@
 //! - *Lopsided*: the favorite's regulars sit once a game is won and its bench plays, by the square of
 //!   the points it is expected to win by (`game_chance`), over what his team's games have looked like
 //!   so far: those are the games his minutes come from. The side that is expected to lose shows too
-//!   little of it to use.
+//!   little of it to use. The live coefficients leave it out: beside the other two it reads the minutes
+//!   closer and the line no better (`experiments/log.jsonl`).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 
 use chrono::NaiveDate;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
-use crate::contract::Game;
-use crate::game_chance::{expected_margin, Record, Side};
+use crate::contract::{Game, Priced};
+use crate::game_chance::{expected_margin, Side};
 use crate::model::{BoxLine, Line, AST, BLK, FG3A, FG3M, FGA, FGM, FTA, FTM, MAX_MINUTES, PTS, REB};
 use crate::pyfloat::clamp;
 
@@ -31,12 +33,12 @@ const LEVEL_MINUTES: f64 = 19.0;
 const LOPSIDED_GAMES: f64 = 3.0;
 
 /// The coefficients: each left out or 0 changes nothing.
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Opponent {
-    /// Games like the league's mixed into what a team has given up (none: nobody's defense counts).
+    /// Games like the league's mixed into what a team has given up (0: nobody's defense counts).
     #[serde(default)]
-    pub games: Option<f64>,
+    pub games: f64,
     /// How much more goes in at home than away.
     #[serde(default)]
     pub home: f64,
@@ -48,8 +50,8 @@ pub struct Opponent {
 
 impl Opponent {
     pub(crate) fn check(&self) -> Result<(), String> {
-        if self.games.is_some_and(|games| !(games.is_finite() && games > 0.0)) {
-            return Err(format!("coefficients: opponent games {:?} is not above 0", self.games));
+        if !(self.games.is_finite() && self.games >= 0.0) {
+            return Err(format!("coefficients: opponent games {} is below 0 or not a number", self.games));
         }
         if !(self.home > -1.0 && self.home < 1.0) {
             return Err(format!("coefficients: opponent home {} is not a part of a line", self.home));
@@ -73,13 +75,21 @@ pub struct Night {
 impl Night {
     /// His minutes in it, when he would play `minutes` in a game like his others.
     pub fn minutes(&self, minutes: f64) -> f64 {
-        if minutes <= 0.0 {
+        // as they are, a note's too: those can be more than the model ever gives
+        if minutes <= 0.0 || self.lopsided == 0.0 {
             return minutes;
         }
         clamp(minutes - self.lopsided * (minutes - LEVEL_MINUTES) / 10.0, 0.0, MAX_MINUTES)
     }
 
-    /// His line a minute in it, from the one in a game like his others.
+    /// What he does in it, from what he would in a game like his others. The chance he plays is the same.
+    pub fn priced(&self, usual: &Priced) -> Priced {
+        let minutes = self.minutes(usual.minutes);
+        let share = if usual.minutes > 0.0 { minutes / usual.minutes } else { 1.0 };
+        Priced { chance: usual.chance, minutes, line: self.rates(&usual.line).map(|stat| stat * share) }
+    }
+
+    /// His line in it, a minute or a game, from the one in a game like his others.
     pub fn rates(&self, usual: &Line) -> Line {
         let was = shots_of(usual);
         let mut now: Line = std::array::from_fn(|k| was[k] * self.gives[k]);
@@ -104,16 +114,20 @@ fn shots_of(line: &Line) -> Line {
 }
 
 /// What each team has given up and how good each is, going into a morning, and the games they play.
-#[derive(Clone, Debug)]
-pub struct Opponents<'a> {
-    coeffs: &'a Opponent,
+#[derive(Clone, Debug, PartialEq)]
+pub struct Opponents {
+    coeffs: Opponent,
+    /// Each team's place in the lists below.
+    teams: HashMap<String, usize>,
     /// Each team's games: whom against, and whether at home.
-    games: HashMap<(&'a str, NaiveDate), (&'a str, bool)>,
-    /// What each team gives up over the league, its shots as `shots_of` has them.
-    gives: HashMap<&'a str, Line>,
-    strength: HashMap<&'a str, Side>,
-    /// How lopsided each team's games so far look, from its side.
-    so_far: HashMap<&'a str, f64>,
+    games: HashMap<(usize, NaiveDate), (usize, bool)>,
+    /// What each team gives up over the league, its shots as `shots_of` has them. One that has not played
+    /// gives up what the league does.
+    gives: Vec<Line>,
+    /// `None`: it has not played.
+    strength: Vec<Option<Side>>,
+    /// How lopsided each team's games so far look, from its side. `None`: it has not played.
+    so_far: Vec<Option<f64>>,
 }
 
 /// How far a side expected to win by `margin` runs away with it. 0 for the other side.
@@ -121,88 +135,106 @@ fn lopsided(margin: f64) -> f64 {
     margin.max(0.0).powi(2) / 10.0
 }
 
-impl<'a> Opponents<'a> {
-    /// `lines` are the season's so far, and `games` every one of it.
-    pub fn of(coeffs: &'a Opponent, lines: &'a [BoxLine], games: &'a [Game]) -> Opponents<'a> {
-        let mut made: BTreeMap<(NaiveDate, &str), Line> = BTreeMap::new();
+impl Opponents {
+    /// `lines` are the season's so far, and `games` every one of it. The same whatever order they come in.
+    pub fn of(coeffs: &Opponent, lines: &[BoxLine], games: &[Game]) -> Opponents {
+        let mut games: Vec<&Game> = games.iter().collect();
+        games.sort();
+        let mut teams: HashMap<String, usize> = HashMap::new();
+        for team in games.iter().flat_map(|(_, home, away)| [home, away]) {
+            if !teams.contains_key(team) {
+                teams.insert(team.clone(), teams.len());
+            }
+        }
+        let fixtures: Vec<(NaiveDate, usize, usize)> =
+            games.iter().map(|(day, home, away)| (*day, teams[home], teams[away])).collect();
+        let mut made: HashMap<(NaiveDate, usize), Line> = HashMap::new();
         for l in lines {
-            let total = made.entry((l.game_date, l.team.as_str())).or_insert([0.0; 12]);
+            let Some(team) = teams.get(&l.team) else { continue };
+            let total = made.entry((l.game_date, *team)).or_insert([0.0; 12]);
             total.iter_mut().zip(shots_of(&l.stats)).for_each(|(sum, stat)| *sum += stat);
         }
-        let played: Vec<(NaiveDate, &str, &str, &Line)> = games
+        // each game that has been played, from both sides
+        let played: Vec<(NaiveDate, usize, &Line, &Line)> = fixtures
             .iter()
-            .flat_map(|(day, home, away)| [(*day, home.as_str(), away.as_str()), (*day, away.as_str(), home.as_str())])
-            .filter(|(day, team, _)| made.contains_key(&(*day, *team)))
-            .filter_map(|(day, team, other)| Some((day, team, other, made.get(&(day, other))?)))
+            .flat_map(|&(day, home, away)| [(day, home, away), (day, away, home)])
+            .filter_map(|(day, team, other)| Some((day, team, made.get(&(day, team))?, made.get(&(day, other))?)))
             .collect();
 
         let mut league = [0.0; 12];
-        let mut given: BTreeMap<&str, (f64, Line)> = BTreeMap::new();
-        let mut strength: HashMap<&str, Side> = HashMap::new();
-        for (day, team, _, theirs) in &played {
-            let (games, total) = given.entry(team).or_insert((0.0, [0.0; 12]));
+        let mut given = vec![(0.0, [0.0; 12]); teams.len()];
+        let mut strength: Vec<Option<Side>> = vec![None; teams.len()];
+        for (_, team, ours, theirs) in &played {
+            let (games, total) = &mut given[*team];
             *games += 1.0;
             total.iter_mut().zip(*theirs).for_each(|(sum, stat)| *sum += stat);
             league.iter_mut().zip(*theirs).for_each(|(sum, stat)| *sum += stat);
-            let record =
-                strength.entry(team).or_insert(Side { season: Record { games: 0, margin: 0.0 }, last_season: None });
-            record.season.games += 1;
-            record.season.margin += made[&(*day, *team)][PTS] - theirs[PTS];
+            let season = &mut strength[*team].get_or_insert_with(Side::default).season;
+            season.games += 1;
+            season.margin += ours[PTS] - theirs[PTS];
         }
         let league = league.map(|sum| sum / played.len().max(1) as f64);
-        let gives = given.iter().map(|(team, (games, total))| {
-            let over = |k: usize| match coeffs.games {
-                Some(mixed) if league[k] > 0.0 => (total[k] + mixed * league[k]) / ((games + mixed) * league[k]),
-                _ => 1.0,
-            };
-            (*team, std::array::from_fn(over))
+        let mixed = coeffs.games;
+        let gives = given.iter().map(|(games, total)| {
+            std::array::from_fn(|k| {
+                if mixed > 0.0 && league[k] > 0.0 {
+                    (total[k] + mixed * league[k]) / ((games + mixed) * league[k])
+                } else {
+                    1.0
+                }
+            })
         });
 
         let mut found = Opponents {
-            coeffs,
-            games: games
+            coeffs: coeffs.clone(),
+            games: fixtures
                 .iter()
-                .flat_map(|(day, home, away)| {
-                    [((home.as_str(), *day), (away.as_str(), true)), ((away.as_str(), *day), (home.as_str(), false))]
-                })
+                .flat_map(|&(day, home, away)| [((home, day), (away, true)), ((away, day), (home, false))])
                 .collect(),
             gives: gives.collect(),
             strength,
-            so_far: HashMap::new(),
+            so_far: Vec::new(),
+            teams,
         };
         // his team's games so far as they look now, with a few of the league's
-        let mut looks: BTreeMap<&str, (f64, f64)> = BTreeMap::new();
+        let mut looks = vec![(0.0, 0.0); found.teams.len()];
         for (day, team, ..) in &played {
-            let (games, sum) = looks.entry(team).or_default();
+            let (games, sum) = &mut looks[*team];
             *games += 1.0;
-            *sum += lopsided(found.margin(team, *day).unwrap_or(0.0));
+            *sum += lopsided(found.margin(*team, *day).unwrap_or(0.0));
         }
-        let usual = looks.values().map(|(_, sum)| sum).sum::<f64>() / played.len().max(1) as f64;
+        let usual = looks.iter().map(|(_, sum)| sum).sum::<f64>() / played.len().max(1) as f64;
         let mixed = |(games, sum): &(f64, f64)| (sum + LOPSIDED_GAMES * usual) / (games + LOPSIDED_GAMES);
-        found.so_far = looks.iter().map(|(team, look)| (*team, mixed(look))).collect();
+        found.so_far = looks.iter().map(|look| (look.0 > 0.0).then(|| mixed(look))).collect();
         found
     }
 
-    /// The points `team` is expected to win its game of `day` by. `None`: it has none, or one of the two has not
+    /// The points a team is expected to win its game of `day` by. `None`: it has none, or one of the two has not
     /// played yet.
-    fn margin(&self, team: &str, day: NaiveDate) -> Option<f64> {
-        let (other, home) = self.games.get(&(team, day))?;
-        let (ours, theirs) = (self.strength.get(team)?, self.strength.get(other)?);
-        Some(if *home { expected_margin(ours, theirs) } else { -expected_margin(theirs, ours) })
+    fn margin(&self, team: usize, day: NaiveDate) -> Option<f64> {
+        let (other, home) = *self.games.get(&(team, day))?;
+        let (ours, theirs) = (self.strength[team].as_ref()?, self.strength[other].as_ref()?);
+        Some(if home { expected_margin(ours, theirs) } else { -expected_margin(theirs, ours) })
     }
 
     /// What the game `team` plays on `day` does to a line of one of its players. `None`: it has none.
     pub fn night(&self, team: &str, day: NaiveDate) -> Option<Night> {
-        let (other, home) = self.games.get(&(team, day))?;
-        let mut gives = self.gives.get(other).copied().unwrap_or([1.0; 12]);
+        let team = *self.teams.get(team)?;
+        let (other, home) = *self.games.get(&(team, day))?;
+        let mut gives = self.gives[other];
         for k in [REB, AST, BLK, FGM, FG3M, FTM] {
-            gives[k] *= 1.0 + self.coeffs.home * if *home { 0.5 } else { -0.5 };
+            gives[k] *= 1.0 + self.coeffs.home * if home { 0.5 } else { -0.5 };
         }
-        let over = match (self.margin(team, day), self.so_far.get(team)) {
+        let over = match (self.margin(team, day), self.so_far[team]) {
             (Some(margin), Some(so_far)) => lopsided(margin) - so_far,
             _ => 0.0,
         };
         Some(Night { gives, lopsided: self.coeffs.lopsided * over })
+    }
+
+    /// The night of each of `players` (his team with him) whose team plays on `day`.
+    pub fn nights<'a>(&self, players: impl IntoIterator<Item = (i64, &'a str)>, day: NaiveDate) -> HashMap<i64, Night> {
+        players.into_iter().filter_map(|(pid, team)| Some((pid, self.night(team, day)?))).collect()
     }
 }
 
@@ -255,7 +287,7 @@ mod tests {
     #[test]
     fn a_stat_grows_by_what_the_opponent_gives_up_over_the_league() {
         let (lines, games) = season();
-        let coeffs = Opponent { games: Some(2.0), ..Default::default() };
+        let coeffs = Opponent { games: 2.0, ..Default::default() };
         let found = Opponents::of(&coeffs, &lines, &games);
         let rates = USUAL.map(|stat| stat / 240.0);
         // the league makes 6.25 blocks a game and UTA gives up 10, over two games with two of the league's
@@ -300,14 +332,12 @@ mod tests {
         let (lines, games) = season();
         let coeffs = Opponent { lopsided: 0.5, ..Default::default() };
         let found = Opponents::of(&coeffs, &lines, &games);
-        let expected = found.margin("SAS", day(4)).unwrap();
+        let margin = |team: &str, n: i64| found.margin(found.teams[team], day(n)).unwrap();
+        let expected = margin("SAS", 4);
         // 60 points in two games with fifteen level ones, away
-        assert!(
-            close(expected, 1.1 * 2.0 * 60.0 / 17.0 - 1.7) && close(found.margin("UTA", day(4)).unwrap(), -expected)
-        );
+        assert!(close(expected, 1.1 * 2.0 * 60.0 / 17.0 - 1.7) && close(margin("UTA", 4), -expected));
         // SAS was a favorite at home twice, by more: this one looks less lopsided than those do now
-        let at_home = found.margin("SAS", day(0)).unwrap();
-        assert!(at_home > expected);
+        assert!(margin("SAS", 0) > expected);
         let night = found.night("SAS", day(4)).unwrap();
         assert!(night.minutes(34.0) > 34.0 && night.minutes(8.0) < 8.0);
 
@@ -317,16 +347,17 @@ mod tests {
         let (favorite, other) = (found.night("OKC", day(6)).unwrap(), found.night("UTA", day(6)).unwrap());
         assert!(favorite.minutes(34.0) < 34.0 && favorite.minutes(8.0) > 8.0 && close(favorite.minutes(19.0), 19.0));
         assert_eq!(favorite.minutes(0.0), 0.0, "one who is not to play still is not");
-        assert!(close(other.minutes(34.0), 34.0 + 0.5 * found.so_far["UTA"] * 1.5));
+        assert!(close(other.minutes(34.0), 34.0 + 0.5 * found.so_far[found.teams["UTA"]].unwrap() * 1.5));
         assert_eq!(favorite.rates(&USUAL), USUAL);
     }
 
     #[test]
     fn coefficients_that_make_no_sense_are_refused() {
-        let ok = Opponent { games: Some(10.0), home: 0.02, lopsided: 0.08 };
+        let ok = Opponent { games: 10.0, home: 0.02, lopsided: 0.08 };
         assert!(ok.check().is_ok() && Opponent::default().check().is_ok());
         for (bad, why) in [
-            (Opponent { games: Some(0.0), ..ok.clone() }, "games"),
+            (Opponent { games: -1.0, ..ok.clone() }, "games"),
+            (Opponent { games: f64::INFINITY, ..ok.clone() }, "games"),
             (Opponent { home: 1.0, ..ok.clone() }, "home"),
             (Opponent { lopsided: -0.1, ..ok.clone() }, "lopsided"),
             (Opponent { lopsided: f64::NAN, ..ok }, "lopsided"),
@@ -336,8 +367,26 @@ mod tests {
     }
 
     #[test]
-    fn the_live_model_prices_every_game_alike() {
-        // the readers of a stored row know nothing of an opponent: with one here they would miss it
-        assert_eq!(crate::coefficients::bundled().unwrap().opponent, None);
+    fn a_priced_game_is_sized_whole() {
+        let mut gives = [1.0; 12];
+        (gives[BLK], gives[FTM]) = (1.2, 0.5);
+        // a note can give more minutes than the model ever does
+        let usual = Priced { chance: 0.7, minutes: 44.0, line: USUAL };
+        let told = Night { gives, lopsided: 0.0 }.priced(&usual);
+        assert_eq!((told.chance, told.minutes), (0.7, 44.0));
+        assert_eq!((told.line[BLK], told.line[FTM], told.line[PTS]), (6.0, 6.0, 94.0));
+        // fewer minutes take the line with them
+        let fewer = Night { gives, lopsided: 1.0 }.priced(&Priced { minutes: 39.0, ..usual });
+        assert_eq!((fewer.minutes, fewer.line[REB]), (37.0, 40.0 * 37.0 / 39.0));
+        // one who is to play none has no line to size
+        let none = Priced { chance: 0.0, minutes: 0.0, line: [0.0; 12] };
+        assert_eq!(Night { gives, lopsided: 1.0 }.priced(&none), none);
+    }
+
+    #[test]
+    fn the_live_model_sizes_a_night_for_who_it_is_against() {
+        let live = crate::coefficients::bundled().unwrap().opponent.expect("the live model has an opponent");
+        assert!(live.games > 0.0 && live.home > 0.0);
+        assert_eq!(live.lopsided, 0.0, "it says nothing more of a line");
     }
 }

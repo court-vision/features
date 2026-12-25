@@ -2,9 +2,9 @@
 //! the engine's line under the league's weights, and the engine's chance he plays it.
 //!
 //! This is the one pricer the Team desk and the Week desk share once prices read the engine
-//! (pricing engine step 3): a night's value is `priced_on` (the engine's run for that day, its
-//! minutes and share of the offense over his per-minute rates) weighted by the league, floored at 0,
-//! and its chance is the run's. The nights are the engine's schedule (`nba.games`, as it stands),
+//! (pricing engine step 3): a night's value is the engine's line for it (`State::priced_on`: the run for
+//! that day, its minutes and share of the offense over his per-minute rates, sized for who the game is
+//! against) weighted by the league, floored at 0, and its chance is the run's. The nights are the engine's schedule (`nba.games`, as it stands),
 //! so a game the NBA adds or moves counts as soon as the engine reads it, where the season
 //! calendar's file only knows what the NBA had posted when it was built.
 //!
@@ -15,7 +15,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{Duration, NaiveDate};
-use engine::contract::{priced_on, State};
+use engine::contract::State;
 use engine::model::{Line, LINE_KEYS};
 
 use crate::request::{LeagueRequest, PlayerIn, WeekSpan, MINUTES};
@@ -108,7 +108,7 @@ pub trait Source {
     fn teams(&self) -> Vec<&str>;
     /// His team and per-night (value, chance) under the weights, when it projects him; None when
     /// it doesn't. `per_game` is his value per game when he plays, for one with no chance left.
-    fn projected(&self, player_id: i64, weights: &Weights) -> Option<Projected>;
+    fn projected(&self, player_id: i64, weights: &Weights) -> Option<Projected<'_>>;
     /// Every player it projects, at his line per game played: the pool a category league's value
     /// is z-scored over (`scoring::category_weights`). Empty: a category league prices nobody.
     fn pool(&self) -> Vec<Line> {
@@ -129,10 +129,10 @@ pub struct NightLine {
 }
 
 /// The engine's answer for one player.
-pub struct Projected {
+pub struct Projected<'a> {
     pub team: Option<String>,
     /// His value and chance on a given day (one of his team's nights).
-    pub on: Box<dyn Fn(NaiveDate) -> Night + Send + Sync>,
+    pub on: Box<dyn Fn(NaiveDate) -> Night + Send + Sync + 'a>,
     pub per_game: f64,
 }
 
@@ -193,15 +193,15 @@ impl Source for EngineSource<'_> {
         self.state.nights.keys().map(String::as_str).collect()
     }
 
-    fn projected(&self, player_id: i64, weights: &Weights) -> Option<Projected> {
+    fn projected(&self, player_id: i64, weights: &Weights) -> Option<Projected<'_>> {
         let p = self.state.projections.get(&player_id)?;
-        let row = self.state.rows.get(&player_id)?.clone();
+        self.state.rows.get(&player_id)?;
         let w = *weights;
         let per_game = w.value(&p.per_game, p.minutes);
         Some(Projected {
             team: p.team.clone(),
             on: Box::new(move |day| {
-                let priced = priced_on(&row, day);
+                let priced = self.state.priced_on(player_id, day).expect("his row is there");
                 Night { value: w.value(&priced.line, priced.minutes), chance: priced.chance }
             }),
             per_game,
@@ -215,7 +215,7 @@ impl Source for EngineSource<'_> {
 
     fn line_on(&self, player_id: i64, day: NaiveDate) -> Option<NightLine> {
         self.state.projections.get(&player_id)?;
-        let priced = priced_on(self.state.rows.get(&player_id)?, day);
+        let priced = self.state.priced_on(player_id, day)?;
         Some(NightLine { line: priced.line, chance: priced.chance })
     }
 }

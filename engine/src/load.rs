@@ -19,6 +19,8 @@ use tokio_postgres::Client;
 
 use crate::model::{Availability, BoxLine, Prior, Status, Word, LINE_KEYS};
 use crate::notes::Note;
+use crate::opponent::Night;
+use crate::replay::saved::Saved;
 use crate::snapshot::{Inputs, SOURCE};
 
 /// The preseason projection, in order of preference.
@@ -145,14 +147,14 @@ pub async fn stored_rows(client: &Client, stored: &Stored) -> Result<IndexMap<i6
 
 pub use crate::contract::Game;
 
-/// The season's games fantasy counts from `from` on, the regular season's apart from the rest (the
-/// Cup final): the projection reads the first as `games_ahead` does, a night is priced on both.
-pub async fn games_from(client: &Client, season: &str, from: NaiveDate) -> Result<(Vec<Game>, Vec<Game>), LoadError> {
+/// The season's games fantasy counts, played or not, the regular season's apart from the rest (the Cup
+/// final): the projection reads the first as `games_ahead` does, a night is priced on both.
+pub async fn season_games(client: &Client, season: &str) -> Result<(Vec<Game>, Vec<Game>), LoadError> {
     let rows = client
         .query(
             "SELECT game_date, home_team_id, away_team_id, game_id FROM nba.games \
-             WHERE season = $1 AND game_date >= $2 AND (game_id ILIKE $3 OR game_id ILIKE $4)",
-            &[&season, &from, &format!("{REGULAR_SEASON_PREFIX}%"), &format!("{CUP_FINAL_PREFIX}%")],
+             WHERE season = $1 AND (game_id ILIKE $2 OR game_id ILIKE $3)",
+            &[&season, &format!("{REGULAR_SEASON_PREFIX}%"), &format!("{CUP_FINAL_PREFIX}%")],
         )
         .await
         .map_err(db)?;
@@ -170,17 +172,10 @@ pub async fn games_from(client: &Client, season: &str, from: NaiveDate) -> Resul
     Ok((regular, other))
 }
 
-/// Every game fantasy counts from `from` on, the Cup final with the rest: the nights a state serves.
-pub async fn schedule_from(client: &Client, season: &str, from: NaiveDate) -> Result<Vec<Game>, LoadError> {
-    let (mut games, cup_final) = games_from(client, season, from).await?;
-    games.extend(cup_final);
-    Ok(games)
-}
-
 /// Each team's game days from the morning on, sorted.
-fn ahead_of(games: &[Game]) -> HashMap<String, Vec<NaiveDate>> {
+fn ahead_of(games: &[Game], as_of: NaiveDate) -> HashMap<String, Vec<NaiveDate>> {
     let mut out: HashMap<String, Vec<NaiveDate>> = HashMap::new();
-    for (day, home, away) in games {
+    for (day, home, away) in games.iter().filter(|(day, _, _)| *day >= as_of) {
         for team in [home, away] {
             if !team.is_empty() {
                 out.entry(team.clone()).or_default().push(*day);
@@ -697,8 +692,8 @@ pub async fn load_inputs(
     let played: HashSet<i64> = lines.iter().map(|l| l.player_id).collect();
     let teams = current_teams(client).await?;
     let table = adopted_table(client).await?;
-    let (games, cup_final) = games_from(client, season, as_of).await?;
-    let ahead = ahead_of(&games);
+    let (mut games, cup_final) = season_games(client, season).await?;
+    let ahead = ahead_of(&games, as_of);
     let (verdicts, filed) = (feed_verdicts(client, as_of).await?, filed_for(client, as_of).await?);
     let feed = read_feed(as_of, &verdicts, &filed, &lines, &teams, &ahead, &table);
     let known = known_absences(client, season, as_of, &played, &feed.out).await?;
@@ -717,12 +712,15 @@ pub async fn load_inputs(
     } else {
         None
     };
+    games.extend(cup_final);
+    let schedule = games.iter().filter(|(day, _, _)| *day >= as_of).cloned().collect();
     let inputs = Inputs {
         season: season.to_string(),
         as_of,
         lines,
         finished,
         ahead,
+        games,
         priors,
         prior_source,
         teams,
@@ -736,14 +734,24 @@ pub async fn load_inputs(
         status_table: table.id,
         words: feed.words,
     };
-    let mut schedule = games;
-    schedule.extend(cup_final);
     Ok((inputs, schedule))
+}
+
+/// What `day` does to each player's line, as it was told on the morning of `as_of`: from the inputs saved
+/// with the rows stored that morning (`replay::saved`). Empty when they say nothing of it.
+pub async fn nights_told(client: &Client, as_of: NaiveDate, day: NaiveDate) -> Result<HashMap<i64, Night>, LoadError> {
+    let row = client
+        .query_opt("SELECT inputs FROM nba.morning_inputs WHERE as_of_date = $1 AND inputs ? 'opponent'", &[&as_of])
+        .await
+        .map_err(db)?;
+    let Some(row) = row else { return Ok(HashMap::new()) };
+    let saved: Saved = serde_json::from_value(row.get(0)).map_err(|e| format!("{as_of}'s saved inputs: {e}"))?;
+    saved.nights(day)
 }
 
 /// Each player's team as the model projects him: his current profile's, else his latest line's.
 /// Python: `teams_now`.
-fn teams_now<'a>(lines: &'a [BoxLine], teams: &'a IndexMap<i64, String>) -> HashMap<i64, &'a str> {
+pub(crate) fn teams_now<'a>(lines: &'a [BoxLine], teams: &'a IndexMap<i64, String>) -> HashMap<i64, &'a str> {
     // his latest line by (game_date, game_id), the order the model reads them in, whatever order
     // the rows came in
     let mut latest: HashMap<i64, ((NaiveDate, &str), &str)> = HashMap::new();
@@ -981,8 +989,9 @@ mod tests {
             (d("2026-12-08"), "SAS".to_string(), "OKC".to_string()),
             (d("2026-12-06"), "OKC".to_string(), "SAS".to_string()),
             (d("2026-12-07"), "".to_string(), "DAL".to_string()),
+            (d("2026-12-05"), "DAL".to_string(), "SAS".to_string()),
         ];
-        let ahead = ahead_of(&games);
+        let ahead = ahead_of(&games, d("2026-12-06"));
         assert_eq!(ahead["SAS"], [d("2026-12-06"), d("2026-12-08")]);
         assert_eq!(ahead["DAL"], [d("2026-12-07")]);
         assert!(!ahead.contains_key(""));

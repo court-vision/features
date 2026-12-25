@@ -28,6 +28,7 @@ use crate::model::{
     vacancies, Availability, GameAhead, KnownPart, Line, NotePart, Positions, Projection, Vacancies, LINE_KEYS,
     USAGE_LINE,
 };
+use crate::opponent::Opponents as Against;
 use crate::snapshot::{build_rows, projection_version, Build, Inputs, Row, Run, StatLine, StoredLine};
 
 /// One game of the schedule: (day, home, away).
@@ -58,9 +59,11 @@ pub struct State {
     /// Each team's game days from the morning on, sorted: every game fantasy counts, so the Cup
     /// final too, which the projection's own games (`Projection::games_ahead`) leave out.
     pub nights: HashMap<String, Vec<NaiveDate>>,
-    /// Each player's row as `nba.player_projections` stores it. Nights are priced from it, as the
-    /// backend prices a stored snapshot, so the engine and that fallback give the same numbers.
+    /// Each player's row as `nba.player_projections` stores it: what he does in a game like his others.
+    /// `priced_on` prices his nights from it.
     pub rows: HashMap<i64, Row>,
+    /// What each night does to a line for who it is against; `None` when the coefficients leave it out.
+    pub against: Option<Against>,
     /// The data platform's stored snapshot this state was built beside (its `pipeline_run_id`), so
     /// a caller comparing with that snapshot knows it reads the same morning. Step 2's shadow.
     pub stored_run: Option<String>,
@@ -131,6 +134,7 @@ impl State {
             opponents,
             nights,
             rows,
+            against: coefficients.opponent.as_ref().map(|o| Against::of(o, &inputs.lines, &inputs.games)),
             stored_run: None,
             basis: Basis::Morning,
             morning: None,
@@ -139,13 +143,13 @@ impl State {
         }
     }
 
-    /// The same morning on the schedule as it stands now: a game added, moved or dropped after the
-    /// build (a Cup knockout game, a postponement). The projections and stored-form rows stay the
-    /// morning's, as the stored snapshot does; only the nights served and each night's opponent
-    /// follow the schedule, as the backend reads it on every price.
-    pub fn with_schedule(&self, version: u64, built_at: NaiveDateTime, games: &[Game]) -> State {
-        let (opponents, nights) = schedule_of(games, self.as_of);
-        State { version, built_at, opponents, nights, basis: Basis::Rerun, ..self.clone() }
+    /// What he does if he plays on `day`, and the chance he does: his row's line for the day, sized for
+    /// who his team plays. What every call answers a night with. `None`: he has no row.
+    pub fn priced_on(&self, player_id: i64, day: NaiveDate) -> Option<Priced> {
+        let row = self.rows.get(&player_id)?;
+        let usual = priced_on(row, day);
+        let night = self.against.as_ref().zip(row.raw.team.as_deref()).and_then(|(of, team)| of.night(team, day));
+        Some(night.map_or(usual, |night| night.priced(&usual)))
     }
 
     /// The teams whose nights or opponents differ on `games` from this state's, sorted; none when
@@ -444,9 +448,9 @@ pub fn run_on(timeline: &[Run], day: NaiveDate) -> Option<&Run> {
     timeline.iter().take_while(|run| run.0 <= day).last().or_else(|| timeline.first())
 }
 
-/// His chance and line on `day` from his stored row: the run's chance, and his stored
-/// per-minute rates that day (`Row::rates_on`) over the run's minutes, the stats that follow the
-/// ball scaled by its usage.
+/// His chance and line on `day` from his stored row, in a game like his others: the run's chance, and
+/// his stored per-minute rates that day (`Row::rates_on`) over the run's minutes, the stats that follow
+/// the ball scaled by its usage. Who the game is against is `State::priced_on`'s to say.
 pub fn priced_on(row: &Row, day: NaiveDate) -> Priced {
     price_stored(&row.raw.timeline, &row.line, &row.rates_on(day), day)
 }
@@ -514,7 +518,6 @@ pub fn lines(state: &State, request: &LinesRequest) -> Result<LinesResponse, Ref
             continue;
         };
         let known = state.known.get(&pid);
-        let row = &state.rows[&pid];
         let mut nights = Vec::new();
         let (mut games, mut sum_line, mut sum_value) = (0.0, [0.0; 12], 0.0);
         let team_nights = p.team.as_ref().and_then(|t| state.nights.get(t)).map_or(&[][..], Vec::as_slice);
@@ -522,7 +525,7 @@ pub fn lines(state: &State, request: &LinesRequest) -> Result<LinesResponse, Ref
             if day < request.start || day > request.end {
                 continue;
             }
-            let priced = priced_on(row, day);
+            let priced = state.priced_on(pid, day).expect("every projection has a row");
             let line = priced.line;
             let expected = line.map(|v| v * priced.chance);
             games += priced.chance;
@@ -770,16 +773,15 @@ pub fn changes(from: &State, to: &State) -> Changes {
                 // between nights, counts even when the totals come out the same. Not his average
                 // minutes or line: those run over each state's own nights, so a night that has
                 // since been played would move them with nothing ahead changed.
-                // The nights `lines` serves, as each state prices them from its row: that covers a
-                // night served but not projected (the Cup final), whose price follows whichever run
-                // it falls in, and that run can change when an earlier night passes.
+                // The nights `lines` serves, as each state prices them: that covers a night served but
+                // not projected (the Cup final), whose price follows whichever run it falls in, and that
+                // run can change when an earlier night passes; and every night against a team that has
+                // played since, which gives up a little more or less than it did.
                 let served_then: Vec<&NaiveDate> = served_from(from, then, to.as_of).collect();
                 let served_now: Vec<&NaiveDate> = served_from(to, now, to.as_of).collect();
                 let priced_moved = served_then != served_now
-                    || match (from.rows.get(pid), to.rows.get(pid)) {
-                        (Some(a), Some(b)) => served_now.iter().any(|d| priced_on(a, **d) != priced_on(b, **d)),
-                        (a, b) => a.is_some() != b.is_some(),
-                    };
+                    || from.rows.contains_key(pid) != to.rows.contains_key(pid)
+                    || served_now.iter().any(|d| from.priced_on(*pid, **d) != to.priced_on(*pid, **d));
                 // and whom each of those nights is against: a game rewritten with another opponent
                 // keeps its date, and `lines` serves the opponent
                 let opponent = |s: &State, p: &Projection, day: &NaiveDate| {

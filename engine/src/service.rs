@@ -23,6 +23,7 @@
 //! its own rows of a moment before, and a difference says the tables moved between the two reads or
 //! the two were not asked alike (the analyst's notes).
 
+use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
@@ -35,7 +36,8 @@ use tokio_postgres::{Client, NoTls};
 use crate::coefficients::Coefficients;
 use crate::compare::{first_difference, same};
 use crate::contract::{Basis, MorningRef, State};
-use crate::load::{eastern, load_inputs, newest_stored, stored_rows, LoadError, Stored};
+use crate::load::{eastern, load_inputs, newest_stored, nights_told, stored_rows, LoadError, Stored};
+use crate::opponent::Night;
 use crate::snapshot::{build, projection_version, Inputs};
 
 /// States kept for `changes`, newest last.
@@ -224,6 +226,21 @@ impl Engine {
                 Err(format!("the morning's reads failed: {e}"))
             }
         }
+    }
+
+    /// What `day` does to each player's line, as readers were told it on the morning of `as_of`: from
+    /// the inputs stored with that morning's rows. Empty for a morning whose nights were not sized.
+    pub async fn nights_told(&self, as_of: NaiveDate, day: NaiveDate) -> Result<HashMap<i64, Night>, String> {
+        let Some(settings) = &self.settings else {
+            return Err("this engine reads no database".into());
+        };
+        let mut link = self.link.lock().await;
+        connect(&mut link, settings).await?;
+        let client = link.client.as_ref().expect("connected above");
+        nights_told(client, as_of, day).await.map_err(|e| {
+            tracing::warn!(event = "engine_saved_morning_unread", as_of = %as_of, error = %e);
+            format!("the morning's saved inputs failed: {e}")
+        })
     }
 
     /// The newest state, which every call is answered from.
@@ -427,9 +444,9 @@ pub async fn check(
 
 /// Rebuild from what the tables hold now (a verdict, a note, the schedule, a player's team or
 /// position, a game's box score since the build), on the day as it stands (`Settings::day_from`).
-/// A new state is published only when a row, a night or a position moved (a position can move
-/// `owed` shares and leave every row as it was), or the day turned; it carries the morning it
-/// stands on.
+/// A new state is published only when a row, a night, what a team gives up or a position moved (a
+/// position can move `owed` shares and leave every row as it was), or the day turned; it carries the
+/// morning it stands on.
 pub async fn rerun(engine: &Engine, client: &Client, settings: &Settings) -> Result<Refreshed, LoadError> {
     let Some(current) = engine.current() else {
         return Ok(Refreshed::NoSnapshot);
@@ -451,11 +468,12 @@ pub async fn rerun(engine: &Engine, client: &Client, settings: &Settings) -> Res
     state.morning = current.morning.clone();
     let players = state.rows_moved(&current);
     let teams = current.schedule_changes(&games);
+    let against = state.against != current.against;
     let positions = state.positions.of != current.positions.of;
     let turned = as_of != current.as_of;
     let ms = started.elapsed().as_secs_f64() * 1000.0;
     engine.set_problem(None);
-    if players == 0 && teams.is_empty() && !positions && !turned {
+    if players == 0 && teams.is_empty() && !against && !positions && !turned {
         tracing::info!(event = "engine_rerun", outcome = "unchanged", as_of = %current.as_of, ms);
         return Ok(Refreshed::Unchanged);
     }
@@ -466,6 +484,7 @@ pub async fn rerun(engine: &Engine, client: &Client, settings: &Settings) -> Res
         version = state.version,
         players,
         teams = ?teams,
+        against,
         positions,
         turned,
         ms,

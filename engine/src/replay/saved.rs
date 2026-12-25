@@ -16,8 +16,12 @@ use std::hash::Hash;
 use chrono::{NaiveDate, NaiveDateTime};
 use serde::{Deserialize, Serialize};
 
+use crate::coefficients::Coefficients;
+use crate::contract::Game;
+use crate::load::teams_now;
 use crate::model::{Availability, BoxLine, Line, Prior, Status, Word};
 use crate::notes::Note;
+use crate::opponent::{Night, Opponent, Opponents};
 use crate::snapshot::Inputs;
 
 /// The one format there has been.
@@ -63,6 +67,12 @@ pub struct Saved {
     lines: Vec<LineRow>,
     finished: Vec<String>,
     ahead: Vec<(String, Vec<NaiveDate>)>,
+    /// day, home, away: every game of the season. A morning saved before its nights were sized has none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    games: Vec<Game>,
+    /// What its nights were sized with, a coefficient the rows do not carry. `None`: they were not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    opponent: Option<Opponent>,
     priors: Vec<PriorRow>,
     prior_source: Option<String>,
     /// In the order the profiles were read: the order players waiting for a first game are read in.
@@ -116,8 +126,9 @@ fn read_note(n: SavedNote) -> Note {
     }
 }
 
-impl From<&Inputs> for Saved {
-    fn from(i: &Inputs) -> Saved {
+impl Saved {
+    /// A morning's inputs, with the coefficients whose rows are stored beside them.
+    pub fn of(i: &Inputs, coeffs: &Coefficients) -> Saved {
         // the model reads its lines sorted by date, game and player whatever order they come in
         let mut lines: Vec<&BoxLine> = i.lines.iter().collect();
         lines.sort_by(|a, b| (a.game_date, &a.game_id, a.player_id).cmp(&(b.game_date, &b.game_id, b.player_id)));
@@ -125,6 +136,8 @@ impl From<&Inputs> for Saved {
         finished.sort();
         let mut notes: Vec<SavedNote> = i.notes.values().map(save_note).collect();
         notes.sort_by_key(|n| n.player_id);
+        let mut games = i.games.clone();
+        games.sort();
         Saved {
             format: FORMAT,
             season: i.season.clone(),
@@ -135,6 +148,8 @@ impl From<&Inputs> for Saved {
                 .collect(),
             finished,
             ahead: sorted(&i.ahead, Vec::clone),
+            games,
+            opponent: coeffs.opponent.clone(),
             priors: sorted(&i.priors, |p| (p.minutes, p.games, p.per_game))
                 .into_iter()
                 .map(|(pid, (minutes, games, per_game))| (pid, minutes, games, per_game))
@@ -160,9 +175,15 @@ impl From<&Inputs> for Saved {
                 .collect(),
         }
     }
-}
 
-impl Saved {
+    /// What `day` does to the line of each player whose team plays then, as every reader was told it on
+    /// this morning. Empty when its nights were not sized.
+    pub fn nights(self, day: NaiveDate) -> Result<HashMap<i64, Night>, String> {
+        let Some(opponent) = self.opponent.clone() else { return Ok(HashMap::new()) };
+        let read = self.inputs()?;
+        Ok(Opponents::of(&opponent, &read.lines, &read.games).nights(teams_now(&read.lines, &read.teams), day))
+    }
+
     /// The inputs it was made of. A format this build does not know is refused.
     pub fn inputs(self) -> Result<Inputs, String> {
         if self.format != FORMAT {
@@ -185,6 +206,7 @@ impl Saved {
                 .collect(),
             finished: self.finished.into_iter().collect(),
             ahead: self.ahead.into_iter().collect(),
+            games: self.games,
             priors: self
                 .priors
                 .into_iter()

@@ -296,10 +296,22 @@ from: a stored snapshot still reaches that state through `POST /v1/rerun`, where
 beside its own rows of a moment before. There is no Python answer behind either: without the engine
 the data platform's run fails and the next one asks again.
 
+**Who a game is against (`engine/src/opponent.rs`):** a player's row says what he does in a game like his
+others, because the rest of a season is against everybody. A night is one game, so whoever prices one from a
+row sizes it: each stat by what the opponent has given up this season over what the league makes, with ten
+league games mixed in (after ten games half of what was seen counts, and before the first one nothing does),
+and a little more goes in at home. The minutes and the chance to play stay as they are. `State::priced_on` is
+the one way to price a night from a state, and `POST /v1/lines`, `GET /v1/changes` and the league's prices
+(`fantasy/src/price.rs`) all read it; `contract::priced_on` alone gives the line in a game like his others.
+Every final moves what two teams give up, and so, by a little, every night against them: a rerun publishes
+that too. On eight past seasons the points of a game are 0.4% closer for it tonight, and 0.3% a month out.
+
 **A stored morning scored (`engine/src/scorecard.rs`):** once a night's box scores are in, the data
 platform sends the rows it stored on a morning with what each player did, and `POST /v1/morning/score`
 answers with how far off they were. The rows are priced for the night the way every reader prices
-them, so the same rows can be judged on that night or on one weeks later. The answer is sums, so any
+them, so the same rows can be judged on that night or on one weeks later. Who the night was against is not
+in a row: with the engine on it is read from the inputs saved with that morning, so a line is judged as it
+was told. The answer is sums, so any
 stretch of nights is scored by adding them up. The data platform stores each night's in
 `nba.model_scores` and shows them on its Model page.
 
@@ -361,10 +373,6 @@ what was measured before the scoreboard, on the next game alone.
   an id of its own.
 - What wins here is a candidate, not yet a change. The coefficients were fitted on some of these same seasons,
   and past mornings knew a little less than a live one does. Adopting it is its own change to the coefficients.
-- Who a game is against (`engine/src/opponent.rs`) is tried on the priced row: the replay sizes each night's line
-  by what the opponent gives up, and trims a heavy favorite's regulars, before it is scored. No reader of a
-  stored row does that, so the live coefficients leave the `opponent` block out (a test holds them to it) and
-  adopting it is a change to the readers.
 - An idea that goes live leaves the list with its runs (git keeps them) and comes back as a live part under
   an id of its own, to be taken away like the others; its `why` says what was tried on the way. The other
   ideas are then run again, because they are held to the live model.
@@ -374,7 +382,9 @@ the build read, as one document of the engine's own (`replay::saved`). The data 
 rows (`nba.morning_inputs`), because most of it is overwritten as the season goes on. `replay saved 2026-27`
 builds every saved morning again and compares it with the rows that were stored: on the coefficients of that
 morning they are the same in every field, and it exits with 2 when one is not. With `--weights` it scores
-them too, `--set` and all: what an idea would have said on what was really known, notes included.
+them too, `--set` and all: what an idea would have said on what was really known, notes included. The document
+also holds the season's games and what the morning's nights were sized with (the `opponent` coefficients),
+which no row says. A morning saved before the engine sized its nights has neither.
 
 **The season as the engine reads it (step 6c):** asked with `"reading": true`, `POST /v1/morning` also
 answers with `reading`: every player the model holds (the team it projects him under, his games, his
@@ -438,7 +448,7 @@ with no position (so his minutes count as before). The lift is `position_lift` i
 | `POST /v1/morning` | The data platform's morning: `{season, as_of, notes: ["hand"], ["analyst"] or both, reading?, inputs?}` -> every player's stored-shape row per build, what was read, with `"reading": true` the season as the model reads it, and with `"inputs": true` everything the build read, to be stored (400 for a request it can't build, 503 when Postgres can't be read) |
 | `POST /v1/morning/try` | One player as he stands and as a note would leave him: `{season, as_of, analyst_notes, player_id, note}` -> `before`, `after` (line, games, timeline) and how the note stands; both sides null when he is not projected |
 | `POST /v1/experiments` | What has been tried on the model: `{}` -> every idea with its runs on past seasons, the newest first, and what was measured before the scoreboard (reads no table) |
-| `POST /v1/morning/score` | How a stored morning did on a night: `{as_of, game_date, weights, players: [{player_id, line, raw, age, average, had}]}` -> sums of the misses in points, minutes and each stat, his season's average scored beside them, the chance to play in bins, the same by group, and each player's night (400 for a request it can't score; reads no table) |
+| `POST /v1/morning/score` | How a stored morning did on a night: `{as_of, game_date, weights, players: [{player_id, line, raw, age, average, had}]}` -> sums of the misses in points, minutes and each stat, his season's average scored beside them, the chance to play in bins, the same by group, and each player's night (400 for a request it can't score; 503 when the inputs saved with that morning can't be read; answers with the engine off, on the rows as they are) |
 
 | Module | What it holds |
 |---|---|
@@ -496,7 +506,8 @@ ENGINE_TEST_DATABASE_URL="host=localhost user=postgres dbname=cv" \
 
 When the data platform refits the coefficients, copy its `static/live_projection_coefficients.json` to
 `engine/coefficients/` in the same change; until then the shadow names the stored version as
-`coefficients_differ`.
+`coefficients_differ`. Keep the `opponent` and `opponent_fit` blocks of the file here: the data platform's copy
+of the model knows nothing of an opponent, so its file has neither (a test here asks for them).
 
 To refresh the corpus after a change to the model (here and in the data platform's Python copy, together),
 run the dump from the data platform under Python 3.12 and commit the new files with the matching Rust change:

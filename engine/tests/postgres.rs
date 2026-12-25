@@ -10,9 +10,10 @@ use std::time::Duration;
 use chrono::NaiveDate;
 use engine::coefficients::bundled;
 use engine::compare::{first_difference, same};
-use engine::contract::Basis;
+use engine::contract::{priced_on, Basis};
 use engine::load::{newest_stored, stored_rows};
 use engine::morning::{morning, tried, Notes, TriedNote};
+use engine::replay::saved::Saved;
 use engine::service::{check, refresh_with, Checked, Engine, Refreshed, Settings};
 use engine::snapshot::Row;
 use tokio_postgres::{Client, NoTls};
@@ -367,4 +368,45 @@ async fn a_morning_built_to_order_is_the_one_the_data_platform_stored() {
 
     // none of it is a state: the engine still has to be told to build one
     assert!(engine.current().is_none() && engine.shadow().is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn a_saved_morning_tells_its_nights_again() {
+    let _db = DB.lock().await;
+    let (client, settings, day) = connect().await;
+    let engine = Engine::reading(bundled().expect("bundled coefficients"), settings);
+    engine.refresh().await.expect("refresh");
+    let state = engine.current().expect("a state");
+    let inputs = engine.read(&state.season, day, true).await.expect("read");
+    let later = day + chrono::Duration::days(7);
+
+    // before it is saved, and on a morning whose nights were not sized, there is nothing to tell
+    assert!(engine.nights_told(day, later).await.expect("told").is_empty());
+    let save = async |saved: Saved| {
+        let sql = "INSERT INTO nba.morning_inputs (season, as_of_date, notes, inputs) VALUES ($1, $2, 'analyst', $3) \
+                   ON CONFLICT (season, as_of_date) DO UPDATE SET inputs = excluded.inputs";
+        let saved = serde_json::to_value(saved).expect("saved");
+        client.execute(sql, &[&state.season, &day, &saved]).await.expect("save the inputs");
+    };
+    let mut without = engine.coefficients.clone();
+    without.opponent = None;
+    save(Saved::of(&inputs, &without)).await;
+    let unsized_nights = engine.nights_told(day, later).await;
+    save(Saved::of(&inputs, &engine.coefficients)).await;
+    let told = engine.nights_told(day, later).await;
+    client.execute("DELETE FROM nba.morning_inputs WHERE as_of_date = $1", &[&day]).await.expect("clean up");
+    assert!(unsized_nights.expect("told").is_empty());
+
+    // a row and its night come to what the state answers, for every player whose team plays then
+    let told = told.expect("told");
+    let plays = |team: Option<&str>| team.is_some_and(|t| state.nights.get(t).is_some_and(|n| n.contains(&later)));
+    let mut moved = 0;
+    for row in state.rows.values().filter(|row| plays(row.raw.team.as_deref())) {
+        let usual = priced_on(row, later);
+        let priced = told[&row.player].priced(&usual);
+        assert_eq!(Some(priced), state.priced_on(row.player, later), "player {}", row.player);
+        moved += usize::from(priced != usual);
+    }
+    assert!(moved > 0 && told.len() >= moved, "{moved} of {}", told.len());
 }
