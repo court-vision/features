@@ -181,7 +181,7 @@ impl Source for Engine {
         self.nights.keys().map(String::as_str).collect()
     }
 
-    fn projected(&self, player_id: i64, w: &Weights) -> Option<Projected> {
+    fn projected(&self, player_id: i64, w: &Weights) -> Option<Projected<'_>> {
         let (team, line, chance) = self.players.get(&player_id)?.clone();
         let w = *w;
         Some(Projected {

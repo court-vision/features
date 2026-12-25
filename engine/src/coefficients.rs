@@ -117,7 +117,8 @@ pub struct Coefficients {
     pub volume_weights: [f64; 12],
     /// Prior weight of each shooting percentage, in attempts (`FG2`, `FG3`, `FT`).
     pub shooting_weights: [f64; 3],
-    /// What a game does to a line for who it is against (`None`: every game alike). Only a replay reads it.
+    /// What a game does to a line for who it is against (`None`: every game alike). It is in no row: whoever
+    /// prices a night from one sizes it (`opponent::Night`).
     pub opponent: Option<Opponent>,
     pub version: String,
 }
@@ -516,7 +517,7 @@ mod tests {
             Coefficients::refitted(&own, &other, 7).unwrap_err()
         };
         // a part this build does not know, one it would lose, and a curve of another length
-        assert!(refused(&|doc| doc["opponent"] = serde_json::json!({"games": 40.0})).contains("opponent.games"));
+        assert!(refused(&|doc| doc["opponent"]["lopsided"] = 0.1.into()).contains("opponent.lopsided"));
         let lost = refused(&|doc| drop(doc["games"].as_object_mut().unwrap().remove("second_nights")));
         assert!(lost.contains("games.second_nights"), "{lost}");
         assert!(refused(&|doc| doc["minutes"]["near_memory"] = Value::Null).contains("minutes.near_memory"));

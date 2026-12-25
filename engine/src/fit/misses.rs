@@ -14,6 +14,7 @@ use crate::model::{
     outlooks, own_games, rates_of, role_of, usage_factor, word_said, Level, Line, Morning, Outlook, PlayerState,
     Positions, Said, Totals, FG3A, FG3M, FGA, FGM, FTA, FTM, USAGE_LINE, VOLUME_KEYS,
 };
+use crate::opponent::Opponents;
 use crate::replay::{At, Night, Nights, Season};
 use crate::snapshot::Inputs;
 
@@ -47,6 +48,8 @@ struct Priced {
     morning: Morning,
     looks: IndexMap<i64, Outlook>,
     generic: Option<Totals>,
+    /// Who each night is against, as the scoreboard sizes one (`replay::score_morning`).
+    against: Option<Opponents>,
 }
 
 impl Priced {
@@ -63,7 +66,8 @@ impl Priced {
         );
         let looks = outlooks(&morning, coeffs, &inputs.known, &inputs.statuses, &inputs.words);
         let generic = generic_prior(&morning);
-        Priced { morning, looks, generic }
+        let against = coeffs.opponent.as_ref().map(|o| Opponents::of(o, &inputs.lines, &inputs.games));
+        Priced { morning, looks, generic, against }
     }
 }
 
@@ -111,6 +115,7 @@ fn says(part: Part, him: &Him, priced: &Priced, level: Option<&Level>, coeffs: &
     let days = days_of(&priced.morning, state);
     let last = him.games.last().map_or(0, |game| game.ahead + 1);
     let played = || him.games.iter().filter_map(|game| Some((game, game.had.as_ref()?)));
+    let night = |game: &Game| priced.against.as_ref()?.night(state.team.as_deref()?, game.day);
     match part {
         Part::Chances => {
             let (chances, _short) = own_games(&priced.morning, state, &days[..last], him.said, coeffs);
@@ -121,7 +126,9 @@ fn says(part: Part, him: &Him, priced: &Priced, level: Option<&Level>, coeffs: &
             let role = role_of(state, coeffs);
             out.extend(played().map(|(game, _)| {
                 let missing = Some(look.missing[game.ahead]);
-                minutes_for(role.as_ref(), state, missing, coeffs, Some(game.ahead)) * (1.0 - short[game.ahead])
+                let usual = minutes_for(role.as_ref(), state, missing, coeffs, Some(game.ahead));
+                let usual = usual * (1.0 - short[game.ahead]);
+                night(game).map_or(usual, |night| night.minutes(usual))
             }));
         }
         Part::Rates => {
@@ -132,6 +139,7 @@ fn says(part: Part, him: &Him, priced: &Priced, level: Option<&Level>, coeffs: &
                     let share = near_share(priced.morning.as_of, game.day, coeffs.near_rates_half_life);
                     blend_rates(&season, near, share)
                 });
+                let rates = night(game).map_or(rates, |night| night.rates(&rates));
                 let usage = usage_factor(state, Some(look.missing_usage[game.ahead]), coeffs);
                 out.extend(VOLUME_KEYS.iter().map(|&k| rates[k] * minutes * if USAGE_LINE[k] { usage } else { 1.0 }));
                 let at_his = shots(&rates).into_iter().zip(shots(line));
@@ -258,44 +266,70 @@ mod tests {
     use super::*;
     use crate::coefficients::bundled;
     use crate::load::StatusTable;
+    use crate::opponent::Opponent;
     use crate::replay::tests::{day, season_of};
     use crate::snapshot::build;
 
-    /// What a part says of a game is what the model does: the shortcut is one in time only.
+    /// What a part says of a game is what the model does, sized for who the night is against: the
+    /// shortcut is one in time only.
     #[test]
     fn a_game_is_priced_as_the_model_prices_it() {
-        let (season, coeffs) = (season_of(60), bundled().unwrap());
-        let nights = Nights::of(&season);
+        let (season, live) = (season_of(60), bundled().unwrap());
+        let with = |opponent| Coefficients { opponent, ..live.clone() };
+        let lopsided = Opponent { lopsided: 0.5, ..live.opponent.clone().unwrap() };
+        for coeffs in [live.clone(), with(None), with(Some(lopsided))] {
+            priced_as_the_model_does(&season, &coeffs);
+        }
+    }
+
+    fn priced_as_the_model_does(season: &Season, coeffs: &Coefficients) {
+        let nights = Nights::of(season);
+        let mut sized = 0;
         // player 3 has just changed teams, and player 1 misses the games on days 8 and 10
         for n in [4, 8, 11, 12, 30] {
             let inputs = season.morning(day(n), At::Morning, &StatusTable::default());
-            let (built, priced) = (build(&inputs, &coeffs), Priced::on(&inputs, &coeffs));
-            let level = league_level(&priced.morning, &coeffs);
-            let him = players(&season, &nights, &inputs, &priced);
+            let (built, priced) = (build(&inputs, coeffs), Priced::on(&inputs, coeffs));
+            let against = coeffs.opponent.as_ref().map(|o| Opponents::of(o, &inputs.lines, &inputs.games));
+            let level = league_level(&priced.morning, coeffs);
+            let him = players(season, &nights, &inputs, &priced);
             assert_eq!(him.len(), 3, "day {n}");
             for him in &him {
                 let model = &built.projections[&him.id];
+                let team = priced.morning.players[&him.id].team.as_deref().unwrap();
                 let of = |part, level: Option<&Level>| {
                     let mut out = Vec::new();
-                    says(part, him, &priced, level, &coeffs, &mut out);
+                    says(part, him, &priced, level, coeffs, &mut out);
                     out
                 };
                 let ahead = |game: &Game| &model.games_ahead[game.ahead];
+                let night = |game: &Game| against.as_ref().map(|of| of.night(team, game.day).unwrap());
                 let played: Vec<&Game> = him.games.iter().filter(|game| game.had.is_some()).collect();
                 let chances: Vec<f64> = him.games.iter().map(|game| ahead(game).chance).collect();
-                let minutes: Vec<f64> = played.iter().map(|game| ahead(game).minutes).collect();
+                let minutes = |game: &&Game| {
+                    let usual = ahead(game).minutes;
+                    night(game).map_or(usual, |night| night.minutes(usual))
+                };
                 assert_eq!(of(Part::Chances, None), chances, "day {n}, player {}", him.id);
-                assert_eq!(of(Part::Minutes, None), minutes, "day {n}, player {}", him.id);
+                let said = of(Part::Minutes, None);
+                assert_eq!(said, played.iter().map(minutes).collect::<Vec<_>>(), "day {n}, player {}", him.id);
                 let rates = of(Part::Rates, level.as_ref());
                 assert_eq!(rates.len(), played.len() * RATES);
                 for (game, said) in played.iter().zip(rates.chunks(RATES)) {
-                    let (day_rates, had) = (model.rates_on(game.day), game.had.unwrap().0);
-                    for (k, said) in VOLUME_KEYS.iter().zip(said) {
-                        let usage = if USAGE_LINE[*k] { ahead(game).usage } else { 1.0 };
-                        assert!((said - day_rates[*k] * had * usage).abs() < 1e-9, "day {n}, stat {k}");
+                    let (minutes, line) = game.had.unwrap();
+                    let usage = |k: usize| if USAGE_LINE[k] { ahead(game).usage } else { 1.0 };
+                    let usual = model.rates_on(game.day);
+                    let usual: Line = std::array::from_fn(|k| usual[k] * minutes * usage(k));
+                    let told = night(game).map_or(usual, |night| night.rates(&usual));
+                    sized += usize::from(told != usual);
+                    let volumes = VOLUME_KEYS.iter().map(|&k| told[k]);
+                    let made =
+                        shots(&told).into_iter().zip(shots(&line)).map(|((made, tried), his)| his.1 * made / tried);
+                    for (k, (said, told)) in said.iter().zip(volumes.chain(made)).enumerate() {
+                        assert!((said - told).abs() < 1e-9, "day {n}, player {}, answer {k}", him.id);
                     }
                 }
             }
         }
+        assert_eq!(sized > 0, coeffs.opponent.is_some());
     }
 }

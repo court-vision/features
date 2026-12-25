@@ -147,6 +147,7 @@ fn inputs(case: &Value, s: &Season) -> Inputs {
         lines: s.lines.iter().filter(|l| l.game_date < as_of || finished.contains(&l.game_id)).cloned().collect(),
         finished,
         ahead,
+        games: s.games.clone(),
         priors: s.priors.clone(),
         prior_source: case["prior_source"].as_str().map(str::to_string),
         teams: pairs("teams").map(|(pid, t)| (pid, t.as_str().unwrap().to_string())).collect::<IndexMap<_, _>>(),
@@ -343,11 +344,11 @@ fn a_saved_morning_is_built_again_to_the_same_rows() {
         let read = inputs(&case, s);
 
         // as it goes through the answer, the data platform and the table
-        let text = serde_json::to_string(&Saved::from(&read)).unwrap();
+        let text = serde_json::to_string(&Saved::of(&read, coeffs)).unwrap();
         let saved: Saved = serde_json::from_str(&text).unwrap();
-        assert_eq!(saved, Saved::from(&read), "{name}");
+        assert_eq!(saved, Saved::of(&read, coeffs), "{name}");
         let back = saved.inputs().unwrap();
-        assert_eq!(text, serde_json::to_string(&Saved::from(&back)).unwrap(), "{name}: the same text again");
+        assert_eq!(text, serde_json::to_string(&Saved::of(&back, coeffs)).unwrap(), "{name}: the same text again");
 
         let rows = case["expected"].as_array().unwrap().iter().map(|e| &e["row"]);
         let stored: IndexMap<i64, Value> = rows.map(|row| (row["player"].as_i64().unwrap(), row.clone())).collect();

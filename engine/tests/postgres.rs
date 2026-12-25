@@ -8,10 +8,12 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use chrono::NaiveDate;
+use engine::coefficients::Coefficients;
 use engine::compare::{first_difference, same};
-use engine::contract::Basis;
+use engine::contract::{priced_on, Basis};
 use engine::load::{newest_stored, stored_rows, Weights};
 use engine::morning::{morning, tried, Notes, TriedNote};
+use engine::replay::saved::Saved;
 use engine::service::{check, refresh_with, Checked, Engine, Reads, Refreshed, Settings};
 use engine::snapshot::Row;
 use tokio_postgres::{Client, NoTls};
@@ -439,4 +441,55 @@ async fn a_morning_built_to_order_is_the_one_the_data_platform_stored() {
 
     // none of it is a state: the engine still has to be told to build one
     assert!(engine.current().is_none() && engine.shadow().is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn a_saved_morning_tells_its_nights_again() {
+    let _db = DB.lock().await;
+    let (client, settings, day) = connect().await;
+    let engine = Engine::reading(own(), settings);
+    engine.refresh().await.expect("refresh");
+    let state = engine.current().expect("a state");
+    let Reads { inputs, coefficients } = engine.read(&state.season, day, true).await.expect("read");
+    let later = day + chrono::Duration::days(7);
+
+    // what the database holds of the morning is set aside, and put back before anything is asserted
+    let keep = "CREATE TEMP TABLE kept (LIKE nba.morning_inputs)";
+    client.batch_execute(keep).await.expect("a place for it");
+    let take = "WITH gone AS (DELETE FROM nba.morning_inputs WHERE season = $1 AND as_of_date = $2 RETURNING *) \
+                INSERT INTO kept SELECT * FROM gone";
+    client.execute(take, &[&state.season, &day]).await.expect("set the saved morning aside");
+
+    let unsaved = engine.nights_told(day, later).await;
+    let save = async |saved: Saved| {
+        let sql = "INSERT INTO nba.morning_inputs (season, as_of_date, notes, inputs) VALUES ($1, $2, 'analyst', $3) \
+                   ON CONFLICT (season, as_of_date) DO UPDATE SET inputs = excluded.inputs";
+        let saved = serde_json::to_value(saved).expect("saved");
+        client.execute(sql, &[&state.season, &day, &saved]).await.expect("save the inputs");
+    };
+    let without = Coefficients { opponent: None, ..coefficients.clone() };
+    save(Saved::of(&inputs, &without)).await;
+    let unsized_nights = engine.nights_told(day, later).await;
+    save(Saved::of(&inputs, &coefficients)).await;
+    let told = engine.nights_told(day, later).await;
+    let clean = "DELETE FROM nba.morning_inputs WHERE season = $1 AND as_of_date = $2";
+    client.execute(clean, &[&state.season, &day]).await.expect("clean up");
+    client.batch_execute("INSERT INTO nba.morning_inputs SELECT * FROM kept").await.expect("put it back");
+
+    // before it is saved, and on a morning whose nights were not sized, there is nothing to tell
+    assert!(unsaved.expect("told").is_empty());
+    assert!(unsized_nights.expect("told").is_empty());
+
+    // a row and its night come to what the state answers, for every player whose team plays then
+    let told = told.expect("told");
+    let plays = |team: Option<&str>| team.is_some_and(|t| state.nights.get(t).is_some_and(|n| n.contains(&later)));
+    let mut moved = 0;
+    for row in state.rows.values().filter(|row| plays(row.raw.team.as_deref())) {
+        let usual = priced_on(row, later);
+        let priced = told[&row.player].priced(&usual);
+        assert_eq!(Some(priced), state.priced_on(row.player, later), "player {}", row.player);
+        moved += usize::from(priced != usual);
+    }
+    assert!(moved > 0 && told.len() >= moved, "{moved} of {}", told.len());
 }

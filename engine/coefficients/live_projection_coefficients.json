@@ -1,5 +1,5 @@
 {
- "version": "live-2026-27-2026-11-15+positions-2026-12-10+near-2026-12-20+rates-2026-12-22+chances-2026-12-23.2+memory-2026-12-23+prior-2026-12-23+return-2026-12-23.2",
+ "version": "live-2026-27-2026-11-15+positions-2026-12-10+near-2026-12-20+rates-2026-12-22+chances-2026-12-23.2+memory-2026-12-23+prior-2026-12-23+return-2026-12-23.2+opponent-2026-12-25",
  "fitted_at": "2026-11-15T23:01:49+00:00",
  "fitted_on": {
   "seasons": [
@@ -2187,5 +2187,54 @@
    "ramp": 3.5865
   },
   "kept": true
+ },
+ "opponent": {
+  "games": 10.0,
+  "home": 0.02
+ },
+ "opponent_fit": {
+  "picked_at": "2026-12-25T02:06:00+00:00",
+  "source": "the pricing engine's replay (features, engine/experiments), not this script",
+  "seasons": [
+   "2019-20",
+   "2020-21",
+   "2021-22",
+   "2022-23",
+   "2023-24",
+   "2024-25",
+   "2025-26",
+   "2026-27"
+  ],
+  "nights": 1150,
+  "tried": {
+   "games": [
+    5.0,
+    7.0,
+    10.0,
+    14.0,
+    20.0,
+    40.0
+   ],
+   "home": [
+    0.0,
+    0.01,
+    0.02,
+    0.03
+   ],
+   "lopsided": [
+    0.02,
+    0.04,
+    0.08,
+    0.12
+   ]
+  },
+  "scored_on": "points: tonight, before tip-off, a week and four weeks out, each season on the values the others pick",
+  "typical_miss_smaller_by_percent": {
+   "tonight": 0.39,
+   "before_tip_off": 0.39,
+   "a_week_out": 0.36,
+   "four_weeks_out": 0.3
+  },
+  "left_out": "lopsided: beside the other two the points are no closer"
  }
 }

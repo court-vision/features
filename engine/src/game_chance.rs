@@ -46,7 +46,7 @@ const QUARTER: f64 = 720.0;
 const OVERTIME: f64 = 300.0;
 
 /// Games played and the points scored minus allowed over them, summed.
-#[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, JsonSchema)]
 #[schemars(rename = "GameRecord")]
 pub struct Record {
     pub games: u32,
@@ -54,7 +54,7 @@ pub struct Record {
 }
 
 /// A side's record this season before the game, and last season's.
-#[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, JsonSchema)]
 #[schemars(rename = "GameSide")]
 pub struct Side {
     pub season: Record,

@@ -28,13 +28,13 @@ use chrono::{Duration, NaiveDate};
 use serde::Serialize;
 
 use crate::coefficients::Coefficients;
-use crate::contract::{run_on, weigh, weight_line};
+use crate::contract::{weigh, weight_line};
 use crate::load::StatusTable;
 use crate::model::{BoxLine, Line};
-use crate::opponent::{Night as Against, Opponents};
+use crate::opponent::Opponents;
 use crate::scorecard::{self, minutes_group, score, Average, Miss, Said, Score, ScoreRequest, Stood, Stored};
 use crate::scorecard::{MINUTES, SEASONED};
-use crate::snapshot::{build, build_reading, build_rows, Inputs, Row, Run as TimelineRun, StatLine, StoredLine};
+use crate::snapshot::{build, build_reading, build_rows, Inputs, Row, StatLine, StoredLine};
 
 pub mod board;
 pub mod load;
@@ -179,18 +179,6 @@ fn said(row: &Row, age: Option<f64>, average: Option<&Average>, had: Option<&Sto
     }
 }
 
-/// A row as it would price `day` if its readers knew what that night does to a line (`opponent`).
-fn on_the_night(raw: &mut Stored, day: NaiveDate, night: &Against) {
-    let rates = |line: &StatLine| StatLine::from_line(&night.rates(&line.to_line()));
-    raw.rates = rates(&raw.rates);
-    if let Some(near) = &mut raw.near {
-        near.rates = rates(&near.rates);
-    }
-    if let Some(run) = run_on(&raw.timeline, day) {
-        raw.timeline = vec![TimelineRun(day, day, 1, run.3, night.minutes(run.4), run.5)];
-    }
-}
-
 /// What is known of a morning whatever the model: the facts its rows are held to.
 struct Facts<'a> {
     season: &'a Season,
@@ -235,7 +223,10 @@ fn score_morning(
     settings: &Settings,
 ) -> Result<Run, String> {
     let season = facts.season;
-    let opponents = coeffs.opponent.as_ref().map(|o| Opponents::of(o, season.lines_before(facts.as_of), &season.games));
+    // a morning saved before its games were is held to the season's as they stand
+    let games = if inputs.games.is_empty() { &season.games } else { &inputs.games };
+    let opponents = coeffs.opponent.as_ref().map(|o| Opponents::of(o, &inputs.lines, games));
+    let teams = || rows.iter().filter_map(|row| Some((row.player, row.raw.team.as_deref()?)));
     let mut nights = Vec::new();
     for &days in &settings.ahead {
         let game_date = facts.as_of + Duration::days(days);
@@ -251,20 +242,15 @@ fn score_morning(
             })
             .map(|row| {
                 let pid = row.player;
-                let had = night.had.get(&pid);
-                let mut said = said(row, inputs.ages.get(&pid).copied(), facts.before.get(&pid), had);
-                let against = opponents.as_ref().zip(row.raw.team.as_deref());
-                if let Some(night) = against.and_then(|(of, team)| of.night(team, game_date)) {
-                    on_the_night(&mut said.raw, game_date, &night);
-                }
-                said
+                said(row, inputs.ages.get(&pid).copied(), facts.before.get(&pid), night.had.get(&pid))
             })
             .collect();
         if players.is_empty() {
             continue;
         }
         let request = ScoreRequest { as_of: facts.as_of, game_date, weights: settings.weights.clone(), players };
-        let answer = score(&request).map_err(|refused| format!("{game_date}: {}", refused.reason))?;
+        let against = opponents.as_ref().map(|of| of.nights(teams(), game_date)).unwrap_or_default();
+        let answer = score(&request, &against).map_err(|refused| format!("{game_date}: {}", refused.reason))?;
         nights.push(Scored {
             season: season.label.clone(),
             as_of: facts.as_of,
@@ -504,7 +490,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_night_is_scored_for_who_it_is_against() {
-        let base = bundled().unwrap();
+        let base = Coefficients { opponent: None, ..bundled().unwrap() };
         let with = |opponent| Coefficients { opponent: Some(opponent), ..base.clone() };
         let home = with(Opponent { home: 0.1, ..Default::default() });
         let lopsided = with(Opponent { lopsided: 0.5, ..Default::default() });

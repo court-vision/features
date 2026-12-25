@@ -1,7 +1,7 @@
 //! What the engine said about a night, scored against what happened (`POST /v1/morning/score`).
 //!
 //! Every morning the data platform stores each player's row, and that row prices any day left
-//! (`contract::priced_on`). Once a night is over the data platform sends the rows of the morning
+//! (`contract::priced_on`), sized for who the game is against (`opponent`). Once a night is over the data platform sends the rows of the morning
 //! it wants judged with each player's box score, and gets back how far off they were. Asked with the
 //! night's own morning it is tonight's price that is judged; asked with one a week or four weeks
 //! before, how well the same row priced a game that far ahead.
@@ -19,9 +19,10 @@
 //!
 //! The engine keeps no fantasy scoring: points are whatever weights the request sends, as on
 //! `contract::lines`. Nothing here reads a table or a state, so a morning replayed from a past
-//! season can be scored by the same code.
+//! season can be scored by the same code. The rows do not say who a night is against, so the caller
+//! hands over what it did to each line: the morning's saved inputs know (`replay::saved`).
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use chrono::NaiveDate;
 use schemars::JsonSchema;
@@ -29,6 +30,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::contract::{a_minute_on, price_stored, refuse, weigh, weight_line, Refused, MAX_PLAYERS};
 use crate::model::{Line, LINE_KEYS};
+use crate::opponent::Night as Against;
 use crate::pyfloat;
 use crate::snapshot::{stored_rates_on, Run, StatLine, StoredLine, StoredNear};
 
@@ -273,8 +275,9 @@ fn bin_of(chance: f64) -> usize {
     CHANCE_FROM.iter().rposition(|from| chance >= *from).unwrap_or(0)
 }
 
-/// Score a night. The rows are read as stored: what is judged is what every reader was told.
-pub fn score(req: &ScoreRequest) -> Result<ScoreAnswer, Refused> {
+/// Score a night. The rows are read as stored, and sized by `against` as they were that morning: what is
+/// judged is what every reader was told. A player it leaves out was told his line in a game like his others.
+pub fn score(req: &ScoreRequest, against: &HashMap<i64, Against>) -> Result<ScoreAnswer, Refused> {
     if req.game_date < req.as_of {
         return refuse(format!("the night, {}, is before the morning, {}", req.game_date, req.as_of));
     }
@@ -299,7 +302,9 @@ pub fn score(req: &ScoreRequest) -> Result<ScoreAnswer, Refused> {
             return refuse(format!("player {} is sent twice", p.player_id));
         }
         let rates = stored_rates_on(&p.raw.rates, p.raw.near.as_ref(), req.as_of, req.game_date);
-        let said = price_stored(&p.raw.timeline, &p.line, &rates, req.game_date);
+        let against = against.get(&p.player_id);
+        let usual = price_stored(&p.raw.timeline, &p.line, &rates, req.game_date);
+        let said = against.map_or(usual, |night| night.priced(&usual));
         let points = weigh(&said.line, &weights);
         let had = p.had.as_ref().map(|h| (h.min, h.stats.to_line()));
 
@@ -321,7 +326,8 @@ pub fn score(req: &ScoreRequest) -> Result<ScoreAnswer, Refused> {
             let a_minute = if said.minutes > 0.0 {
                 points / said.minutes
             } else {
-                weigh(&a_minute_on(&p.raw.timeline, &rates, req.game_date), &weights)
+                let usual = a_minute_on(&p.raw.timeline, &rates, req.game_date);
+                weigh(&against.map_or(usual, |night| night.rates(&usual)), &weights)
             };
             out.points_at_his_minutes.add(a_minute * minutes, had_points);
             for (k, key) in LINE_KEYS.iter().enumerate() {
@@ -364,6 +370,8 @@ mod tests {
     use serde_json::{json, Value};
 
     use super::*;
+    use crate::model::BoxLine;
+    use crate::opponent::{Opponent, Opponents};
 
     const WEMBY: i64 = 1641705;
 
@@ -398,11 +406,58 @@ mod tests {
     }
 
     fn ask(game_date: &str, players: Vec<Value>) -> Result<ScoreAnswer, String> {
+        ask_against(game_date, players, HashMap::new())
+    }
+
+    fn ask_against(
+        game_date: &str,
+        players: Vec<Value>,
+        against: HashMap<i64, Against>,
+    ) -> Result<ScoreAnswer, String> {
         let req: ScoreRequest = serde_json::from_value(json!({
             "as_of": "2026-12-06", "game_date": game_date, "weights": {"pts": 1.0, "reb": 2.0}, "players": players,
         }))
         .map_err(|e| e.to_string())?;
-        score(&req).map_err(|r| r.reason)
+        score(&req, &against).map_err(|r| r.reason)
+    }
+
+    #[test]
+    fn a_night_is_judged_as_it_was_told_for_who_it_was_against() {
+        // UTA has given up half as many rebounds again as the league makes, and nobody else has played it
+        let day = |d: &str| d.parse::<NaiveDate>().unwrap();
+        let made = |team: &str, on: &str, reb: f64| BoxLine {
+            player_id: 9,
+            team: team.into(),
+            game_id: format!("{team}{on}"),
+            game_date: day(on),
+            minutes: 240.0,
+            stats: [100.0, reb, 25.0, 8.0, 5.0, 14.0, 38.0, 88.0, 12.0, 36.0, 12.0, 16.0],
+        };
+        let game = |on: &str, home: &str, away: &str| (day(on), home.to_string(), away.to_string());
+        let lines = [made("OKC", "2026-12-01", 60.0), made("UTA", "2026-12-01", 20.0)];
+        let games = [game("2026-12-01", "OKC", "UTA"), game("2026-12-06", "SAS", "UTA")];
+        let coeffs = Opponent { games: 1.0, ..Default::default() };
+        let nights = Opponents::of(&coeffs, &lines, &games).nights([(WEMBY, "SAS")], day("2026-12-06"));
+
+        let rows = || {
+            // one said to play none is judged on what a minute of his against UTA is worth
+            let mut none = row(2, json!({"had": box_score(10.0, 8.0, 5.0)}));
+            none["raw"]["timeline"][0][4] = json!(0.0);
+            vec![row(WEMBY, json!({"had": box_score(30.0, 24.0, 15.0)})), none]
+        };
+        let plain = ask("2026-12-06", rows()).unwrap();
+        let told = ask_against("2026-12-06", rows(), nights.clone()).unwrap();
+        // 12 rebounds in a game like his others, 15 against UTA, at two points each
+        assert_eq!((plain.nights[0].points, told.nights[0].points), (48.0, 54.0));
+        assert_eq!((plain.score.stats["reb"].said, told.score.stats["reb"].said), (12.0, 15.0));
+        assert_eq!((plain.nights[1].points, told.nights[1].points), (0.0, 0.0), "one it leaves out is as his row says");
+        assert_eq!(plain.score.minutes, told.score.minutes);
+
+        let none = HashMap::from([(2, nights[&WEMBY])]);
+        let told = ask_against("2026-12-06", rows(), none).unwrap();
+        let at_his_minutes = |answer: &ScoreAnswer| answer.score.points_at_his_minutes.said;
+        // ten minutes at 0.4 rebounds, then at 0.5
+        assert!((at_his_minutes(&told) - at_his_minutes(&plain) - 2.0).abs() < 1e-9);
     }
 
     fn group<'a>(answer: &'a ScoreAnswer, by: &str, key: &str) -> &'a Group {
@@ -530,7 +585,10 @@ mod tests {
         let many = (0..=MAX_PLAYERS as i64).map(|id| row(id, json!({}))).collect();
         assert!(ask("2026-12-06", many).unwrap_err().contains("players a call"));
         let odd = json!({"as_of": "2026-12-06", "game_date": "2026-12-06", "weights": {"dunks": 1.0}, "players": []});
-        assert!(score(&serde_json::from_value(odd).unwrap()).unwrap_err().reason.contains("no stat named dunks"));
+        assert!(score(&serde_json::from_value(odd).unwrap(), &HashMap::new())
+            .unwrap_err()
+            .reason
+            .contains("no stat named dunks"));
         // a row without what prices a day is not guessed at
         let mut bare = row(1, json!({}));
         bare["raw"].as_object_mut().unwrap().remove("rates");

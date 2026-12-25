@@ -15,32 +15,12 @@
     "needs": "The engine adds sure and likely absences into one number of missing minutes."
   },
   {
-    "id": "opponent",
-    "name": "Size the line by the opponent, stat by stat",
-    "why": "Against the tenth of teams that give up the most, players beat their line by about 8%, and against the toughest they fall 7% short. Blocks, steals and free throws move most. At home a little more goes in.",
-    "kind": "new",
-    "aim": "points",
-    "grid": { "opponent.games": [5.0, 10.0, 20.0, 40.0], "opponent.home": [0.0, 0.02] }
-  },
-  {
     "id": "lopsided",
     "name": "Fewer minutes for the regulars of a heavy favorite",
-    "why": "A team that is expected to win easily rests its regulars late and plays its bench. Favored by 12 or more, the ones who usually play 28 minutes get more than one fewer.",
+    "why": "A team that is expected to win easily rests its regulars late and plays its bench. Favored by 12 or more, the ones who usually play 28 minutes get more than one fewer. It also mostly faces a team that gives up a lot, which the live model already raises their lines for.",
     "kind": "new",
     "aim": "minutes",
-    "grid": { "opponent.lopsided": [0.04, 0.08, 0.12] }
-  },
-  {
-    "id": "opponent-and-lopsided",
-    "name": "The opponent and the lopsided game together",
-    "why": "A heavy favorite mostly faces a team that gives up a lot, so the one raises his regulars' lines on the nights the other cuts their minutes. Each alone says half of it.",
-    "kind": "new",
-    "aim": "points",
-    "try": [
-      { "opponent.games": 10.0, "opponent.home": 0.02, "opponent.lopsided": 0.02 },
-      { "opponent.games": 10.0, "opponent.home": 0.02, "opponent.lopsided": 0.04 },
-      { "opponent.games": 10.0, "opponent.home": 0.02, "opponent.lopsided": 0.08 }
-    ]
+    "grid": { "opponent.lopsided": [0.02, 0.04, 0.08, 0.12] }
   },
   {
     "id": "recent-form",
@@ -48,6 +28,15 @@
     "why": "About a quarter of what he did above or below his usual per minute lately carries on, and it is gone within 40 games.",
     "kind": "new",
     "needs": "The engine counts every game of the season the same, per minute."
+  },
+  {
+    "id": "part-opponent",
+    "name": "Size the line by the opponent, stat by stat",
+    "why": "Against the tenth of teams that give up the most, players beat their line by about 8%, and against the toughest they fall 7% short. Blocks, steals and free throws move most. At home a little more goes in. Without it, every game alike.",
+    "kind": "live",
+    "since": "2026-12-25",
+    "aim": "points",
+    "try": [{ "opponent.games": 0.0, "opponent.home": 0.0 }]
   },
   {
     "id": "part-recent-minutes",

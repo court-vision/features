@@ -11,7 +11,7 @@ use tokio_postgres::Client;
 use crate::coefficients::Coefficients;
 use crate::compare::{first_difference, same};
 use crate::load::{
-    self, box_lines, db, games_from, player_ages, player_positions, preseason_priors, season_label, season_start,
+    self, box_lines, db, player_ages, player_positions, preseason_priors, season_games, season_label, season_start,
     LoadError,
 };
 use crate::model::Prior;
@@ -120,7 +120,7 @@ pub async fn season(client: &Client, label: &str, preseason: Option<&Coefficient
     let day = |(years, month, day)| NaiveDate::from_ymd_opt(start + years, month, day).ok_or("no such day");
     let (from, to) = (day((0, 9, 1))?, day(FAR)?);
     let lines = box_lines(client, label, to).await?;
-    let (games, _cup_final) = games_from(client, label, from).await?;
+    let (games, _cup_final) = season_games(client, label).await?;
     let (mut source, mut priors) = preseason_priors(client, label).await?;
     if priors.is_empty() {
         let coefficients = preseason.ok_or_else(|| {

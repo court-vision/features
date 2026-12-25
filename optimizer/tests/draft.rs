@@ -73,6 +73,7 @@ fn engine() -> Arc<Engine> {
         lines,
         finished: HashSet::new(),
         ahead,
+        games: schedule(),
         priors: [(1, prior(33.0, 25.0)), (3, prior(34.0, 31.0)), (5, prior(18.0, 7.0))].into_iter().collect(),
         prior_source: Some("cv".to_string()),
         teams: [(5, "SAS".to_string())].into_iter().collect::<IndexMap<_, _>>(),
