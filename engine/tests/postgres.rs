@@ -454,8 +454,14 @@ async fn a_saved_morning_tells_its_nights_again() {
     let Reads { inputs, coefficients } = engine.read(&state.season, day, true).await.expect("read");
     let later = day + chrono::Duration::days(7);
 
-    // before it is saved, and on a morning whose nights were not sized, there is nothing to tell
-    assert!(engine.nights_told(day, later).await.expect("told").is_empty());
+    // what the database holds of the morning is set aside, and put back before anything is asserted
+    let keep = "CREATE TEMP TABLE kept (LIKE nba.morning_inputs)";
+    client.batch_execute(keep).await.expect("a place for it");
+    let take = "WITH gone AS (DELETE FROM nba.morning_inputs WHERE season = $1 AND as_of_date = $2 RETURNING *) \
+                INSERT INTO kept SELECT * FROM gone";
+    client.execute(take, &[&state.season, &day]).await.expect("set the saved morning aside");
+
+    let unsaved = engine.nights_told(day, later).await;
     let save = async |saved: Saved| {
         let sql = "INSERT INTO nba.morning_inputs (season, as_of_date, notes, inputs) VALUES ($1, $2, 'analyst', $3) \
                    ON CONFLICT (season, as_of_date) DO UPDATE SET inputs = excluded.inputs";
@@ -467,7 +473,12 @@ async fn a_saved_morning_tells_its_nights_again() {
     let unsized_nights = engine.nights_told(day, later).await;
     save(Saved::of(&inputs, &coefficients)).await;
     let told = engine.nights_told(day, later).await;
-    client.execute("DELETE FROM nba.morning_inputs WHERE as_of_date = $1", &[&day]).await.expect("clean up");
+    let clean = "DELETE FROM nba.morning_inputs WHERE season = $1 AND as_of_date = $2";
+    client.execute(clean, &[&state.season, &day]).await.expect("clean up");
+    client.batch_execute("INSERT INTO nba.morning_inputs SELECT * FROM kept").await.expect("put it back");
+
+    // before it is saved, and on a morning whose nights were not sized, there is nothing to tell
+    assert!(unsaved.expect("told").is_empty());
     assert!(unsized_nights.expect("told").is_empty());
 
     // a row and its night come to what the state answers, for every player whose team plays then

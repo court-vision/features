@@ -205,10 +205,8 @@ the notes in `services/live_notes.py` and `services/live_projection_inputs.py`, 
 data platform stored (a morning's build, or a rebuild after a note or the analyst's run) it reads that
 morning's inputs with the same queries as `live_projection_inputs.load_inputs`, builds, compares each of
 its rows with the stored one and logs `engine_shadow` (outcome `same` or `mismatch`, with up to ten
-examples). A night in `lines` is priced from the engine's own row the way the backend prices the stored
-snapshot (`live_projection.run_on` and `run_line`), on every game fantasy counts (the Cup final too), so
-the backend's comparison (`services/engine_client.py`, endpoint `engine_lines` on the Latency tab) can
-call any difference a bug.
+examples). A night in `lines` is priced from the engine's own row, on every game fantasy counts (the Cup
+final too), and sized for who it is against. The stored row alone does not price it.
 
 **Steps 3 and 4 (prices read it; reruns on events):** nothing polls. gofer listens to the events
 written to `ops.events` (a verdict, a note, a schedule change, a player's team, a stored snapshot, last
