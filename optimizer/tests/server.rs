@@ -358,7 +358,7 @@ async fn the_engine_is_off_without_a_database() {
 /// With an engine that has built nothing yet, the answer says why.
 #[tokio::test]
 async fn an_engine_without_a_state_says_why() {
-    let engine = Arc::new(engine::service::Engine::new(engine::coefficients::bundled().unwrap()));
+    let engine = Arc::new(engine::service::Engine::new(engine::load::Weights::bundled().unwrap()));
     let app = router(Config::new(Some("t".into()), 2, Some(engine)));
     let (status, answer) = call(app, "GET", "/v1/state", Some("t"), Value::Null).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
@@ -368,7 +368,7 @@ async fn an_engine_without_a_state_says_why() {
 /// An engine that reads no database cannot rerun: gofer is told so (503) and asks again.
 #[tokio::test]
 async fn a_rerun_that_cannot_read_is_refused_for_a_retry() {
-    let engine = Arc::new(engine::service::Engine::new(engine::coefficients::bundled().unwrap()));
+    let engine = Arc::new(engine::service::Engine::new(engine::load::Weights::bundled().unwrap()));
     let app = router(Config::new(Some("t".into()), 2, Some(engine)));
     let (status, answer) = call(app, "POST", "/v1/rerun", Some("t"), json!({"trigger": "event", "events": []})).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
@@ -435,10 +435,10 @@ async fn a_morning_built_to_order_needs_a_request_it_can_read_and_a_database() {
     }
 
     // an engine fed by hand has nothing to read a morning from
-    let by_hand = Arc::new(engine::service::Engine::new(engine::coefficients::bundled().unwrap()));
+    let by_hand = Arc::new(engine::service::Engine::new(engine::load::Weights::bundled().unwrap()));
     // and one whose database is not there says so: nothing listens on port 1
     let unreachable = Arc::new(engine::service::Engine::reading(
-        engine::coefficients::bundled().unwrap(),
+        engine::load::Weights::bundled().unwrap(),
         engine::service::Settings {
             database_url: "postgresql://nobody@127.0.0.1:1/nothing".into(),
             analyst_live: false,
@@ -491,6 +491,34 @@ async fn a_stored_morning_is_scored_from_its_request_alone() {
     let mut extra = night.clone();
     extra["season"] = json!("2026-27");
     for (body, why) in [(backwards, "before the morning"), (extra, "unknown field"), (json!(1), "ScoreRequest")] {
+        let (status, answer) = call(app(Some("t")), "POST", path, Some("t"), body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(answer["error"].as_str().unwrap().contains(why), "{answer}");
+    }
+}
+
+#[tokio::test]
+async fn a_refit_needs_the_token_a_question_it_can_fit_and_the_engine() {
+    let path = "/v1/refit";
+    let preseason = json!({"version": "t", "curve": {}, "gp_beta": [], "weights": [5.0], "reg_minutes": 500.0,
+                           "reg_games": 20.0, "gp_mean": 0.7, "gp_shrink": 0.5, "espn_weight": 0.5,
+                           "rookie_gp_mean": 0.6});
+    let ask = json!({"seasons": ["2024-25", "2025-26"], "weights": {"pts": 1.0}, "preseason": preseason});
+    let (status, _) = call(app(Some("t")), "POST", path, None, ask.clone()).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, answer) = call(app(Some("t")), "POST", path, Some("t"), ask.clone()).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{answer}");
+
+    let with = |key: &str, value: Value| {
+        let mut ask = ask.clone();
+        ask[key] = value;
+        ask
+    };
+    for (body, why) in [
+        (with("seasons", json!(["2025-26"])), "two or more"),
+        (with("weights", json!({"dunks": 2.0})), "dunks"),
+        (with("threads", json!(8)), "unknown field"),
+    ] {
         let (status, answer) = call(app(Some("t")), "POST", path, Some("t"), body).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
         assert!(answer["error"].as_str().unwrap().contains(why), "{answer}");

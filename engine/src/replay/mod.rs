@@ -117,19 +117,19 @@ fn stored_line(minutes: f64, stats: &Line) -> StoredLine {
 
 /// Who played on each night, and for whom.
 #[derive(Default)]
-struct Night {
-    teams: HashSet<String>,
-    had: HashMap<i64, StoredLine>,
+pub(crate) struct Night {
+    pub(crate) teams: HashSet<String>,
+    pub(crate) had: HashMap<i64, StoredLine>,
 }
 
 /// A season's nights, and each player's average as the season goes: what the data platform's
 /// `model_score` pipeline sends with the rows of a live night.
-struct Nights {
-    of: BTreeMap<NaiveDate, Night>,
+pub(crate) struct Nights {
+    pub(crate) of: BTreeMap<NaiveDate, Night>,
 }
 
 impl Nights {
-    fn of(season: &Season) -> Nights {
+    pub(crate) fn of(season: &Season) -> Nights {
         let mut of: BTreeMap<NaiveDate, Night> = BTreeMap::new();
         for l in &season.lines {
             let night = of.entry(l.game_date).or_default();
@@ -331,7 +331,7 @@ pub fn mornings(season: &Season, settings: &Settings) -> Vec<NaiveDate> {
 }
 
 /// Work done on `threads` threads, each taking the next item as it is free; answers in order.
-fn in_parallel<T: Sync, R: Send>(items: &[T], threads: usize, work: impl Fn(&T) -> R + Sync) -> Vec<R> {
+pub(crate) fn in_parallel<T: Sync, R: Send>(items: &[T], threads: usize, work: impl Fn(&T) -> R + Sync) -> Vec<R> {
     let next = AtomicUsize::new(0);
     let done: Mutex<Vec<(usize, R)>> = Mutex::new(Vec::with_capacity(items.len()));
     std::thread::scope(|scope| {
@@ -411,13 +411,13 @@ pub fn rows_of(inputs: &Inputs, coeffs: &Coefficients, analyst: bool) -> Vec<Row
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::coefficients::bundled;
     use crate::model::{BoxLine, Prior};
     use crate::opponent::Opponent;
 
-    fn day(n: i64) -> NaiveDate {
+    pub(crate) fn day(n: i64) -> NaiveDate {
         NaiveDate::from_ymd_opt(2025, 11, 1).unwrap() + Duration::days(n)
     }
 
@@ -427,7 +427,7 @@ mod tests {
     }
 
     /// Two teams that meet every other day; player 3 leaves SAS for OKC after three games.
-    fn season_of(days: i64) -> Season {
+    pub(crate) fn season_of(days: i64) -> Season {
         let mut lines = Vec::new();
         for n in (0..days).step_by(2) {
             lines.push(line(1, "SAS", n, 34.0, 26.0 + (n % 4) as f64));

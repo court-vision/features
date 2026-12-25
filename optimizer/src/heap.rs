@@ -46,11 +46,11 @@ impl Drop for Turn {
 
 /// Hands every free page of the heap back to the system.
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
-fn give_back() {
+pub fn give_back() {
     // SAFETY: malloc_trim takes the allocator's own locks and touches no live allocation.
     unsafe { libc::malloc_trim(0) };
 }
 
 /// Other allocators (a Mac's, when the service runs there) are left to themselves.
 #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
-fn give_back() {}
+pub fn give_back() {}

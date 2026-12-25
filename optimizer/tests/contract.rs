@@ -38,6 +38,7 @@ fn the_contract_holds_the_routes_other_services_call() {
         "/v1/morning/try",
         "/v1/players/season",
         "/v1/preseason",
+        "/v1/refit",
         "/v1/stats/categories",
         "/v1/stream/plan",
         "/v1/streamers/rank",

@@ -26,6 +26,7 @@ pub mod coefficients;
 pub mod compare;
 pub mod contract;
 pub mod experiments;
+pub mod fit;
 pub mod game_chance;
 pub mod load;
 pub mod model;
