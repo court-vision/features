@@ -195,21 +195,23 @@ terminal's, decides how it looks.
 | `src/shell/full.rs` | what the two live views share |
 | `src/shell/find.rs` | their `/`: what is typed, and the plays that have it |
 | `src/shell/reference.rs`, `examples/reference.rs` | the commands as data, for the CLI docs |
-| `src/shell/data.rs` | the host's answers, as the shell reads them |
+| `src/shell/data.rs` | the shell's names for the answers it reads, and what the host itself says |
+| `src/generated/` | the API's routes and answers and the live wire's messages, by their contracts: written by `generate-types.sh`, never by hand |
 | `src/shell/tests.rs` | the shell end to end: keys in, a terminal model's screen out (vt100) |
 | `src/view.rs` | what a full-screen view is, and the stats view |
-| `src/data.rs` | the API's player stats |
+| `src/data.rs` | what the stats view reads |
 | `src/ansi.rs` | a ratatui backend that writes escape codes into a string |
 | `src/web.rs` | the Wasm face (`WebShell`), wasm32 only |
 | `src/cli/mod.rs` | `cv` (`--features cli`): what it was asked to do |
 | `src/cli/run.rs` | the shell's host and event loop in your own terminal |
-| `src/cli/calls.rs` | the shell's calls as the API's requests, and its answers as the shell reads them |
+| `src/cli/calls.rs` | the shell's calls as the API's requests |
 | `src/cli/api.rs` | the API over HTTP: envelopes, errors, Dime's stream |
 | `src/cli/screen.rs` | your terminal: its keys, its size, and giving it back as it was |
 | `src/cli/sign_in.rs` | `login` and `logout` |
 | `src/cli/store.rs` | what is kept in `~/.config/cv` |
 | `src/bin/cv.rs` | the program |
 | `tests/cli.rs` | the program end to end, against a stand-in for the API |
+| `generate-types.sh` | writes `src/generated/` from the backend's code, with [typestry](https://github.com/court-vision/typestry) |
 | `build-web.sh` | builds the Wasm and copies it into the frontend |
 
 ## Build
@@ -224,6 +226,10 @@ cargo install --locked wasm-bindgen-cli --version 0.2.130   # the version Cargo.
 ./build-web.sh ../../frontend           # from a committed tree; the copy names the commit
 ./build-web.sh --check ../../frontend   # is the app's copy exactly this commit's build?
 ```
+
+A new route or field of the API's: write it in the backend, name the route in `generate-types.sh`, and
+run that with the backend's checkout beside this repo. The answers' types are the backend's own, so
+nothing here says again what is in one.
 
 The frontend carries the built module (about 1.3 MB, 450 KB gzipped, loaded only when the pane
 first opens), so Vercel needs no Rust. Its `wasm.ts` names the commit the module was built from, and

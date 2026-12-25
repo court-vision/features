@@ -1,11 +1,13 @@
 //! Court Vision's API, asked over HTTP: an answer in its envelope (`{status, message, data}`), an
 //! error in ours, and what is streamed (Dime's answer, the live wire's plays) as server-sent events.
 
+use std::fmt::Display;
 use std::io::{BufRead, BufReader};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use serde_json::Value;
+use serde::Serialize;
+use serde_json::{json, Value};
 use ureq::http::{Request, Response, Uri};
 use ureq::{Agent, Body};
 
@@ -57,6 +59,9 @@ impl From<Refusal> for Failure {
     }
 }
 
+/// A route as the contract gives it: its method, and its path with the places it keeps open.
+pub type Route = (&'static str, &'static str);
+
 /// One request: its path under the API, what it asks, and whether it says who is asking.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Ask {
@@ -69,26 +74,37 @@ pub struct Ask {
 }
 
 impl Ask {
+    /// One of the API's routes (`generated::api`), with `fill` in the places its path keeps open,
+    /// in their order. A route of the account's says who is asking.
+    pub fn to(route: Route, fill: &[&dyn Display]) -> Ask {
+        let (method, path) = route;
+        let mut fill = fill.iter();
+        let filled: Vec<String> = path
+            .split('/')
+            .map(|part| match part.starts_with('{') {
+                true => encoded(&fill.next().map_or_else(String::new, |v| v.to_string())),
+                false => part.to_string(),
+            })
+            .collect();
+        debug_assert!(fill.next().is_none(), "{path} has no place for the rest");
+        Ask {
+            method,
+            path: filled.join("/"),
+            signed: path.starts_with("/v1/internal/"),
+            ..Ask::default()
+        }
+    }
+
+    /// What it sends, by the contract's type for it.
+    pub fn with(mut self, body: impl Serialize) -> Ask {
+        self.body = Some(json!(body));
+        self
+    }
+
+    /// The live wire's, which has no contract of its own for its address.
     pub fn get(path: impl Into<String>) -> Ask {
         Ask {
             method: "GET",
-            path: path.into(),
-            ..Ask::default()
-        }
-    }
-
-    pub fn post(path: impl Into<String>, body: Value) -> Ask {
-        Ask {
-            method: "POST",
-            path: path.into(),
-            body: Some(body),
-            ..Ask::default()
-        }
-    }
-
-    pub fn delete(path: impl Into<String>) -> Ask {
-        Ask {
-            method: "DELETE",
             path: path.into(),
             ..Ask::default()
         }
@@ -99,28 +115,23 @@ impl Ask {
         self
     }
 
-    pub fn signed(mut self) -> Ask {
-        self.signed = true;
-        self
-    }
-
     /// The path and its query, as the request line has them.
     fn target(&self) -> String {
-        let mut t = encoded(&self.path, "/");
+        let mut t = self.path.clone();
         for (i, (k, v)) in self.query.iter().enumerate() {
             t.push(if i == 0 { '?' } else { '&' });
-            t.push_str(&format!("{}={}", encoded(k, ""), encoded(v, "")));
+            t.push_str(&format!("{}={}", encoded(k), encoded(v)));
         }
         t
     }
 }
 
-/// Percent-encodes all but the letters, digits and marks an address holds as they are, and `keep`.
-pub fn encoded(s: &str, keep: &str) -> String {
+/// Percent-encodes all but the letters, digits and marks an address holds as they are.
+pub fn encoded(s: &str) -> String {
     let mut out = String::new();
     for b in s.bytes() {
         let c = char::from(b);
-        if c.is_ascii_alphanumeric() || "-._~".contains(c) || (c.is_ascii() && keep.contains(c)) {
+        if c.is_ascii_alphanumeric() || "-._~".contains(c) {
             out.push(c);
         } else {
             out.push_str(&format!("%{b:02X}"));
@@ -395,7 +406,7 @@ impl Events {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+    use crate::generated::api::{GET_GAME, SEARCH_PLAYERS, WHOAMI};
 
     #[test]
     fn a_token_never_goes_in_the_clear() {
@@ -431,27 +442,26 @@ mod tests {
     #[test]
     fn a_signed_ask_needs_a_token() {
         let api = Api::new("http://127.0.0.1:9").unwrap();
-        let ask = Ask::get("/v1/internal/cv/me").signed();
+        let ask = Ask::to(WHOAMI, &[]);
         assert!(api.ask(&ask).unwrap_err().signed_out());
         let signed = api.with_token(Some("cvt_x".into()));
         let r = signed.request(&ask, "application/json").unwrap();
         assert_eq!(r.headers()["Authorization"], "Bearer cvt_x");
-        let r = signed
-            .request(&Ask::get("/v1/players/search"), "a")
-            .unwrap();
+        let r = signed.request(&Ask::to(SEARCH_PLAYERS, &[]), "a").unwrap();
         assert!(r.headers().get("Authorization").is_none());
     }
 
     #[test]
     fn asks_are_encoded() {
-        let ask = Ask::get("/v1/players/search")
+        let ask = Ask::to(SEARCH_PLAYERS, &[])
             .query("q", "nikola jokić & co")
             .query("limit", 12);
         assert_eq!(
             ask.target(),
             "/v1/players/search?q=nikola%20joki%C4%87%20%26%20co&limit=12"
         );
-        assert_eq!(Ask::get("/v1/a b?c#d").target(), "/v1/a%20b%3Fc%23d");
+        let ask = Ask::to(GET_GAME, &[&"2026-12-22", &"a b?c/d"]);
+        assert_eq!(ask.target(), "/v1/games/2026-12-22/a%20b%3Fc%2Fd");
     }
 
     #[test]

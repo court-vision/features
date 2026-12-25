@@ -10,6 +10,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
+pub use super::data::ShellPlayer;
 use super::files::{self, File};
 
 /// A team's folder of days. (`/week`, at the top, is the Week desk.)
@@ -92,8 +93,7 @@ pub struct ShellDay {
 
 /// Where the app has a player: on your roster, the other side's, or the market's; one only the
 /// player directory names (`Nba`) could be on any team of your league, or none.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Where {
     Roster,
     Opp,
@@ -101,21 +101,25 @@ pub enum Where {
     Nba,
 }
 
-/// A player the shell can name.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ShellPlayer {
-    pub name: String,
-    #[serde(default)]
-    pub team: Option<String>,
-    /// "PG/SG"
-    #[serde(default)]
-    pub pos: Option<String>,
-    #[serde(default)]
-    pub nba_id: Option<i64>,
-    #[serde(default)]
-    pub espn_id: Option<i64>,
-    pub r#where: Where,
+impl Where {
+    /// As [`ShellPlayer`] says it.
+    pub fn word(self) -> &'static str {
+        match self {
+            Where::Roster => "roster",
+            Where::Opp => "opp",
+            Where::Fa => "fa",
+            Where::Nba => "nba",
+        }
+    }
+}
+
+impl ShellPlayer {
+    pub fn place(&self) -> Where {
+        [Where::Roster, Where::Opp, Where::Fa]
+            .into_iter()
+            .find(|w| w.word() == self.r#where)
+            .unwrap_or(Where::Nba)
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -663,7 +667,7 @@ fn ranked<'a>(players: &'a [ShellPlayer], query: &str) -> Vec<(&'a ShellPlayer, 
         seen.insert(key);
         scored.push((p, rank, i));
     }
-    scored.sort_by_key(|(p, rank, i)| (*rank, where_order(p.r#where), *i));
+    scored.sort_by_key(|(p, rank, i)| (*rank, where_order(p.place()), *i));
     scored.into_iter().map(|(p, rank, _)| (p, rank)).collect()
 }
 
@@ -715,13 +719,13 @@ pub fn all_players(players: &[ShellPlayer]) -> Vec<&ShellPlayer> {
         .enumerate()
         .filter(|(_, p)| seen.insert(player_key(p)))
         .collect();
-    out.sort_by_key(|(i, p)| (where_order(p.r#where), *i));
+    out.sort_by_key(|(i, p)| (where_order(p.place()), *i));
     out.into_iter().map(|(_, p)| p).collect()
 }
 
 /// "SG · OKC · yours"
 pub fn player_note(p: &ShellPlayer) -> String {
-    let whose = match p.r#where {
+    let whose = match p.place() {
         Where::Roster => Some("yours"),
         Where::Opp => Some("theirs"),
         Where::Fa => Some("free agent"),
@@ -1158,7 +1162,7 @@ fn next_in_write(
     let pool: Vec<ShellPlayer> = c
         .players
         .iter()
-        .filter(|p| p.r#where == want)
+        .filter(|p| p.place() == want)
         .cloned()
         .collect();
     let named = names_in(&seg, &pool);
@@ -1332,7 +1336,7 @@ pub fn complete(c: &CompleteIn) -> Option<Completion> {
             let pool: Vec<ShellPlayer> = c
                 .players
                 .iter()
-                .filter(|p| p.r#where == want)
+                .filter(|p| p.place() == want)
                 .cloned()
                 .collect();
             let named = name_completion(line, from, &pool);
@@ -1450,7 +1454,7 @@ mod tests {
             pos: None,
             nba_id: None,
             espn_id: Some(name.len() as i64),
-            r#where: w,
+            r#where: w.word().into(),
         }
     }
 

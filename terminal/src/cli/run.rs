@@ -18,6 +18,7 @@ use super::browser;
 use super::calls;
 use super::screen::{self, Paint, Raw};
 use super::store::{Account, Kept, Store};
+use crate::generated::api::GET_TEAMS;
 use crate::shell::data::WorldIn;
 use crate::shell::{Failure, Fut, Host, Init, Shell};
 
@@ -284,8 +285,11 @@ fn teams(api: &Api) -> Result<Vec<Value>, String> {
     if !api.signed_in() {
         return Err(calls::SIGNED_OUT.into());
     }
-    match api.ask(&Ask::get("/v1/internal/teams/").signed()) {
-        Ok((data, _)) => Ok(calls::teams(&data)),
+    match api.ask(&Ask::to(GET_TEAMS, &[])) {
+        Ok((data, _)) => match serde_json::from_value(data) {
+            Ok(data) => Ok(calls::teams(data)),
+            Err(e) => Err(format!("your teams couldn't be read: {e}")),
+        },
         Err(r) if r.signed_out() => Err(calls::SIGNED_OUT.into()),
         Err(r) => Err(format!("your teams couldn't be read: {}", r.message)),
     }

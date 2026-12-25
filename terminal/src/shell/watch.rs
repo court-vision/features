@@ -12,16 +12,18 @@ use std::future::poll_fn;
 use std::rc::Rc;
 use std::task::Poll;
 
+use serde::Deserialize;
 use serde_json::{json, Value};
 
 use super::cmds::signed;
-use super::data::{Man, MatchDay, MatchupRead};
+use super::data::{Man, MatchDay, MatchupRead, SeatGroup};
 use super::paths::ShellTeam;
 use super::print::{dim, down, err, live, note, up, warn, Block, Doc, Mark, Seg};
 use super::team::{
     categories, day_line, day_table, finish_line, fitting, matchup_doc, para, remarks, score_line,
 };
 use super::{chain, cmds, paths, paths::Where, pipe, unix, Cx, Interrupt};
+use crate::generated::live::LiveSheet;
 
 /// The players named on the line of what just changed, the biggest change first.
 const NEWS: usize = 5;
@@ -184,7 +186,7 @@ impl Watch {
             doc.push(Block::Table(categories(m)));
         }
         if let Some(day) = &m.day {
-            let rows = day.rows.iter().filter(|r| r.group == "active");
+            let rows = day.rows.iter().filter(|r| r.group == SeatGroup::Active);
             let counting = MatchDay {
                 rows: rows.cloned().collect(),
                 ..day.clone()
@@ -376,7 +378,7 @@ pub(super) async fn command(cx: &Cx, args: &[String]) {
     let shown = Rc::new(RefCell::new(first));
     // Someone of the matchup or of what is shown has to have scored, but for the night's games.
     let ours = |id: i64| {
-        let side = |p: &paths::ShellPlayer| p.r#where != Where::Fa && p.nba_id == Some(id);
+        let side = |p: &paths::ShellPlayer| p.place() != Where::Fa && p.nba_id == Some(id);
         runs == "games" || cx.players().iter().any(side) || names(&shown.borrow(), id)
     };
     let stream = cx.stream();
@@ -477,7 +479,7 @@ fn names(doc: &Doc, nba_id: i64) -> bool {
 }
 
 /// The NBA ids of the players a push has lines of.
-fn players_in(sheet: &Value) -> impl Iterator<Item = i64> + '_ {
-    let lines = sheet["lines"].as_array().map_or(&[][..], Vec::as_slice);
-    lines.iter().filter_map(|l| l["player_id"].as_i64())
+fn players_in(sheet: &Value) -> impl Iterator<Item = i64> {
+    let sheet = LiveSheet::deserialize(sheet).unwrap_or_default();
+    sheet.lines.into_iter().map(|l| l.player_id)
 }

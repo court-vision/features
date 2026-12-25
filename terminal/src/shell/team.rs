@@ -9,9 +9,10 @@ use serde_json::{json, Value};
 
 use super::cmds::{name_player, num, pts, read_team, signed};
 use super::data::{
-    Adds, Category, DayKind, DaySide, DayTag, FreeAgentsRead, Leader, Man, MatchDay, MatchRow,
-    MatchupRead, NewsItem, NewsPlayer, NewsRead, NightGame, NightRead, PickupRow, PickupsRead,
-    RosterCell, RosterRead, RosterRow, SideScore, TeamWeek, TodayMove, TodayRead, WeekTag, Who,
+    Adds, AddsLimitKind, Category, CellState, DayKind, DaySide, DayTag, FreeAgentsRead, Leader,
+    Man, MatchDay, MatchRow, MatchupRead, NewsItem, NewsPlayer, NewsRead, NightGame,
+    NightGamePlayer, NightGameState, NightRead, PickupRow, PickupsRead, RosterCell, RosterRead,
+    RosterRow, SeatGroup, SideScore, TeamWeek, TodayMove, TodayRead, WeekTag, Who,
 };
 use super::paths::{day_name, fold, week_path, Choice, Place, ShellTeam};
 use super::print::{
@@ -33,7 +34,7 @@ pub(crate) const FA_FLAGS: [Choice; 4] = [
 /// The room a table's last column of remarks can be cut to before a narrower layout reads better.
 pub(super) const REMARK: usize = 16;
 /// A score read longer ago than this (seconds) says so.
-pub(super) const OLD: f64 = 90.0;
+pub(super) const OLD: i64 = 90;
 
 // ---------------------------------------------------------------------------
 // Asking
@@ -325,7 +326,7 @@ pub(super) fn matchup_doc(cx: &Cx, m: &MatchupRead) -> Doc {
 
 /// "Paint Beasts 412.5 v Lvl. 9 Ogres 398.0   week 10 · Dec 21 – 27"
 pub(super) fn score_line(m: &MatchupRead) -> Vec<Seg> {
-    let side = |s: &SideScore, count: Option<u32>| {
+    let side = |s: &SideScore, count: Option<usize>| {
         let score = match (count, s.now) {
             (Some(n), _) => format!(" {n}"),
             (None, now) => format!(" {}", pts(now)),
@@ -333,10 +334,10 @@ pub(super) fn score_line(m: &MatchupRead) -> Vec<Seg> {
         [bold(s.name.clone()), plain(score)]
     };
     let mut line = vec![];
-    line.extend(side(&m.you, m.record.map(|r| r.won)));
+    line.extend(side(&m.you, m.record.as_ref().map(|r| r.won)));
     line.push(dim(" v "));
-    line.extend(side(&m.opp, m.record.map(|r| r.lost)));
-    if let Some(r) = m.record.filter(|r| r.tied > 0) {
+    line.extend(side(&m.opp, m.record.as_ref().map(|r| r.lost)));
+    if let Some(r) = m.record.as_ref().filter(|r| r.tied > 0) {
         line.push(dim(format!(" · {} tied", r.tied)));
     }
     line.push(dim(format!("   {}", week_words(&m.week))));
@@ -344,7 +345,7 @@ pub(super) fn score_line(m: &MatchupRead) -> Vec<Seg> {
 }
 
 pub(super) fn week_words(w: &WeekTag) -> String {
-    let week = w.period.map(|p| format!("week {p}"));
+    let week = (w.period > 0).then(|| format!("week {}", w.period));
     [week, w.range.clone()]
         .into_iter()
         .flatten()
@@ -374,14 +375,14 @@ pub(super) fn finish_line(m: &MatchupRead) -> Vec<Seg> {
         dim(" v "),
         plain(m.opp.left.to_string()),
     ]);
-    if let Some(age) = m.age.filter(|a| *a > OLD) {
-        parts.push(vec![warn(format!("read {} ago", ago(age)))]);
+    if m.age > OLD {
+        parts.push(vec![warn(format!("read {} ago", ago(m.age)))]);
     }
     remarks(parts)
 }
 
-pub(super) fn ago(seconds: f64) -> String {
-    let minutes = (seconds / 60.0).round() as i64;
+pub(super) fn ago(seconds: i64) -> String {
+    let minutes = (seconds as f64 / 60.0).round() as i64;
     if minutes < 90 {
         format!("{minutes} min")
     } else {
@@ -436,17 +437,17 @@ pub(super) fn stat(c: &Category, n: f64) -> String {
 
 /// "Tue 12/22 · today   you 140.0 of 202.4 · 3 on now   them …": on a narrow screen, a row a side.
 pub(super) fn day_line(cx: &Cx, d: &MatchDay) -> Vec<Seg> {
-    let when = match d.tag.kind {
+    let when = match d.kind {
         DayKind::Today => " · today",
         DayKind::Past => " · final",
-        DayKind::Future => " · projected",
+        DayKind::Future | DayKind::Unknown => " · projected",
     };
     let line = |between: &str| {
-        let mut line = vec![bold(d.tag.label.clone()), dim(when)];
+        let mut line = vec![bold(d.label.clone()), dim(when)];
         for (who, side) in [("you", &d.you), ("them", &d.opp)] {
             line.push(plain(between));
             line.push(dim(format!("{who} ")));
-            line.extend(side_points(side, d.tag.kind));
+            line.extend(side_points(side, d.kind));
         }
         line
     };
@@ -462,7 +463,9 @@ pub(super) fn day_line(cx: &Cx, d: &MatchDay) -> Vec<Seg> {
 fn side_points(s: &DaySide, kind: DayKind) -> Vec<Seg> {
     match kind {
         DayKind::Past => vec![plain(pts(s.actual.or(s.projected)))],
-        DayKind::Future => vec![plain(pts(s.projected)), dim(count(s.to_play, "game"))],
+        DayKind::Future | DayKind::Unknown => {
+            vec![plain(pts(s.projected)), dim(count(s.to_play, "game"))]
+        }
         DayKind::Today => {
             let mut out = vec![
                 plain(pts(Some(s.actual.unwrap_or(0.0)))),
@@ -480,7 +483,7 @@ fn side_points(s: &DaySide, kind: DayKind) -> Vec<Seg> {
 }
 
 /// " · 4 games"
-fn count(n: u32, word: &str) -> String {
+fn count(n: usize, word: &str) -> String {
     format!(" · {n} {word}{}", if n == 1 { "" } else { "s" })
 }
 
@@ -515,7 +518,7 @@ pub(super) fn day_table(cx: &Cx, d: &MatchDay, wide: bool) -> Table {
 /// The spot, with an arrow to who leads it.
 fn spot(r: &MatchRow) -> Vec<Seg> {
     let slot = format!("{:<2}", r.slot);
-    let slot = if r.group == "active" {
+    let slot = if r.group == SeatGroup::Active {
         plain(slot)
     } else {
         dim(slot)
@@ -589,7 +592,7 @@ pub(super) fn borrowed(d: &MatchDay) -> Option<String> {
         (false, true) => "their lineup is",
         (true, true) => "both lineups are",
     };
-    Some(match d.tag.kind {
+    Some(match d.kind {
         DayKind::Past => format!("{whose} today's: that day's wasn't recorded"),
         _ => format!("{whose} today's: a later day's isn't set yet"),
     })
@@ -691,7 +694,7 @@ fn roster_row(
     positions: bool,
     wide: bool,
 ) -> Vec<Vec<Seg>> {
-    let slot = if x.group == "active" {
+    let slot = if x.group == SeatGroup::Active {
         plain(x.slot.clone())
     } else {
         dim(x.slot.clone())
@@ -729,12 +732,12 @@ fn day_cell(c: Option<&RosterCell>) -> Seg {
     let Some(c) = c else { return dim("·") };
     let points = || num(c.points, 1);
     let opp = || c.opp.clone().unwrap_or_else(|| "yes".into());
-    match c.state.as_str() {
-        "live" => live(points()),
-        "final" if c.counts => plain(points()),
-        "final" => dim(points()),
-        "out" => warn("out"),
-        "dnp" => dim("dnp"),
+    match c.state {
+        CellState::Live => live(points()),
+        CellState::Final if c.counts => plain(points()),
+        CellState::Final => dim(points()),
+        CellState::Out => warn("out"),
+        CellState::Dnp => dim("dnp"),
         _ if c.counts => mid(opp()),
         _ => dim(opp()),
     }
@@ -742,10 +745,10 @@ fn day_cell(c: Option<&RosterCell>) -> Seg {
 
 /// How a day he has a game on is lettered: live, still to come, ruled out, or over.
 fn played(c: &RosterCell) -> Style {
-    match c.state.as_str() {
-        "live" => tone::live(),
-        "out" => tone::warn(),
-        "final" | "dnp" => tone::dim(),
+    match c.state {
+        CellState::Live => tone::live(),
+        CellState::Out => tone::warn(),
+        CellState::Final | CellState::Dnp => tone::dim(),
         _ => tone::plain(),
     }
 }
@@ -960,9 +963,11 @@ fn gives_up(f: &FreeAgentsRead) -> String {
 
 /// "5 of 7 adds left, 1 scheduled"
 fn adds_words(a: &Adds) -> Option<String> {
-    let mut said = match (a.kind.as_str(), a.left, a.total) {
-        ("total", Some(left), Some(total)) => format!("{left} of {total} adds left this week"),
-        ("none", ..) => "no limit on adds".to_string(),
+    let mut said = match (a.kind, a.left, a.total) {
+        (AddsLimitKind::Total, Some(left), Some(total)) => {
+            format!("{left} of {total} adds left this week")
+        }
+        (AddsLimitKind::None, ..) => "no limit on adds".to_string(),
         _ => format!("{} adds left this season", a.season_left?),
     };
     if let Some(n) = a.scheduled.filter(|n| *n > 0) {
@@ -1190,7 +1195,7 @@ fn games_doc(cx: &Cx, n: &NightRead) -> Doc {
         // No room beside the scores: who plays goes under them.
         doc.push(Block::Table(scores));
         for (whose, side) in [("yours", 0), ("theirs", 1)] {
-            let all: Vec<Man> = n
+            let all: Vec<NightGamePlayer> = n
                 .games
                 .iter()
                 .flat_map(|g| if side == 0 { &g.you } else { &g.opp })
@@ -1209,7 +1214,7 @@ fn games_doc(cx: &Cx, n: &NightRead) -> Doc {
 
 /// Who plays, the score, and when: the winner in bold once it is over.
 fn game_row(g: &NightGame) -> Vec<Vec<Seg>> {
-    let over = g.state == "final";
+    let over = g.state == NightGameState::Final;
     let side = |name: &str, own: Option<i64>, other: Option<i64>| {
         let name = if over && own > other {
             bold(name)
@@ -1224,9 +1229,9 @@ fn game_row(g: &NightGame) -> Vec<Vec<Seg>> {
         };
         [vec![name], vec![score]]
     };
-    let when = match g.state.as_str() {
-        "live" => live(g.when.clone()),
-        "final" => dim(g.when.clone()),
+    let when = match g.state {
+        NightGameState::Live => live(g.when.clone()),
+        NightGameState::Final => dim(g.when.clone()),
         _ => mid(g.when.clone()),
     };
     let mut row = vec![];
@@ -1237,7 +1242,7 @@ fn game_row(g: &NightGame) -> Vec<Vec<Seg>> {
 }
 
 /// "Wembanyama 41.5, Castle": who plays in a game, with his points once he has some.
-fn men(cx: &Cx, men: &[Man]) -> Vec<Seg> {
+fn men(cx: &Cx, men: &[NightGamePlayer]) -> Vec<Seg> {
     let mut cell = vec![];
     for m in men {
         if !cell.is_empty() {
@@ -1469,7 +1474,7 @@ mod tests {
 
     #[test]
     fn ages() {
-        assert_eq!(ago(130.0), "2 min");
-        assert_eq!(ago(7300.0), "2 h");
+        assert_eq!(ago(130), "2 min");
+        assert_eq!(ago(7300), "2 h");
     }
 }
