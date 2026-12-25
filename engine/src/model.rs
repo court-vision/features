@@ -62,7 +62,7 @@ pub const HORIZON: usize = 70;
 
 const REGULAR_MINUTES: f64 = 20.0;
 const ESTABLISHED_GAMES: f64 = 5.0;
-const MAX_MINUTES: f64 = 42.0;
+pub const MAX_MINUTES: f64 = 42.0;
 const SEASON_GAMES: f64 = 82.0;
 const MIN_PLAY_SHARE: f64 = 0.2;
 const MAX_PLAY_SHARE: f64 = 0.98;

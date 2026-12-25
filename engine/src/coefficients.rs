@@ -14,6 +14,7 @@ use serde_json::Value;
 use crate::model::{
     AST, BLK, BUCKETS, FG3A, FGA, FTA, HORIZON, MAX_POSITION_LIFT, PRE_DEBUT, REB, STL, TOV, VOLUME_KEYS,
 };
+use crate::opponent::Opponent;
 
 /// The file this build carries.
 pub const BUNDLED: &str = include_str!("../coefficients/live_projection_coefficients.json");
@@ -116,6 +117,8 @@ pub struct Coefficients {
     pub volume_weights: [f64; 12],
     /// Prior weight of each shooting percentage, in attempts (`FG2`, `FG3`, `FT`).
     pub shooting_weights: [f64; 3],
+    /// What a game does to a line for who it is against (`None`: every game alike). Only a replay reads it.
+    pub opponent: Option<Opponent>,
     pub version: String,
 }
 
@@ -327,6 +330,8 @@ struct Doc {
     near_rates: Option<NearRatesDoc>,
     prior_weights: HashMap<String, f64>,
     #[serde(default)]
+    opponent: Option<Opponent>,
+    #[serde(default)]
     version: Option<String>,
 }
 
@@ -415,6 +420,9 @@ impl Coefficients {
         if let Some(returning) = &doc.minutes.returning {
             returning.check()?;
         }
+        if let Some(opponent) = &doc.opponent {
+            opponent.check()?;
+        }
         if g.plays.len() != BUCKETS || g.played_once_back.len() != BUCKETS {
             return Err(format!("coefficients: {BUCKETS} return curves expected, got {}", g.plays.len()));
         }
@@ -477,6 +485,7 @@ impl Coefficients {
             second_nights: g.second_nights.unwrap_or_default(),
             volume_weights,
             shooting_weights,
+            opponent: doc.opponent,
             version: doc.version.unwrap_or_else(|| "unversioned".to_string()),
         })
     }

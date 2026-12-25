@@ -28,12 +28,13 @@ use chrono::{Duration, NaiveDate};
 use serde::Serialize;
 
 use crate::coefficients::Coefficients;
-use crate::contract::{weigh, weight_line};
+use crate::contract::{run_on, weigh, weight_line};
 use crate::load::StatusTable;
 use crate::model::{BoxLine, Line};
+use crate::opponent::{Night as Against, Opponents};
 use crate::scorecard::{self, minutes_group, score, Average, Miss, Said, Score, ScoreRequest, Stood, Stored};
 use crate::scorecard::{MINUTES, SEASONED};
-use crate::snapshot::{build, build_reading, build_rows, Inputs, Row, StatLine, StoredLine};
+use crate::snapshot::{build, build_reading, build_rows, Inputs, Row, Run as TimelineRun, StatLine, StoredLine};
 
 pub mod board;
 pub mod load;
@@ -178,6 +179,18 @@ fn said(row: &Row, age: Option<f64>, average: Option<&Average>, had: Option<&Sto
     }
 }
 
+/// A row as it would price `day` if its readers knew what that night does to a line (`opponent`).
+fn on_the_night(raw: &mut Stored, day: NaiveDate, night: &Against) {
+    let rates = |line: &StatLine| StatLine::from_line(&night.rates(&line.to_line()));
+    raw.rates = rates(&raw.rates);
+    if let Some(near) = &mut raw.near {
+        near.rates = rates(&near.rates);
+    }
+    if let Some(run) = run_on(&raw.timeline, day) {
+        raw.timeline = vec![TimelineRun(day, day, 1, run.3, night.minutes(run.4), run.5)];
+    }
+}
+
 /// What is known of a morning whatever the model: the facts its rows are held to.
 struct Facts<'a> {
     season: &'a Season,
@@ -214,8 +227,15 @@ impl<'a> Facts<'a> {
 /// A player counts when the team his row names played that night, whether or not he did. On a night
 /// further on, one who has changed teams by then is left out: his row priced other games. A team
 /// has rows once it has a box score, so its first night is not scored, here or live.
-fn score_morning(facts: &Facts, inputs: &Inputs, rows: &[Row], settings: &Settings) -> Result<Run, String> {
+fn score_morning(
+    facts: &Facts,
+    inputs: &Inputs,
+    rows: &[Row],
+    coeffs: &Coefficients,
+    settings: &Settings,
+) -> Result<Run, String> {
     let season = facts.season;
+    let opponents = coeffs.opponent.as_ref().map(|o| Opponents::of(o, season.lines_before(facts.as_of), &season.games));
     let mut nights = Vec::new();
     for &days in &settings.ahead {
         let game_date = facts.as_of + Duration::days(days);
@@ -231,7 +251,13 @@ fn score_morning(facts: &Facts, inputs: &Inputs, rows: &[Row], settings: &Settin
             })
             .map(|row| {
                 let pid = row.player;
-                said(row, inputs.ages.get(&pid).copied(), facts.before.get(&pid), night.had.get(&pid))
+                let had = night.had.get(&pid);
+                let mut said = said(row, inputs.ages.get(&pid).copied(), facts.before.get(&pid), had);
+                let against = opponents.as_ref().zip(row.raw.team.as_deref());
+                if let Some(night) = against.and_then(|(of, team)| of.night(team, game_date)) {
+                    on_the_night(&mut said.raw, game_date, &night);
+                }
+                said
             })
             .collect();
         if players.is_empty() {
@@ -343,7 +369,7 @@ pub fn replay(
         let inputs = seasons[*i].morning(*day, settings.at, chances);
         coeffs
             .iter()
-            .map(|c| score_morning(&facts, &inputs, &build_rows(&inputs, &build(&inputs, c), c), settings))
+            .map(|c| score_morning(&facts, &inputs, &build_rows(&inputs, &build(&inputs, c), c), c, settings))
             .collect::<Result<Vec<_>, String>>()
     });
     gather(done, coeffs.len())
@@ -363,7 +389,7 @@ pub fn replay_saved(
         let facts = Facts::of(season, &nights, morning.as_of, settings)?;
         coeffs
             .iter()
-            .map(|c| score_morning(&facts, &morning.inputs, &morning.rows(c), settings))
+            .map(|c| score_morning(&facts, &morning.inputs, &morning.rows(c), c, settings))
             .collect::<Result<Vec<_>, String>>()
     });
     gather(done, coeffs.len())
@@ -389,6 +415,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::coefficients::bundled;
     use crate::model::{BoxLine, Prior};
+    use crate::opponent::Opponent;
 
     pub(crate) fn day(n: i64) -> NaiveDate {
         NaiveDate::from_ymd_opt(2025, 11, 1).unwrap() + Duration::days(n)
@@ -473,6 +500,26 @@ pub(crate) mod tests {
         assert_ne!(said(&was), said(&is), "by the minutes said he is in one group, then the other");
         // ahead of a night there is no split
         assert!(run(&[bundled().unwrap()], &settings(&[4]), 2)[0].iter().all(|night| night.by_average.is_empty()));
+    }
+
+    #[test]
+    fn a_night_is_scored_for_who_it_is_against() {
+        let base = bundled().unwrap();
+        let with = |opponent| Coefficients { opponent: Some(opponent), ..base.clone() };
+        let home = with(Opponent { home: 0.1, ..Default::default() });
+        let lopsided = with(Opponent { lopsided: 0.5, ..Default::default() });
+        let runs = run(&[base.clone(), with(Opponent::default()), home, lopsided], &settings(&[0, 4]), 4);
+        let told = |nights: &[Scored]| serde_json::to_string(nights).unwrap();
+        assert_eq!(told(&runs[0]), told(&runs[1]), "nothing asked of it, nothing done");
+        for (i, night) in runs[0].iter().enumerate() {
+            let (home, lopsided) = (&runs[2][i].score, &runs[3][i].score);
+            // SAS is always at home with player 1, and the other two are away from day 6 on
+            assert_ne!(night.score.points.said, home.points.said);
+            assert_eq!(night.score.minutes, home.minutes);
+            assert_eq!(night.score.chance, lopsided.chance);
+        }
+        let minutes = |nights: &[Scored]| nights.iter().map(|n| n.score.minutes.said).collect::<Vec<_>>();
+        assert_ne!(minutes(&runs[0]), minutes(&runs[3]));
     }
 
     #[test]

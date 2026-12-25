@@ -32,6 +32,7 @@ pub mod load;
 pub mod model;
 pub mod morning;
 pub mod notes;
+pub mod opponent;
 pub mod preseason;
 pub mod pyfloat;
 pub mod replay;

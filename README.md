@@ -362,6 +362,10 @@ what was measured before the scoreboard, on the next game alone.
 - An idea is held to the file this build carries, also while a refit of it is live.
 - What wins here is a candidate, not yet a change. The coefficients were fitted on some of these same seasons,
   and past mornings knew a little less than a live one does. Adopting it is its own change to the coefficients.
+- Who a game is against (`engine/src/opponent.rs`) is tried on the priced row: the replay sizes each night's line
+  by what the opponent gives up, and trims a heavy favorite's regulars, before it is scored. No reader of a
+  stored row does that, so the live coefficients leave the `opponent` block out (a test holds them to it) and
+  adopting it is a change to the readers.
 - An idea that goes live leaves the list with its runs (git keeps them) and comes back as a live part under
   an id of its own, to be taken away like the others; its `why` says what was tried on the way. The other
   ideas are then run again, because they are held to the live model.
