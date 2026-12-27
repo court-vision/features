@@ -4,6 +4,7 @@
 //! seconds of plans left the service holding 200 to 500 MB until its next deploy, against the 30 MB
 //! or so it needs between them. Railway bills what a process holds, used or not. A plan takes its
 //! turn from `Plans`, and the turn that ends with no other plan running hands the free pages back.
+//! The pricing engine's rebuilds and refits hand theirs back themselves, as each one ends.
 
 use std::sync::Arc;
 

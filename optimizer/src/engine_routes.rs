@@ -166,7 +166,10 @@ pub async fn rerun(State(config): State<Config>, body: axum::body::Bytes) -> Res
         return Ok(Json(json!({"skipped": "engine off", "events": req.events.len()})).into_response());
     };
     let started = Instant::now();
-    let done = engine.refresh().await.map_err(|why| unavailable(&why))?;
+    let done = engine.refresh().await;
+    // a rebuild reads every table again, and frees most of what it read
+    give_back();
+    let done = done.map_err(|why| unavailable(&why))?;
     let ms = started.elapsed().as_secs_f64() * 1000.0;
     tracing::info!(
         event = "engine_rerun_request",
