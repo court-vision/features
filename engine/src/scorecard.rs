@@ -326,6 +326,22 @@ fn bin_of(chance: f64) -> usize {
     CHANCE_FROM.iter().rposition(|from| chance >= *from).unwrap_or(0)
 }
 
+/// Whether a night can be scored as it was asked, and what each stat is worth in it. The route asks first,
+/// so a question it refuses costs no read and no build.
+pub fn check(req: &ScoreRequest) -> Result<Line, Refused> {
+    if req.game_date < req.as_of {
+        return refuse(format!("the night, {}, is before the morning, {}", req.game_date, req.as_of));
+    }
+    if req.players.len() > MAX_PLAYERS {
+        return refuse(format!("at most {MAX_PLAYERS} players a call"));
+    }
+    let mut seen = HashSet::new();
+    if let Some(twice) = req.players.iter().find(|p| !seen.insert(p.player_id)) {
+        return refuse(format!("player {} is sent twice", twice.player_id));
+    }
+    weight_line(&req.weights)
+}
+
 /// Score a night. The rows are read as stored, and sized by `against` as they were that morning: what is
 /// judged is what every reader was told. A player it leaves out was told his line in a game like his others.
 /// `climbs`: the steps of each player's line (`steps::climbs`), when they were asked for. One it leaves out
@@ -335,14 +351,7 @@ pub fn score(
     against: &HashMap<i64, Against>,
     climbs: Option<&HashMap<i64, Climb>>,
 ) -> Result<ScoreAnswer, Refused> {
-    if req.game_date < req.as_of {
-        return refuse(format!("the night, {}, is before the morning, {}", req.game_date, req.as_of));
-    }
-    if req.players.len() > MAX_PLAYERS {
-        return refuse(format!("at most {MAX_PLAYERS} players a call"));
-    }
-    let weights: Line = weight_line(&req.weights)?;
-    let mut seen = HashSet::new();
+    let weights = check(req)?;
     let mut out = Score {
         points: Miss::default(),
         minutes: Miss::default(),
@@ -357,9 +366,6 @@ pub fn score(
     let mut after = [[0.0; FIGURES.len()]; STEPS.len()];
     let mut squared = after;
     for p in &req.players {
-        if !seen.insert(p.player_id) {
-            return refuse(format!("player {} is sent twice", p.player_id));
-        }
         let rates = stored_rates_on(&p.raw.rates, p.raw.near.as_ref(), req.as_of, req.game_date);
         let against = against.get(&p.player_id);
         let usual = price_stored(&p.raw.timeline, &p.line, &rates, req.game_date);

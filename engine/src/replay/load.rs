@@ -216,13 +216,17 @@ impl Rebuilt {
     }
 }
 
-/// The season's saved mornings, oldest first, each with the rows its run stored.
-pub async fn saved_mornings(client: &Client, season: &str) -> Result<Vec<SavedMorning>, LoadError> {
+/// The season's saved mornings, or those of `days`, oldest first, each with the rows its run stored.
+pub async fn saved_mornings(
+    client: &Client,
+    season: &str,
+    days: Option<&[NaiveDate]>,
+) -> Result<Vec<SavedMorning>, LoadError> {
     let rows = client
         .query(
             "SELECT as_of_date, notes = 'analyst', inputs, pipeline_run_id::text FROM nba.morning_inputs \
-             WHERE season = $1 ORDER BY as_of_date",
-            &[&season],
+             WHERE season = $1 AND ($2::date[] IS NULL OR as_of_date = ANY($2)) ORDER BY as_of_date",
+            &[&season, &days],
         )
         .await
         .map_err(db)?;

@@ -37,6 +37,7 @@ use crate::coefficients::Coefficients;
 use crate::compare::{first_difference, same};
 use crate::contract::{Basis, MorningRef, State};
 use crate::experiments::bundled_ideas;
+use crate::fit::trial::{trial, Trial, TrialRequest};
 use crate::fit::{refit, Refit, RefitRequest};
 use crate::load::{
     adopted_table, eastern, load_inputs, newest_stored, nights_told, stored_rows, LoadError, Stored, Weights,
@@ -334,6 +335,38 @@ impl Engine {
             refit(&seasons, &chances, &own, &live, &req.weights, threads)
         });
         work.await.map_err(|e| NoRefit::Unfit(format!("the refit failed: {e}")))?.map_err(NoRefit::Unfit)
+    }
+
+    /// A refit beside the numbers in force, on the nights since it was made (`fit::trial`): a few
+    /// seconds, most of them the reads. It takes its turn with the refits, on a connection of its own.
+    pub async fn trial(&self, req: TrialRequest, threads: usize) -> Result<Trial, NoRefit> {
+        let Some(settings) = &self.settings else {
+            return Err(NoRefit::Unread("this engine reads no database".into()));
+        };
+        let turn = self.refitting.clone().try_acquire_owned().map_err(|_| NoRefit::Busy)?;
+        let client = open(settings).await.map_err(NoRefit::Unread)?;
+        let reads = async {
+            let live = Weights::in_force(&client, &self.own).await?;
+            let season = replay::load::season(&client, &req.season, None).await?;
+            let saved = replay::load::saved_mornings(&client, &req.season, Some(&req.nights)).await?;
+            Ok::<_, LoadError>((live, season, saved))
+        };
+        let (live, season, saved) =
+            reads.await.map_err(|e| NoRefit::Unread(format!("the nights' reads failed: {e}")))?;
+        let refit = Weights::version(&client, &self.own, req.version).await;
+        let refit = refit.map_err(|e| NoRefit::Unfit(e.to_string()))?;
+        drop(client);
+        if refit.read.version == live.read.version {
+            return Err(NoRefit::Unfit(format!(
+                "model version {} is in force: there is nothing to hold it to",
+                req.version
+            )));
+        }
+        let work = tokio::task::spawn_blocking(move || {
+            let _turn = turn;
+            trial(&season, &saved, &live.read, &refit.read, &req.weights, threads)
+        });
+        work.await.map_err(|e| NoRefit::Unfit(format!("the trial failed: {e}")))?.map_err(NoRefit::Unfit)
     }
 
     /// The newest state, which every call is answered from.

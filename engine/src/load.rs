@@ -72,7 +72,8 @@ fn stat_columns() -> String {
 
 /// `2026-27` -> 2026.
 pub(crate) fn season_start(season: &str) -> Result<i32, LoadError> {
-    season.get(..4).and_then(|y| y.parse().ok()).ok_or_else(|| format!("not a season: {season}"))
+    let start = season.get(..4).and_then(|y| y.parse().ok());
+    start.filter(|start| season_label(*start) == season).ok_or_else(|| format!("not a season: {season}"))
 }
 
 /// 2025 -> `2025-26`.
@@ -687,6 +688,14 @@ impl Weights {
                 own.clone()
             }
         })
+    }
+
+    /// Version `id` of `nba.model_versions`, in force or not. An error when there is none, or it is no
+    /// refit of `own`.
+    pub async fn version(client: &Client, own: &Weights, id: i64) -> Result<Weights, LoadError> {
+        let row = client.query_opt("SELECT weights FROM nba.model_versions WHERE id = $1", &[&id]).await.map_err(db)?;
+        let doc: Value = row.ok_or_else(|| format!("there is no model version {id}"))?.get(0);
+        Ok(Weights { read: Coefficients::refitted(&own.doc, &doc, id)?, doc })
     }
 }
 
