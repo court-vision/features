@@ -6,6 +6,7 @@
 //!     replay seasons 2023-24..2025-26 ... --out idea.jsonl --against main.jsonl
 //!     replay try 2019-20..2026-27 --idea shorter-memory ...    # an idea from experiments/ideas.json, on the scoreboard
 //!     replay fit 2019-20..2026-27 --preseason C.json --weights W.json   # the numbers fitted again, and the gate
+//!     replay preseason --preseason C.json --weights W.json --out C.json   # the preseason projection's numbers fitted again
 //!     replay saved 2026-27                                     # every saved morning built again, and compared
 //!     replay saved 2026-27 --weights W.json --set ...          # and scored, on what was really known
 //!
@@ -20,7 +21,7 @@ use std::time::Instant;
 use engine::coefficients::Coefficients;
 use engine::contract::weight_line;
 use engine::experiments::{self, set, with, Figure, GroupMark, Idea, Mark, Tried, When};
-use engine::fit::{refit, Refit};
+use engine::fit::{preseason, refit, Refit};
 use engine::load::{adopted_table, StatusTable, Weights};
 use engine::preseason::CoefficientsDoc;
 use engine::replay::board::Replayed;
@@ -37,6 +38,9 @@ replay try FIRST..LAST [options]         try the ideas of experiments/ideas.json
                                          on the values the others pick
 replay fit FIRST..LAST [options]         fit the model's numbers again (engine::fit), each season
                                          scored on the ones the others ask for
+replay preseason [options]               fit the preseason projection's numbers again (engine::fit::preseason)
+                                         on every season's totals, once a year: --preseason is the file
+                                         in use, --out the new one, --weights what the scores count
 replay saved SEASON [options]            build each saved morning again and compare it with the rows
                                          that were stored; with --weights, score them too
 
@@ -67,6 +71,7 @@ enum What {
     Saved,
     Try,
     Fit,
+    Preseason,
 }
 
 struct Args {
@@ -82,9 +87,11 @@ impl Args {
             Some("saved") => What::Saved,
             Some("try") => What::Try,
             Some("fit") => What::Fit,
+            Some("preseason") => What::Preseason,
             _ => return Err(USAGE.into()),
         };
-        let seasons = seasons(&args.next().ok_or(USAGE)?)?;
+        // the preseason projection's numbers are fitted on every season there is
+        let seasons = if what == What::Preseason { Vec::new() } else { seasons(&args.next().ok_or(USAGE)?)? };
         let mut options: BTreeMap<String, Vec<String>> = BTreeMap::new();
         while let Some(name) = args.next() {
             let known = [
@@ -387,6 +394,30 @@ fn print_board(board: &[Mark], groups: &[GroupMark]) {
     }
 }
 
+/// The preseason projection's numbers fitted on every season stored, printed beside those in use.
+async fn fit_preseason(
+    held: &CoefficientsDoc,
+    points: &BTreeMap<String, f64>,
+    out: Option<&str>,
+) -> Result<(), String> {
+    let rows = load::history(&connect().await?, None).await?;
+    let found = preseason::fit(&rows, held, points, chrono::Utc::now())?;
+    let [first, last] = &found.fitted_on.seasons;
+    println!("{}: fitted on {} rows, {first} to {last}", found.version, found.fitted_on.rows);
+    let tested = found.backtest.held_out.join(", ");
+    println!("on {tested}, by a fit that saw none of them:");
+    println!("  {:<18}{:>14}{:>18}{:>24}", "", "points a game", "share of games", "order of the best 200");
+    for (name, scores) in
+        [("the projection", found.backtest.model), ("last season's line", found.backtest.last_season_line)]
+    {
+        println!("  {name:<18}{:>14}{:>18}{:>24}", scores.fpts_pg_mae, scores.games_mae, scores.points_rho_top200);
+    }
+    match out {
+        Some(path) => fs::write(path, preseason::text(&found)?).map_err(|e| format!("{path}: {e}")),
+        None => Ok(()),
+    }
+}
+
 /// Whether every saved morning asked about came out as it was stored; past seasons have none to hold to.
 async fn run(args: Args) -> Result<bool, String> {
     let own = Weights::bundled()?;
@@ -427,6 +458,15 @@ async fn run(args: Args) -> Result<bool, String> {
         }
         None => None,
     };
+    if args.what == What::Preseason {
+        if let Some(name) = args.options.keys().find(|k| !["--preseason", "--weights", "--out"].contains(&k.as_str())) {
+            return Err(format!("{name}: a fit of the preseason projection takes --preseason, --weights and --out"));
+        }
+        let held =
+            preseason.ok_or("name the file in use (--preseason): what was not fitted is carried over from it")?;
+        let weights = weights.ok_or("name the weights to score on (--weights)")?;
+        return fit_preseason(&held, &weights, args.one("--out")).await.map(|()| true);
+    }
     let at = match args.one("--at").unwrap_or("morning") {
         "morning" => At::Morning,
         "evening" => At::Evening,

@@ -196,10 +196,8 @@ knows basketball and never fantasy: a league's scoring reaches it only as weight
 rosters, seats, replacement level and every rule about what a decision costs stay with the caller. The
 optimizer may depend on the engine, never the reverse.
 
-**Step 1:** the data platform's morning projection (its Python live model, which since step 6c of
-"Facts in Python, processing in Rust" is kept outside that service in `fits/live_projection_model.py`;
-the notes in `services/live_notes.py` and `services/live_projection_inputs.py`, and the rows
-`pipelines/live_projection.py` stores) ported to Rust, and the contract's types settled.
+**Step 1:** the data platform's morning projection, a Python model there until Dec 2026, ported to Rust,
+and the contract's types settled. This is the only copy of the model now.
 
 **Step 2 (in shadow):** the engine reads Postgres and is served. For the newest `cv_live` snapshot the
 data platform stored (a morning's build, or a rebuild after a note or the analyst's run) it reads that
@@ -237,8 +235,8 @@ check on the port, not a gate. The backend prices from the engine whenever it an
 older than the stored snapshot's.
 
 **How sure a chance to play is (`model::play_chances`, `load::read_feed`):** the curves behind it are a
-regular's, by how many games in a row he has just missed. Three things are laid over them, all fitted by
-the data platform (`fits/live_projection_chances.py`) on five seasons of the NBA's injury reports. A
+regular's, by how many games in a row he has just missed. Three things are laid over them, all fitted on
+five seasons of the NBA's injury reports. A
 player down the bench plays a share of a regular's games (`play_share`). And each verdict of the injury
 feed is read for the one game it is about: an "out" of the last game does not rule him out of the next,
 it says he was listed, and his next game's chance is then what players with that word behind them went on
@@ -286,14 +284,12 @@ usually plays (a player off the bench loses more to a short absence, because for
 often his coach's choice). A player who has not played this season has sizes of his own. While he is out
 nobody knows which game is his first back, so each game ahead is short by every return the chances to
 play allow, weighed by how likely it is; a known return date is one the chances already hold. A note on
-his minutes replaces the ramped ones. The sizes are `minutes.return` in the coefficients, fitted by the
-data platform (`fits/live_projection_returns.py`); a file without them takes nothing off. `role.short_next`
+his minutes replaces the ramped ones. The sizes are `minutes.return` in the coefficients; a file without
+them takes nothing off. `role.short_next`
 in `/v1/players/{id}/explain` is the share his next game is short of.
 
-**A morning built to order (step 6a of "Facts in Python, processing in Rust"):** two routes for the
-data platform, so that the morning it stores is the engine's own instead of one built by its Python
-model. They are here first: nothing calls them until the data platform's side of the step is live,
-and until then it still builds and stores its own. `POST /v1/morning` reads what the tables hold when
+**A morning built to order:** two routes for the data platform, which has no model of its own, so the
+morning it stores is the engine's. `POST /v1/morning` reads what the tables hold when
 it is asked (the reads the engine's own state is made from) and answers with every player's row for
 the day it names, on the notes written by hand, with the analyst's under them, or both from the one
 read: the rows the morning pipeline stores under `cv_live` and the analyst as its pair.
@@ -441,9 +437,7 @@ answers with `reading`: every player the model holds (the team it projects him u
 established minutes a game, the minutes of his last five games, how many of his team's games he has
 missed in a row, whether he is yet to play), each team's regulars, and the games each team has left.
 It is the season before any note, so it is the same whichever builds are asked for. The data
-platform's analyst makes its screen and its reads' packets from it, and until this step worked it out
-with a Python copy of the model, the last place a model ran in that service. Left out, nothing is
-added: the morning pipeline's answer is byte for byte what it was.
+platform's analyst makes its screen and its reads' packets from it. Left out, nothing is added.
 
 A reading agrees with itself, and the data platform refuses a morning whose reading does not: a
 player is read once; a regular is listed once, under the team his own record names, with the same
@@ -451,24 +445,28 @@ absence and the same usual minutes as that record (to the last bit, or the one b
 regular yet to play); and a player a build expects to play is on a team with a game left. The corpus
 test holds every recorded morning to that.
 
-The Python copy itself is not deleted. The offline coefficient fits measure the model by running it,
-and fitting stays in Python, so the copy moved out of the data platform's service into a folder its
-image does not carry (`fits/` there). It publishes nothing; what holds it to this crate is the parity
-below, which is therefore never frozen: a rule changed here is changed in the copy with it, and the
-corpus and the leagues are recorded again.
-
 **The preseason projection (step 6b of "Facts in Python, processing in Rust"):** `POST /v1/preseason`
-works out the line and the games expected of every rostered player for the season ahead, the model
-the data platform ran in Python until this step (kept there as `fits/projection_model.py`): three seasons
+works out the line and the games expected of every rostered player for the season ahead: three seasons
 of history aged through the fitted curve and regressed toward the player's role, blended with ESPN's
 projection, with the curated adjustments applied last. Unlike a morning it reads nothing. The data
 platform sends the facts it read (the seasons, ESPN's line, the adjustments resolved to numbers, who
-is in the league now) and the coefficients it fitted, so a refit is a new file there and never a
-change here. The answer is every player's line at each stage, unrounded, and the rostered players
-there is nothing to project from, so a caller can tell a whole answer from a part of one. It is here
-first: nothing calls it until the data platform's side of the step is live. From then the preseason
-pipeline (Aug 15 to Oct 31) stores the final lines under `cv`, and the projections editor, which is
-open all year, shows the stages and tries an adjustment by asking again with it in place.
+is in the league now) and the coefficients, which are its file (`static/cv_projection_coefficients.json`
+there), so new ones are a change there and never here. The answer is every player's line at each stage,
+unrounded, and the rostered players there is nothing to project from, so a caller can tell a whole
+answer from a part of one. The preseason pipeline (Aug 15 to Oct 31) stores the final lines under `cv`,
+and the projections editor, which is open all year, shows the stages and tries an adjustment by asking
+again with it in place.
+
+Its numbers are fitted once a year, by hand, when the season's totals are in `nba.player_history`
+(`engine/src/fit/preseason.rs` says what is fitted and what was chosen). On a local copy of the tables
+(`scripts/pull_replay_db.py` in the data platform makes one):
+
+```bash
+cd engine
+export DATABASE_URL=postgresql://localhost/cv_replay
+C=../../data-platform/static/cv_projection_coefficients.json
+cargo run --release --bin replay -- preseason --preseason $C --weights points.json --out $C
+```
 
 With `"owed": true` a `lines` night also names, teammate by teammate, the minutes each regular's expected
 absence adds to the player's (`owed`), and his minutes with every regular available
@@ -520,55 +518,61 @@ with no position (so his minutes count as before). The lift is `position_lift` i
 | `compare` | Two stored rows compared as their JSON numbers |
 | `pyfloat` | Python's float sum (compensated in 3.12), `round` and `min`/`max`, so the numbers match to the bit |
 
-**Parity.** `tests/corpus.rs` replays every morning in `tests/corpus/`, priced by the data platform's
-own code (`scripts/dump_engine_corpus.py` there): seeded seasons on the NBA's real schedules, with
-injuries, trades, late signings, verdicts and notes of every kind, from the second day of a season to
-the day after its last game, under the fitted coefficients and with their switches off. Every player's
-stored row must be the same, and his unrounded expected games, minutes and line the same float to the
-last bit. Real mornings are compared in the shadow deploy (step 2).
+**The recorded answers.** `tests/corpus.rs` prices every morning in `tests/corpus/` again: seeded seasons
+on the NBA's real schedules, with injuries, trades, late signings, verdicts and notes of every kind,
+from the second day of a season to the day after its last game. Every player's stored row must be the
+one recorded, and his unrounded expected games, minutes and line the same float to the last bit. 25 of
+the 29 mornings were recorded from the Python model this was ported from, on two older coefficient files,
+so they still say the port is right. The four on `whole` are the engine's own: that file has the
+opponent and a player's newest games in it, and they hold his next night too, priced for who it is
+against. What a price is meant to do is said apart, in `tests/rules.rs`: the model's rules, each on a
+season small enough to check on paper.
 
 The same mornings are saved and read back (`replay::saved`), and built again they give the same rows.
+The season as the model reads it (`reading`) is held on them as well: his team, games, streak and his
+team's games left must be the recorded row's, his last minutes the box scores', and nobody established
+at twenty minutes may be missing from his team's regulars.
 
-The preseason projection is held the same way: `tests/preseason.rs` asks for every league in
-`tests/preseason/leagues.json.gz`, 15 made-up leagues (veterans, rookies ESPN alone projects, players
-ESPN skips, retired players, the short seasons, adjustments of every kind, coefficients with their
-parts switched off) answered by the data platform's Python model (`tests/preseason/gen.py` records
-them), and every figure of every stage must be the same float to the last bit. The Python model stays
-(step 6c moved it out of the data platform's service, into `fits/` there, for the offline fits), so
-the leagues are recorded again whenever the model changes, as the corpus is.
-
-The season as the model reads it (`reading`) is held on the same mornings: every figure the Python
-recorded of a player's season (his team, games, streak, his team's games left) must be the reading's,
-his last minutes must be the box scores', and nobody established at twenty minutes may be missing
-from his team's regulars.
+`tests/preseason.rs` does the same for the preseason projection, on 15 made-up leagues (veterans, rookies
+ESPN alone projects, players ESPN skips, retired players, the short seasons, adjustments of every kind,
+coefficients with their parts switched off), and for the fit of its numbers, on the made-up totals of 12
+seasons.
 
 ```bash
 cd engine
-cargo test --release -- --nocapture     # prints each morning's players and build time
+cargo test --release -- --nocapture     # prints each morning's players and time
 ```
 
-The Postgres reads have their own check, against a local database the data platform seeded and stored
-a morning in (`scripts/engine_db_check.py` there; it refuses any database that is not on localhost):
+A change that is not meant to move a price moves none of these. After one that is, write the answers down
+again and commit them with it. The recorder says how many players moved on each morning, which belongs
+in the pull request:
 
 ```bash
-cd data-platform
-DATABASE_URL=postgresql://postgres@localhost:5432/cv python scripts/engine_db_check.py 45   # a day of the season
-cd ../features/engine
-ENGINE_TEST_DATABASE_URL="host=localhost user=postgres dbname=cv" \
+cargo test --release --test corpus record -- --ignored --nocapture
+cargo test --release --test preseason record -- --ignored --nocapture
+```
+
+New coefficients alone move none: the mornings name their own (`tests/corpus/coefficients.json`). A new
+part of the model needs mornings of its own. Add its file there under a new name and a copy of a few lines
+of `mornings.jsonl.gz` that name it, with `expected` empty and `"nights": true`, then record.
+
+How each number was fitted the first time is in the `_fit` blocks of the coefficients and, as code, in the
+data platform's history: `fits/` and `scripts/fit_live_projection.py` as of commit `8b4fa50`. Now
+`engine/src/fit/` fits them all.
+
+The Postgres reads have their own check, against a local database the data platform fills with one of
+these seasons and stores a morning in. Its script does that the way the morning's run does, by asking an
+engine for it, so a server has to run on the same database. It refuses any database that is not on
+localhost:
+
+```bash
+createdb cv_engine                      # then the backend's migrations, on it
+export DATABASE_URL=postgresql://postgres@localhost:5432/cv_engine FEATURES_TOKEN=local
+PORT=8080 cargo run --release --manifest-path optimizer/Cargo.toml     # leave it running
+cd ../data-platform && FEATURES_SERVER_ENDPOINT=http://localhost:8080 \
+  python scripts/engine_db_check.py ../features/engine/tests/corpus
+cd ../features/engine && ENGINE_TEST_DATABASE_URL=$DATABASE_URL \
   cargo test --release --test postgres -- --ignored --nocapture
-```
-
-A new coefficients file goes to the data platform's `static/live_projection_coefficients.json` too, in the same
-change, for as long as its Python copy of the model is kept in step. Keep the `opponent`, `opponent_fit` and
-`form_fit` blocks and the two form numbers of `near_rates` here: that copy knows nothing of an opponent or of
-form, so its file has none of them (tests here ask for them).
-
-To refresh the corpus after a change to the model (here and in the data platform's Python copy, together),
-run the dump from the data platform under Python 3.12 and commit the new files with the matching Rust change:
-
-```bash
-cd data-platform
-python scripts/dump_engine_corpus.py ../features/engine/tests/corpus/
 ```
 
 ### A game's win chance (`engine/src/game_chance.rs`)

@@ -1,9 +1,6 @@
-//! The preseason projection, built to order for the data platform (step 6b of "Facts in Python,
-//! processing in Rust"): a line per game and the games expected of every rostered player for the
-//! season ahead. Until the step the data platform worked it out with its own Python model (kept
-//! there since step 6c as `fits/projection_model.py`, outside the service, for the offline fits).
-//! This is that model rule for rule, and its numbers to the last bit (`tests/preseason.rs`), so
-//! nothing stored moves when the data platform asks here instead.
+//! The preseason projection, built to order for the data platform: a line per game and the games
+//! expected of every rostered player for the season ahead. It was a Python model there once, and these
+//! are that model's numbers to the last bit on the leagues recorded from it (`tests/preseason.rs`).
 //!
 //! It reads nothing. The data platform sends the facts it read (three seasons of history, ESPN's
 //! line, the live adjustments already resolved to numbers, who is in the league now) with the
@@ -35,10 +32,8 @@
 //! playmaking stats together, `rates` scales single stats, `games` sets games, and
 //! `games_available` (the games his team plays from his return date on) caps them.
 //!
-//! The fits stay in Python (`scripts/fit_cv_projection.py`): retuning a number is a new
-//! coefficients file in the data platform, which travels in every request, never a change here.
-//! A fit measures the Python copy of this model by running it, so a rule changed here is changed
-//! in the copy with it, and the recorded leagues (`tests/preseason/gen.py`) are remade.
+//! Its numbers are fitted once a year (`fit::preseason`, run as `replay preseason`): retuning them is
+//! a new coefficients file in the data platform, which travels in every request, never a change here.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -53,7 +48,7 @@ use crate::pyfloat;
 /// first twelve; `oreb` and `dreb` feed the role cells.
 pub const RATE_KEYS: [&str; RATES] =
     ["pts", "reb", "ast", "stl", "blk", "tov", "fgm", "fga", "fg3m", "fg3a", "ftm", "fta", "oreb", "dreb"];
-const RATES: usize = 14;
+pub(crate) const RATES: usize = 14;
 /// How many of them a line holds once ESPN's is all there is.
 pub const LINE_KEYS: usize = 12;
 const AST: usize = 2;
@@ -63,7 +58,7 @@ const OREB: usize = 12;
 const DD2: &str = "dd2";
 const TD3: &str = "td3";
 /// The curve's minutes delta sits beside the rate factors under this name.
-const MPG: &str = "MPG";
+pub(crate) const MPG: &str = "MPG";
 /// What a usage adjustment scales: scoring and playmaking, makes with attempts.
 const USAGE_KEYS: [usize; 9] = [0, 6, 7, 8, 9, 10, 11, 2, 5];
 
@@ -73,7 +68,7 @@ const MAX_MPG: f64 = 38.0;
 const MIN_GAMES_FRACTION: f64 = 0.05;
 const MAX_GAMES_FRACTION: f64 = 0.98;
 /// The age the curve and the games model take for a player whose age is not known.
-const UNKNOWN_AGE: f64 = 27.0;
+pub(crate) const UNKNOWN_AGE: f64 = 27.0;
 
 /// The largest figure a request may carry, either way. Past it sums stop being exact long before
 /// they stop being finite, and nothing a season holds comes near.
@@ -89,7 +84,7 @@ const MAX_KEY_LEN: usize = 32;
 const MAX_COEFFICIENTS: usize = 64;
 
 /// The games a season had: the two COVID seasons were short.
-fn season_games(start: i32) -> f64 {
+pub(crate) fn season_games(start: i32) -> f64 {
     match start {
         2019 => 71.0,
         2020 => 72.0,
@@ -187,23 +182,23 @@ pub struct PreseasonRequest {
 // ---- the request, checked -----------------------------------------------------------------
 
 #[derive(Clone, Debug)]
-struct Season {
-    season: i32,
-    gp: u32,
-    minutes: f64,
-    totals: [f64; RATES],
+pub(crate) struct Season {
+    pub(crate) season: i32,
+    pub(crate) gp: u32,
+    pub(crate) minutes: f64,
+    pub(crate) totals: [f64; RATES],
     dd2: f64,
     td3: f64,
-    age: Option<f64>,
-    from_year: Option<i32>,
+    pub(crate) age: Option<f64>,
+    pub(crate) from_year: Option<i32>,
 }
 
 impl Season {
-    fn games_fraction(&self) -> f64 {
+    pub(crate) fn games_fraction(&self) -> f64 {
         pyfloat::min(f64::from(self.gp) / season_games(self.season), 1.0)
     }
 
-    fn mpg(&self) -> f64 {
+    pub(crate) fn mpg(&self) -> f64 {
         if self.gp == 0 {
             0.0
         } else {
@@ -219,7 +214,7 @@ struct Step {
 }
 
 #[derive(Clone, Debug)]
-struct Coefficients {
+pub(crate) struct Coefficients {
     version: String,
     curve: HashMap<String, Step>,
     gp_beta: Vec<f64>,
@@ -305,7 +300,7 @@ fn line_index(key: &str) -> Option<usize> {
     rate_index(key).filter(|&k| k < LINE_KEYS)
 }
 
-fn read_coefficients(doc: &CoefficientsDoc) -> Result<Coefficients, Refused> {
+pub(crate) fn read_coefficients(doc: &CoefficientsDoc) -> Result<Coefficients, Refused> {
     if doc.version.len() > 4 * MAX_KEY_LEN {
         return refused("coefficients: the version is longer than any version");
     }
@@ -358,7 +353,7 @@ fn read_coefficients(doc: &CoefficientsDoc) -> Result<Coefficients, Refused> {
     })
 }
 
-fn read_season(row: &HistoryRow) -> Result<Season, Refused> {
+pub(crate) fn read_season(row: &HistoryRow) -> Result<Season, Refused> {
     let who = || format!("history of player {} in {}", row.player_id, row.season);
     figure(f64::from(row.gp), || format!("{}: gp", who()))?;
     let mut totals = [0.0; RATES];
@@ -510,7 +505,7 @@ impl Projection {
 
 /// The curve bucket for the season a player is moving into: experience for the first three
 /// seasons (`exp1` is the second season), age after.
-fn bucket(exp: Option<i64>, age: Option<f64>) -> String {
+pub(crate) fn bucket(exp: Option<i64>, age: Option<f64>) -> String {
     if let Some(exp) = exp.filter(|&exp| exp <= 3) {
         return format!("exp{}", exp.max(1));
     }
@@ -527,8 +522,8 @@ fn chain(row: &Season, target: i32, curve: &HashMap<String, Step>) -> ([f64; RAT
         let exp = row.from_year.map(|from| i64::from(year) - i64::from(from));
         let age = row.age.map(|age| age + f64::from(year - row.season));
         if let Some(step) = curve.get(&bucket(exp, age)) {
-            for k in 0..RATES {
-                factors[k] *= step.factors[k];
+            for (factor, by) in factors.iter_mut().zip(step.factors) {
+                *factor *= by;
             }
             delta += step.mpg;
         }
@@ -536,11 +531,11 @@ fn chain(row: &Season, target: i32, curve: &HashMap<String, Step>) -> ([f64; RAT
     (factors, delta)
 }
 
-type Cell = (usize, usize);
-type Window<'a> = IndexMap<i64, Vec<&'a Season>>;
+pub(crate) type Cell = (usize, usize);
+pub(crate) type Window<'a> = IndexMap<i64, Vec<&'a Season>>;
 
 /// Each player's (bigness, playmaking) quartile over his window's totals.
-fn role_cells(window: &Window) -> HashMap<i64, Cell> {
+pub(crate) fn role_cells(window: &Window) -> HashMap<i64, Cell> {
     let mut bigs = Vec::with_capacity(window.len());
     let mut makers = Vec::with_capacity(window.len());
     for (&pid, rows) in window {
@@ -562,7 +557,7 @@ fn role_cells(window: &Window) -> HashMap<i64, Cell> {
 
 /// Per-minute rates and minutes per game of a group of players.
 #[derive(Clone, Debug)]
-struct Mean {
+pub(crate) struct Mean {
     rates: [f64; RATES],
     mpg: f64,
 }
@@ -591,7 +586,7 @@ impl Sums {
 }
 
 /// The mean of each role cell, and of the league, in season `last`.
-fn cell_means(window: &Window, cells: &HashMap<i64, Cell>, last: i32) -> (HashMap<Cell, Mean>, Mean) {
+pub(crate) fn cell_means(window: &Window, cells: &HashMap<i64, Cell>, last: i32) -> (HashMap<Cell, Mean>, Mean) {
     let mut sums: HashMap<Cell, Sums> = HashMap::new();
     let mut total = Sums::default();
     for (pid, rows) in window {
@@ -633,7 +628,7 @@ fn games_fraction(rows: &[&Season], target: i32, age: Option<f64>, c: &Coefficie
 
 /// The history-only projection of one player from his seasons in the window. None when the
 /// weights give his seasons no evidence at all, which takes a zero weight and no regression.
-fn statistical_line(rows: &[&Season], target: i32, c: &Coefficients, cell: &Mean) -> Option<Projection> {
+pub(crate) fn statistical_line(rows: &[&Season], target: i32, c: &Coefficients, cell: &Mean) -> Option<Projection> {
     let mut weighted_minutes = 0.0;
     let mut rate_sums = [0.0; RATES];
     let mut games_weight = 0.0;
@@ -726,10 +721,10 @@ fn blend(stat: Option<Projection>, espn: Option<&Espn>, weight: f64, rookie_game
     };
     let minutes = weight * espn_minutes + (1.0 - weight) * stat.minutes;
     let mut per_game = [0.0; RATES];
-    for k in 0..RATES {
+    for (k, stat_a_game) in per_game.iter_mut().enumerate() {
         let own = stat.per_game[k] / stat.minutes;
         let rate = if k < LINE_KEYS { weight * (espn.per_game[k] / espn_minutes) + (1.0 - weight) * own } else { own };
-        per_game[k] = rate * minutes;
+        *stat_a_game = rate * minutes;
     }
     Some(Projection {
         minutes,
@@ -1007,7 +1002,7 @@ mod tests {
     }
 
     #[test]
-    fn a_year_no_season_starts_in_is_read_as_the_python_read_it() {
+    fn a_year_no_season_starts_in_is_no_part_of_his_window() {
         let espn = json!([{"player_id": 1641705, "per_game": {"pts": 24.0}, "minutes": 30.0, "games": 60.0}]);
         // a season outside the three before the target is no part of his window, whatever it says
         for season in [3000, 2022, 2026, 0, i32::MIN, i32::MAX] {

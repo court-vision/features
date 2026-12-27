@@ -1,7 +1,4 @@
-//! A morning built to order, for the data platform (step 6a of "Facts in Python, processing in
-//! Rust"). Before the step the data platform builds each morning's projection with its own Python
-//! model and the engine builds the same morning beside it. With its side of the step live it asks
-//! here instead:
+//! A morning built to order, for the data platform, which has no model of its own:
 //!
 //! - `morning`: every player's row for a day it names, as `nba.player_projections` stores it. The
 //!   morning pipeline stores them under `cv_live`. The analyst stores a pair, the same read built
@@ -9,10 +6,9 @@
 //! - `tried`: one player as he stands and as a note would leave him, for the projections editor's
 //!   preview. Nothing is stored.
 //!
-//! Since step 6c a morning can also answer with the season as the model reads it (`Reading`: what
-//! each player usually plays, how many of his team's games he has missed in a row, each team's
-//! regulars, the games it has left). The data platform's analyst shows a read those, and until the
-//! step built them with its own copy of the model.
+//! A morning can also answer with the season as the model reads it (`Reading`: what each player usually
+//! plays, how many of his team's games he has missed in a row, each team's regulars, the games it has
+//! left), which the data platform's analyst shows a read.
 //!
 //! Both are built from what the tables hold when asked, and neither touches the state the service
 //! answers its other calls from: the data platform stores what it gets, and a stored snapshot

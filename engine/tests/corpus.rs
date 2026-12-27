@@ -1,28 +1,35 @@
-//! Parity with the data platform's live projection: every morning in `corpus/mornings.jsonl.gz` was
-//! priced by the Python pipeline's own code (recorded by data-platform's
-//! `scripts/dump_engine_corpus.py`), and the engine must store the same row for every player.
+//! Every morning in `corpus/mornings.jsonl.gz`, priced again: the engine must answer each with the rows
+//! the file has. The seasons are made up, on the NBA's real schedules.
+//!
+//! The first of them were priced by the Python model the engine was ported from, before that copy was
+//! deleted, so they also say the port is right. They are on two older coefficient files (`live`,
+//! `flat`); the mornings on `whole`, which has the opponent and a player's last few games in it, are
+//! the engine's own.
 //!
 //! A row matches when every field is the same, numbers compared as numbers (Postgres reads `0` and
 //! `0.0` alike). Beside the rows, each player's unrounded expected games, minutes and line must be
-//! the same float to the last bit.
+//! the same float to the last bit, and so must his next night on the mornings recorded with one.
 //!
-//! `cargo test --release --test corpus -- --nocapture` prints each morning's count and time.
+//! `cargo test --release --test corpus -- --nocapture` prints each morning's count and time. After a
+//! change to the model that is meant to move prices, `cargo test --release --test corpus record --
+//! --ignored --nocapture` writes the answers down again and says how many moved.
 //!
 //! The same mornings stand in for the database under a morning built to order (`engine::morning`,
-//! step 6a): the builds it answers with are that parity build and the one on the notes by hand
-//! alone, and a note tried on a player prices him as the morning would with the note saved.
+//! step 6a): the builds it answers with are that build and the one on the notes by hand alone, and a
+//! note tried on a player prices him as the morning would with the note saved.
+
+mod common;
 
 use std::collections::{HashMap, HashSet};
-use std::io::{BufRead, BufReader, Read};
 use std::time::Instant;
 
 use chrono::{NaiveDate, NaiveDateTime};
-use flate2::read::GzDecoder;
 use indexmap::IndexMap;
-use serde_json::Value;
+use serde_json::{json, Value};
 
 use engine::coefficients::Coefficients;
-use engine::compare::{first_difference, same};
+use engine::compare::first_difference;
+use engine::contract::{Game, State};
 use engine::model::{Availability, BoxLine, Line, Prior, Word};
 use engine::morning::{morning, tried, Notes, Side, TriedNote};
 use engine::notes::Note;
@@ -30,13 +37,7 @@ use engine::replay::load::SavedMorning;
 use engine::replay::saved::Saved;
 use engine::snapshot::{build, build_rows, noted, Inputs};
 
-const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/corpus");
-
-fn gz(name: &str) -> String {
-    let mut out = String::new();
-    GzDecoder::new(std::fs::File::open(format!("{DIR}/{name}")).unwrap()).read_to_string(&mut out).unwrap();
-    out
-}
+const MORNINGS: &str = "corpus/mornings.jsonl.gz";
 
 fn day(v: &Value) -> NaiveDate {
     v.as_str().unwrap().parse().unwrap()
@@ -68,7 +69,7 @@ struct Season {
 }
 
 fn season(name: &str) -> Season {
-    let doc: Value = serde_json::from_str(&gz(&format!("season_{name}.json.gz"))).unwrap();
+    let doc: Value = serde_json::from_str(&common::read(&format!("corpus/season_{name}.json.gz"))).unwrap();
     let lines = doc["lines"]
         .as_array()
         .unwrap()
@@ -199,76 +200,117 @@ fn inputs(case: &Value, s: &Season) -> Inputs {
 
 /// The coefficients the mornings were priced with, by name.
 fn coefficients() -> HashMap<String, Coefficients> {
-    let docs: Value =
-        serde_json::from_str(&std::fs::read_to_string(format!("{DIR}/coefficients.json")).unwrap()).unwrap();
+    let docs: Value = serde_json::from_str(include_str!("corpus/coefficients.json")).unwrap();
     docs.as_object().unwrap().iter().map(|(name, doc)| (name.clone(), Coefficients::from_json(doc).unwrap())).collect()
 }
 
-/// Every recorded morning, as the Python wrote it down.
+/// Every recorded morning.
 fn cases() -> Vec<Value> {
-    BufReader::new(gz("mornings.jsonl.gz").as_bytes())
-        .lines()
-        .map(|raw| serde_json::from_str(&raw.unwrap()).unwrap())
-        .collect()
+    common::read(MORNINGS).lines().map(|raw| serde_json::from_str(raw).unwrap()).collect()
+}
+
+/// A morning answered as the file keeps it, player by player: his row as it is stored, and his games,
+/// minutes and line unrounded. With `nights`, his team's next one too, priced as every call prices it.
+fn answered(inputs: &Inputs, coeffs: &Coefficients, nights: bool) -> Vec<Value> {
+    let built = build(inputs, coeffs);
+    let rows = build_rows(inputs, &built, coeffs);
+    let mut answers: Vec<Value> = rows
+        .iter()
+        .map(|row| {
+            let p = &built.projections[&row.player];
+            let exact = json!({ "games": p.games, "minutes": p.minutes, "per_game": p.per_game });
+            json!({ "row": row, "exact": exact })
+        })
+        .collect();
+    if nights {
+        let games: Vec<Game> = inputs.games.iter().filter(|g| g.0 >= inputs.as_of).cloned().collect();
+        let state = State::new(1, inputs.as_of.into(), inputs, built, coeffs, &games);
+        for (row, answer) in rows.iter().zip(&mut answers) {
+            let next = row.raw.team.as_ref().and_then(|team| state.nights.get(team)?.first().copied());
+            answer["night"] = next.map_or(Value::Null, |day| {
+                let priced = state.priced_on(row.player, day).unwrap();
+                json!({ "day": day, "chance": priced.chance, "minutes": priced.minutes, "line": priced.line })
+            });
+        }
+    }
+    answers
+}
+
+/// Where a player's answer differs from the one recorded.
+fn moved(ours: &Value, recorded: &Value) -> Option<String> {
+    first_difference("row", &recorded["row"], &ours["row"]).or_else(|| {
+        // to the bit, so a -0.0 against a 0.0 counts
+        ["exact", "night"].into_iter().find_map(|part| common::first_difference(part, &ours[part], &recorded[part]))
+    })
+}
+
+/// Every case with what the engine answers it with now.
+fn answers() -> impl Iterator<Item = (Value, Vec<Value>)> {
+    let coeffs = coefficients();
+    let mut seasons: HashMap<String, Season> = HashMap::new();
+    cases().into_iter().map(move |case| {
+        let s = seasons.entry(case["season"].as_str().unwrap().to_string()).or_insert_with_key(|k| season(k));
+        let coeffs = &coeffs[case["coefficients"].as_str().unwrap()];
+        let inputs = inputs(&case, s);
+        let started = Instant::now();
+        let ours = answered(&inputs, coeffs, case["nights"] == true);
+        let took = started.elapsed().as_secs_f64() * 1e3;
+        println!("{}: {} players in {took:.1} ms", case["name"].as_str().unwrap(), ours.len());
+        (case, ours)
+    })
+}
+
+/// The players in the order they are answered.
+fn order(answers: &[Value]) -> Vec<i64> {
+    answers.iter().map(|a| a["row"]["player"].as_i64().unwrap()).collect()
 }
 
 #[test]
 fn every_player_matches_on_every_morning() {
-    let coeffs = coefficients();
-    let mut seasons: HashMap<String, Season> = HashMap::new();
-
-    let (mut mornings, mut players, mut differ) = (0, 0, 0);
-    let mut report: Vec<String> = Vec::new();
-    for case in cases() {
+    let (mut mornings, mut players, mut nights) = (0, 0, 0);
+    let mut differ: Vec<String> = Vec::new();
+    for (case, ours) in answers() {
         let name = case["name"].as_str().unwrap();
-        let s = seasons.entry(case["season"].as_str().unwrap().to_string()).or_insert_with_key(|k| season(k));
-        let coeffs = &coeffs[case["coefficients"].as_str().unwrap()];
-        let inputs = inputs(&case, s);
-
-        let started = Instant::now();
-        let built = build(&inputs, coeffs);
-        let rows = build_rows(&inputs, &built, coeffs);
-        let took = started.elapsed();
-
-        let expected = case["expected"].as_array().unwrap();
-        let want: Vec<i64> = expected.iter().map(|e| e["row"]["player"].as_i64().unwrap()).collect();
-        let got: Vec<i64> = rows.iter().map(|r| r.player).collect();
-        assert_eq!(want, got, "{name}: not the same players in the same order");
-
-        let mut here = 0;
-        for (e, row) in expected.iter().zip(&rows) {
-            let ours = serde_json::to_value(row).unwrap();
-            let p = &built.projections[&row.player];
-            let exact = &e["exact"];
-            // to the bit, so a -0.0 against a 0.0 counts
-            let bit = |v: &serde_json::Value, x: f64| v.as_f64().map(f64::to_bits) == Some(x.to_bits());
-            let bits = bit(&exact["games"], p.games)
-                && bit(&exact["minutes"], p.minutes)
-                && exact["per_game"].as_array().unwrap().iter().zip(p.per_game).all(|(v, x)| bit(v, x));
-            if !same(&e["row"], &ours) || !bits {
-                here += 1;
-                if report.len() < 20 {
-                    let why = first_difference("row", &e["row"], &ours).unwrap_or_else(|| {
-                        format!(
-                            "unrounded: python games {} minutes {} per_game {}; rust games {} minutes {} per_game {:?}",
-                            exact["games"], exact["minutes"], exact["per_game"], p.games, p.minutes, p.per_game
-                        )
-                    });
-                    report.push(format!("{name} player {}: {why}", row.player));
-                }
-            }
+        let recorded = case["expected"].as_array().unwrap();
+        assert_eq!(order(recorded), order(&ours), "{name}: not the same players in the same order");
+        for (ours, recorded) in ours.iter().zip(recorded) {
+            differ.extend(moved(ours, recorded).map(|why| format!("{name} player {}: {why}", ours["row"]["player"])));
+            nights += usize::from(recorded["night"].is_object());
         }
-        println!("{name}: {} players, {here} differ, built in {:.1} ms", rows.len(), took.as_secs_f64() * 1e3);
         mornings += 1;
-        players += rows.len();
-        differ += here;
+        players += ours.len();
     }
-    println!("{mornings} mornings, {players} player snapshots, {differ} differ");
-    for line in &report {
+    println!("{mornings} mornings, {players} player snapshots, {nights} nights, {} differ", differ.len());
+    for line in differ.iter().take(20) {
         println!("  {line}");
     }
-    assert!(mornings > 0, "the corpus is empty");
-    assert_eq!(differ, 0, "{differ} of {players} player snapshots differ from the Python's");
+    assert!(mornings > 0 && nights > 0, "the corpus is empty");
+    assert_eq!(differ.len(), 0, "of {players} player snapshots, not as recorded");
+}
+
+/// Not a check: writes the engine's answers of today in the place of the recorded ones, after a change
+/// that is meant to move them. A morning whose answers all stand keeps the ones it has.
+#[test]
+#[ignore = "writes corpus/mornings.jsonl.gz"]
+fn record() {
+    let (mut text, mut all) = (String::new(), 0);
+    for (mut case, ours) in answers() {
+        let recorded = case["expected"].as_array().unwrap();
+        let changed = if order(recorded) == order(&ours) {
+            ours.iter().zip(recorded).filter(|(ours, recorded)| moved(ours, recorded).is_some()).count()
+        } else {
+            ours.len()
+        };
+        println!("  {changed} moved");
+        if changed > 0 {
+            case["expected"] = Value::Array(ours);
+        }
+        text += &format!("{case}\n");
+        all += changed;
+    }
+    if all > 0 {
+        common::write(MORNINGS, &text);
+    }
 }
 
 // ---- a morning built to order (step 6a) -----------------------------------------------------------
@@ -281,7 +323,7 @@ fn recorded(name: &str) -> (Inputs, Coefficients) {
 }
 
 #[test]
-fn a_morning_built_to_order_is_the_parity_build_and_the_one_by_hand() {
+fn a_morning_built_to_order_is_the_recorded_build_and_the_one_by_hand() {
     let coeffs = coefficients();
     let mut seasons: HashMap<String, Season> = HashMap::new();
     // mornings the analyst's notes moved a row on
@@ -295,7 +337,7 @@ fn a_morning_built_to_order_is_the_parity_build_and_the_one_by_hand() {
         let answer = morning(&inputs, coeffs, &[Notes::Analyst, Notes::Hand], false);
         let analyst = answer.builds.analyst.as_ref().expect("the build with the analyst's notes");
         let hand = answer.builds.hand.as_ref().expect("the build on the notes by hand");
-        // with the analyst's notes: the rows the Python stored that morning (the test above)
+        // with the analyst's notes: the rows recorded that morning (the test above)
         assert_eq!(analyst.rows, build_rows(&inputs, &build(&inputs, coeffs), coeffs), "{name}");
         // on the notes by hand alone: the morning as it reads with no analyst
         let by_hand = Inputs { analyst_notes: None, ..inputs.clone() };
@@ -331,7 +373,7 @@ fn a_morning_built_to_order_is_the_parity_build_and_the_one_by_hand() {
 }
 
 /// A morning's inputs stored and read back (`replay::saved`) are the same morning: built again they
-/// give every row the Python stored, on the notes those rows read.
+/// give every row that was recorded, on the notes those rows read.
 #[test]
 fn a_saved_morning_is_built_again_to_the_same_rows() {
     let coeffs = coefficients();
@@ -368,8 +410,8 @@ fn a_saved_morning_is_built_again_to_the_same_rows() {
     assert!(players > 0);
 }
 
-/// The season as the model reads it (step 6c), on every recorded morning: it is what the rows the
-/// Python stored say of each player (his team, his games, the games he has missed in a row, his
+/// The season as the model reads it (step 6c), on every recorded morning: it is what the recorded rows
+/// say of each player (his team, his games, the games he has missed in a row, his
 /// team's games left, and his usual minutes as far as the rounded parts tell), his last games are
 /// the box scores' own, and the regulars are the players it says play twenty minutes or more.
 #[test]

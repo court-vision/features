@@ -1,5 +1,6 @@
-//! Python's float arithmetic where it is not plain IEEE: the pieces the port needs to give the
-//! data platform's numbers to the last bit.
+//! Python's float arithmetic where it is not plain IEEE: what the model's sums and rounding are done
+//! with. The rows stored before the model was ported were Python's, and adding up another way would move
+//! the last digits of every one after them.
 //!
 //! - `sum`: Python 3.12's `sum()` of floats is compensated (Neumaier), so it is not a left-to-right
 //!   fold. Loops that add with `+=` in Python stay plain additions here.

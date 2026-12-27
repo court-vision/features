@@ -22,6 +22,7 @@
 
 pub mod misses;
 pub mod numbers;
+pub mod preseason;
 pub mod squares;
 pub mod trial;
 

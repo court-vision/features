@@ -1,12 +1,12 @@
 //! Season notes: what the projection is told that a box score cannot say, by hand or from the
-//! analyst. A port of the data platform's `services/live_notes.py` (what a note means on a morning)
-//! and of the pure half of `services/live_projection_inputs.py` (how notes are laid over the
-//! availability feed, and the analyst's under the ones written by hand).
+//! analyst: what each means on a morning, how they are laid over the availability feed, and the
+//! analyst's under the ones written by hand. The data platform says how a note stands by the same rules
+//! (`services/live_notes.py` there), so a change to one is a change to both.
 //!
 //! A note has two parts, each with its own end. The games part (a return date, or a season written
-//! off) holds until he plays, and a return date also ends when it passes with him still out. The role part (minutes, a share of the offense, or both) holds through
-//! its last date, or until the teammate it depends on has played since it was written. All of it
-//! holds only until the note's review date.
+//! off) holds until he plays, and a return date also ends when it passes with him still out. The role
+//! part (minutes, a share of the offense, or both) holds through its last date, or until the teammate it
+//! depends on has played since it was written. All of it holds only until the note's review date.
 
 use std::collections::HashMap;
 
@@ -225,4 +225,142 @@ pub fn with_analyst_notes(
     let mut merged = owners.notes.clone();
     merged.extend(theirs);
     (noted_inputs(known_before_notes, merged, as_of, last_played), count)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::Duration;
+
+    const STAR: i64 = 1641705;
+    const FILL_IN: i64 = 3;
+
+    fn day(n: i64) -> NaiveDate {
+        NaiveDate::from_ymd_opt(2026, 11, 16).unwrap() + Duration::days(n)
+    }
+
+    fn tip(n: i64) -> NaiveDateTime {
+        day(n).and_hms_opt(19, 0, 0).unwrap()
+    }
+
+    /// Written on a Monday morning, due to be read again in two weeks, stating nothing yet.
+    fn note(player_id: i64) -> Note {
+        Note {
+            id: 7,
+            player_id,
+            kind: "injury_current".into(),
+            written: day(0).and_hms_opt(9, 0, 0).unwrap(),
+            review_date: day(14),
+            minutes: None,
+            usage: None,
+            games: None,
+            return_date: None,
+            until_date: None,
+            depends_on: None,
+        }
+    }
+
+    /// How it stands on day `n`, with the last game of whoever has one.
+    fn on(note: &Note, n: i64, played: &[(i64, i64)]) -> Standing {
+        standing(note, day(n), &played.iter().map(|(pid, n)| (*pid, tip(*n))).collect())
+    }
+
+    fn parts(s: &Standing) -> (State, bool, bool) {
+        (s.state, s.games, s.role)
+    }
+
+    #[test]
+    fn a_return_date_holds_until_he_plays() {
+        let out = Note { return_date: Some(day(22)), ..note(STAR) };
+        // the game the night before it was written is the one he was hurt in
+        let found = on(&out, 1, &[(STAR, -1)]);
+        assert_eq!((parts(&found), found.reasons.len()), ((State::InForce, true, false), 0));
+        let back = on(&out, 4, &[(STAR, 3)]);
+        assert_eq!(parts(&back), (State::Ended, false, false));
+        assert_eq!(back.reasons, ["he played on 2026-11-19"]);
+        // written the night he was hurt, that game does not spend it; written that morning, it does
+        let late = Note { written: day(0).and_hms_opt(23, 30, 0).unwrap(), ..out.clone() };
+        assert!(on(&late, 1, &[(STAR, 0)]).games && !on(&out, 1, &[(STAR, 0)]).games);
+    }
+
+    #[test]
+    fn a_return_date_that_passes_with_him_still_out_is_no_longer_believed() {
+        let out = Note { return_date: Some(day(5)), ..note(STAR) };
+        assert!(on(&out, 5, &[]).games);
+        let late = on(&out, 6, &[]);
+        assert_eq!(parts(&late), (State::Ended, false, false));
+        assert_eq!(late.reasons, ["its return date, 2026-11-21, passed with him still out"]);
+        // a season written off has no date to pass
+        assert!(on(&Note { games: Some(0), ..note(STAR) }, 13, &[]).games);
+    }
+
+    #[test]
+    fn the_role_part_ends_at_its_date_or_when_the_teammate_plays() {
+        let role = Note { minutes: Some(32.0), until_date: Some(day(10)), depends_on: Some(STAR), ..note(FILL_IN) };
+        assert!(on(&role, 10, &[(STAR, -1)]).role);
+        assert_eq!(on(&role, 11, &[]).reasons, ["it ran through 2026-11-26"]);
+        let teammate = on(&role, 6, &[(STAR, 5)]);
+        assert_eq!(parts(&teammate), (State::Ended, false, false));
+        assert_eq!(teammate.reasons, ["the teammate it depended on played on 2026-11-21"]);
+        // his own games do not end it: he is the one playing the role
+        assert!(on(&role, 6, &[(FILL_IN, 5)]).role);
+    }
+
+    #[test]
+    fn each_part_ends_on_its_own_and_all_of_it_at_the_review_date() {
+        // back on a limit: his first game spends the return date, and the limit runs on
+        let both = Note { return_date: Some(day(4)), minutes: Some(24.0), until_date: Some(day(13)), ..note(STAR) };
+        let found = on(&both, 6, &[(STAR, 4)]);
+        assert_eq!((parts(&found), found.reasons.len()), ((State::InForce, false, true), 1));
+
+        let gone = Note { games: Some(0), minutes: Some(30.0), ..note(STAR) };
+        assert!(on(&gone, 14, &[]).in_force());
+        let due = on(&gone, 15, &[]);
+        assert_eq!(parts(&due), (State::ReviewDue, false, false));
+        assert_eq!(due.reasons, ["due to be read again since 2026-11-30"]);
+        // a number of games that is not none is no part of it in season
+        assert!(!Note { games: Some(40), ..note(STAR) }.has_games_part());
+    }
+
+    #[test]
+    fn a_role_holds_through_its_date_and_by_the_chance_the_teammate_is_not_back() {
+        let days: Vec<NaiveDate> = (0..6).map(|i| day(2 * i)).collect();
+        let role = role_note(&Note { minutes: Some(30.0), ..note(FILL_IN) });
+        let dated = RoleNote { until_date: Some(days[1]), ..role.clone() };
+        assert_eq!(holds(&role, &days, None), [1.0; 6]);
+        assert_eq!(holds(&dated, &days, None), [1.0, 1.0, 0.0, 0.0, 0.0, 0.0]);
+        // out for three games for certain, then back four nights in five
+        let found = holds(&role, &days, Some(&[0.0, 0.0, 0.0, 0.8, 0.8, 0.8]));
+        let expected = [1.0, 1.0, 1.0, 0.2, 0.04, 0.008];
+        assert!(found.iter().zip(expected).all(|(a, b)| (a - b).abs() < 1e-12), "{found:?}");
+        // whichever comes first
+        assert_eq!(holds(&dated, &days, Some(&[0.0; 6])), [1.0, 1.0, 0.0, 0.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn a_notes_return_date_goes_over_the_feeds_and_an_ended_one_leaves_it() {
+        let feed =
+            HashMap::from([(STAR, Availability { out_next: true, return_date: Some(day(3)), ..Default::default() })]);
+        let notes = HashMap::from([(STAR, Note { return_date: Some(day(9)), ..note(STAR) })]);
+        let at = |n: i64| noted_inputs(&feed, notes.clone(), day(n), &HashMap::new()).known[&STAR].clone();
+        let expected = Availability { out_next: true, return_date: Some(day(9)), out_now: true, ..Default::default() };
+        assert_eq!(at(1), expected);
+        assert_eq!(at(10), feed[&STAR]);
+    }
+
+    #[test]
+    fn the_analysts_note_is_read_only_where_none_by_hand_is_in_force() {
+        let by_hand = |n: i64| {
+            let notes = HashMap::from([(STAR, Note { games: Some(0), ..note(STAR) })]);
+            noted_inputs(&HashMap::new(), notes, day(n), &HashMap::new())
+        };
+        let theirs =
+            [STAR, FILL_IN].map(|pid| Note { id: 90 + pid, minutes: Some(20.0), review_date: day(30), ..note(pid) });
+        let read = |n: i64| with_analyst_notes(&by_hand(n), &theirs, &HashMap::new(), day(n), &HashMap::new());
+        let (merged, count) = read(1);
+        assert_eq!((merged.notes[&STAR].id, count, merged.role_notes.len()), (7, 1, 1));
+        // past its review the one by hand gives way
+        let (merged, count) = read(15);
+        assert_eq!((merged.notes[&STAR].id, count, merged.role_notes.len()), (90 + STAR, 2, 2));
+    }
 }

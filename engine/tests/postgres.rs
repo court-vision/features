@@ -1,8 +1,9 @@
-//! The Postgres reads against a database the data platform stored a morning in.
+//! The Postgres reads against a database the data platform seeded and stored a morning in, asking an
+//! engine for it as its own run does.
 //!
-//! Ignored by default: it needs `ENGINE_TEST_DATABASE_URL`, a database seeded and stored by the
-//! data platform's `scripts/engine_db_check.py` (never production). Run with
-//! `cargo test --release --test postgres -- --ignored`.
+//! Ignored by default: it needs `ENGINE_TEST_DATABASE_URL`, a database the data platform's
+//! `scripts/engine_db_check.py` has seeded (never production). The README has the three commands; the
+//! last is `cargo test --release --test postgres -- --ignored`.
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -67,7 +68,7 @@ async fn the_engine_builds_what_the_data_platform_stored() {
     assert_eq!(engine.current().expect("a state").version, morning.version);
     let shadow = engine.shadow().expect("a shadow result");
     println!(
-        "{}: {} players, {} same, {} differ, {} only python, {} only rust, load {:.0} ms, build {:.0} ms",
+        "{}: {} players, {} same, {} differ, {} only stored, {} only built, load {:.0} ms, build {:.0} ms",
         shadow.as_of,
         shadow.players,
         shadow.same,
@@ -371,7 +372,7 @@ async fn a_model_version_adopted_after_the_build_is_priced_on_until_it_is_droppe
     assert_eq!((&back.coefficients, &back.rows), (&later.coefficients, &later.rows));
 }
 
-/// A morning built to order (step 6a) reads the tables as the engine's own state does: asked for
+/// A morning built to order reads the tables as the engine's own state does: asked for
 /// the stored morning's day with the analyst's notes, it answers with the rows the data platform
 /// stored, and it leaves the engine's state alone.
 #[tokio::test(flavor = "multi_thread")]
@@ -380,7 +381,7 @@ async fn a_morning_built_to_order_is_the_one_the_data_platform_stored() {
     let _db = DB.lock().await;
     let (client, settings, day) = connect().await;
     let stored = newest_stored(&client).await.expect("read").expect("a stored morning");
-    let python = stored_rows(&client, &stored).await.expect("the stored rows");
+    let rows = stored_rows(&client, &stored).await.expect("the stored rows");
     let engine = Engine::reading(own(), settings);
 
     let reads = engine.read(&stored.season, day, true).await.expect("the morning's reads");
@@ -388,10 +389,10 @@ async fn a_morning_built_to_order_is_the_one_the_data_platform_stored() {
     let answer = morning(&inputs, &coefficients, &[Notes::Analyst, Notes::Hand], true);
     let analyst = answer.builds.analyst.as_ref().expect("the build with the analyst's notes");
     let hand = answer.builds.hand.as_ref().expect("the build on the notes by hand");
-    assert_eq!(analyst.rows.len(), python.len(), "not as many players as were stored");
+    assert_eq!(analyst.rows.len(), rows.len(), "not as many players as were stored");
     for row in &analyst.rows {
         let ours = serde_json::to_value(row).expect("a row serializes");
-        let theirs = python.get(&row.player).unwrap_or_else(|| panic!("{}: only the engine has a row", row.player));
+        let theirs = rows.get(&row.player).unwrap_or_else(|| panic!("{}: only the engine has a row", row.player));
         assert!(same(theirs, &ours), "{}: {:?}", row.player, first_difference("row", theirs, &ours));
     }
     // the seed's analyst has notes that are read, so the build by hand is another morning
