@@ -236,22 +236,32 @@ fn a_login_turned_away_signs_nothing_in() {
 
 #[test]
 fn a_login_that_cant_be_finished_leaves_no_token_good() {
-    let cv = Cv::new("unfinished", |a| match a.line.as_str() {
-        "POST /v1/cv/login" => ok(json!({
-            "device_code": "d", "code": "WDJB-MJHT", "url": "https://cv.test/cv",
-            "expires_in_seconds": 600, "poll_seconds": 1
-        })),
-        "POST /v1/cv/login/token" => ok(json!({ "state": "approved", "token": TOKEN })),
-        "DELETE /v1/internal/cv/me" => ok(Value::Null),
-        _ => no(500, "INTERNAL_ERROR", "something broke"),
-    });
-    let (code, _, err) = cv.run(&["login"]);
-    assert_eq!(code, 1);
-    assert!(err.contains("something broke"), "{err}");
-    let ended = cv.asked("DELETE /v1/internal/cv/me");
-    assert_eq!(ended.len(), 1);
-    assert_eq!(ended[0].token.as_deref(), Some(TOKEN));
-    assert!(!cv.home.join(".config/cv/auth.json").exists());
+    for (name, whose, why) in [
+        ("broken", None, "something broke"),
+        (
+            "nameless",
+            Some(json!({ "name": "laptop" })),
+            "names no account",
+        ),
+    ] {
+        let cv = Cv::new(name, move |a| match (a.line.as_str(), &whose) {
+            ("POST /v1/cv/login", _) => ok(json!({
+                "device_code": "d", "code": "WDJB-MJHT", "url": "https://cv.test/cv",
+                "expires_in_seconds": 600, "poll_seconds": 1
+            })),
+            ("POST /v1/cv/login/token", _) => ok(json!({ "state": "approved", "token": TOKEN })),
+            ("DELETE /v1/internal/cv/me", _) => ok(Value::Null),
+            ("GET /v1/internal/cv/me", Some(me)) => ok(me.clone()),
+            _ => no(500, "INTERNAL_ERROR", "something broke"),
+        });
+        let (code, _, err) = cv.run(&["login"]);
+        assert_eq!(code, 1);
+        assert!(err.contains(why), "{err}");
+        let ended = cv.asked("DELETE /v1/internal/cv/me");
+        assert_eq!(ended.len(), 1);
+        assert_eq!(ended[0].token.as_deref(), Some(TOKEN));
+        assert!(!cv.home.join(".config/cv/auth.json").exists());
+    }
 }
 
 #[test]

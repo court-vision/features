@@ -76,6 +76,10 @@ fn end(api: &Api) -> Result<(), Refusal> {
 fn keep(signed: &Api, store: &Store, token: String) -> Result<Account, String> {
     let me: CvMe = read(signed.ask(&Ask::to(WHOAMI, &[])))
         .map_err(|r| format!("the sign-in couldn't be finished: {}", r.message))?;
+    // A field that isn't there reads as empty, and this one says whose sign-in and whose chats it is.
+    if me.email.is_empty() {
+        return Err("the sign-in couldn't be finished: the answer names no account".into());
+    }
     let account = Account {
         token,
         email: me.email,
