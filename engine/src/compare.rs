@@ -15,15 +15,15 @@ pub fn same(a: &Value, b: &Value) -> bool {
     }
 }
 
-/// The first place two rows differ, as `path: python <a> rust <b>`.
-pub fn first_difference(path: &str, python: &Value, rust: &Value) -> Option<String> {
-    match (python, rust) {
+/// The first place two rows differ, as `path: stored <a> built <b>`.
+pub fn first_difference(path: &str, stored: &Value, built: &Value) -> Option<String> {
+    match (stored, built) {
         (Value::Object(x), Value::Object(y)) => {
             for k in x.keys().chain(y.keys()) {
                 let d = match (x.get(k), y.get(k)) {
                     (Some(p), Some(q)) => first_difference(&format!("{path}.{k}"), p, q),
-                    (Some(p), None) => Some(format!("{path}.{k}: python {p} rust (missing)")),
-                    (None, Some(q)) => Some(format!("{path}.{k}: python (missing) rust {q}")),
+                    (Some(p), None) => Some(format!("{path}.{k}: stored {p} built (missing)")),
+                    (None, Some(q)) => Some(format!("{path}.{k}: stored (missing) built {q}")),
                     (None, None) => None,
                 };
                 if d.is_some() {
@@ -35,8 +35,8 @@ pub fn first_difference(path: &str, python: &Value, rust: &Value) -> Option<Stri
         (Value::Array(x), Value::Array(y)) if x.len() == y.len() => {
             x.iter().zip(y).enumerate().find_map(|(i, (p, q))| first_difference(&format!("{path}[{i}]"), p, q))
         }
-        _ if same(python, rust) => None,
-        _ => Some(format!("{path}: python {python} rust {rust}")),
+        _ if same(stored, built) => None,
+        _ => Some(format!("{path}: stored {stored} built {built}")),
     }
 }
 
@@ -51,11 +51,11 @@ mod tests {
         assert!(!same(&json!({"a": 1, "team": null}), &json!({"a": 1})));
         assert_eq!(
             first_difference("row", &json!({"a": 1, "team": null}), &json!({"a": 1})).as_deref(),
-            Some("row.team: python null rust (missing)")
+            Some("row.team: stored null built (missing)")
         );
         assert_eq!(
             first_difference("row", &json!({"t": [1, 2.5]}), &json!({"t": [1, 2.25]})).as_deref(),
-            Some("row.t[1]: python 2.5 rust 2.25")
+            Some("row.t[1]: stored 2.5 built 2.25")
         );
     }
 }

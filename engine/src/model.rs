@@ -1,17 +1,47 @@
-//! The live projection: every player's line for each game his team has left, as of a morning.
+//! The live projection: every player's line for each game his team has left, as of a morning, in three
+//! parts that move apart from each other.
 //!
-//! A port of the data platform's Python live model (`fits/live_projection_model.py` there since
-//! step 6c of "Facts in Python, processing in Rust"), which documents the model
-//! (skill per minute, role by who is missing, games from the return curves). The port keeps the
-//! Python's order of operations everywhere, including the order players and teams are visited in,
-//! so it gives the same numbers to the last bit; `pyfloat` holds the few places Python's float
-//! arithmetic is not plain IEEE.
+//! - **Skill**: what he does in a minute. Each stat gives the preseason projection a weight of its own, in
+//!   minutes for the volumes and in attempts for the three shooting percentages: a free-throw percentage
+//!   settles far more slowly than a rebound rate. Points are derived from the makes. He has two sets of
+//!   rates. The season's are what he is expected to do over the games left, a young player's growth in it
+//!   included. The near ones are what he does now: the projection's part is taken at the level the league
+//!   has played to so far (`league_level`), little or none of that growth is in them, because it has not
+//!   happened yet, and his newest games count again (`newest_totals`). A game today reads the near rates,
+//!   and they close to the season's over the days after it.
+//! - **Role**: his minutes and his share of the offense, given who is missing. Every game this season is
+//!   filed under how many of the team's regulars' minutes were missing that night. A game to come starts
+//!   from his recent minutes and moves by the difference between the minutes expected to be missing then
+//!   and those missing in his games so far, at a slope that is steep for a bench player, nearly flat for a
+//!   34-minute starter, and leans on his own games once he has enough of them. So a fill-in's line is the
+//!   big one while the starter is out, and his usual one after. The slope is steeper for the next game and
+//!   fades game by game (`game_slope`): a fill-in takes most of an absent starter's minutes at once and
+//!   less of them as the absence runs on. A missing teammate's minutes count for more the closer he plays
+//!   to the player's position (`Positions`): a guard out frees more minutes for the other guards than for
+//!   the center. The projection's minutes are blended in at a weight in games, small for the next game and
+//!   growing back to the season's (`game_prior_games`): what he has been playing says more about tonight,
+//!   and the projection more about March. For the same reason his newest games count for more in the next
+//!   game (`Role::recent`), by less for a regular, whose night off says little about the one after. In his
+//!   first games back from an absence he gets a part of those minutes (`return_ramp`), a smaller one the
+//!   more games he missed. While he is out, each game ahead is short by as much as it is likely to be one
+//!   of those.
+//! - **Games**: the chance he plays each one left (`play_chances`). It is read off what regulars did over
+//!   eight seasons: of those who had just missed this many team games, the share who played the team's
+//!   k-th game from then. The curve is leaned on his projected games and on how many of this season's he
+//!   has played, and a player down the bench gets a share of it (`play_share`), because he sits games that
+//!   nothing announces. On the second night of a back-to-back he gets a share again: lower the more he
+//!   plays, the older he is and the more of them he has sat this season, above 1 at the end of the bench.
+//!   What the injury reports say of him comes before the curve.
 //!
-//! Pure: no database, no clock, no network. Nothing in here knows about fantasy scoring.
+//! A season note (`notes`) is the one input that is not measured: its return date goes into the games part
+//! as a known absence, and its minutes and share of the offense replace the role part's while it holds.
 //!
-//! A missing teammate's minutes count for more when he plays the player's position (`Positions`),
-//! as the Python weighs them since Dec 2026. A game a player's verdict gives a fitted status
-//! (questionable, probable, ...) takes the chance behind it (`status_games`, step 8b).
+//! Pure: no database, no clock, no network. Nothing in here knows about fantasy scoring, and who a night is
+//! against is `opponent`'s to say. The numbers are in `coefficients`, and `fit` fits them again.
+//!
+//! It was ported from a Python model that is deleted since, and gives that model's numbers to the last bit
+//! where the rules are still the same (`tests/corpus.rs`). Hence the order the players, teams and sums are
+//! gone through in, and `pyfloat`: another order moves the last digits of every stored row.
 
 use std::collections::{HashMap, HashSet};
 
@@ -225,7 +255,7 @@ impl PlayerState {
 #[derive(Clone, Debug)]
 pub struct Morning {
     pub as_of: NaiveDate,
-    /// In the order the Python model holds them: first appearance in the box scores, then the
+    /// In the order they came: first appearance in the box scores, then the
     /// projected players still waiting for a first game.
     pub players: IndexMap<i64, PlayerState>,
     /// Each team's regulars.
@@ -268,7 +298,8 @@ fn first_letter(position: Option<&str>) -> Option<char> {
 
 /// How close two players' positions are: 1.0 for the same first letter, 0.6 for a letter in
 /// common, 0.0 for a guard and a center with no forward on either side, 0.3 otherwise. Set by hand
-/// (the data platform's `position_overlap` says from what); the lift on it is fitted.
+/// from how a regular's absence moved each teammate's minutes (Dec 2026: 2.9 more at his position, 1.4
+/// to 1.7 next to it, 0.4 between a guard and a center); the lift on it is fitted.
 pub fn position_overlap(a: Option<&str>, b: Option<&str>) -> f64 {
     let (la, lb) = (letters(a), letters(b));
     if (0..3).any(|i| la[i] && lb[i]) {
@@ -788,7 +819,26 @@ pub fn word_said(b: usize, word: &Word) -> Option<Told> {
     }
 }
 
-/// The chance he plays each of his team's remaining games (see the Python for the rules).
+/// The chance he plays each of his team's remaining games.
+///
+/// `lean` scales his bucket's curve (1: the bucket's own), and `share` is his part of a regular's chances
+/// in each game (`play_share`). A player ruled out of the next game misses it for certain, and from the one
+/// after is a player who has missed one more. For a player who is out, a known return date replaces the
+/// curve: nothing before it, the share he plays once back from it. One that has passed while he is still
+/// out is no longer believed. A note can say he is out when the box scores cannot yet (hurt last night): he
+/// is then a player who has missed a game. A game his verdicts give a status with a chance (`status_games`)
+/// takes that chance, unless he misses it for certain.
+///
+/// With no status for the next game its chance is read off `word`, unless a note already says he is out
+/// (`word_chance`). Whichever of the two gives it, the games after follow it part of the way: the gap
+/// between that chance and the curve's own closes by half every `words.half_life` games. A healthy player
+/// with no status is the exception, since a report without him says nothing about next week.
+///
+/// `second` marks the second nights of a back-to-back, and `night` is his share of his chances on one. It
+/// holds for a chance read off the curve or off a return date. Once a status or the reports have spoken for
+/// a game, his team has said whether he rests; and a player who was out of the last game and whose team has
+/// not filed yet plays as little as on a second night already (a share on top made it worse: Brier 0.1179
+/// to 0.1207 on 3,402 second nights of 2021 to 2025).
 #[allow(clippy::too_many_arguments)]
 pub fn play_chances(
     streak: i64,
@@ -875,7 +925,7 @@ fn situation_slope(minutes: f64, slope: f64) -> f64 {
 
 /// The situation slope for his team's `game`-th remaining game (0: the next; `None`: the
 /// season's): the near slope, fading to the season's, its extra counting half every
-/// `near_half_life` games (the data platform's `game_slope`).
+/// `near_half_life` games.
 pub fn game_slope(coeffs: &Coefficients, game: Option<usize>) -> f64 {
     let s = coeffs.situation_slope;
     match (game, coeffs.near_slope) {
@@ -888,7 +938,7 @@ pub fn game_slope(coeffs: &Coefficients, game: Option<usize>) -> f64 {
 
 /// The projection's weight on minutes, in games, for his team's `game`-th remaining game (0: the
 /// next; `None`: the season's): the near weight, growing back to the season's, half of the gap
-/// closing every `near_prior_half_life` games (the data platform's `game_prior_games`).
+/// closing every `near_prior_half_life` games.
 pub fn game_prior_games(coeffs: &Coefficients, game: Option<usize>) -> f64 {
     let k = coeffs.minutes_prior_games;
     match (game, coeffs.near_prior_games) {
@@ -1056,7 +1106,7 @@ pub fn minutes_for(
 }
 
 /// The share of his minutes a player is short of in his first game back, by the minutes he usually
-/// plays and the team games he has missed (the data platform's `return_depth`). `pre`: he has not
+/// plays and the team games he has missed. `pre`: he has not
 /// played this season, and how many games that is does not matter.
 fn return_depth(minutes: f64, missed: i64, pre: bool, coeffs: &Coefficients) -> f64 {
     let ramp = &coeffs.returning;
@@ -1072,7 +1122,7 @@ fn return_depth(minutes: f64, missed: i64, pre: bool, coeffs: &Coefficients) -> 
 }
 
 /// The share of his minutes he is expected to be short of in each of his team's remaining games, if
-/// he plays it, because he is coming back from an absence (the data platform's `return_ramp`).
+/// he plays it, because he is coming back from an absence.
 ///
 /// `missed` is the games he has missed going into the next one (`games_missed`) and `again` the
 /// share he plays once back (`once_back`). While he is out nobody knows which game is his first back,
@@ -2072,7 +2122,6 @@ mod chance_tests {
     }
 }
 
-/// The cases of the Python copy's `TestTheSecondNight`.
 #[cfg(test)]
 mod second_night_tests {
     use super::*;

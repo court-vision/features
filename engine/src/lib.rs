@@ -6,18 +6,17 @@
 //! seats, replacement level and every rule about what a decision costs stay with the caller. The
 //! optimizer crate may depend on this one, never the reverse.
 //!
-//! Step 1 of the "Pricing engine service" plan ported the data platform's morning projection to
-//! Rust and checked it offline against mornings priced by the Python (`tests/corpus.rs`), with the
-//! contract's types settled (`contract`). Step 2 runs it in shadow: it reads its inputs from
-//! Postgres (`load`), builds beside every snapshot the data platform stores and compares the rows
-//! (`service`), and the features server answers the contract from the state it built. Step 6a of
-//! "Facts in Python, processing in Rust" adds a morning built to order (`morning`): once the data
-//! platform stores what that answers, the snapshot of each morning is the engine's own build. Step 6b
-//! adds the preseason projection (`preseason`), built from a request alone: the data platform sends
-//! the seasons, ESPN's line and the adjustments it read, and stores the answer.
+//! It reads its inputs from Postgres (`load`), builds a state beside every snapshot the data platform
+//! stores and compares the rows (`service`), and the features server answers the contract (`contract`)
+//! from that state. A morning is also built to order (`morning`): the snapshot the data platform stores
+//! is what that answered. The preseason projection (`preseason`) is built from a request alone: the
+//! data platform sends the seasons, ESPN's line and the adjustments it read, and stores the answer.
+//! This is the only copy of either model. Both were Python in the data platform once, and the first
+//! answers the tests hold them to (`tests/corpus.rs`, `tests/preseason.rs`) are that Python's.
 //!
 //! What a morning said is checked against what happened by `scorecard`, a night at a time, and
-//! `replay` prices past mornings again, on these weights or others, to be scored the same way.
+//! `replay` prices past mornings again, on these weights or others, to be scored the same way. `fit`
+//! asks past seasons what the weights should be.
 //!
 //! One estimate is about games rather than players: `game_chance`, an NBA game's win chance from
 //! its score and clock, which the Scout game sheet shows beside its margin chart.

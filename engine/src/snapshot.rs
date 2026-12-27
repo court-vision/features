@@ -1,10 +1,6 @@
 //! The morning build: every player's projection for a morning, as the row `nba.player_projections`
-//! stores under source `cv_live`. A port of what the data platform's `pipelines/live_projection.py`
-//! does once its inputs are loaded (`build_rows`, `row_of`), with the notes laid on as
-//! `services/live_projection_inputs.py` lays them.
-//!
-//! The reads themselves (box scores, schedule, projections, profiles, ages, positions, verdicts,
-//! notes) come from Postgres in step 2; here `Inputs` is what they load.
+//! stores under source `cv_live`, with the notes laid on. `Inputs` is what `load` reads for it: box
+//! scores, schedule, projections, profiles, ages, positions, verdicts, notes.
 
 use std::collections::{HashMap, HashSet};
 
@@ -69,7 +65,7 @@ pub struct Inputs {
 }
 
 /// What a row's `raw.version` says it was built with: the coefficients, and the status table read
-/// (`+status-<its id>`, `+status-fixed` for the hand-set chances alone). Python: `projection_version`.
+/// (`+status-<its id>`, `+status-fixed` for the hand-set chances alone).
 pub fn projection_version(coeffs: &Coefficients, status_table: Option<i64>) -> String {
     match status_table {
         Some(id) => format!("{}+status-{id}", coeffs.version),

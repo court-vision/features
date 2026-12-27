@@ -28,16 +28,15 @@ const REMADE: &str = "replay";
 /// The day after any season's last, for a read of the whole of it.
 const FAR: (i32, u32, u32) = (1, 12, 1);
 
-/// A season's totals as the preseason projection reads them.
-async fn history(client: &Client, target: i32) -> Result<Vec<HistoryRow>, LoadError> {
+/// Players' totals as the preseason projection reads them: of the seasons named, or of every one stored.
+pub async fn history(client: &Client, seasons: Option<&[String]>) -> Result<Vec<HistoryRow>, LoadError> {
     let totals = RATE_KEYS.iter().chain(&["dd2", "td3"]);
     let columns: Vec<String> = totals.clone().map(|k| format!("COALESCE({k}, 0)::float8")).collect();
-    let seasons: Vec<String> = (1..=HISTORY_SEASONS).map(|back| season_label(target - back)).collect();
     let rows = client
         .query(
             &format!(
                 "SELECT player_id::int8, season, gp::int4, COALESCE(min, 0)::float8, age::float8, from_year::int4, {} \
-                 FROM nba.player_history WHERE season = ANY($1) ORDER BY player_id, season",
+                 FROM nba.player_history WHERE $1::text[] IS NULL OR season = ANY($1) ORDER BY player_id, season",
                 columns.join(", ")
             ),
             &[&seasons],
@@ -67,7 +66,8 @@ async fn remade_priors(
     coefficients: &CoefficientsDoc,
 ) -> Result<HashMap<i64, Prior>, LoadError> {
     let target = season_start(season)?;
-    let history = history(client, target).await?;
+    let before: Vec<String> = (1..=HISTORY_SEASONS).map(|back| season_label(target - back)).collect();
+    let history = history(client, Some(&before)).await?;
     let roster: Vec<i64> = history.iter().map(|r| r.player_id).collect::<HashSet<_>>().into_iter().collect();
     let request = PreseasonRequest {
         target,

@@ -95,14 +95,14 @@ pub struct Shadow {
     pub players: usize,
     pub same: usize,
     pub differ: usize,
-    /// Rows only the data platform stored, and only the engine built.
+    /// Rows only the data platform stored, and only the engine built (named when the first were Python's).
     pub only_python: usize,
     pub only_rust: usize,
     /// The stored rows' version when it is not the one this build carries (its coefficients, and
     /// the status table it read): then the numbers were fitted differently and a difference says
-    /// nothing about the port.
+    /// nothing about the build.
     pub coefficients_differ: Option<String>,
-    /// The first differences, by player: `player: path: python <a> rust <b>`.
+    /// The first differences, by player: `player: path: stored <a> built <b>`.
     pub examples: Vec<String>,
     pub load_ms: f64,
     pub build_ms: f64,
@@ -410,15 +410,15 @@ impl Engine {
     }
 }
 
-/// Compare the engine's rows with the stored ones. `python` holds only the stored run's rows.
-pub fn compare(state: &State, python: &IndexMap<i64, Value>) -> (usize, usize, usize, usize, Vec<String>) {
+/// Compare the engine's rows with the stored ones. `stored` holds only the stored run's.
+pub fn compare(state: &State, stored: &IndexMap<i64, Value>) -> (usize, usize, usize, usize, Vec<String>) {
     let (mut same_rows, mut differ, mut only_rust) = (0, 0, 0);
     let mut examples = Vec::new();
     let mut players: Vec<&i64> = state.rows.keys().collect();
     players.sort();
     for pid in players {
         let ours = serde_json::to_value(&state.rows[pid]).expect("a row serializes");
-        match python.get(pid) {
+        match stored.get(pid) {
             None => {
                 only_rust += 1;
                 if examples.len() < EXAMPLES {
@@ -435,9 +435,9 @@ pub fn compare(state: &State, python: &IndexMap<i64, Value>) -> (usize, usize, u
             }
         }
     }
-    let only_python = python.keys().filter(|pid| !state.rows.contains_key(pid)).count();
+    let only_python = stored.keys().filter(|pid| !state.rows.contains_key(pid)).count();
     if only_python > 0 && examples.len() < EXAMPLES {
-        let mut missing: Vec<&i64> = python.keys().filter(|pid| !state.rows.contains_key(pid)).collect();
+        let mut missing: Vec<&i64> = stored.keys().filter(|pid| !state.rows.contains_key(pid)).collect();
         missing.sort();
         for pid in missing.into_iter().take(EXAMPLES - examples.len()) {
             examples.push(format!("{pid}: only the data platform has a row"));
@@ -482,9 +482,9 @@ pub async fn check(
     let as_of = settings.day_from(stored.as_of);
     let coefficients = Weights::in_force(client, &engine.own).await?.read;
     let (inputs, games) = load_inputs(client, &stored.season, as_of, settings.analyst_live).await?;
-    let python = stored_rows(client, &stored).await?;
+    let rows = stored_rows(client, &stored).await?;
     let load_ms = started.elapsed().as_secs_f64() * 1000.0;
-    if python.len() as i64 != stored.players {
+    if rows.len() as i64 != stored.players {
         tracing::info!(event = "engine_snapshot_replaced", as_of = %stored.as_of, run_id = ?stored.run_id);
         return Ok(Checked::Replaced);
     }
@@ -520,8 +520,8 @@ pub async fn check(
         *seen = Some(stored);
         return Ok(Checked::New { matched: false });
     }
-    let (same_rows, differ, only_python, only_rust, examples) = compare(&state, &python);
-    let stored_version = python.values().find_map(|row| row["raw"]["version"].as_str().map(str::to_string));
+    let (same_rows, differ, only_python, only_rust, examples) = compare(&state, &rows);
+    let stored_version = rows.values().find_map(|row| row["raw"]["version"].as_str().map(str::to_string));
     let shadow = Shadow {
         as_of: stored.as_of,
         run_id: stored.run_id.clone(),

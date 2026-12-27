@@ -1,12 +1,10 @@
-//! The morning's reads from Postgres: a port of the data platform's
-//! `services/live_projection_inputs.py` (`load_inputs`; the analyst's notes its Python copy of the
-//! model reads with `with_analyst_notes`, `fits/live_projection_rows.py` there since step 6c), the
-//! adopted status table (`services/status_table.py`), and the stored snapshot the
-//! shadow compares with.
+//! The morning's reads from Postgres, the adopted status table, and the stored snapshot a state is
+//! compared with.
 //!
-//! Every query is the one the Python issues, with numbers cast to `float8` in SQL: a `numeric`
-//! comes back as the nearest double either way, as Python's `float(Decimal)` makes it. Rows are read
-//! in the order the database returns them where the Python keeps that order (where each player is
+//! The data platform reads some of the same facts for itself (`services/live_projection_inputs.py`
+//! there: what a morning waits on, what the analyst is shown), so a change to a read here is a change
+//! there. Numbers are cast to `float8` in SQL: a `numeric` comes back as the nearest double. Rows are read
+//! in the order the database returns them where that order is part of the answer (where each player is
 //! now, which sets the order waiting players are read in).
 
 use std::collections::{HashMap, HashSet};
@@ -58,14 +56,14 @@ const OTHER: &str = "other";
 /// `NEXT_GAME_CHANCE` less out (`services/status_table.py` `FIXED`).
 const FIXED: [(&str, f64); 4] = [("doubtful", 0.05), ("questionable", 0.15), ("day_to_day", 0.5), ("probable", 0.9)];
 
-/// A read that failed, or a row the Python could not have read either.
+/// A read that failed, or a row that can't be read.
 pub type LoadError = String;
 
 pub(crate) fn db(e: tokio_postgres::Error) -> LoadError {
     format!("database: {e}")
 }
 
-/// The stat columns, cast as the Python reads them (`float(v or 0)`).
+/// The stat columns, none as 0.
 fn stat_columns() -> String {
     LINE_KEYS.iter().map(|k| format!("COALESCE({k}, 0)::float8")).collect::<Vec<_>>().join(", ")
 }
@@ -347,8 +345,7 @@ struct Adjustment {
 }
 
 impl Adjustment {
-    /// `note_of`: a season note as the model reads it. The Python cannot read one with no review
-    /// date either.
+    /// A season note as the model reads it. One with no review date can't be read.
     fn note(&self) -> Result<Note, LoadError> {
         Ok(Note {
             id: self.id,
@@ -465,7 +462,7 @@ pub struct Feed {
 /// later game sets that game's chance alone: 0 for "out".
 ///
 /// Every player on a team the feed followed through its last game, or that has filed for its next
-/// (`filed`), also gets a `Word`. Python: `read_feed`.
+/// (`filed`), also gets a `Word`.
 pub fn read_feed(
     as_of: NaiveDate,
     verdicts: &[FeedVerdict],
@@ -610,7 +607,7 @@ impl StatusTable {
 }
 
 /// The newest adopted status table; the hand-set chances alone when none is adopted (or there is no
-/// table yet: the backend's migration has not run). Python: `adopted_table`.
+/// table yet: the backend's migration has not run).
 pub async fn adopted_table(client: &Client) -> Result<StatusTable, LoadError> {
     let exists: bool =
         client.query_one("SELECT to_regclass('nba.status_chances') IS NOT NULL", &[]).await.map_err(db)?.get(0);
@@ -818,7 +815,6 @@ pub async fn nights_told(client: &Client, as_of: NaiveDate, day: NaiveDate) -> R
 }
 
 /// Each player's team as the model projects him: his current profile's, else his latest line's.
-/// Python: `teams_now`.
 pub(crate) fn teams_now<'a>(lines: &'a [BoxLine], teams: &'a IndexMap<i64, String>) -> HashMap<i64, &'a str> {
     // his latest line by (game_date, game_id), the order the model reads them in, whatever order
     // the rows came in
