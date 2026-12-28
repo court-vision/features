@@ -228,7 +228,8 @@ impl<Q: JsonSchema> Body for Result<Json<Q>, JsonRejection> {
     type Of = Q;
 }
 
-/// A JSON body, or none at all, which is the type's default.
+/// A JSON body, or none at all, which is the type's default. The contract asks for one all the same: a
+/// call by its types always has one, and the route is only kinder to one by hand than it says.
 pub struct OrNone<Q>(pub Q);
 
 impl<Q: JsonSchema> Body for OrNone<Q> {

@@ -140,10 +140,10 @@ pub async fn rows(State(config): State<Config>) -> Result<Response, Refusal> {
     .into_response())
 }
 
-/// Why the engine is asked to price again. gofer's event bus sends the events it is for, a clock run
-/// (the day turning) sends no body at all, and a durable flow says only that it asks. Every one is
-/// answered alike (a new stored morning is built and compared, anything else reruns on the day as it
-/// stands), so what is sent is only counted and named in the log.
+/// Why the engine is asked to price again. gofer's event bus sends the events it is for, and a durable
+/// flow says only that it asks. Every call is answered alike (a new stored morning is built and
+/// compared, anything else reruns on the day as it stands), so what is sent is only counted and named
+/// in the log.
 #[derive(Default, Deserialize, JsonSchema)]
 pub struct RerunRequest {
     #[serde(default)]
@@ -180,6 +180,7 @@ pub struct RerunAnswer {
 
 /// Rebuild from what the tables hold now, and answer once the new state is published: 200 with what
 /// was done, 503 when the database could not be read (gofer asks again).
+/// gofer's clock (the day turning) sends no body, until its event bus is gone.
 pub async fn rerun(State(config): State<Config>, OrNone(req): OrNone<RerunRequest>) -> Answer<RerunAnswer> {
     let events = req.events.len();
     let mut kinds: Vec<&str> = req.events.iter().filter_map(|e| e.kind.as_deref()).collect();
