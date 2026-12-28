@@ -447,7 +447,7 @@ checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
 [[package]]
 name = "metrics_client"
 version = "0.1.0"
-source = "git+https://github.com/court-vision/moxie?rev=f445250cf243f2272bfaa8f0fa33743d17300e6e#f445250cf243f2272bfaa8f0fa33743d17300e6e"
+source = "git+https://github.com/court-vision/moxie?rev=98347a609a8d79e399528a41fddb6488df81f74a#98347a609a8d79e399528a41fddb6488df81f74a"
 dependencies = [
  "chrono",
  "flate2",
