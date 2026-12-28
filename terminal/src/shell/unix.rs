@@ -9,7 +9,9 @@ use ratatui::style::Style;
 use serde_json::json;
 
 use super::cmds::{self, name_player, num, read_stats, read_team};
-use super::data::{Leader, LogRead, MatchupRead, PickupsRead, TeamWeek, WeekDay, WhereRead, Who};
+use super::data::{
+    AddsLimitKind, Leader, LogRead, MatchupRead, PickupsRead, TeamWeek, WeekDay, WhereRead, Who,
+};
 use super::paths::{fold, is_mode, match_players, week_path, ArgKind, MODES};
 use super::print::{
     bold, dim, down, err, live, mid, note, plain, up, warn, Block, Doc, Seg, Table,
@@ -599,9 +601,9 @@ async fn df(cx: &Cx, args: &[String]) {
             Some(n) if n > 0 => format!("this week, {n} scheduled"),
             _ => "this week".to_string(),
         };
-        t = t.row(match a.kind.as_str() {
-            "total" => row("adds", a.total, a.used, a.left, &waiting),
-            "none" => row("adds", None, a.used, None, "no limit"),
+        t = t.row(match a.kind {
+            AddsLimitKind::Total => row("adds", a.total, a.used, a.left, &waiting),
+            AddsLimitKind::None => row("adds", None, a.used, None, "no limit"),
             _ => row("adds", None, a.used, a.season_left, "left this season"),
         });
     }
@@ -679,22 +681,18 @@ async fn diff(cx: &Cx, args: &[String]) {
     let recent = |s: &crate::data::PlayerStats| {
         let mut logs: Vec<_> = s.game_logs.iter().collect();
         logs.sort_by(|a, b| b.date.cmp(&a.date));
-        let five: Vec<f64> = logs.iter().take(5).map(|g| g.fpts).collect();
+        let five: Vec<f64> = logs.iter().take(5).map(|g| g.fpts as f64).collect();
         (!five.is_empty()).then(|| five.iter().sum::<f64>() / five.len() as f64)
     };
-    let share = |made: Option<f64>, tried: Option<f64>| {
-        tried
-            .filter(|n| *n > 0.0)
-            .and_then(|n| Some(100.0 * made? / n))
-    };
+    let share = |made: f64, tried: f64| (tried > 0.0).then(|| 100.0 * made / tried);
     let (a, b) = (&x.avg_stats, &y.avg_stats);
     let rows: [(&str, Option<f64>, Option<f64>); 13] = [
         ("FPTS", Some(a.avg_fpts), Some(b.avg_fpts)),
         ("last 5", recent(&x), recent(&y)),
         (
             "games",
-            Some(x.games_played.into()),
-            Some(y.games_played.into()),
+            Some(x.games_played as f64),
+            Some(y.games_played as f64),
         ),
         ("MIN", Some(a.avg_minutes), Some(b.avg_minutes)),
         ("PTS", Some(a.avg_points), Some(b.avg_points)),

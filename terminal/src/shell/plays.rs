@@ -34,6 +34,7 @@ use super::print::{
     acc, app_link, bold, dim, down, err, live, mid, note, plain, tone, warn, Block, Doc, Seg,
 };
 use super::{Cx, Failure, Interrupt};
+use crate::generated::{api::TeamScheduleData, live};
 
 /// Past plays printed first: of the one game named, and of each when there are several.
 const PAST_ONE: usize = 12;
@@ -332,32 +333,11 @@ pub(super) fn pair_of(name: &str) -> Option<(&'static Team, &'static Team)> {
 // The host's answers
 // ---------------------------------------------------------------------------
 
-/// A night's games (`GET /v1/games/{date}`).
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(default)]
-pub(super) struct Night {
-    pub(super) date: String,
-    pub(super) games: Vec<Game>,
-}
-
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(default)]
-pub(super) struct Game {
-    pub(super) game_id: Option<String>,
-    pub(super) game_date: String,
-    pub(super) home_team: String,
-    pub(super) away_team: String,
-    pub(super) home_score: Option<i64>,
-    pub(super) away_score: Option<i64>,
-    /// `scheduled`, `in_progress` or `final`
-    pub(super) status: String,
-    /// "19:30"
-    pub(super) start_time_et: Option<String>,
-    /// Where the clock stands ("PT07M23.00S"), once it has tipped.
-    pub(super) period: Option<i64>,
-    pub(super) game_clock: Option<String>,
-    pub(super) arena: Option<String>,
-}
+/// A night's games (`GET /v1/games/{date}`), a team's season (`GET /v1/teams/{team}/schedule`), a
+/// game's plays (`GET /v1/games/{date}/{game_id}/plays`) and one of them.
+pub(super) use crate::generated::api::{
+    GameInfo as Game, GamePlay as Play, GamePlaysData as Plays, GamesOnDateData as Night,
+};
 
 impl Game {
     pub(super) fn has(&self, team: &str) -> bool {
@@ -367,51 +347,6 @@ impl Game {
     pub(super) fn name(&self) -> String {
         format!("{} at {}", self.away_team, self.home_team)
     }
-}
-
-/// A team's season (`GET /v1/teams/{team}/schedule`).
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(default)]
-struct Season {
-    schedule: Vec<Fixture>,
-}
-
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(default)]
-struct Fixture {
-    date: String,
-    opponent: String,
-    status: String,
-}
-
-/// One play (`GET /v1/games/{date}/{game_id}/plays`, and the live wire's changes): only what is
-/// read here.
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
-#[serde(default)]
-pub(super) struct Play {
-    /// Names the play in its game; its place is `position`.
-    pub(super) play_id: i64,
-    pub(super) position: i64,
-    pub(super) period: i64,
-    /// "PT07M23.00S"
-    pub(super) clock: String,
-    /// When it happened, by the league's clock ("2026-12-23T01:42:10Z").
-    pub(super) happened_at: Option<String>,
-    pub(super) kind: String,
-    pub(super) team: Option<String>,
-    pub(super) player_id: Option<i64>,
-    /// "V. Wembanyama"
-    pub(super) player: Option<String>,
-    /// "makes alley-oop dunk"
-    pub(super) words: String,
-    /// "4 pts, S. Castle assist"
-    pub(super) note: Option<String>,
-    pub(super) made: Option<bool>,
-    pub(super) points: i64,
-    pub(super) home_score: i64,
-    pub(super) away_score: i64,
-    /// Everyone in it, by NBA id: whose it is, the assister, the fouled.
-    pub(super) players: Vec<i64>,
 }
 
 impl Play {
@@ -463,24 +398,51 @@ fn fills_in(shorter: &str, longer: &str) -> bool {
     words(shorter).iter().all(|w| left.any(|l| l == w))
 }
 
-/// A game's plays as held, oldest first. `rev` goes up by one with each change; 0 before the first.
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
-#[serde(default)]
-pub(super) struct Plays {
-    pub(super) rev: i64,
-    pub(super) r#final: bool,
-    pub(super) plays: Vec<Play>,
-}
-
-/// One change to a game's plays (the live wire's `plays` event: typestry's `PlaysChange`).
+/// One change to a game's plays, as the live wire pushes it, with its plays in the API's words for
+/// them: a change is laid over plays the API served.
 #[derive(Debug, Clone, Default, Deserialize)]
-#[serde(default)]
+#[serde(from = "live::PlaysChange")]
 pub(super) struct Change {
     pub(super) game_id: String,
     pub(super) rev: i64,
     pub(super) r#final: bool,
     pub(super) plays: Vec<Play>,
     pub(super) gone: Vec<i64>,
+}
+
+impl From<live::PlaysChange> for Change {
+    fn from(c: live::PlaysChange) -> Change {
+        Change {
+            game_id: c.game_id,
+            rev: c.rev,
+            r#final: c.r#final,
+            plays: c.plays.into_iter().map(Play::from).collect(),
+            gone: c.gone,
+        }
+    }
+}
+
+impl From<live::GamePlay> for Play {
+    fn from(p: live::GamePlay) -> Play {
+        Play {
+            play_id: p.play_id,
+            position: p.position,
+            period: p.period,
+            clock: p.clock,
+            happened_at: p.happened_at,
+            kind: p.kind,
+            team: p.team,
+            player_id: p.player_id,
+            player: p.player,
+            words: p.words,
+            note: p.note,
+            made: p.made,
+            points: p.points,
+            home_score: p.home_score,
+            away_score: p.away_score,
+            players: p.players,
+        }
+    }
 }
 
 /// What a change is to the plays held.
@@ -515,6 +477,7 @@ pub(super) fn lay(held: &Plays, change: &Change) -> Laid {
         .collect();
     plays.sort_by_key(|p| p.position);
     Laid::Next(Plays {
+        game_id: change.game_id.clone(),
         rev: change.rev,
         r#final: change.r#final,
         plays,
@@ -1644,7 +1607,7 @@ pub(super) fn names<'a>(
 ) {
     let mine: Vec<ShellPlayer>;
     let players: Vec<Candidate> = if q.trim().is_empty() {
-        let of_matchup = |p: &&ShellPlayer| matches!(p.r#where, Where::Roster | Where::Opp);
+        let of_matchup = |p: &&ShellPlayer| matches!(p.place(), Where::Roster | Where::Opp);
         mine = c.players.iter().filter(of_matchup).cloned().collect();
         all_players(&mine)
     } else {
@@ -1769,7 +1732,7 @@ pub(super) async fn game_for(
     if let Some(g) = tonight.games.iter().find(|g| fits(g)) {
         return Ok((g.clone(), true));
     }
-    let season: Option<Season> = cx
+    let season: Option<TeamScheduleData> = cx
         .get("team_games", json!({ "team": team.code }))
         .await
         .map_err(|f| f.message)?;
@@ -1923,7 +1886,7 @@ async fn pick(cx: &Cx, ask: &Ask) -> Option<Feed> {
         let week = read_team(cx, &team, "plays").await?;
         keep.theirs_only = true;
         for p in &week.players {
-            let side = match p.r#where {
+            let side = match p.place() {
                 Where::Roster => Side::Yours,
                 Where::Opp => Side::Theirs,
                 Where::Fa | Where::Nba => continue,

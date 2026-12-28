@@ -5,14 +5,18 @@
 //! desk's tray (James, 2026-12-20).
 
 use ratatui::style::Style;
-use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::json;
 
 use super::cmds::{macro_picks_in, many_doc, num, read_team, signed};
-use super::data::{PickupsRead, Plan, PlanMove, PlanPlayer, Sent, TeamWeek};
-use super::paths::{fold, match_players, parse_macro, Macro, ShellPlayer, ShellTeam, Where};
+use super::data::{
+    LockPlan, MovesPlan, PickupsRead, Plan, PlanMove, PlanPlayer, Sent, ShellPlayer, TeamWeek,
+};
+use super::paths::{fold, match_players, parse_macro, Macro, ShellTeam, Where};
 use super::print::{acc, bold, dim, down, err, mid, note, plain, up, warn, Block, Doc, Seg, Table};
 use super::{team, Cx, Interrupt};
+use crate::generated::api::{
+    OpAdd, OpAuto, OpCancel, OpChip, OpMove, OpOne, OpProtect, OpSwap, TerminalPlanReqOp as Op,
+};
 
 // ---------------------------------------------------------------------------
 // A write's line
@@ -101,6 +105,12 @@ impl Miss {
     }
 }
 
+/// The id a write names him by.
+fn id(p: &ShellPlayer) -> Result<i64, Miss> {
+    p.espn_id
+        .ok_or_else(|| Miss::new(format!("ESPN has no id for {}", p.name)))
+}
+
 /// The player a name names in `pool`: the same name, or the only match.
 pub fn name_one(pool: &[ShellPlayer], q: &str, whose: &str) -> Result<ShellPlayer, Miss> {
     let hits = match_players(pool, q);
@@ -169,7 +179,7 @@ pub fn split_two(
 fn pool(w: &TeamWeek, r#where: Where) -> Vec<ShellPlayer> {
     w.players
         .iter()
-        .filter(|p| p.r#where == r#where)
+        .filter(|p| p.place() == r#where)
         .cloned()
         .collect()
 }
@@ -193,15 +203,16 @@ async fn macro_one(
         .await
         .map_err(Miss::new)?;
     let mine: Vec<ShellPlayer> = picks
-        .picks
+        .players()
         .iter()
         .filter(|p| among.iter().any(|x| x.espn_id == p.player.espn_id))
         .map(|p| p.player.clone())
         .collect();
     match mine.len() {
-        0 if picks.picks.is_empty() => Err(Miss::new(format!(
+        0 if picks.players().is_empty() => Err(Miss::new(format!(
             "{} names nobody: {}",
-            m.word, picks.about
+            m.word,
+            picks.about()
         ))),
         0 => Err(Miss::new(format!("{} names no {whose}", m.word))),
         1 => Ok(mine[0].clone()),
@@ -257,12 +268,6 @@ async fn pick(
 // One write: named, planned, asked, sent
 // ---------------------------------------------------------------------------
 
-/// What the app answers a plan with.
-#[derive(Deserialize)]
-struct Planned {
-    plan: Plan,
-}
-
 pub(crate) async fn run(cx: &Cx, cmd: &str, words: &[String]) {
     write(cx, cmd, words, None).await;
 }
@@ -307,10 +312,15 @@ async fn write(cx: &Cx, cmd: &str, words: &[String], spot: Option<&str>) {
     let at = At { team: &team, day };
     let mine = pool(&week, Where::Roster);
     let whose = "player of yours";
-    let op: Result<Value, Miss> = match cmd {
+    let op: Result<Op, Miss> = match cmd {
         "swap" => pick(cx, at, &line.main, 2, &mine, whose)
             .await
-            .map(|p| json!({ "kind": "swap", "a": p[0].espn_id, "b": p[1].espn_id })),
+            .and_then(|p| {
+                Ok(Op::Swap(OpSwap {
+                    a: id(&p[0])?,
+                    b: id(&p[1])?,
+                }))
+            }),
         "auto" => {
             let word = match &line.main[..] {
                 [] => None,
@@ -330,23 +340,37 @@ async fn write(cx: &Cx, cmd: &str, words: &[String], spot: Option<&str>) {
                     Err(()) => return,
                 }
             }
-            Ok(json!({ "kind": "auto", "week": week }))
+            Ok(Op::Auto(OpAuto { week: Some(week) }))
         }
         "cancel" => waiting(cx, &team, &line.main)
             .await
-            .map(|id| json!({ "kind": "cancel", "pickup": id })),
+            .map(|pickup| Op::Cancel(OpCancel { pickup })),
         "start" | "bench" | "ir" => pick(cx, at, &line.main, 1, &mine, whose)
             .await
-            .map(|p| json!({ "kind": cmd, "p": p[0].espn_id })),
+            .and_then(|p| Ok(OpOne { p: id(&p[0])? }))
+            .map(match cmd {
+                "start" => Op::Start,
+                "bench" => Op::Bench,
+                _ => Op::Ir,
+            }),
         "mv" => pick(cx, at, &line.main, 1, &mine, whose)
             .await
-            .map(|p| json!({ "kind": "move", "p": p[0].espn_id, "slot": spot })),
+            .and_then(|p| {
+                Ok(Op::Move(OpMove {
+                    p: id(&p[0])?,
+                    slot: spot.unwrap_or_default().into(),
+                }))
+            }),
         "protect" | "unprotect" => pick(cx, at, &line.main, 1, &mine, whose)
             .await
-            .map(|p| json!({ "kind": cmd, "p": p[0].espn_id })),
+            .and_then(|p| Ok(OpProtect { p: id(&p[0])? }))
+            .map(match cmd {
+                "protect" => Op::Protect,
+                _ => Op::Unprotect,
+            }),
         "drop" => pick(cx, at, &line.main, 1, &mine, whose)
             .await
-            .map(|p| json!({ "kind": "drop", "p": p[0].espn_id })),
+            .and_then(|p| Ok(Op::Drop(OpOne { p: id(&p[0])? }))),
         _ => {
             // An add names a free agent: they are read the first time one is named.
             let mut fa = pick(cx, at, &line.main, 1, &pool(&week, Where::Fa), "free agent").await;
@@ -364,10 +388,13 @@ async fn write(cx: &Cx, cmd: &str, words: &[String], spot: Option<&str>) {
                 (Ok(_), Some(d)) if d.is_empty() => {
                     Err(Miss::new("drop who? add <free agent> drop <player>"))
                 }
-                (Ok(f), Some(d)) => pick(cx, at, d, 1, &mine, whose)
-                    .await
-                    .map(|o| json!({ "kind": "add", "fa": f[0].espn_id, "drop": o[0].espn_id })),
-                (Ok(f), None) => Ok(json!({ "kind": "add", "fa": f[0].espn_id, "drop": null })),
+                (Ok(f), Some(d)) => pick(cx, at, d, 1, &mine, whose).await.and_then(|o| {
+                    Ok(Op::Add(OpAdd {
+                        fa: id(&f[0])?,
+                        drop: Some(id(&o[0])?),
+                    }))
+                }),
+                (Ok(f), None) => id(&f[0]).map(|fa| Op::Add(OpAdd { fa, drop: None })),
             }
         }
     };
@@ -377,10 +404,10 @@ async fn write(cx: &Cx, cmd: &str, words: &[String], spot: Option<&str>) {
     };
     cx.wait("planning…");
     let plan = match cx
-        .get::<Planned>("plan", json!({ "teamId": team.id, "day": day, "op": op }))
+        .get::<Plan>("plan", json!({ "teamId": team.id, "day": day, "op": op }))
         .await
     {
-        Ok(p) => p.plan,
+        Ok(p) => p,
         Err(f) => return cx.land(vec![err(cmd, f.message)]),
     };
     cx.land(plan_doc(cx, &plan));
@@ -392,14 +419,14 @@ async fn write(cx: &Cx, cmd: &str, words: &[String], spot: Option<&str>) {
 /// plan not sent is let go of. False when the answer was ⌃C.
 async fn confirm(cx: &Cx, team: &ShellTeam, plan: &Plan, flags: &Flags) -> bool {
     // A pickup called off and the roster lock are between you and Court Vision: ESPN has neither.
-    let (ask, done) = match plan.kind.as_str() {
+    let (ask, done) = match plan.kind() {
         "cancel" => ("  Call it off? ", "✓ done"),
         "protect" => ("  Protect him? ", "✓ done"),
         "unprotect" => ("  Lift it? ", "✓ done"),
         _ => ("  Send to ESPN? ", "✓ sent"),
     };
     if flags.dry {
-        cx.tell("forget", json!({ "id": plan.id, "teamId": team.id }));
+        cx.tell("forget", json!({ "id": plan.id(), "teamId": team.id }));
         cx.print(vec![note("--dry · nothing sent")]);
         return true;
     }
@@ -410,7 +437,7 @@ async fn confirm(cx: &Cx, team: &ShellTeam, plan: &Plan, flags: &Flags) -> bool 
             plain("-y"),
         ])]);
     } else if cx.batch() {
-        cx.tell("forget", json!({ "id": plan.id, "teamId": team.id }));
+        cx.tell("forget", json!({ "id": plan.id(), "teamId": team.id }));
         cx.fail();
         cx.print(vec![note(
             "not sent · nobody to ask here: -y sends without asking",
@@ -419,13 +446,13 @@ async fn confirm(cx: &Cx, team: &ShellTeam, plan: &Plan, flags: &Flags) -> bool 
     } else {
         let answer = cx.ask(vec![plain(ask), dim("[y/N] ")]).await;
         if !matches!(answer.trim().to_lowercase().as_str(), "y" | "yes") {
-            cx.tell("forget", json!({ "id": plan.id, "teamId": team.id }));
+            cx.tell("forget", json!({ "id": plan.id(), "teamId": team.id }));
             cx.fail();
             cx.print(vec![note("not sent")]);
             return answer != "^C";
         }
     }
-    send(cx, team, plan.id, done).await;
+    send(cx, team, plan.id(), done).await;
     true
 }
 
@@ -480,12 +507,14 @@ pub(crate) async fn ask_chips(cx: &Cx, chips: &[Proposed]) {
             continue;
         };
         cx.wait("planning…");
-        let op = json!({ "kind": "chip", "proposal": c.proposal });
+        let op = Op::Chip(OpChip {
+            proposal: c.proposal,
+        });
         let plan = match cx
-            .get::<Planned>("plan", json!({ "teamId": team.id, "day": null, "op": op }))
+            .get::<Plan>("plan", json!({ "teamId": team.id, "day": null, "op": op }))
             .await
         {
-            Ok(p) => p.plan,
+            Ok(p) => p,
             Err(f) => {
                 cx.land(vec![err("dime", f.message)]);
                 continue;
@@ -533,7 +562,7 @@ async fn waiting(cx: &Cx, team: &ShellTeam, segs: &[Segment]) -> Result<i64, Mis
                 pos: None,
                 nba_id: r.add.nba_id,
                 espn_id: r.add.espn_id,
-                r#where: Where::Fa,
+                r#where: Where::Fa.word().into(),
             });
         }
     }
@@ -560,8 +589,9 @@ async fn send(cx: &Cx, team: &ShellTeam, id: i64, done: &str) {
     // An answer says sent or not made; no answer (the call failed, or its answer didn't read)
     // says neither, and the plan may have gone out: the team's lineup on ESPN is the record.
     let sent = match cx
-        .get::<Sent>("send", json!({ "id": id, "teamId": team.id }))
+        .call("send", json!({ "id": id, "teamId": team.id }))
         .await
+        .and_then(Sent::read)
     {
         Ok(s) => s,
         Err(f) => {
@@ -576,10 +606,11 @@ async fn send(cx: &Cx, team: &ShellTeam, id: i64, done: &str) {
             ])]);
         }
     };
-    let took = sent
-        .ms
-        .map(|ms| format!(" · {:.1} s", ms as f64 / 1000.0))
-        .unwrap_or_default();
+    let took = match sent.ms {
+        1.. => format!(" · {:.1} s", sent.ms as f64 / 1000.0),
+        // Refused before it went out.
+        _ => String::new(),
+    };
     let tail = format!(
         "{}{took}",
         if sent.message.is_empty() {
@@ -602,9 +633,38 @@ async fn send(cx: &Cx, team: &ShellTeam, id: i64, done: &str) {
 // ---------------------------------------------------------------------------
 
 /// The plan, as the line above `Send to ESPN?`: what it moves, then what it does to the week.
-pub(crate) fn plan_doc(cx: &Cx, p: &Plan) -> Doc {
+pub(crate) fn plan_doc(cx: &Cx, plan: &Plan) -> Doc {
+    match plan {
+        Plan::Moves(p) => moves_doc(cx, p),
+        Plan::Lock(p) => lock_doc(cx, p),
+    }
+}
+
+/// "Paint Beasts · drop · made now"
+fn plan_head(team: &str, what: String) -> Block {
+    Block::Line(vec![plain("  "), bold(team), dim(format!(" · {what}"))])
+}
+
+fn lock_doc(cx: &Cx, p: &LockPlan) -> Doc {
     let what = match p.kind.as_str() {
-        "lineup" if !p.days.is_empty() => match p.days.len() {
+        "protect" => "  nothing drops him, not Dime or a scheduled pickup, until you unprotect him",
+        _ => "  can be dropped again",
+    };
+    let mut doc = vec![
+        plan_head(&p.team, p.kind.clone()),
+        Block::Para {
+            segs: vec![cx.name(&p.add.who, Style::default()), dim(what)],
+            indent: 2,
+        },
+    ];
+    doc.extend(p.cancels.iter().map(|c| note(format!("calls off {c}"))));
+    doc
+}
+
+fn moves_doc(cx: &Cx, p: &MovesPlan) -> Doc {
+    let days = p.days.as_deref().unwrap_or_default();
+    let what = match p.kind.as_str() {
+        "lineup" if !days.is_empty() => match days.len() {
             1 => "lineup · 1 day".to_string(),
             n => format!("lineups · {n} days"),
         },
@@ -613,7 +673,6 @@ pub(crate) fn plan_doc(cx: &Cx, p: &Plan) -> Doc {
             "cancel the pickup for {}",
             p.day.clone().unwrap_or_default()
         ),
-        "protect" | "unprotect" => p.kind.clone(),
         "add" => {
             let verb = if p.drop.is_some() {
                 "add and drop"
@@ -632,28 +691,9 @@ pub(crate) fn plan_doc(cx: &Cx, p: &Plan) -> Doc {
             None => "drop · made now".into(),
         },
     };
-    let mut doc = vec![Block::Line(vec![
-        plain("  "),
-        bold(p.team.clone()),
-        dim(format!(" · {what}")),
-    ])];
-    if let ("protect" | "unprotect", Some(who)) = (p.kind.as_str(), &p.add) {
-        let what = match p.kind.as_str() {
-            "protect" => {
-                "  nothing drops him, not Dime or a scheduled pickup, until you unprotect him"
-            }
-            _ => "  can be dropped again",
-        };
-        doc.push(Block::Para {
-            segs: vec![cx.name(&who.who, Style::default()), dim(what)],
-            indent: 2,
-        });
-        let off = |c: &String| note(format!("calls off {c}"));
-        doc.extend(p.cancels.iter().map(off));
-        return doc;
-    }
+    let mut doc = vec![plan_head(&p.team, what)];
     let mut t = Table::plain();
-    for d in &p.days {
+    for d in days {
         // The day is said once, on its first move.
         for (i, m) in d.moves.iter().enumerate() {
             let day = if i == 0 { d.day.as_str() } else { "" };
@@ -772,7 +812,7 @@ mod tests {
             pos: None,
             nba_id: None,
             espn_id: Some(id),
-            r#where: Where::Roster,
+            r#where: Where::Roster.word().into(),
         }
     }
 

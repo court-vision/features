@@ -12,7 +12,6 @@
 
 use std::cell::RefCell;
 
-use serde::Deserialize;
 use serde_json::{json, Value};
 
 use super::cat::PATIENCE_MS;
@@ -22,6 +21,9 @@ use super::print::{
 };
 use super::writes::{self, Proposed};
 use super::{Cx, Interrupt, LetGo};
+use crate::generated::api::{
+    AiBlockPartBlock as Shown, AiConversationDetail, AiProposal, AiTurnDone, SendTurnEvent,
+};
 
 /// The longest question the server takes (backend AGENT_MESSAGE_MAX).
 pub const QUESTION_MAX: usize = 2000;
@@ -34,10 +36,8 @@ pub const TABLE_ROWS: usize = 12;
 /// pickup's cancel) change no roster and are applied on the AI desk.
 pub const SENDABLE: [&str; 3] = ["transaction", "scheduled", "lineup"];
 
-fn sendable(b: &Value) -> bool {
-    b["type"] == "proposal"
-        && b["state"] == "proposed"
-        && SENDABLE.contains(&b["kind"].as_str().unwrap_or(""))
+fn sendable(p: &AiProposal) -> bool {
+    p.state == "proposed" && SENDABLE.contains(&p.kind.as_str())
 }
 
 /// The moves the answer proposed that the terminal can send, in the order they came, each once.
@@ -45,16 +45,12 @@ pub(crate) fn proposed(run: &Run) -> Vec<Proposed> {
     let mut out: Vec<Proposed> = vec![];
     for item in &run.items {
         let Item::Block(b) = item else { continue };
-        let (Some(proposal), Some(team)) = (b["proposal_id"].as_i64(), b["team_id"].as_i64())
-        else {
-            continue;
-        };
-        if sendable(b) && !out.iter().any(|p| p.proposal == proposal) {
-            let summary = b["summary"].as_str().unwrap_or("").to_string();
+        let Shown::Proposal(p) = &**b else { continue };
+        if sendable(p) && !out.iter().any(|o| o.proposal == p.proposal_id) {
             out.push(Proposed {
-                proposal,
-                team,
-                summary,
+                proposal: p.proposal_id,
+                team: p.team_id,
+                summary: p.summary.clone(),
             });
         }
     }
@@ -127,7 +123,7 @@ pub enum Item {
     Tool { tool: String, text: String },
     Note(String),
     Text(String),
-    Block(Value),
+    Block(Box<Shown>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -142,22 +138,6 @@ pub enum Phase {
     Cut,
 }
 
-#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
-#[serde(default)]
-pub struct Spend {
-    pub month_usd: f64,
-    pub cap_usd: f64,
-}
-
-#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
-#[serde(default)]
-pub struct TurnDone {
-    pub outcome: String,
-    pub cost_usd: f64,
-    pub duration_ms: f64,
-    pub spend: Option<Spend>,
-}
-
 #[derive(Debug, Clone, PartialEq)]
 pub struct Run {
     pub follow: bool,
@@ -170,7 +150,7 @@ pub struct Run {
     /// What Dime is doing now; None once it is writing or finished.
     pub status: Option<String>,
     pub error: Option<String>,
-    pub done: Option<TurnDone>,
+    pub done: Option<AiTurnDone>,
     /// A line under the head, such as a follow-up that found no chat to follow.
     pub note: Option<String>,
     /// The question went out; a ⌃C before this sent nothing.
@@ -207,41 +187,37 @@ impl Run {
         self.live() && !self.items.iter().any(said)
     }
 
-    /// One more event of the answer's stream (`{event, data}`, as the AI desk reads it).
+    /// One more event of the answer's stream (`{event, data}`, as the AI desk reads it). One this
+    /// build doesn't know is passed over.
     pub fn event(&mut self, e: &Value) {
-        let data = &e["data"];
-        let s = |v: &Value| v.as_str().unwrap_or("").to_string();
-        match e["event"].as_str().unwrap_or("") {
-            "status" => {
-                let text = s(&data["text"]);
-                match data["kind"].as_str() {
-                    Some("tool") => self.items.push(Item::Tool {
-                        tool: data["tool"].as_str().unwrap_or("lookup").into(),
-                        text: text.clone(),
+        match serde_json::from_value(e.clone()) {
+            Ok(SendTurnEvent::Status(said)) => {
+                match (said.kind.as_str(), said.tool) {
+                    ("tool", tool) => self.items.push(Item::Tool {
+                        tool: tool.unwrap_or_else(|| "lookup".into()),
+                        text: said.text.clone(),
                     }),
-                    Some("note") => self.items.push(Item::Note(text.clone())),
+                    ("note", _) => self.items.push(Item::Note(said.text.clone())),
                     // A step's "Thinking" says only that the last lookup is done: no line of its own.
                     _ => {}
                 }
                 self.phase = Phase::Streaming;
-                self.status = Some(text);
+                self.status = Some(said.text);
             }
-            "text" => {
-                let delta = s(&data["delta"]);
+            Ok(SendTurnEvent::Text(said)) => {
                 match self.items.last_mut() {
-                    Some(Item::Text(t)) => t.push_str(&delta),
-                    _ => self.items.push(Item::Text(delta)),
+                    Some(Item::Text(t)) => t.push_str(&said.delta),
+                    _ => self.items.push(Item::Text(said.delta)),
                 }
                 self.phase = Phase::Streaming;
                 self.status = None;
             }
-            "block" => {
-                self.items.push(Item::Block(data.clone()));
+            Ok(SendTurnEvent::Block(b)) => {
+                self.items.push(Item::Block(Box::new(b)));
                 self.phase = Phase::Streaming;
             }
-            "error" => self.error = Some(s(&data["message"])),
-            "done" => {
-                let done: TurnDone = serde_json::from_value(data.clone()).unwrap_or_default();
+            Ok(SendTurnEvent::Error(e)) => self.error = Some(e.message),
+            Ok(SendTurnEvent::Done(done)) => {
                 self.status = None;
                 self.phase = if self.error.is_some() || done.outcome != "ok" {
                     Phase::Failed
@@ -256,11 +232,11 @@ impl Run {
 }
 
 /// The end of a run: what it cost and took, and the month so far.
-pub fn cost(done: &TurnDone) -> String {
+pub fn cost(done: &AiTurnDone) -> String {
     let places = if done.cost_usd < 0.1 { 3 } else { 2 };
     let mut parts = vec![
         format!("${:.places$}", done.cost_usd),
-        format!("{:.1} s", done.duration_ms / 1000.0),
+        format!("{:.1} s", done.duration_ms as f64 / 1000.0),
     ];
     if let Some(s) = &done.spend {
         parts.push(format!(
@@ -548,40 +524,30 @@ fn app_path(href: &str) -> bool {
         && !href.contains('\\')
 }
 
-fn block(doc: &mut Doc, b: &Value, origin: &str, clock: &Clock) {
-    let s = |k: &str| b[k].as_str().unwrap_or("").to_string();
-    match b["type"].as_str().unwrap_or("") {
-        "table" => {
-            let cols = b["columns"].as_array().cloned().unwrap_or_default();
-            let rows = b["rows"].as_array().cloned().unwrap_or_default();
-            let shown: Vec<&Value> = rows.iter().take(TABLE_ROWS).collect();
-            let cell = |r: &Value, i: usize| -> Value {
-                match r {
-                    Value::Array(a) => a.get(i).cloned().unwrap_or(Value::Null),
-                    Value::Object(_) => r[cols[i]["key"].as_str().unwrap_or("")].clone(),
-                    _ => Value::Null,
-                }
-            };
-            let head: Vec<String> = (0..cols.len())
-                .map(|i| {
-                    let label = cols[i]["label"].as_str().unwrap_or("").to_string();
+fn block(doc: &mut Doc, b: &Shown, origin: &str, clock: &Clock) {
+    match b {
+        Shown::Table(b) => {
+            let shown = &b.rows[..b.rows.len().min(TABLE_ROWS)];
+            let cell = |r: &[Value], i: usize| r.get(i).cloned().unwrap_or(Value::Null);
+            let head: Vec<String> = (b.columns.iter().enumerate())
+                .map(|(i, c)| {
                     let cells: Vec<Value> = shown
                         .iter()
                         .map(|r| cell(r, i))
                         .filter(|v| !v.is_null() && v.as_str() != Some(""))
                         .collect();
                     if !cells.is_empty() && cells.iter().all(Value::is_number) {
-                        format!(">{label}")
+                        format!(">{}", c.label)
                     } else {
-                        label
+                        c.label.clone()
                     }
                 })
                 .collect();
             let head_refs: Vec<&str> = head.iter().map(String::as_str).collect();
             let mut t = Table::headed(&head_refs);
             t.indent = 4;
-            for r in &shown {
-                let row = (0..cols.len())
+            for r in shown {
+                let row = (0..b.columns.len())
                     .map(|i| {
                         let text = cell_text(&cell(r, i));
                         let cut: String = if text.chars().count() > 28 {
@@ -594,23 +560,23 @@ fn block(doc: &mut Doc, b: &Value, origin: &str, clock: &Clock) {
                     .collect();
                 t = t.row(row);
             }
-            doc.push(Block::Line(vec![dim("  ▦ "), mid(s("title"))]));
+            doc.push(Block::Line(vec![dim("  ▦ "), mid(b.title.clone())]));
             doc.push(Block::Table(t));
-            let total = b["total_rows"].as_u64().unwrap_or(0) as usize;
-            let more = total.max(rows.len()).saturating_sub(shown.len());
+            let total = usize::try_from(b.total_rows).unwrap_or(0);
+            let more = total.max(b.rows.len()).saturating_sub(shown.len());
             if more > 0 {
                 doc.push(Block::Line(vec![dim(format!(
                     "    … {more} more on the AI desk"
                 ))]));
             }
         }
-        "chart" => doc.push(Block::Line(vec![
+        Shown::Chart(b) => doc.push(Block::Line(vec![
             dim("  ▤ "),
-            plain(s("title")),
+            plain(b.title.clone()),
             dim(" · a chart: see it on the AI desk"),
         ])),
-        "proposal" => {
-            let state = match b["state"].as_str().unwrap_or("") {
+        Shown::Proposal(b) => {
+            let state = match b.state.as_str() {
                 // Asked as a write once the answer ends; an answer cut short leaves it on the AI desk.
                 "proposed" if sendable(b) => "proposed",
                 "proposed" => "apply it on the AI desk",
@@ -622,42 +588,38 @@ fn block(doc: &mut Doc, b: &Value, origin: &str, clock: &Clock) {
             };
             doc.push(Block::Line(vec![
                 acc("  ◆ "),
-                bold(s("summary")),
+                bold(b.summary.clone()),
                 dim(format!(" · {state}")),
             ]));
-            let reason = s("reason");
-            if !reason.is_empty() {
+            if !b.reason.is_empty() {
                 doc.push(Block::Para {
-                    segs: vec![dim(reason)],
+                    segs: vec![dim(b.reason.clone())],
                     indent: 4,
                 });
             }
         }
-        "place" => {
-            let href = s("href");
-            let link = app_path(&href).then(|| app_link(origin, &href));
-            let mut segs = vec![dim("  → "), plain(s("steps")).linked(link)];
-            if b["matches_build"].as_bool() == Some(false) {
+        Shown::Place(b) => {
+            let link = app_path(&b.href).then(|| app_link(origin, &b.href));
+            let mut segs = vec![dim("  → "), plain(b.steps.clone()).linked(link)];
+            if !b.matches_build {
                 segs.push(dim(" · may have changed"));
             }
             doc.push(Block::Line(segs));
         }
-        "ask" => {
-            let state = s("state");
-            let when = clock.weekday_time(&s("due_at"));
-            let said = if state == "pending" {
-                "saved for".to_string()
-            } else {
-                state
+        Shown::Ask(b) => {
+            let when = clock.weekday_time(&b.due_at);
+            let said = match b.state.as_str() {
+                "pending" => "saved for",
+                other => other,
             };
             doc.push(Block::Line(vec![
                 dim("  ⏲ "),
-                plain(s("what")),
+                plain(b.what.clone()),
                 dim(format!(" · {said} {when}")),
             ]));
         }
         // A check-in's logged call: only check-ins write them.
-        _ => {}
+        Shown::Decision(_) | Shown::Unknown => {}
     }
 }
 
@@ -802,11 +764,6 @@ pub fn demo_beats(
 // The command
 // ---------------------------------------------------------------------------
 
-#[derive(Deserialize)]
-struct NewChat {
-    id: i64,
-}
-
 pub(crate) async fn run(cx: &Cx, rest: &str) {
     let (follow, question) = match parse(rest) {
         Ok(x) => x,
@@ -873,7 +830,7 @@ pub(crate) async fn run(cx: &Cx, rest: &str) {
             .map(|w| {
                 w.players
                     .iter()
-                    .filter(|p| p.r#where == Where::Roster)
+                    .filter(|p| p.place() == Where::Roster)
                     .map(|p| (p.name.clone(), p.team.clone(), p.pos.clone()))
                     .collect()
             })
@@ -917,9 +874,10 @@ pub(crate) async fn run(cx: &Cx, rest: &str) {
     }
     if chat.is_none() {
         match cx
-            .or_stop(
-                cx.get::<NewChat>("dime_new", json!({ "teamId": team.as_ref().map(|t| t.id) })),
-            )
+            .or_stop(cx.get::<AiConversationDetail>(
+                "dime_new",
+                json!({ "teamId": team.as_ref().map(|t| t.id) }),
+            ))
             .await
         {
             None => {

@@ -33,6 +33,10 @@ use super::plays::{
 };
 use super::print::{self, dim, initial, plain};
 use crate::data::{PlayerStats, ViewInput};
+use crate::generated::api::{
+    GameDetailData, GameLine, GameScoreSnapshot, InjuredPlayer, NBATeamLiveGameData,
+};
+use crate::generated::live::{LiveSheet, LiveSheetGame, LiveSheetLine};
 use crate::view::{
     fit_sides, num, too_small, Flow, Key, Screen, StatsView, ACCENT, FORM, MUTED, SOFT, TEXT, UP,
 };
@@ -44,9 +48,8 @@ const FRESH_S: i64 = 30;
 // The answers
 // ---------------------------------------------------------------------------
 
-/// One player's line (the game's read, and the live wire's sheet, which doesn't say his team).
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
-#[serde(default)]
+/// One player's line, from the game's read or from the live wire's sheet, which doesn't say his team.
+#[derive(Debug, Clone, Default, PartialEq)]
 pub(super) struct BoxLine {
     pub(super) player_id: i64,
     pub(super) player_name: String,
@@ -67,13 +70,48 @@ pub(super) struct BoxLine {
     pub(super) fta: f64,
 }
 
-/// Where a game stood at a moment.
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
-#[serde(default)]
+/// A `BoxLine` of either's fields: the same names in both.
+macro_rules! box_line {
+    ($l:ident, $team:expr, $game:expr) => {
+        BoxLine {
+            player_id: $l.player_id,
+            player_name: $l.player_name,
+            team: $team,
+            game_id: $game,
+            min: $l.min as f64,
+            fpts: $l.fpts as f64,
+            pts: $l.pts as f64,
+            reb: $l.reb as f64,
+            ast: $l.ast as f64,
+            stl: $l.stl as f64,
+            blk: $l.blk as f64,
+            tov: $l.tov as f64,
+            fgm: $l.fgm as f64,
+            fga: $l.fga as f64,
+            fg3m: $l.fg3m as f64,
+            ftm: $l.ftm as f64,
+            fta: $l.fta as f64,
+        }
+    };
+}
+
+impl From<GameLine> for BoxLine {
+    fn from(l: GameLine) -> BoxLine {
+        box_line!(l, l.team, None)
+    }
+}
+
+impl From<LiveSheetLine> for BoxLine {
+    fn from(l: LiveSheetLine) -> BoxLine {
+        box_line!(l, None, Some(l.game_id))
+    }
+}
+
+/// Where a game stood at a moment, from its read's history or from the live wire's sheet.
+#[derive(Debug, Clone, Default, PartialEq)]
 pub(super) struct Moment {
     captured_at: String,
     /// 0 before the clock first ran.
-    #[serde(deserialize_with = "or_default")]
     period: i64,
     game_clock: Option<String>,
     home_score: i64,
@@ -83,13 +121,32 @@ pub(super) struct Moment {
     home_win_chance: Option<f64>,
 }
 
-/// A field the API may send as null.
-fn or_default<'de, D, T>(d: D) -> Result<T, D::Error>
-where
-    D: serde::Deserializer<'de>,
-    T: Default + Deserialize<'de>,
-{
-    Ok(Option::deserialize(d)?.unwrap_or_default())
+impl From<GameScoreSnapshot> for Moment {
+    fn from(m: GameScoreSnapshot) -> Moment {
+        Moment {
+            captured_at: m.captured_at,
+            period: m.period.unwrap_or(0),
+            game_clock: m.game_clock,
+            home_score: m.home_score,
+            away_score: m.away_score,
+            game_status: m.game_status,
+            home_win_chance: m.home_win_chance,
+        }
+    }
+}
+
+impl From<&LiveSheetGame> for Moment {
+    fn from(g: &LiveSheetGame) -> Moment {
+        Moment {
+            captured_at: g.captured_at.clone().unwrap_or_default(),
+            period: g.period.unwrap_or(0),
+            game_clock: g.game_clock.clone(),
+            home_score: g.home_score,
+            away_score: g.away_score,
+            game_status: g.game_status,
+            home_win_chance: None,
+        }
+    }
 }
 
 impl Moment {
@@ -119,7 +176,7 @@ impl Moment {
 
 /// A game's own read (`GET /v1/games/{date}/{game_id}`).
 #[derive(Debug, Clone, Default, Deserialize)]
-#[serde(default)]
+#[serde(from = "GameDetailData")]
 pub(super) struct Detail {
     game: Game,
     home_periods: Vec<i64>,
@@ -130,46 +187,24 @@ pub(super) struct Detail {
     lines_source: Option<String>,
 }
 
+impl From<GameDetailData> for Detail {
+    fn from(d: GameDetailData) -> Detail {
+        Detail {
+            game: d.game,
+            home_periods: d.home_periods,
+            away_periods: d.away_periods,
+            score_history: d.score_history.into_iter().map(Moment::from).collect(),
+            lines: d.lines.into_iter().map(BoxLine::from).collect(),
+            lines_source: d.lines_source,
+        }
+    }
+}
+
 impl Detail {
     /// Whether it is the game's last word, whatever was pushed since.
     pub(super) fn settled(&self) -> bool {
         self.lines_source.as_deref() == Some("settled")
     }
-}
-
-/// The night's sheet, whole or what changed of it (the live wire's `snapshot`, `lines`, `final`).
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(default)]
-pub(super) struct Sheet {
-    pub(super) game_date: String,
-    pub(super) games: Vec<SheetGame>,
-    pub(super) lines: Vec<BoxLine>,
-}
-
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(default)]
-pub(super) struct SheetGame {
-    pub(super) game_id: String,
-    #[serde(flatten)]
-    pub(super) now: Moment,
-}
-
-/// A team's next game (`GET /v1/teams/{team}/live-game`): only who may miss it is read here.
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(default)]
-struct Upcoming {
-    game_id: Option<String>,
-    injured_players: Vec<Hurt>,
-}
-
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(default)]
-struct Hurt {
-    player_id: i64,
-    name: String,
-    status: String,
-    injury_type: Option<String>,
-    expected_return: Option<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -362,11 +397,11 @@ enum Out {
     Reading,
     /// Said the day of the game: until then a team's next game is another one.
     Unsaid,
-    Said(Vec<Hurt>),
+    Said(Vec<InjuredPlayer>),
 }
 
 impl Out {
-    fn men(&self) -> &[Hurt] {
+    fn men(&self) -> &[InjuredPlayer] {
         match self {
             Out::Said(men) => men,
             _ => &[],
@@ -846,7 +881,7 @@ impl GameView {
                 }
             }
             "snapshot" | "lines" | "final" => {
-                if let Ok(sheet) = serde_json::from_value::<Sheet>(e["data"].clone()) {
+                if let Ok(sheet) = serde_json::from_value::<LiveSheet>(e["data"].clone()) {
                     self.sheet(sheet, e["event"] == "final");
                 }
             }
@@ -904,8 +939,8 @@ impl GameView {
                 let Some(i) = game() else { return };
                 let side = usize::from(e["side"] == 1);
                 let h = &mut self.night[i];
-                let read =
-                    serde_json::from_value::<Upcoming>(e["data"].clone()).unwrap_or_default();
+                let read = serde_json::from_value::<NBATeamLiveGameData>(e["data"].clone())
+                    .unwrap_or_default();
                 // A team's next game may be another one: tomorrow's, from a game two nights away.
                 h.out[side] = if why().is_none() && read.game_id == h.game.game_id {
                     Out::Said(read.injured_players)
@@ -958,21 +993,22 @@ impl GameView {
     }
 
     /// The sheet, or what changed of it, over the night's games.
-    fn sheet(&mut self, sheet: Sheet, last: bool) {
+    fn sheet(&mut self, sheet: LiveSheet, last: bool) {
         if sheet.game_date != self.date {
             return;
         }
         for g in &sheet.games {
             let is = |h: &&mut Held| h.game.game_id.as_ref() == Some(&g.game_id);
             if let Some(h) = self.night.iter_mut().find(is) {
-                stands(&mut h.game, &g.now);
-                h.moment(&g.now);
+                let now = Moment::from(g);
+                stands(&mut h.game, &now);
+                h.moment(&now);
             }
         }
         let mut changed: HashMap<usize, HashSet<(i64, Col)>> = HashMap::new();
         // A game's first lines are what it stands at, not a change.
         let first: Vec<bool> = self.night.iter().map(|h| h.lines.is_empty()).collect();
-        for l in sheet.lines {
+        for l in sheet.lines.into_iter().map(BoxLine::from) {
             let is = |h: &Held| h.game.game_id == l.game_id;
             let Some(i) = self.night.iter().position(is) else {
                 continue;
@@ -995,7 +1031,7 @@ impl GameView {
             }
         }
         let i = self.at;
-        let touched = |g: &SheetGame| self.night[i].game.game_id.as_ref() == Some(&g.game_id);
+        let touched = |g: &LiveSheetGame| self.night[i].game.game_id.as_ref() == Some(&g.game_id);
         let ended = last && sheet.games.iter().any(touched);
         if ended {
             self.night[i].changed.clear();
@@ -2676,10 +2712,11 @@ mod tests {
     fn a_short_box_says_how_many_more_there_are() {
         let mut v = live();
         assert!(!screen(&v, 180, 46).contains("more"));
-        let bench: Vec<Value> = (100..110)
-            .map(|id| line((id, "Bench Player"), Some("SAS"), [1, 0, 0, 0, 0, id - 100]))
-            .collect();
-        say(&mut v, "lines", sheet(2, "PT07M00.00S", 78, 71, bench));
+        let bench =
+            (100..110).map(|id| line((id, "Bench Player"), Some("SAS"), [1, 0, 0, 0, 0, id - 100]));
+        let mut read = detail("in_progress", "live");
+        read["lines"].as_array_mut().unwrap().extend(bench);
+        say(&mut v, "_detail", read);
         // Nine rows between its borders and under its head, for thirteen players.
         v.focus = Pane::Away;
         let s = screen(&v, 80, 15);
@@ -2974,7 +3011,9 @@ mod tests {
     #[test]
     fn the_margin_runs_on_the_games_clock() {
         let at = |period: i64, clock: &str| {
-            let m: Moment = serde_json::from_value(moment(period, clock, 0, 0, 2)).unwrap();
+            let m: GameScoreSnapshot =
+                serde_json::from_value(moment(period, clock, 0, 0, 2)).unwrap();
+            let m = Moment::from(m);
             m.played()
         };
         assert_eq!(at(0, ""), 0);
@@ -3050,16 +3089,18 @@ mod tests {
         // He opens like any other player.
         keys(&mut v, "\r");
         assert_eq!(v.wants(), [Want::Player(2)]);
-        // The tip: the lines are the boxes, and the plays are asked for.
+        // The tip: the lines are the boxes, once the plays asked for say whose side he is on.
         say(&mut v, "_up", Value::Null);
-        let first = line(
-            (WEMBY, "Victor Wembanyama"),
-            Some("SAS"),
-            [1, 2, 0, 1, 1, 3],
-        );
+        let first = line((WEMBY, "Victor Wembanyama"), None, [1, 2, 0, 1, 1, 3]);
         say(&mut v, "lines", sheet(2, "PT11M00.00S", 2, 0, vec![first]));
         assert!(v.wants().contains(&Want::Plays(0)));
-        assert!(names(&v, 0) == ["Victor Wembanyama"]);
+        let his = play(1, 1, "SAS", (WEMBY, "V. Wembanyama"), "2pt", [2, 2, 0]);
+        say(
+            &mut v,
+            "_plays",
+            json!({ "game_id": GAME, "rev": 1, "plays": [his] }),
+        );
+        assert_eq!(names(&v, 0), ["Victor Wembanyama"]);
     }
 
     #[test]

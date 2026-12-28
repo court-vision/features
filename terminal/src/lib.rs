@@ -13,6 +13,7 @@ pub mod ansi;
 #[cfg(all(feature = "cli", not(target_arch = "wasm32")))]
 pub mod cli;
 pub mod data;
+pub mod generated;
 pub mod shell;
 pub mod view;
 

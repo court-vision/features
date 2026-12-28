@@ -88,42 +88,42 @@ struct Metric {
 const METRICS: [Metric; 8] = [
     Metric {
         label: "FPTS",
-        game: |g| g.fpts,
+        game: |g| g.fpts as f64,
         season: |a| a.avg_fpts,
     },
     Metric {
         label: "PTS",
-        game: |g| g.pts,
+        game: |g| g.pts as f64,
         season: |a| a.avg_points,
     },
     Metric {
         label: "REB",
-        game: |g| g.reb,
+        game: |g| g.reb as f64,
         season: |a| a.avg_rebounds,
     },
     Metric {
         label: "AST",
-        game: |g| g.ast,
+        game: |g| g.ast as f64,
         season: |a| a.avg_assists,
     },
     Metric {
         label: "STL",
-        game: |g| g.stl,
+        game: |g| g.stl as f64,
         season: |a| a.avg_steals,
     },
     Metric {
         label: "BLK",
-        game: |g| g.blk,
+        game: |g| g.blk as f64,
         season: |a| a.avg_blocks,
     },
     Metric {
         label: "3PM",
-        game: |g| g.fg3m,
+        game: |g| g.fg3m as f64,
         season: |a| a.avg_fg3m,
     },
     Metric {
         label: "MIN",
-        game: |g| g.min,
+        game: |g| g.min as f64,
         season: |a| a.avg_minutes,
     },
 ];
@@ -255,7 +255,7 @@ impl StatsView {
             self.pos.clone(),
             Some(format!(
                 "{} games",
-                s.games_played.max(self.games.len() as u32)
+                s.games_played.max(self.games.len() as i64)
             )),
         ]
         .into_iter()
@@ -647,7 +647,7 @@ impl StatsView {
             ]))
             .title(
                 Line::from(vec![
-                    Span::styled(format!(" {} ", num(g.fpts)), Style::new().fg(ACCENT).bold()),
+                    Span::styled(format!(" {} ", g.fpts), Style::new().fg(ACCENT).bold()),
                     Span::styled("fpts ", Style::new().fg(SOFT)),
                 ])
                 .alignment(Alignment::Right),
@@ -667,15 +667,15 @@ impl StatsView {
             ]
         };
         let cells = vec![
-            stat(num(g.min), "min"),
-            stat(num(g.pts), "pts"),
-            stat(num(g.reb), "reb"),
-            stat(num(g.ast), "ast"),
-            stat(num(g.stl), "stl"),
-            stat(num(g.blk), "blk"),
-            stat(num(g.tov), "to"),
-            stat(format!("{}/{}", num(g.fgm), num(g.fga)), "fg"),
-            stat(format!("{}/{}", num(g.ftm), num(g.fta)), "ft"),
+            stat(g.min.to_string(), "min"),
+            stat(g.pts.to_string(), "pts"),
+            stat(g.reb.to_string(), "reb"),
+            stat(g.ast.to_string(), "ast"),
+            stat(g.stl.to_string(), "stl"),
+            stat(g.blk.to_string(), "blk"),
+            stat(g.tov.to_string(), "to"),
+            stat(format!("{}/{}", g.fgm, g.fga), "fg"),
+            stat(format!("{}/{}", g.ftm, g.fta), "ft"),
         ];
         wrap(cells, width, 2)
     }
@@ -1011,7 +1011,7 @@ mod tests {
     #[test]
     fn a_night_below_zero_stays_on_the_chart() {
         let mut v = wemby();
-        v.games[0].fpts = -4.0;
+        v.games[0].fpts = -4;
         let s = screen(&v, 120, 30);
         assert!(s.contains(" -4 │"), "{s}");
     }

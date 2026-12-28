@@ -15,6 +15,7 @@ use std::rc::Rc;
 use serde_json::{json, Value};
 
 use super::cmds::{lineup_at, name_player, read_stats, read_team};
+use super::data::NightRead;
 use super::full::{Call, Reads};
 use super::game_view::GameView;
 use super::matchup_view::{MatchupView, Opened};
@@ -276,9 +277,11 @@ async fn dated(cx: &Cx, word: &str) -> Result<String, String> {
         None => Some(word.to_string()),
     };
     let args = json!({ "teamId": null, "what": "games", "query": { "when": when } });
-    let read: Value = cx.get("terminal", args).await.map_err(|f| f.message)?;
-    let date = read["date"].as_str().map(str::to_string);
-    date.ok_or_else(|| format!("no night named {word}"))
+    let read = cx.get::<NightRead>("terminal", args).await;
+    let date = read.map_err(|f| f.message)?.date;
+    (!date.is_empty())
+        .then_some(date)
+        .ok_or_else(|| format!("no night named {word}"))
 }
 
 /// Your matchup's players, where the prompt is in a team: they stand out.
@@ -287,7 +290,7 @@ async fn matchup(cx: &Cx) -> Option<(People, Vec<ShellPlayer>)> {
     let week = read_team(cx, &team, "view").await?;
     let mut people = People::new();
     for p in &week.players {
-        let side = match p.r#where {
+        let side = match p.place() {
             Where::Roster => Side::Yours,
             Where::Opp => Side::Theirs,
             Where::Fa | Where::Nba => continue,
@@ -304,7 +307,7 @@ async fn matchup(cx: &Cx) -> Option<(People, Vec<ShellPlayer>)> {
 /// that is over, and of those the one with most of your matchup's players, then the closest.
 fn first_of(night: &Night, players: &[ShellPlayer]) -> usize {
     let mut in_team: HashMap<&str, i64> = HashMap::new();
-    for p in players.iter().filter(|p| p.r#where != Where::Fa) {
+    for p in players.iter().filter(|p| p.place() != Where::Fa) {
         *in_team.entry(p.team.as_deref().unwrap_or("")).or_default() += 1;
     }
     let of = |g: &Game| {

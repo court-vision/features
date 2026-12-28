@@ -23,8 +23,8 @@ use unicode_width::UnicodeWidthStr;
 
 use super::cmds::{num as points, pts, signed};
 use super::data::{
-    Category, DayKind, DayPts, DaySide, Leader, Man, MatchDay, MatchRow, MatchupRead, StatLine,
-    TeamWeek,
+    Category, DayKind, DayPts, DaySide, Leader, Man, MatchDay, MatchRow, MatchupRead, SeatGroup,
+    StatLine, TeamWeek,
 };
 use super::dime::epoch_seconds;
 use super::find::{Find, Took, Typed};
@@ -32,7 +32,9 @@ use super::full::{
     answer, bold, cut, draw_find, draw_keys, empty, found, frame, picker, spans, strip, tabs,
     toggled, wide, Call, Log, Reading, Reads, Then, Wire, TICK_MS,
 };
-use super::game_view::{stage, stands, BoxLine, Col, Detail, GameView, Sheet, COLS, DROPS, NAME_W};
+use super::game_view::{
+    stage, stands, BoxLine, Col, Detail, GameView, Moment, COLS, DROPS, NAME_W,
+};
 use super::paths::Where;
 use super::plays::{
     clock_text, hang, lines_of, now, period_name, said, team_of, Change, Game, Keep, Kind, Line,
@@ -42,6 +44,7 @@ use super::print::{self, dim, initial, plain};
 use super::team::{ago, borrowed, brief, stat, week_words, OLD};
 use super::watch;
 use crate::data::{PlayerStats, ViewInput};
+use crate::generated::live::LiveSheet;
 use crate::view::{
     fit_sides, num, too_small, Flow, Key, Screen, StatsView, ACCENT, DOWN, FORM, MUTED, SOFT, TEXT,
     UP,
@@ -152,7 +155,7 @@ impl Day {
 
 /// The spots listed: an empty bench or IR spot on both sides says nothing.
 fn listed(d: &MatchDay) -> Vec<&MatchRow> {
-    let says = |r: &&MatchRow| r.group == "active" || r.you.is_some() || r.opp.is_some();
+    let says = |r: &&MatchRow| r.group == SeatGroup::Active || r.you.is_some() || r.opp.is_some();
     d.rows.iter().filter(says).collect()
 }
 
@@ -318,7 +321,7 @@ impl MatchupView {
             if let Some(e) = p.espn_id {
                 espn.insert(e, (id, &p.name));
             }
-            let side = match p.r#where {
+            let side = match p.place() {
                 Where::Roster => Side::Yours,
                 Where::Opp => Side::Theirs,
                 Where::Fa | Where::Nba => continue,
@@ -639,7 +642,7 @@ impl MatchupView {
                 }
             }
             what @ ("snapshot" | "lines" | "final") => {
-                if let Ok(sheet) = serde_json::from_value::<Sheet>(e["data"].clone()) {
+                if let Ok(sheet) = serde_json::from_value::<LiveSheet>(e["data"].clone()) {
                     self.sheet(sheet, what);
                 }
             }
@@ -739,7 +742,7 @@ impl MatchupView {
     fn matchup(&mut self, i: usize, n: u64, mut read: MatchupRead) {
         let spots = read.day.take();
         // Each asks for a day by its place in the week, so an answer about another isn't taken.
-        if let Some(d) = spots.filter(|d| d.tag.index == i) {
+        if let Some(d) = spots.filter(|d| d.index == i) {
             let day = &mut self.days[i];
             if day.kind == DayKind::Today && day.spots.is_some() {
                 let news = watch::changed(day.spots.as_ref(), Some(&d));
@@ -757,7 +760,7 @@ impl MatchupView {
     }
 
     /// The night's sheet, or what changed of it.
-    fn sheet(&mut self, sheet: Sheet, what: &str) {
+    fn sheet(&mut self, sheet: LiveSheet, what: &str) {
         let Some(i) = self.live else { return };
         let day = &mut self.days[i];
         let tonight = day.games.first().map(|g| g.game.game_date.clone());
@@ -767,7 +770,7 @@ impl MatchupView {
         for g in &sheet.games {
             let is = |h: &&mut Tracked| h.id() == Some(&g.game_id);
             if let Some(h) = day.games.iter_mut().find(is) {
-                stands(&mut h.game, &g.now);
+                stands(&mut h.game, &Moment::from(g));
             }
         }
         // The sample's lines are its own.
@@ -775,7 +778,7 @@ impl MatchupView {
             return;
         }
         let people = day.people(&self.rosters);
-        let ours = sheet.lines.into_iter();
+        let ours = sheet.lines.into_iter().map(BoxLine::from);
         let ours = ours.filter(|l| people.contains_key(&l.player_id));
         let mut lit = HashSet::new();
         let mut touched = false;
@@ -1057,6 +1060,7 @@ impl MatchupView {
         let night = Night {
             date: game.game_date.clone(),
             games,
+            ..Default::default()
         };
         let follow = self.live == Some(self.at) && self.wire != Wire::None;
         let people = day.people(&self.rosters);
@@ -1453,7 +1457,7 @@ impl MatchupView {
         let Some(m) = &self.now else {
             return "…".into();
         };
-        match m.record {
+        match &m.record {
             Some(r) => [r.won, r.lost][side].to_string(),
             None => pts([&m.you, &m.opp][side].now),
         }
@@ -1461,7 +1465,7 @@ impl MatchupView {
 
     /// A side's name and score: yours in your players' color, theirs in theirs, the one in front lit.
     fn lit(&self, side: usize) -> [Style; 2] {
-        let ahead = self.now.as_ref().is_none_or(|m| match m.record {
+        let ahead = self.now.as_ref().is_none_or(|m| match &m.record {
             Some(r) => [r.won >= r.lost, r.lost >= r.won][side],
             None => {
                 let (you, opp) = (m.you.now.unwrap_or(0.0), m.opp.now.unwrap_or(0.0));
@@ -1488,11 +1492,11 @@ impl MatchupView {
         let Some(m) = &self.now else { return vec![] };
         let quiet = Style::new().fg(MUTED);
         let mut out = vec![Span::styled(week_words(&m.week), quiet)];
-        if let Some(r) = m.record.filter(|r| r.tied > 0) {
+        if let Some(r) = m.record.as_ref().filter(|r| r.tied > 0) {
             out.insert(0, Span::styled(format!("{} tied · ", r.tied), quiet));
         }
-        if let Some(age) = m.age.filter(|a| *a > OLD) {
-            let text = format!(" · read {} ago", ago(age));
+        if m.age > OLD {
+            let text = format!(" · read {} ago", ago(m.age));
             out.push(Span::styled(text, Style::new().fg(FORM)));
         }
         out
@@ -1631,7 +1635,7 @@ impl MatchupView {
                         out.push(Span::styled(format!(" of {}", pts(p.projected)), quiet));
                     }
                 }
-                DayKind::Future => {
+                DayKind::Future | DayKind::Unknown => {
                     out.push(Span::styled(pts(p.projected), Style::new().fg(SOFT)));
                     if much > 0 {
                         out.push(Span::styled(" projected", quiet));
@@ -1709,7 +1713,11 @@ impl MatchupView {
                 let here = lit && i == at && side == self.side;
                 self.half(man(r, side), side, here, &look, short)
             };
-            let slot = Style::new().fg(if r.group == "active" { TEXT } else { MUTED });
+            let slot = Style::new().fg(if r.group == SeatGroup::Active {
+                TEXT
+            } else {
+                MUTED
+            });
             let (l, t) = match r.edge {
                 Some(Leader::You) => ("◂", " "),
                 Some(Leader::Opp) => (" ", "▸"),
@@ -1905,7 +1913,7 @@ impl MatchupView {
             };
             // What is only expected is gray.
             let (numbers, p) = match d.kind {
-                DayKind::Future => (quiet, [you.projected, opp.projected]),
+                DayKind::Future | DayKind::Unknown => (quiet, [you.projected, opp.projected]),
                 DayKind::Past => {
                     let of = |p: DayPts| p.actual.or(p.projected);
                     (Style::new().fg(TEXT), [of(you), of(opp)])
@@ -2387,7 +2395,7 @@ pub(super) mod tests {
             "week": { "period": 10, "range": "Dec 21 – 27" },
             "you": { "name": "Paint Beasts", "now": 348.5 + wemby, "projected": 1412.5, "left": 21 },
             "opp": { "name": "Lvl. 9 Ogres", "now": 398.0, "projected": 1380.0, "left": 19 },
-            "chance": 0.62, "age": 12.0, "categories": [], "record": null,
+            "chance": 0.62, "age": 12, "categories": [], "record": null,
             "day": {
                 "index": day, "key": key, "kind": kind,
                 "label": label,

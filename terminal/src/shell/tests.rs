@@ -443,8 +443,8 @@ fn nav_moves_the_page() {
 fn lists_the_teams() {
     let mut t = term();
     t.host.answer("overview", |_| {
-        Ok(json!([{ "team_id": 7, "league_name": "League of Ours", "state": "needs_you",
-                     "matchup": { "your_score": 412.5, "opponent_score": 398.0, "opponent_name": "Lvl. 9 Ogres", "win_chance": 0.62 } }]))
+        Ok(json!({ "teams": [{ "team_id": 7, "league_name": "League of Ours", "state": "needs_you",
+                     "matchup": { "your_score": 412.5, "opponent_score": 398.0, "opponent_name": "Lvl. 9 Ogres", "win_chance": 0.62 } }] }))
     });
     t.run("ls ~");
     let all = t.all();
@@ -733,11 +733,10 @@ fn directory(t: &Term) {
             ("Victor Wembanyama", "SAS", 1641705),
         ];
         let hits = all.iter().filter(|p| p.0.to_lowercase().contains(&q));
-        Ok(hits
-            .map(
-                |(name, team, id)| json!({ "id": id, "name": name, "team": team, "position": "F" }),
-            )
-            .collect())
+        let hits = hits.map(
+            |(name, team, id)| json!({ "id": id, "name": name, "team": team, "position": "F" }),
+        );
+        Ok(json!({ "players": hits.collect::<Vec<Value>>() }))
     });
 }
 
@@ -827,7 +826,8 @@ fn tab_finds_both_players_of_a_diff() {
 
 #[test]
 fn a_name_looked_up_lands_only_on_the_line_it_was_for() {
-    let lebron = || Ok(json!([{ "id": 2544, "name": "LeBron James", "team": "LAL" }]));
+    let lebron =
+        || Ok(json!({ "players": [{ "id": 2544, "name": "LeBron James", "team": "LAL" }] }));
     let mut t = term();
     t.run("cd /scout");
     // Tab again while it looks asks nothing more.
@@ -864,7 +864,7 @@ fn a_name_looked_up_lands_only_on_the_line_it_was_for() {
     assert_eq!(t.cursor_row().1, "/scout ❯ stats bron");
     t.host.release(
         "search",
-        Ok(json!([{ "id": 1642355, "name": "Bronny James" }, { "id": 2544, "name": "LeBron James" }])),
+        Ok(json!({ "players": [{ "id": 1642355, "name": "Bronny James" }, { "id": 2544, "name": "LeBron James" }] })),
     );
     t.flush();
     assert_eq!(t.cursor_row().1, "/scout ❯ stats Bronny James");
@@ -1115,7 +1115,7 @@ fn stats_prints_a_table_and_a_sparkline() {
     let mut t = term();
     t.host.answer("stats", |args| {
         assert_eq!(args, &json!({ "nbaId": 1641705 }));
-        let logs: Vec<Value> = (1..=12).map(|d| json!({ "date": format!("2026-12-{d:02}"), "opponent": "LAL", "home": d % 2 == 0, "fpts": 30.0 + d as f64, "pts": 20, "reb": 10, "ast": 3, "min": 33.6, "fgm": 8, "fga": 15, "ftm": 4, "fta": 5, "fg3m": 1 })).collect();
+        let logs: Vec<Value> = (1..=12).map(|d| json!({ "date": format!("2026-12-{d:02}"), "opponent": "LAL", "home": d % 2 == 0, "fpts": 30 + d, "pts": 20, "reb": 10, "ast": 3, "min": 34, "fgm": 8, "fga": 15, "ftm": 4, "fta": 5, "fg3m": 1 })).collect();
         Ok(json!({ "id": 1641705, "name": "Victor Wembanyama", "team": "SAS", "games_played": 12,
             "avg_stats": { "avg_fpts": 36.5, "avg_points": 20.0, "avg_rebounds": 10.0, "avg_assists": 3.0, "avg_minutes": 33.6, "avg_fgm": 8.0, "avg_fga": 15.0, "avg_ftm": 4.0, "avg_fta": 5.0, "avg_fg3m": 1.0 },
             "game_logs": logs }))
@@ -1726,7 +1726,7 @@ fn watching() -> (Term, u32) {
 }
 
 fn pushed(nba: i64) -> Value {
-    json!({ "event": "lines", "data": { "games": [], "lines": [{ "player_id": nba, "fpts": 44.5 }] } })
+    json!({ "event": "lines", "data": { "games": [], "lines": [{ "player_id": nba, "fpts": 44 }] } })
 }
 
 #[test]
@@ -2564,7 +2564,7 @@ fn a_line_on_its_own_prints_and_ends() {
     };
     let ran = |line: &str| {
         let mut t = cv(once());
-        t.host.answer("search", |_| Ok(json!([])));
+        t.host.answer("search", |_| Ok(json!({ "players": [] })));
         t.host.answer("games", |_| {
             Ok(json!({ "date": "2026-12-22", "games": [super::plays::tests::game(super::plays::tests::GAME, "SAS", "DAL", "final")] }))
         });
@@ -3400,7 +3400,7 @@ fn a_line_put_on_the_prompt_waits_there() {
     let mut t = term();
     t.host.answer("plan", |_| {
         Ok(
-            json!({ "id": 3, "kind": "drop", "said": [], "plan": { "kind": "lineup", "team": "Paint Beasts", "day": "Tue 12/22", "rows": [] } }),
+            json!({ "plan": { "id": 3, "kind": "lineup", "team": "Paint Beasts", "day": "Tue 12/22", "moves": [] } }),
         )
     });
     t.keys("stats joker");

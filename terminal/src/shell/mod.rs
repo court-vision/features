@@ -52,6 +52,7 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::ansi::AnsiBackend;
 use crate::data::ViewInput;
+use crate::generated::api::PlayerSearchData;
 use crate::view::{Flow, Key, Screen, StatsView};
 use data::{PageIn, TeamWeek, WorldIn};
 use input::{In, Reader};
@@ -195,9 +196,9 @@ impl Failure {
 /// | `plan` | `{teamId, day, op}` | `{plan}` ([`data::Plan`]), or a failure saying why not |
 /// | `send` / `forget` | `{id, teamId}` | [`data::Sent`] / nothing |
 /// | `terminal` | `{teamId, what, query}` | what the server answers `today`, `matchup`, `fa`, `roster`, `games`, `pickups` or `news` with ([`data::MatchupRead`] and the like): `GET /v1/internal/terminal/{teamId}/{what}?query`, or with no team `GET /v1/terminal/{what}?query` (`games` and `news` only). The host adds the reader's zone (`tz`); an answer with no data is a failure with its message |
-/// | `overview` | `{}` | `[`[`data::TeamStanding`]`]` |
+/// | `overview` | `{}` | the API's [`TeamsOverviewData`](crate::generated::api::TeamsOverviewData) |
 /// | `stats` | `{nbaId}` or `{espnId}` | the API's player stats, or null |
-/// | `search` | `{q, limit}` (no limit: 12) | `[`[`data::Found`]`]` |
+/// | `search` | `{q, limit}` (no limit: 12) | the API's [`PlayerSearchData`] |
 /// | `dime_new` | `{teamId}` | `{id}`: a new chat |
 /// | `dime_turn` | `{conversationId, question, place, stream}` | nothing once the stream ends; its events come through [`Shell::event`], with `{"event": "_sent"}` once the question is taken and `{"event": "_open"}` once the chat holds it |
 /// | `dime_stop` | `{stream}` | nothing: stop reading that stream |
@@ -1010,7 +1011,7 @@ impl Shell {
             let found = call
                 .await
                 .ok()
-                .and_then(|v| serde_json::from_value::<Vec<data::Found>>(v).ok());
+                .and_then(|v| serde_json::from_value::<PlayerSearchData>(v).ok());
             core.update(|st| {
                 if st.macro_gen != asked {
                     return;
@@ -1020,7 +1021,7 @@ impl Shell {
                     st.name_tab.remove(&name);
                     return;
                 };
-                let players = found.iter().map(data::Found::player).collect();
+                let players = found.players.iter().map(data::Found::player).collect();
                 st.name_tab.insert(name, Some(players));
                 st.retab();
             });
@@ -1059,7 +1060,7 @@ impl Shell {
                 .and_then(|v| serde_json::from_value::<data::Picks>(v).ok())
             {
                 Some(p) => p
-                    .picks
+                    .players()
                     .iter()
                     .enumerate()
                     .map(|(i, p)| Candidate {

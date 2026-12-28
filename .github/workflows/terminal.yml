@@ -2,13 +2,18 @@ name: Terminal
 
 # Court Vision's terminal views (terminal/): the views drawn into ratatui's test backend, the `cv`
 # command line, and the Wasm build the web app's terminal pane loads. Nothing here deploys: the
-# frontend carries its own copy of the Wasm (terminal/build-web.sh).
+# frontend carries its own copy of the Wasm (terminal/build-web.sh). From main it also tells the type
+# registry which messages and fields the terminal uses, so a service can't take one of them away.
 on:
   push:
     branches: [main]
     paths: ["terminal/**", ".github/workflows/terminal.yml"]
   pull_request:
     paths: ["terminal/**", ".github/workflows/terminal.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   test:
@@ -49,3 +54,28 @@ jobs:
           workspaces: terminal
       - name: The command line's tests
         run: cargo test --locked --features cli
+
+  # Which of the API's and the live wire's messages the terminal uses, found by building a copy of it.
+  uses:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: terminal
+      - name: Find the messages and fields used here
+        uses: court-vision/typestry/uses@3c8577fb8677cdf47c2d91f06f528e8372203232
+        with:
+          reader: features
+
+  # In a job of its own, because it has the registry's key: whatever the one above built could take it
+  # from there. This one checks nothing out and installs nothing.
+  tell:
+    needs: uses
+    runs-on: ubuntu-latest
+    steps:
+      - name: Tell the registry
+        uses: court-vision/typestry/tell@3c8577fb8677cdf47c2d91f06f528e8372203232
+        with:
+          reader: features
+          key: ${{ secrets.TYPESTRY_DEPLOY_KEY }}

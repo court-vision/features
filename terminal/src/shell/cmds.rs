@@ -13,7 +13,7 @@ use ratatui::style::{Color, Style};
 use ratatui::widgets::{Sparkline, Widget};
 use serde_json::json;
 
-use super::data::{DayKind, DayPts, Found, Me, Picks, Seat, TeamStanding, TeamWeek, WeekDay, Who};
+use super::data::{DayKind, DayPts, Found, Me, Picks, Seat, TeamWeek, WeekDay, Who};
 use super::files::{self, File};
 use super::paths::{
     day_name, file_at, files_of, fold, in_team, match_players, parse_macro, path_text, place_path,
@@ -25,6 +25,7 @@ use super::print::{
 };
 use super::{dime, game, paths, pipe, plays, team, unix, writes, Cx, Failure, Fut};
 use crate::data::{GameLog, PlayerStats};
+use crate::generated::api::{PlayerSearchData, TeamsOverviewData};
 
 /// Each command: its name, what Tab completes after it, and its line in `help`.
 pub(crate) const TABLE: [(&str, ArgKind, &str); 32] = [
@@ -808,7 +809,7 @@ async fn teams_list(cx: &Cx) -> Doc {
         return vec![note("no teams yet: add one on the Account desk")];
     }
     let demo = cx.st(|s| s.demo);
-    let overview: Option<Vec<TeamStanding>> = if demo {
+    let overview: Option<TeamsOverviewData> = if demo {
         None
     } else {
         cx.wait("reading your teams…");
@@ -827,7 +828,7 @@ async fn teams_list(cx: &Cx) -> Doc {
     };
     let mut t = Table::headed(&["TEAM", "LEAGUE", "STATE", "THIS WEEK", ">WIN"]);
     for tm in &teams {
-        let o = overview.iter().find(|o| o.team_id == tm.id);
+        let o = overview.teams.iter().find(|o| o.team_id == tm.id);
         let league = o
             .and_then(|o| o.league_name.clone())
             .or_else(|| tm.note.clone())
@@ -836,7 +837,7 @@ async fn teams_list(cx: &Cx) -> Doc {
         let m = o.and_then(|o| o.matchup.as_ref());
         let week = match m {
             Some(m) => {
-                let cats = m.scoring_format.as_deref() == Some("categories");
+                let cats = m.scoring_format == "categories";
                 let score = |n: f64| if cats { format!("{n}") } else { pts(Some(n)) };
                 vec![
                     plain(format!("{} ", score(m.your_score))),
@@ -915,7 +916,7 @@ fn week_list(w: &TeamWeek, focus: Option<usize>) -> Doc {
                 pts(d.opp.projected)
             )),
             DayKind::Past => dim("final"),
-            DayKind::Future => dim("projected"),
+            DayKind::Future | DayKind::Unknown => dim("projected"),
         };
         t = t.row(vec![
             key,
@@ -944,7 +945,7 @@ fn day_points(d: &DayPts, kind: DayKind) -> Seg {
     match kind {
         DayKind::Past => plain(pts(d.actual.or(d.projected))),
         DayKind::Today => plain(pts(Some(d.actual.unwrap_or(0.0)))),
-        DayKind::Future => dim(pts(d.projected)),
+        DayKind::Future | DayKind::Unknown => dim(pts(d.projected)),
     }
 }
 
@@ -953,7 +954,7 @@ fn day_head(d: &WeekDay) -> Vec<Seg> {
     let when = match d.kind {
         DayKind::Today => "today",
         DayKind::Past => "played",
-        DayKind::Future => "ahead",
+        DayKind::Future | DayKind::Unknown => "ahead",
     };
     let mut head = vec![
         plain("  "),
@@ -1037,9 +1038,9 @@ pub(crate) async fn name_player(cx: &Cx, cmd: &str, q: &str) -> Option<ShellPlay
     }
     if q.starts_with('@') {
         return match macro_picks(cx, q).await {
-            Ok(p) if p.picks.len() == 1 => {
+            Ok(p) if p.players().len() == 1 => {
                 cx.live(vec![]);
-                p.picks.into_iter().next().map(|p| p.player)
+                p.players().first().map(|p| p.player.clone())
             }
             Ok(p) => {
                 cx.land(macro_doc(cx, q, &p));
@@ -1075,8 +1076,11 @@ pub(crate) async fn name_player(cx: &Cx, cmd: &str, q: &str) -> Option<ShellPlay
     }
     cx.wait(format!("looking for {q}…"));
     let q = paths::called(q).unwrap_or(q);
-    let found: Vec<Found> = match cx.get("search", json!({ "q": q })).await {
-        Ok(f) => f,
+    let found = match cx
+        .get::<PlayerSearchData>("search", json!({ "q": q }))
+        .await
+    {
+        Ok(f) => f.players,
         Err(_) => {
             cx.land(vec![err(cmd, "the player directory didn't answer")]);
             return None;
@@ -1215,7 +1219,7 @@ async fn stats(cx: &Cx, rest: &str) {
         }
     }
     let a = &s.avg_stats;
-    let pair = |m: Option<f64>, n: Option<f64>| format!("{}/{}", num(m, 1), num(n, 1));
+    let pair = |m: f64, n: f64| format!("{}/{}", num(Some(m), 1), num(Some(n), 1));
     let cells = [
         num(Some(a.avg_minutes), 0),
         num(Some(a.avg_points), 1),
@@ -1261,17 +1265,17 @@ fn log_row(g: &GameLog) -> Vec<Vec<Seg>> {
     };
     let first = format!("{date} {at}").trim().to_string();
     let cells = [
-        format!("{}", g.min.round()),
-        int(g.pts),
-        int(g.reb),
-        int(g.ast),
-        int(g.stl),
-        int(g.blk),
-        int(g.tov),
-        format!("{}/{}", int(g.fgm), int(g.fga)),
-        format!("{}/{}", int(g.ftm), int(g.fta)),
-        int(g.fg3m),
-        num(Some(g.fpts), 1),
+        g.min.to_string(),
+        g.pts.to_string(),
+        g.reb.to_string(),
+        g.ast.to_string(),
+        g.stl.to_string(),
+        g.blk.to_string(),
+        g.tov.to_string(),
+        format!("{}/{}", g.fgm, g.fga),
+        format!("{}/{}", g.ftm, g.fta),
+        g.fg3m.to_string(),
+        num(Some(g.fpts as f64), 1),
     ];
     let mut row = vec![vec![dim(first)]];
     row.extend(cells.into_iter().map(|c| vec![plain(c)]));
@@ -1286,15 +1290,12 @@ fn spark(s: &PlayerStats) -> Option<Block> {
         return None;
     }
     games.sort_by(|x, y| x.date.cmp(&y.date));
-    let values: Vec<u64> = games
-        .iter()
-        .map(|g| g.fpts.max(0.0).round() as u64)
-        .collect();
+    let values: Vec<u64> = games.iter().map(|g| g.fpts.max(0) as u64).collect();
     let n = values.len();
-    let (lo, hi) = games.iter().fold((f64::MAX, f64::MIN), |(lo, hi), g| {
+    let (lo, hi) = games.iter().fold((i64::MAX, i64::MIN), |(lo, hi), g| {
         (lo.min(g.fpts), hi.max(g.fpts))
     });
-    let label = format!("FPTS by game · {n} games · {lo:.0} to {hi:.0}");
+    let label = format!("FPTS by game · {n} games · {lo} to {hi}");
     Some(Block::Draw {
         height: 3,
         indent: 2,
@@ -1391,23 +1392,24 @@ pub(crate) async fn macro_picks_in(
         )
         .await;
     cx.live(vec![]);
-    answer.map_err(|f| f.message)
+    let picks = answer.map_err(|f| f.message)?;
+    picks.error.clone().map_or(Ok(picks), Err)
 }
 
 /// `ls @out`: what a macro names, numbered.
 pub(crate) fn macro_doc(cx: &Cx, word: &str, p: &Picks) -> Doc {
-    if p.picks.is_empty() {
-        return vec![note(format!("{word} names nobody: {}", p.about))];
+    if p.players().is_empty() {
+        return vec![note(format!("{word} names nobody: {}", p.about()))];
     }
     let mut t = Table::plain();
-    for (i, pick) in p.picks.iter().enumerate() {
+    for (i, pick) in p.players().iter().enumerate() {
         t = t.row(vec![
             vec![dim(format!("{}", i + 1))],
             vec![cx.name(&Who::from(&pick.player), Style::default())],
             vec![dim(pick.note.clone())],
         ]);
     }
-    vec![note(format!("{word} · {}", p.about)), Block::Table(t)]
+    vec![note(format!("{word} · {}", p.about())), Block::Table(t)]
 }
 
 async fn macro_list(cx: &Cx, word: &str) -> Result<(), String> {

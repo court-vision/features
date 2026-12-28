@@ -5,40 +5,22 @@
 use std::io::IsTerminal;
 use std::time::{Duration, Instant};
 
-use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::Value;
 
 use super::api::{Api, Ask, Refusal};
 use super::browser;
 use super::store::{Account, Store};
-
-#[derive(Deserialize)]
-struct Started {
-    /// This terminal's own secret, traded for its token. Never shown.
-    device_code: String,
-    code: String,
-    url: String,
-    expires_in_seconds: u64,
-    poll_seconds: u64,
-}
-
-#[derive(Deserialize)]
-struct Claim {
-    state: String,
-    token: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct Me {
-    email: String,
-    name: String,
-}
+use crate::generated::api::{
+    CvLoginClaim, CvLoginClaimReq, CvLoginStartReq, CvLoginStarted, CvMe, CLAIM_LOGIN, LOG_OUT,
+    START_LOGIN, WHOAMI,
+};
 
 /// Signs this terminal in: shows the code, opens the page that approves it, and waits for the word.
 /// The sign-in it had, if any, is signed out once the new one is kept.
 pub fn login(api: &Api, store: &Store) -> Result<Account, String> {
-    let started: Started = read(api.ask(&Ask::post("/v1/cv/login", json!({ "name": computer() }))))
-        .map_err(|r| r.message)?;
+    let name = Some(computer());
+    let ask = Ask::to(START_LOGIN, &[]).with(CvLoginStartReq { name });
+    let started: CvLoginStarted = read(api.ask(&ask)).map_err(|r| r.message)?;
     let opened = browser::open(&started.url);
     say(&format!("  {} {}\n", dim("your code"), bold(&started.code)));
     say(if opened {
@@ -83,7 +65,7 @@ pub fn login(api: &Api, store: &Store) -> Result<Account, String> {
 
 /// Ends this terminal's token on Court Vision; one ended already (on the Account desk) is ended.
 fn end(api: &Api) -> Result<(), Refusal> {
-    match api.ask(&Ask::delete("/v1/internal/cv/me").signed()) {
+    match api.ask(&Ask::to(LOG_OUT, &[])) {
         Ok(_) => Ok(()),
         Err(r) if r.signed_out() || r.status == 404 && !r.no_route() => Ok(()),
         Err(r) => Err(r),
@@ -92,8 +74,12 @@ fn end(api: &Api) -> Result<(), Refusal> {
 
 /// Asks whose the new token is, and keeps it.
 fn keep(signed: &Api, store: &Store, token: String) -> Result<Account, String> {
-    let me: Me = read(signed.ask(&Ask::get("/v1/internal/cv/me").signed()))
+    let me: CvMe = read(signed.ask(&Ask::to(WHOAMI, &[])))
         .map_err(|r| format!("the sign-in couldn't be finished: {}", r.message))?;
+    // A field that isn't there reads as empty, and this one says whose sign-in and whose chats it is.
+    if me.email.is_empty() {
+        return Err("the sign-in couldn't be finished: the answer names no account".into());
+    }
     let account = Account {
         token,
         email: me.email,
@@ -107,16 +93,15 @@ fn keep(signed: &Api, store: &Store, token: String) -> Result<Account, String> {
 
 /// Asks how the login stands until it is answered. The person approving it is the event, and it
 /// can't reach a terminal, so the terminal asks, only while they are signing in.
-fn claim(api: &Api, started: &Started) -> Result<String, String> {
-    let ask = Ask::post(
-        "/v1/cv/login/token",
-        json!({ "device_code": started.device_code }),
-    );
-    let end = Instant::now() + Duration::from_secs(started.expires_in_seconds);
-    let every = Duration::from_secs(started.poll_seconds.clamp(1, 30));
+fn claim(api: &Api, started: &CvLoginStarted) -> Result<String, String> {
+    let ask = Ask::to(CLAIM_LOGIN, &[]).with(CvLoginClaimReq {
+        device_code: started.device_code.clone(),
+    });
+    let end = Instant::now() + Duration::from_secs(started.expires_in_seconds.max(0) as u64);
+    let every = Duration::from_secs(started.poll_seconds.clamp(1, 30) as u64);
     loop {
         std::thread::sleep(every);
-        match read::<Claim>(api.ask(&ask)) {
+        match read::<CvLoginClaim>(api.ask(&ask)) {
             Ok(c) => match (c.state.as_str(), c.token) {
                 ("approved", Some(token)) => return Ok(token),
                 ("denied", _) => return Err("you turned this sign-in away".into()),
