@@ -138,7 +138,9 @@ pub fn routes() -> Routes {
 pub fn router(config: Config) -> Router {
     // the token is checked before a body is read
     let v1 = routes().router().route_layer(middleware::from_fn_with_state(config.clone(), require_token));
-    Router::new().route("/health", get(health)).merge(v1).layer(DefaultBodyLimit::max(BODY_LIMIT)).with_state(config)
+    let all = Router::new().route("/health", get(health)).merge(v1).layer(DefaultBodyLimit::max(BODY_LIMIT));
+    // around everything, so a refused token is measured too
+    metrics_client::requests(all.with_state(config))
 }
 
 async fn require_token(State(config): State<Config>, req: Request, next: Next) -> Response {

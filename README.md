@@ -50,6 +50,10 @@ The pricing engine's and the league math's routes are in their own sections belo
 Every `/v1` route needs the shared token `FEATURES_TOKEN`, set on this service and on the api. Without
 it on this service, `/v1` answers 503: it never runs open. The api sends nothing without it either.
 
+Each request is measured, by route, as `api.request`, and each rebuild of the prices as `engine.build`: how long it took and
+what came of it. They go to the metrics proxy ([moxie](https://github.com/court-vision/moxie)) that `METRICS_URL` and
+`METRICS_TOKEN` name. Without both, nothing is measured. engine/ and optimizer/ take its client at one commit: move both.
+
 Mappings a plan is asked with (`slot_counts`, `position_room`) travel as lists of pairs in the backend's
 dicts' own order, because that order sets the order of the model's rows, and with it the solver's path
 among equally good plans.

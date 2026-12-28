@@ -67,6 +67,24 @@ async fn a_plan_needs_the_token() {
 }
 
 #[tokio::test]
+async fn each_request_is_measured_by_its_route() {
+    let heard = metrics_client::recording();
+    call(app(Some("t0ken")), "POST", "/v1/draft/recap", Some("t0ke"), json!({})).await;
+    call(app(None), "GET", "/v1/players/7/explain", None, Value::Null).await;
+    // the tests beside this one ask too, but not for these with these answers
+    let points = heard.points();
+    let measured = |route: &str, status: &str| {
+        points.iter().any(|p| {
+            p.metric == "api.request"
+                && p.subject.as_deref() == Some(route)
+                && p.labels.as_ref().unwrap()["status"] == status
+        })
+    };
+    assert!(measured("POST /v1/draft/recap", "401"));
+    assert!(measured("GET /v1/players/{id}/explain", "503"));
+}
+
+#[tokio::test]
 async fn a_plan_comes_back_as_the_backend_reads_it() {
     let (status, plan) = call(app(Some("t0ken")), "POST", "/v1/stream/plan", Some("t0ken"), plan_request()).await;
     assert_eq!(status, StatusCode::OK);
