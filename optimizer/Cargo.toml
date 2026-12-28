@@ -18,6 +18,8 @@ fantasy = { path = "../fantasy" }
 # Dates on the league routes' line and trades (the fantasy crate's own).
 chrono = { version = "0.4", default-features = false, features = ["std", "serde"] }
 axum = "0.8"
+# What the service measures, sent to the metrics proxy (court-vision/moxie). engine/ has it at the same commit.
+metrics_client = { git = "https://github.com/court-vision/moxie", rev = "f445250cf243f2272bfaa8f0fa33743d17300e6e", features = ["axum"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "sync"] }
 # Reads a type's shape off its serde attributes, for the service's contract (optimizer/src/contract.rs).
 schemars = { version = "1.2", features = ["chrono04"] }

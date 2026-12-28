@@ -18,6 +18,13 @@ async fn main() {
     if config.token.is_none() {
         tracing::warn!(event = "token_missing", "FEATURES_TOKEN is not set: every /v1 request is refused");
     }
+    // before the engine, which measures its first build
+    metrics_client::start(metrics_client::Settings {
+        service: "features",
+        url: std::env::var("METRICS_URL").ok(),
+        token: std::env::var("METRICS_TOKEN").ok(),
+        measures: &[&engine::service::BUILDS],
+    });
     config.engine = start_engine();
     let app = optimizer::server::router(config);
     // The api's port, and Railway's PORT too when it injects another: its healthcheck calls that one.
@@ -48,6 +55,7 @@ async fn main() {
     for server in servers {
         let _ = server.await;
     }
+    metrics_client::stop(std::time::Duration::from_secs(3));
 }
 
 /// The pricing engine, when the service has a database to read. It builds the newest stored

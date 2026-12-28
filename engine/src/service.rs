@@ -47,6 +47,22 @@ use crate::replay;
 use crate::snapshot::{build, projection_version, Inputs};
 use crate::steps::{climbs, Climb};
 
+/// Fifty to a hundred a day, and none failed in the week this was written. While there is no state yet
+/// it is tried every `Settings::retry`, and after that each time gofer brings events.
+pub static BUILDS: metrics_client::Metric = metrics_client::Metric::new(
+    "engine.build",
+    "The prices built again, from reading the tables to the new state. The label `basis` says on what: a new \
+     `morning`, or a `rerun` of the one there is",
+)
+.unit("ms")
+.alerts(&[metrics_client::InARow::new(
+    3,
+    metrics_client::Level::Warning,
+    "The prices aren't built again",
+    "The features server can't read the database, so the app shows the prices of its last build, or none after a \
+     restart. Look for engine_check_failed and engine_db_unreachable in its logs.",
+)]);
+
 /// States kept for `changes`, newest last.
 const KEPT: usize = 8;
 /// Differences named in a comparison, by player id.
@@ -226,15 +242,28 @@ impl Engine {
             return Err("this engine reads no database".into());
         };
         let mut link = self.link.lock().await;
+        let started = Instant::now();
         if let Err(why) = connect(&mut link, settings).await {
+            BUILDS.failed("the database can't be reached", metrics_client::more().took(started.elapsed()));
             self.set_problem(Some(why.clone()));
             return Err(why);
         }
         let Link { client, seen } = &mut *link;
         let client = client.as_ref().expect("connected above");
         match refresh_with(self, client, settings, seen).await {
-            Ok(done) => Ok(done),
+            Ok(done) => {
+                let basis = match done {
+                    Refreshed::Morning { .. } => Some("morning"),
+                    Refreshed::Rerun { .. } | Refreshed::Unchanged => Some("rerun"),
+                    Refreshed::Replaced | Refreshed::NoSnapshot => None, // nothing was built
+                };
+                if let Some(basis) = basis {
+                    BUILDS.ok(metrics_client::more().label("basis", basis).took(started.elapsed()));
+                }
+                Ok(done)
+            }
             Err(e) => {
+                BUILDS.failed("the tables can't be read", metrics_client::more().took(started.elapsed()));
                 tracing::warn!(event = "engine_check_failed", error = %e);
                 let why = format!("last check failed: {e}");
                 self.set_problem(Some(why.clone()));
