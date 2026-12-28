@@ -54,7 +54,8 @@ fn the_plans_match_the_panes() {
             let mut req = PlanRequest { week: c.facts, desk: c.desk, pool: c.pool, ask: c.asks[0].ask.clone() };
             let after_tip = Desk::new(&req.week, &req.desk, Choices::default()).adds_from.is_some();
             let mut out = Vec::new();
-            for a in c.asks {
+            for mut a in c.asks {
+                answers::goes_at_the_tip(a.answer.pointer_mut("/plan/timing"));
                 let at = format!("{:?} on {:?}", a.ask.op, a.ask.day);
                 let add = matches!(a.ask.op, PlanOp::Add { .. });
                 req.ask = a.ask;
