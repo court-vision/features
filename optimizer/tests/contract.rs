@@ -10,7 +10,7 @@ fn document() -> Value {
     routes().document().unwrap()
 }
 
-/// Every route that the backend or the data platform calls. One more goes here, and one that nothing
+/// Every route that another service calls. One more goes here, and one that nothing
 /// calls is `unlisted`.
 #[test]
 fn the_contract_holds_the_routes_other_services_call() {
@@ -40,6 +40,7 @@ fn the_contract_holds_the_routes_other_services_call() {
         "/v1/preseason",
         "/v1/refit",
         "/v1/refit/trial",
+        "/v1/rerun",
         "/v1/stats/categories",
         "/v1/stream/plan",
         "/v1/streamers/rank",

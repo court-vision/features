@@ -357,7 +357,7 @@ async fn the_engine_is_off_without_a_database() {
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     let (status, answer) = call(app(Some("t")), "POST", "/v1/rerun", Some("t"), events).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(answer, json!({"skipped": "engine off", "events": 1}));
+    assert_eq!(answer, json!({"new_prices": false, "skipped": "engine off", "events": 1}));
     // a clock run (the day turning) sends an empty body under its JSON content type
     let req = Request::builder()
         .method("POST")
@@ -367,7 +367,10 @@ async fn the_engine_is_off_without_a_database() {
     let res = app(Some("t")).oneshot(req.body(Body::empty()).unwrap()).await.unwrap();
     assert_eq!(res.status(), StatusCode::OK);
     let bytes = res.into_body().collect().await.unwrap().to_bytes();
-    assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap(), json!({"skipped": "engine off", "events": 0}));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&bytes).unwrap(),
+        json!({"new_prices": false, "skipped": "engine off", "events": 0})
+    );
     // and anything else that is not a batch of events is refused
     let (status, _) = call(app(Some("t")), "POST", "/v1/rerun", Some("t"), json!([1, 2])).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);

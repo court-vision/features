@@ -29,6 +29,7 @@ use std::time::{Duration, Instant};
 
 use chrono::{NaiveDate, NaiveDateTime, Utc};
 use indexmap::IndexMap;
+use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::Value;
 use tokio_postgres::{Client, NoTls};
@@ -131,7 +132,7 @@ impl Shadow {
 }
 
 /// What one refresh did.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
 #[serde(tag = "outcome", rename_all = "snake_case")]
 pub enum Refreshed {
     /// A newly stored morning, built beside it and compared (`matched` false when the day had
@@ -146,6 +147,13 @@ pub enum Refreshed {
     Replaced,
     /// No snapshot stored yet, so nothing to build on.
     NoSnapshot,
+}
+
+impl Refreshed {
+    /// Whether it put a new state up, so there are new prices to answer from.
+    pub fn published(&self) -> bool {
+        matches!(self, Refreshed::Morning { .. } | Refreshed::Rerun { .. })
+    }
 }
 
 /// The connection a refresh reads through, and the stored snapshot last built beside.

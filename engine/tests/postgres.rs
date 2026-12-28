@@ -65,6 +65,7 @@ async fn the_engine_builds_what_the_data_platform_stored() {
     // nothing written since: a rerun publishes nothing
     let again = refresh_with(&engine, &client, &settings, &mut seen).await.expect("refresh");
     assert_eq!(again, Refreshed::Unchanged);
+    assert!(!again.published());
     assert_eq!(engine.current().expect("a state").version, morning.version);
     let shadow = engine.shadow().expect("a shadow result");
     println!(
@@ -110,7 +111,9 @@ async fn a_game_written_after_the_build_is_served_on_the_next_rerun() {
         .expect("insert the game");
     let refreshed = refresh_with(&engine, &client, &settings, &mut seen).await;
     client.execute("DELETE FROM nba.games WHERE game_id = $1", &[&id]).await.expect("remove the game");
-    match refreshed.expect("refresh") {
+    let refreshed = refreshed.expect("refresh");
+    assert!(refreshed.published());
+    match refreshed {
         Refreshed::Rerun { teams, .. } => assert_eq!(teams, vec![away.to_string(), home.to_string()]),
         other => panic!("expected a rerun, got {other:?}"),
     }

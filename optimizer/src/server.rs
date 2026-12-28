@@ -88,8 +88,8 @@ pub fn version() -> String {
     std::env::var("RAILWAY_GIT_COMMIT_SHA").ok().map(|s| s.chars().take(7).collect()).unwrap_or_else(|| "dev".into())
 }
 
-/// Every route behind the token. `post` lists one in the contract, which the backend's and the data
-/// platform's types are generated from: a route that either of them calls goes there.
+/// Every route behind the token. `post` lists one in the contract, which the types of the services
+/// that call this one are generated from: a route that any of them calls goes there.
 pub fn routes() -> Routes {
     Routes::default()
         .post("/v1/stream/plan", "stream_plan", stream_plan)
@@ -116,6 +116,7 @@ pub fn routes() -> Routes {
         .post("/v1/morning/score", "morning_score", engine_routes::morning_score)
         .post("/v1/refit", "refit", engine_routes::refit)
         .post("/v1/refit/trial", "refit_trial", engine_routes::refit_trial)
+        .post("/v1/rerun", "rerun", engine_routes::rerun)
         .post("/v1/experiments", "experiments", engine_routes::experiments)
         .post("/v1/preseason", "preseason", preseason_routes::preseason)
         .post("/v1/week", "team_week", week_routes::week)
@@ -131,8 +132,6 @@ pub fn routes() -> Routes {
         .unlisted("/v1/state", get(engine_routes::state))
         .unlisted("/v1/changes", get(engine_routes::changes))
         .unlisted("/v1/rows", get(engine_routes::rows))
-        // gofer sends every service the same batch of events
-        .unlisted("/v1/rerun", post(engine_routes::rerun))
 }
 
 pub fn router(config: Config) -> Router {
