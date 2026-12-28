@@ -49,8 +49,8 @@ pub fn pickup_timing(
 ) -> String {
     let Some(WeekDay { dow, .. }) = days.get(day) else { return String::new() };
     let Some(before) = day.checked_sub(1) else { return format!("Made before {dow}'s first game") };
-    let eve = &days[before].dow;
-    if boards.get(before).and_then(Option::as_ref).is_some_and(without_games) {
+    let WeekDay { dow: eve, date, .. } = &days[before];
+    if boards.get(before).and_then(Option::as_ref).is_some_and(|b| without_games(b, date)) {
         return if today == Some(before) {
             "Made right away: there are no games today".to_string()
         } else {
@@ -63,9 +63,12 @@ pub fn pickup_timing(
     format!("Made at {eve}'s first tip-off")
 }
 
-/// Whether nobody in the league plays on the board's day.
-fn without_games(board: &LineupState) -> bool {
-    board.first_game_time_et.is_none() && !board.players.iter().any(|p| p.has_game_today)
+/// Whether the board is that date's (around ESPN's rollover it can be the next one's) and nobody in the
+/// league plays on it.
+fn without_games(board: &LineupState, date: &str) -> bool {
+    board.nba_date.as_deref() == Some(date)
+        && board.first_game_time_et.is_none()
+        && !board.players.iter().any(|p| p.has_game_today)
 }
 
 #[cfg(test)]
@@ -101,7 +104,11 @@ mod tests {
 
     /// A week whose days all have games, but those in `without`.
     fn boards(without: &[usize]) -> Vec<Option<LineupState>> {
-        (0..7).map(|d| Some(slate((!without.contains(&d)).then_some("19:00")))).collect()
+        let board = |d: WeekDay| LineupState {
+            nba_date: Some(d.date),
+            ..slate((!without.contains(&d.index)).then_some("19:00"))
+        };
+        days().into_iter().map(board).map(Some).collect()
     }
 
     #[test]
@@ -154,13 +161,18 @@ mod tests {
 
     #[test]
     fn a_day_nobody_could_read_isnt_called_empty() {
-        let mut boards = boards(&[3]);
-        boards[3] = None;
-        assert_eq!(pickup_timing(&days(), &boards, 4, Some(TODAY), None), "Made at Thu's first tip-off");
-        boards[3] = Some(LineupState {
-            players: vec![LineupPlayer { has_game_today: true, ..Default::default() }],
-            ..slate(None)
-        });
-        assert_eq!(pickup_timing(&days(), &boards, 4, Some(TODAY), None), "Made at Thu's first tip-off");
+        let says = |thursday: Option<LineupState>| {
+            let mut boards = boards(&[3]);
+            boards[3] = thursday;
+            pickup_timing(&days(), &boards, 4, Some(TODAY), None)
+        };
+        let empty = boards(&[3])[3].clone().unwrap();
+        assert_eq!(says(Some(empty.clone())), "Made overnight into Thu, a day without games");
+        assert_eq!(says(None), "Made at Thu's first tip-off");
+        // Another day's board, and one that lacks a tip but has a player with a game.
+        let friday = LineupState { nba_date: Some(days()[4].date.clone()), ..empty.clone() };
+        assert_eq!(says(Some(friday)), "Made at Thu's first tip-off");
+        let players = vec![LineupPlayer { has_game_today: true, ..Default::default() }];
+        assert_eq!(says(Some(LineupState { players, ..empty })), "Made at Thu's first tip-off");
     }
 }
