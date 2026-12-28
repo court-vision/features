@@ -19,7 +19,7 @@ fantasy = { path = "../fantasy" }
 chrono = { version = "0.4", default-features = false, features = ["std", "serde"] }
 axum = "0.8"
 # What the service measures, sent to the metrics proxy (court-vision/moxie). engine/ has it at the same commit.
-metrics_client = { git = "https://github.com/court-vision/moxie", rev = "98347a609a8d79e399528a41fddb6488df81f74a", features = ["axum"] }
+metrics_client = { git = "https://github.com/court-vision/moxie", rev = "de2aa4931a825d4539929fa889246b3f95ab39f8", features = ["axum"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "sync"] }
 # Reads a type's shape off its serde attributes, for the service's contract (optimizer/src/contract.rs).
 schemars = { version = "1.2", features = ["chrono04"] }
