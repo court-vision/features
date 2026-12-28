@@ -70,8 +70,19 @@ fn the_desk_matches_the_browsers() {
                     }
                 }
             }
+            // The browser had a pickup wait for the game of the player it drops, which the server never did.
+            let mut want = c.view;
+            for staged in want["tray"].as_array_mut().into_iter().flatten() {
+                if let Some(Value::String(timing)) = staged.pointer_mut("/add/timing") {
+                    if let Some((_, eve)) =
+                        timing.split_once(", after ").and_then(|(_, game)| game.rsplit_once(" plays "))
+                    {
+                        *timing = format!("Made at {eve}'s first tip-off");
+                    }
+                }
+            }
             let mut out = Vec::new();
-            answers::diff("", &c.view, &got, &mut out);
+            answers::diff("", &want, &got, &mut out);
             out
         }),
     );

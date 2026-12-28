@@ -33,7 +33,7 @@ use crate::desk::view::schedulable;
 use crate::lineup_rules::{
     can_occupy, is_injured, moves, occupants, slot_capacity, stage, targets, validate, Move, Role,
 };
-use crate::pickup_timing::{pickup_timing, Leaving};
+use crate::pickup_timing::pickup_timing;
 use crate::roster_rules::{add_refusal, gone_after, write_blocked, Add, Named};
 use crate::week::board::{
     is_active_slot, normalize, slot_name, LineupPlayer, LineupState, Staged, BENCH_SLOT_ID, IR_SLOT_ID,
@@ -488,13 +488,7 @@ impl<'d, 'a> Planner<'d, 'a> {
         let lands_dow = lands.and_then(|l| days.get(l)).map(|d| d.dow.clone());
         let leaving = out.as_ref().and_then(|o| roster.iter().copied().find(|p| p.id == o.id));
         let timing = match from {
-            Some(day) => {
-                let dows: Vec<String> = days.iter().map(|d| d.dow.clone()).collect();
-                let plays: Vec<bool> =
-                    leaving.map(|p| p.games.iter().map(Option::is_some).collect()).unwrap_or_default();
-                let leaving = leaving.map(|p| Leaving { name: &p.name, plays: &plays });
-                pickup_timing(&dows, day, leaving.as_ref(), desk.source.today_index, desk.adds_from)
-            }
+            Some(day) => pickup_timing(days, &desk.boards, day, desk.source.today_index, desk.adds_from),
             None if desk.adds_from.is_some() => format!(
                 "Made now, counts from {}: today's games have started",
                 lands_dow.as_deref().unwrap_or("next week")
