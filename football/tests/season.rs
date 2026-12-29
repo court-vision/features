@@ -233,6 +233,49 @@ fn a_starter_who_is_out_leaves_his_work_to_the_others_until_he_is_back() {
 }
 
 #[test]
+fn a_word_of_the_game_just_played_is_not_of_the_next() {
+    let week = |facts: &Facts, number: i64, week: usize| built(facts).players[&id(0, number)].weeks[week].clone();
+    let mut facts = facts();
+    change(&mut facts, id(0, 3), |r| (r.report_status, r.practice) = (Some("Out".into()), Some("none".into())));
+    let before = [week(&facts, 3, 1), week(&facts, 4, 1)];
+    // his team plays on Thursday without him, and the week goes on
+    let game = facts.games.iter_mut().find(|g| g.season == 2026 && g.week == 5 && g.home_team == "SF").unwrap();
+    (game.status, game.home_score, game.away_score) = (3, Some(24), Some(20));
+    let after = [week(&facts, 3, 0), week(&facts, 4, 0)];
+    assert_eq!(after[0].day, day("2026-10-13"));
+    assert!((after[0].chance - before[0].chance).abs() < 1e-9 && after[0].chance > 0.2, "{after:?}");
+    assert!((after[1].line[RUSH_ATT] - before[1].line[RUSH_ATT]).abs() < 0.5, "{before:?} {after:?}");
+    // a team with the week off is spoken of just so
+    let mut off = facts.clone();
+    off.games.retain(|g| !(g.season == 2026 && g.week == 5 && g.home_team == "SF"));
+    assert!((week(&off, 3, 0).chance - before[0].chance).abs() < 1e-9);
+    // one who did play it has nothing said of him, until ESPN says something new
+    change(&mut facts, id(0, 3), |r| r.report_status = Some("Questionable".into()));
+    let last: Vec<PlayerWeek> =
+        facts.player_weeks.iter().filter(|w| (w.season, w.week) == (2026, 2)).cloned().collect();
+    facts.player_weeks.extend(last.into_iter().map(|w| PlayerWeek { week: 5, ..w }));
+    assert!(week(&facts, 3, 0).chance > 0.95, "{:?}", week(&facts, 3, 0));
+    facts.players.iter_mut().find(|p| p.id == id(0, 3)).unwrap().injury_status = Some("OUT".into());
+    assert_eq!(week(&facts, 3, 0).chance, 0.0);
+}
+
+#[test]
+fn an_old_projection_starts_nobody_who_is_out() {
+    let mut facts = facts();
+    change(&mut facts, id(0, 1), |r| {
+        r.espn_line = Some(line(json!({"pass_att": 34, "pass_yds": 250})));
+        r.report_status = Some("Out".into());
+    });
+    let second = |facts: &Facts| built(facts).players[&id(0, 2)].weeks[0].clone();
+    assert!(second(&facts).chance > 0.9 && second(&facts).line[PASS_YDS] > 150.0, "{:?}", second(&facts));
+    // of one who may not play but still could, ESPN's word is as good as any
+    change(&mut facts, id(0, 1), |r| {
+        (r.report_status, r.practice) = (Some("Questionable".into()), Some("none".into()))
+    });
+    assert!(second(&facts).chance < 0.3, "{:?}", second(&facts));
+}
+
+#[test]
 fn questionable_goes_by_how_he_practiced_and_espns_word_of_today_counts() {
     let mut facts = facts();
     let mut chance = |practice: &str| {

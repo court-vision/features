@@ -12,7 +12,9 @@ use crate::before::Before;
 use crate::chance::{missed_row, part, practiced, Standing, AHEAD, MISSED};
 use crate::coefficients::{Chances, Coefficients, Defending, Kicking, Role, Yield, RANKS};
 use crate::facts::{Facts, Player, FINAL};
-use crate::history::{team_lines, weeks, History, Side, TeamLine, T, TEAM_ATT, TEAM_POINTS, TEAM_RUSH, TEAM_TARGETS};
+use crate::history::{
+    team_lines, weeks, History, Seen, Side, TeamLine, T, TEAM_ATT, TEAM_POINTS, TEAM_RUSH, TEAM_TARGETS,
+};
 use crate::linear::Linear;
 use crate::model::{
     chances, defense, defense_facts, gets, kicker, kicker_facts, made_of, offense, share_facts, team_facts, with_espn,
@@ -54,6 +56,8 @@ struct PlayerRow {
     gone: Vacated,
     did: Line,
     espn: Option<Line>,
+    /// His team's games from this one to the season's end: the week of each, and whether he played it.
+    games: Vec<(i16, bool)>,
 }
 
 struct ChanceRow {
@@ -176,7 +180,13 @@ impl Rows {
                     before: Before::of(&history, (did.player_id, position), player, (season, &did.team), report, None),
                     gone: gone.get(did.team.as_str()).copied().unwrap_or_default(),
                     did: did.line.0,
-                    espn: report.and_then(|r| r.espn_line).map(|line| line.0),
+                    // one it expects nothing of has no projection: that says he won't play, not what he does if he plays
+                    espn: report.and_then(|r| r.espn_line).map(|line| line.0).filter(|l| l.iter().any(|v| *v > 0.0)),
+                    games: calendar[&(season, did.team.as_str())]
+                        .iter()
+                        .filter(|w| **w >= week)
+                        .map(|w| (*w, took_part.contains(&(season, *w, did.player_id))))
+                        .collect(),
                 });
             }
             history.take(season, week, facts);
@@ -331,7 +341,7 @@ fn espn_parts(seen: &[Projected], roles: &mut BTreeMap<String, Role>) {
             let Some(y) = role.yields.get_mut(*key) else { continue };
             let (mut toward, mut apart, mut missed, mut n) = (0.0, 0.0, 0.0, 0.0_f64);
             for p in seen.iter().filter(|p| p.row.before.seen.position.name() == name) {
-                let Some(espn) = p.row.espn.as_ref().filter(|line| line.iter().any(|v| *v > 0.0)) else { continue };
+                let Some(espn) = &p.row.espn else { continue };
                 let gap = espn[stat] - p.ours[stat];
                 let miss = p.row.did[stat] - p.ours[stat];
                 (toward, apart) = (toward + gap * miss, apart + gap * gap);
@@ -419,7 +429,7 @@ fn long_chances(seen: &[Projected], c: &Coefficients) -> BTreeMap<String, [f64; 
 
 fn blended(p: &Projected, c: &Coefficients) -> Line {
     match (&p.row.espn, c.role(p.row.before.seen.position)) {
-        (Some(espn), Some(role)) if espn.iter().any(|n| *n > 0.0) => with_espn(p.ours, espn, role),
+        (Some(espn), Some(role)) => with_espn(p.ours, espn, role),
         _ => p.ours,
     }
 }
@@ -467,40 +477,61 @@ impl Miss {
 ///
 /// Ten teams share out each season's best players as they are projected at the start of six weeks, the order
 /// mixed by their ids, and keep them for the six: one quarterback, five who run and catch, a tight end and a
-/// kicker. A defense's own misses are about a kicker's.
+/// kicker. A defense's own misses are about a kicker's. Each week expects of a player what the league math does,
+/// his projection times the chance that he plays. For one who then misses the game his team starts the best that
+/// was left at his position.
 fn lineups_stray(seen: &[Projected], c: &Coefficients) -> [f64; 2] {
     const TEAMS: usize = 10;
     const WEEKS: i16 = 6;
-    // by player, each week: what he was projected at, and what he got
-    type Week = HashMap<i64, (Position, f64, f64)>;
-    let mut by_week: BTreeMap<(i16, i16), Week> = BTreeMap::new();
-    for p in seen {
-        let its = by_week.entry((p.row.season, p.row.week)).or_default();
-        let seen = &p.row.before.seen;
-        its.insert(seen.player_id, (seen.position, ppr(&blended(p, c)), ppr(&p.row.did)));
+    const LINEUP: [(Position, usize); 5] =
+        [(Position::Qb, 1), (Position::Rb, 2), (Position::Wr, 3), (Position::Te, 1), (Position::K, 1)];
+    struct One<'a> {
+        id: i64,
+        projected: f64,
+        did: f64,
+        games: &'a [(i16, bool)],
     }
+    // each week's players by position, the best projected first
+    let mut by_week: BTreeMap<(i16, i16), BTreeMap<&str, Vec<One>>> = BTreeMap::new();
+    for p in seen {
+        let Seen { player_id: id, position, .. } = p.row.before.seen;
+        let (projected, did) = (ppr(&blended(p, c)), ppr(&p.row.did));
+        let its = by_week.entry((p.row.season, p.row.week)).or_default().entry(position.name()).or_default();
+        its.push(One { id, projected, did, games: &p.row.games });
+    }
+    for all in by_week.values_mut().flat_map(|week| week.values_mut()) {
+        all.sort_by(|a, b| b.projected.total_cmp(&a.projected).then(a.id.cmp(&b.id)));
+    }
+    // the rosters are shared out among those who played the first week
+    let chance = |k: usize| match k {
+        0 => 1.0,
+        k => c.chances.ahead[Standing::Fit.key()][k.min(AHEAD)],
+    };
     let (mut weekly, mut kept) = (Miss::default(), Miss::default());
     for (&(season, first), players) in by_week.iter().filter(|((_, week), _)| (week - 1) % WEEKS == 0) {
-        let mut rosters: Vec<Vec<(i64, f64)>> = vec![Vec::new(); TEAMS];
-        for (position, each) in
-            [(Position::Qb, 1), (Position::Rb, 2), (Position::Wr, 3), (Position::Te, 1), (Position::K, 1)]
-        {
-            let mut best: Vec<(i64, f64)> =
-                players.iter().filter(|(_, p)| p.0 == position).map(|(id, p)| (*id, p.1)).collect();
-            best.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
-            best.truncate(each * TEAMS);
-            best.sort_by_key(|(id, _)| (*id as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 32);
-            best.into_iter().enumerate().for_each(|(i, p)| rosters[i % TEAMS].push(p));
+        let mut rosters: Vec<Vec<(&str, &One)>> = vec![Vec::new(); TEAMS];
+        let mut taken: HashSet<i64> = HashSet::new();
+        for (position, each) in LINEUP {
+            let mut best: Vec<&One> = players.get(position.name()).into_iter().flatten().take(each * TEAMS).collect();
+            taken.extend(best.iter().map(|one| one.id));
+            best.sort_by_key(|one| (one.id as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 32);
+            best.into_iter().enumerate().for_each(|(i, one)| rosters[i % TEAMS].push((position.name(), one)));
         }
         for roster in rosters {
             let strays: Vec<f64> = (first..first + WEEKS)
                 .filter_map(|week| {
                     let played = by_week.get(&(season, week))?;
                     let (mut expected, mut got) = (0.0, 0.0);
-                    for (id, projected) in &roster {
-                        if let Some((_, _, did)) = played.get(id) {
-                            (expected, got) = (expected + projected, got + did);
-                        }
+                    for (position, one) in &roster {
+                        // a week off is known long before, and counts on neither side
+                        let Some(k) = one.games.iter().position(|(w, _)| *w == week) else { continue };
+                        let that_week = &played[position];
+                        let who = if one.games[k].1 {
+                            that_week.iter().find(|p| p.id == one.id)
+                        } else {
+                            that_week.iter().find(|p| !taken.contains(&p.id))
+                        };
+                        (expected, got) = (expected + chance(k) * one.projected, got + who.map_or(0.0, |p| p.did));
                     }
                     (expected > 0.0).then(|| got / expected - 1.0)
                 })
@@ -524,6 +555,7 @@ pub fn fit(facts: &Facts, test: i16, version: String) -> Coefficients {
     eprintln!("{} player games, {} team games, {} reports", rows.players.len(), rows.teams.len(), rows.chances.len());
     let mut unseen: Vec<Projected> = Vec::new();
     let mut backtest: BTreeMap<String, [Miss; 3]> = BTreeMap::new();
+    let mut without_espn = Miss::default();
     let mut team_miss = [Miss::default(), Miss::default()];
     for season in ESPN_FROM..=rows.last {
         let mut c = fit_through(&rows, season - 1);
@@ -532,13 +564,18 @@ pub fn fit(facts: &Facts, test: i16, version: String) -> Coefficients {
             espn_parts(&unseen, &mut c.roles);
             for p in &now {
                 let position = p.row.before.seen.position.name();
-                let (ours, both) = (ppr(&p.ours), ppr(&blended(p, &c)));
-                let espn = p.row.espn.map_or(0.0, |line| ppr(&line));
+                let (ours, both, got) = (ppr(&p.ours), ppr(&blended(p, &c)), ppr(&p.row.did));
+                // only where both said something: no word of ESPN's isn't a projection of nothing
+                let Some(espn) = p.row.espn.map(|line| ppr(&line)) else {
+                    if ours >= 5.0 {
+                        without_espn.add(ours, got);
+                    }
+                    continue;
+                };
                 // the ones a manager would look at: by either's word
                 if ours.max(espn) < 5.0 {
                     continue;
                 }
-                let got = ppr(&p.row.did);
                 for name in [position, "all"] {
                     let to = backtest.entry(name.into()).or_default();
                     to[0].add(espn, got);
@@ -571,6 +608,7 @@ pub fn fit(facts: &Facts, test: i16, version: String) -> Coefficients {
     c.backtest = json!({
         "seasons": [test, rows.last],
         "ppr": by_position,
+        "without_espn": {"games": without_espn.n, "ours": without_espn.say()},
         "lineup_strays_by": lineups_stray(&unseen, &c),
         "defense": {"pts_allowed": team_miss[0].say(), "yds_allowed": team_miss[1].say()},
     });

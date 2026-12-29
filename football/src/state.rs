@@ -1,6 +1,6 @@
 //! Every player's weeks ahead, priced from what the tables hold: what a question is answered from.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use chrono::{DateTime, Duration, NaiveDate, NaiveDateTime, Utc};
 
@@ -16,6 +16,8 @@ use crate::stats::*;
 const CALLED_OFF: Duration = Duration::days(5);
 /// The throws ESPN projects for one it takes to start, and for one it doesn't.
 const A_STARTERS_THROWS: f64 = 10.0;
+/// One less likely than this to play is out for all anybody knows: doubtful ones are.
+const RULED_OUT: f64 = 0.1;
 
 /// One of a player's games to come.
 #[derive(Clone, Debug, PartialEq)]
@@ -100,11 +102,21 @@ pub fn build(facts: &Facts, now: DateTime<Utc>, c: &Coefficients) -> Option<Buil
     // between seasons: from the Tuesday after the last week's
     let over = || *tuesdays.values().next_back().expect("it has games") + Duration::days(7);
     let reports = Reports::of(facts, season, this_week.unwrap_or(i16::MAX));
+    let played: HashSet<i64> = facts
+        .player_weeks
+        .iter()
+        .filter(|w| (w.season, Some(w.week)) == (season, this_week))
+        .map(|w| w.player_id)
+        .collect();
 
     let mut teams: BTreeMap<&str, Vec<His>> = BTreeMap::new();
     for player in &facts.players {
         let (Some(team), Some(position)) = (player.team.as_deref(), Position::of(&player.position)) else { continue };
-        let report = reports.now.get(&player.id).copied().filter(|r| r.team == team);
+        // The week's word on him is of a game his team has behind it, or of a week it has off.
+        let over = ahead.get(team).and_then(|games| games.first()).is_some_and(|g| Some(g.week) != this_week);
+        // One who played that game has shown what was in it, and all that counts is what ESPN says since.
+        let shown = over && played.contains(&player.id);
+        let report = reports.now.get(&player.id).copied().filter(|r| r.team == team && !shown);
         let mut before = Before::of(
             &history,
             (player.id, position),
@@ -114,7 +126,9 @@ pub fn build(facts: &Facts, now: DateTime<Utc>, c: &Coefficients) -> Option<Buil
             player.injury_status.as_deref(),
         );
         before.said.rank = reports.ranks.get(&(player.id, team)).copied().unwrap_or(RANKS);
-        teams.entry(team).or_default().push(His { id: player.id, name: &player.name, before });
+        let practice = report.and_then(|r| r.practice.as_deref());
+        let his = His { id: player.id, name: &player.name, before, practice, over: over && !shown };
+        teams.entry(team).or_default().push(his);
     }
     let mut players = HashMap::new();
     let known = Known { reports, history, season, c };
@@ -171,6 +185,21 @@ struct His<'a> {
     id: i64,
     name: &'a str,
     before: Before,
+    /// How he has practiced for the game that is said of him.
+    practice: Option<&'a str>,
+    /// What is said of him is of a game before his team's next.
+    over: bool,
+}
+
+impl His<'_> {
+    /// How many of his team's games lie between the one he is spoken of for and its `k`-th from now. The games he
+    /// has been missing, all there is to go by when nothing is said, always run up to the next.
+    fn since(&self, k: usize) -> usize {
+        match self.before.standing {
+            Standing::Fit | Standing::Back => k,
+            _ => k + usize::from(self.over),
+        }
+    }
 }
 
 /// What everybody's prices are worked out from.
@@ -207,7 +236,7 @@ impl Known<'_> {
             }
             for (one, (chance, leaving)) in his.iter().zip(chances) {
                 let mut said = Said { starter: starts(one), ..one.before.said };
-                if k > 0 {
+                if k > 0 || one.over {
                     // this week's word says nothing of the ones after
                     (said.questionable, said.sat_out) = (false, false);
                 }
@@ -244,12 +273,11 @@ impl Known<'_> {
     /// The chance he plays his team's `k`-th game from now.
     fn plays(&self, one: &His, k: usize, starter: bool) -> f64 {
         let Before { seen, said, standing } = &one.before;
-        let practice = self.reports.now.get(&one.id).and_then(|r| r.practice.as_deref());
-        let next = next_game(*standing, seen, said.rank, starter, practice, &self.c.chances);
+        let next = next_game(*standing, seen, said.rank, starter, one.practice, &self.c.chances);
         if seen.position == Position::Dst {
             return next;
         }
-        let chance = later_game(*standing, next, k, &self.c.chances);
+        let chance = later_game(*standing, next, one.since(k), &self.c.chances);
         // one who only comes in for another stays as rare when he is fit again
         if matches!(seen.position, Position::Qb | Position::K) && !starter {
             chance.min(self.c.chances.relief)
@@ -273,9 +301,12 @@ impl Known<'_> {
         his.iter()
             .filter(|one| one.before.seen.position == position)
             .map(|one| {
-                let there = self.plays(one, k, true) >= 0.5;
+                let chance = self.plays(one, k, true);
+                let there = chance >= 0.5;
+                // a projection of one who is as good as ruled out is from before he was
+                let expected = if chance < RULED_OUT { 0.0 } else { expected(one) };
                 let Before { seen, said, .. } = &one.before;
-                ((there && named(one), expected(one), there, RANKS - said.rank, seen.fast.games), one.id)
+                ((there && named(one), expected, there, RANKS - said.rank, seen.fast.games), one.id)
             })
             .max_by(|(a, _), (b, _)| a.partial_cmp(b).expect("no number is missing"))
             .map(|(_, id)| id)
