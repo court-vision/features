@@ -114,6 +114,8 @@ pub fn routes() -> Routes {
         .post("/v1/morning", "morning", engine_routes::morning)
         .post("/v1/morning/try", "morning_try", engine_routes::morning_try)
         .post("/v1/morning/score", "morning_score", engine_routes::morning_score)
+        .post("/v1/notes/standing", "notes_standing", engine_routes::notes_standing)
+        .post("/v1/status/fit", "status_fit", engine_routes::status_fit)
         .post("/v1/refit", "refit", engine_routes::refit)
         .post("/v1/refit/trial", "refit_trial", engine_routes::refit_trial)
         .post("/v1/rerun", "rerun", engine_routes::rerun)

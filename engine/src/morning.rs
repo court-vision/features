@@ -5,6 +5,7 @@
 //!   with its notes and on the notes written by hand alone, so one call can answer with both.
 //! - `tried`: one player as he stands and as a note would leave him, for the projections editor's
 //!   preview. Nothing is stored.
+//! - `stands`: which parts of a note still hold on a morning, for the editor's page and the analyst.
 //!
 //! A morning can also answer with the season as the model reads it (`Reading`: what each player usually
 //! plays, how many of his team's games he has missed in a row, each team's regulars, the games it has
@@ -15,7 +16,7 @@
 //! reaches that state the way it always has (`service::check`). The reads are `load::load_inputs`,
 //! the build is `snapshot::build`: what the engine's own state is made of.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use chrono::{Datelike, NaiveDate, NaiveDateTime};
 use schemars::JsonSchema;
@@ -317,11 +318,11 @@ pub fn morning(inputs: &Inputs, coeffs: &Coefficients, kinds: &[Notes], reading:
 
 // ---- a note tried on a player ---------------------------------------------------------------------
 
-/// A season note as the projections editor would save it.
+/// A season note as the data platform stores it, or as the projections editor would save it.
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct TriedNote {
-    /// When it would be saved, Eastern wall-clock time.
+    /// When it was saved, or would be, Eastern wall-clock time.
     pub written: NaiveDateTime,
     pub review_date: NaiveDate,
     /// Minutes a game while its role part holds.
@@ -355,7 +356,7 @@ impl TriedNote {
         Ok(())
     }
 
-    /// The note as the model reads it: the data platform's `tried_note`.
+    /// The note as the model reads it.
     fn of(&self, player_id: i64) -> Note {
         Note {
             id: 0,
@@ -419,7 +420,53 @@ impl Side {
     }
 }
 
-/// How a note stands on the morning, as the editor shows it.
+/// A stored note to be told how it stands.
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AskedNote {
+    pub player_id: i64,
+    pub note: TriedNote,
+}
+
+/// How some season notes stand on a morning. The data platform stores the notes and sends the ones it asks
+/// about; when each player last played is read here.
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct StandingRequest {
+    pub season: String,
+    /// The morning they are read on: a game of that day counts as played once it is over.
+    pub as_of: NaiveDate,
+    pub notes: Vec<AskedNote>,
+}
+
+impl StandingRequest {
+    pub fn check(&self) -> Result<(), Refused> {
+        check_day(&self.season, self.as_of)
+    }
+
+    /// Whose last game says how they stand: the players the notes are about, and the teammates they wait on.
+    pub fn players(&self) -> Vec<i64> {
+        let named: BTreeSet<i64> =
+            self.notes.iter().flat_map(|asked| [Some(asked.player_id), asked.note.depends_on]).flatten().collect();
+        named.into_iter().collect()
+    }
+}
+
+/// How the notes asked about stand, in the order they were asked about.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+pub struct StandingAnswer {
+    pub as_of: NaiveDate,
+    pub standings: Vec<Standing>,
+}
+
+/// `last_played`: when each player of `StandingRequest::players` last played.
+pub fn stands(req: &StandingRequest, last_played: &HashMap<i64, NaiveDateTime>) -> StandingAnswer {
+    let of =
+        |asked: &AskedNote| Standing::of(&notes::standing(&asked.note.of(asked.player_id), req.as_of, last_played));
+    StandingAnswer { as_of: req.as_of, standings: req.notes.iter().map(of).collect() }
+}
+
+/// How a note stands on a morning, as the editor shows it.
 #[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
 #[schemars(rename = "NoteStanding")]
 pub struct Standing {
@@ -500,6 +547,32 @@ mod tests {
         let req = asked(json!({"season": "2026-27", "as_of": "2026-12-06", "notes": ["analyst", "hand"]})).unwrap();
         assert_eq!(req.notes, vec![Notes::Analyst, Notes::Hand]);
         assert!(req.check().is_ok() && req.reads_analyst());
+    }
+
+    #[test]
+    fn notes_are_told_how_they_stand_in_the_order_asked() {
+        let note = |more: serde_json::Value| {
+            let mut note = json!({"written": "2026-12-01T09:00:00", "review_date": "2026-12-20"});
+            note.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            note
+        };
+        let req: StandingRequest =
+            serde_json::from_value(json!({"season": "2026-27", "as_of": "2026-12-06", "notes": [
+                {"player_id": 9, "note": note(json!({"minutes": 30.0, "depends_on": 4}))},
+                {"player_id": 4, "note": note(json!({"return_date": "2026-12-15"}))},
+                {"player_id": 7, "note": note(json!({"out_for_season": true, "review_date": "2026-12-05"}))},
+            ]}))
+            .unwrap();
+        assert!(req.check().is_ok());
+        assert_eq!(req.players(), [4, 7, 9]);
+        // the teammate's game ends both his return date and the part he left open
+        let tip = NaiveDate::from_ymd_opt(2026, 12, 4).unwrap().and_hms_opt(19, 30, 0).unwrap();
+        let found = stands(&req, &HashMap::from([(4, tip)]));
+        let states: Vec<_> = found.standings.iter().map(|s| (s.state, s.games, s.role)).collect();
+        assert_eq!(states, [("ended", false, false), ("ended", false, false), ("review_due", false, false)]);
+        assert_eq!(found.standings[0].reasons, ["the teammate it depended on played on 2026-12-04"]);
+        let before = stands(&req, &HashMap::new());
+        assert_eq!((before.standings[0].role, before.standings[1].games), (true, true));
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! Season notes: what the projection is told that a box score cannot say, by hand or from the
 //! analyst: what each means on a morning, how they are laid over the availability feed, and the
-//! analyst's under the ones written by hand. The data platform says how a note stands by the same rules
-//! (`services/live_notes.py` there), so a change to one is a change to both.
+//! analyst's under the ones written by hand. The data platform stores them and asks how they stand
+//! (`morning::StandingRequest`).
 //!
 //! A note has two parts, each with its own end. The games part (a return date, or a season written
 //! off) holds until he plays, and a return date also ends when it passes with him still out. The role

@@ -205,7 +205,7 @@ and the contract's types settled. This is the only copy of the model now.
 
 **Step 2 (in shadow):** the engine reads Postgres and is served. For the newest `cv_live` snapshot the
 data platform stored (a morning's build, or a rebuild after a note or the analyst's run) it reads that
-morning's inputs with the same queries as `live_projection_inputs.load_inputs`, builds, compares each of
+morning's inputs (`load.rs`), builds, compares each of
 its rows with the stored one and logs `engine_shadow` (outcome `same` or `mismatch`, with up to ten
 examples). A night in `lines` is priced from the engine's own row, on every game fantasy counts (the Cup
 final too), and sized for who it is against. The stored row alone does not price it.
@@ -302,6 +302,15 @@ projections editor's preview. Neither stores anything or moves the state the oth
 from: a stored snapshot still reaches that state through `POST /v1/rerun`, where it is then the engine
 beside its own rows of a moment before. There is no Python answer behind either: without the engine
 the data platform's run fails and the next one asks again.
+
+**What the data platform asks of a season it does not read:** it writes the notes and the injury reports, and
+what they mean is said here, by the rules a morning is built on. `POST /v1/notes/standing` takes stored notes
+and says which parts of each still hold on a morning and why the rest does not (`notes.rs`), from when its
+player and the teammate it waits on last played: the editor's page, the analyst and its digest.
+`POST /v1/status/fit` takes two months of samples (a player, a date, the status he had that morning, whether he
+played) and answers with the share who played, for regulars and for the rest, and whether those numbers beat
+the hand-set ones on the later third of the dates (`status_fit.rs`). The data platform stores the answer in
+`nba.status_chances`, where the next morning reads the newest adopted one.
 
 **Who a game is against (`engine/src/opponent.rs`):** a player's row says what he does in a game like his
 others, because the rest of a season is against everybody. A night is one game, so whoever prices one from a
@@ -499,6 +508,8 @@ with no position (so his minutes count as before). The lift is `position_lift` i
 | `POST /v1/rerun` | gofer's events: rebuild, and answer once the new state is published (503 when Postgres can't be read) |
 | `POST /v1/morning` | The data platform's morning: `{season, as_of, notes: ["hand"], ["analyst"] or both, reading?, inputs?}` -> every player's stored-shape row per build, what was read, with `"reading": true` the season as the model reads it, and with `"inputs": true` everything the build read, to be stored (400 for a request it can't build, 503 when Postgres can't be read) |
 | `POST /v1/morning/try` | One player as he stands and as a note would leave him: `{season, as_of, analyst_notes, player_id, note}` -> `before`, `after` (line, games, timeline) and how the note stands; both sides null when he is not projected |
+| `POST /v1/notes/standing` | How stored notes stand on a morning: `{season, as_of, notes: [{player_id, note}]}` -> for each, in the order asked, whether it is in force, due to be read again or ended, which of its parts apply and why the rest does not (503 when Postgres can't be read) |
+| `POST /v1/status/fit` | The chance behind each injury status: `{samples: [{player_id, game_date, status, played}]}` -> the share who played by role and status, how many of each were seen, how it did held out against the hand-set chances and whether it is adopted (503 when Postgres can't be read) |
 | `POST /v1/refit` | The model's numbers fitted again on past seasons: `{seasons, weights, preseason}` -> the coefficients they come to, every number that moved, and the scoreboard against the ones in force with whether it passes the gate. Minutes of work, one at a time (409 beside another; 400 for a request it can't fit, 422 for seasons it can't fit on, 503 when Postgres can't be read); it changes nothing |
 | `POST /v1/refit/trial` | A refit beside the numbers in force, on the nights since it was made: `{version, season, nights, weights}` -> the nights both were scored on, points, minutes and the chance to play against each other, and whether it is still running, held or did harm. A few seconds; it takes its turn with the refits (409 beside one, 422 for a version that is no refit of the engine's file) and changes nothing |
 | `POST /v1/experiments` | What has been tried on the model: `{}` -> every idea with its runs on past seasons, the newest first, and what was measured before the scoreboard (reads no table) |
