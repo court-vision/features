@@ -5,7 +5,7 @@
 //! `scripts/engine_db_check.py` has seeded (never production). The README has the three commands; the
 //! last is `cargo test --release --test postgres -- --ignored`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use chrono::NaiveDate;
@@ -13,11 +13,12 @@ use engine::coefficients::Coefficients;
 use engine::compare::{first_difference, same};
 use engine::contract::{priced_on, Basis};
 use engine::load::{newest_stored, stored_rows, Weights};
-use engine::morning::{morning, tried, Notes, TriedNote};
+use engine::morning::{morning, tried, Notes, StandingRequest, TriedNote};
 use engine::replay::load::morning_read;
 use engine::replay::saved::Saved;
 use engine::service::{check, refresh_with, Checked, Engine, Reads, Refreshed, Settings};
 use engine::snapshot::Row;
+use engine::status_fit::StatusFitRequest;
 use tokio_postgres::{Client, NoTls};
 
 /// One test at a time on the database: the second writes a game the first would read.
@@ -446,6 +447,65 @@ async fn a_morning_built_to_order_is_the_one_the_data_platform_stored() {
 
     // none of it is a state: the engine still has to be told to build one
     assert!(engine.current().is_none() && engine.shadow().is_none());
+}
+
+/// The two questions about what the data platform holds, asked of the real tables: how its notes stand is
+/// how the morning reads them, and who of the samples was a regular is read from the box scores.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn stored_notes_stand_as_the_morning_reads_them_and_samples_are_told_apart_by_role() {
+    let _db = DB.lock().await;
+    let (client, settings, day) = connect().await;
+    let season = newest_stored(&client).await.expect("read").expect("a stored morning").season;
+    let engine = Engine::reading(own(), settings);
+
+    let Reads { inputs, coefficients } = engine.read(&season, day, true).await.expect("the morning's reads");
+    let notes: Vec<_> = inputs.notes.values().collect();
+    let asked: StandingRequest = serde_json::from_value(serde_json::json!({
+        "season": season,
+        "as_of": day,
+        "notes": notes.iter().map(|n| serde_json::json!({
+            "player_id": n.player_id,
+            "note": {
+                "written": n.written, "review_date": n.review_date, "minutes": n.minutes, "usage": n.usage,
+                "out_for_season": n.games == Some(0), "return_date": n.return_date, "until_date": n.until_date,
+                "depends_on": n.depends_on,
+            },
+        })).collect::<Vec<_>>(),
+    }))
+    .unwrap();
+    let told = engine.standings(&asked).await.expect("how they stand").standings;
+    assert_eq!(told.len(), notes.len());
+    for (asked, told) in asked.notes.iter().zip(&told) {
+        // tried on the morning, which read the whole season's box scores
+        let read = tried(&inputs, &coefficients, asked.player_id, Some(&asked.note)).standing;
+        assert_eq!(read.as_ref(), Some(told), "{asked:?}");
+    }
+    let states: HashSet<&str> = told.iter().map(|s| s.state).collect();
+    assert_eq!(states.len(), 3, "the seed has notes in every state: {states:?}");
+
+    // everybody with a box score in the last week, as if he had been questionable that morning
+    let since = day - chrono::Duration::days(7);
+    let rows = client
+        .query("SELECT player_id::int8, game_date FROM nba.player_game_stats WHERE game_date >= $1", &[&since])
+        .await
+        .expect("box scores");
+    let samples: Vec<_> = rows
+        .iter()
+        .map(|r| {
+            serde_json::json!({
+                "player_id": r.get::<_, i64>(0), "game_date": r.get::<_, NaiveDate>(1), "status": "questionable",
+                "played": true,
+            })
+        })
+        .collect();
+    let asked: StatusFitRequest = serde_json::from_value(serde_json::json!({ "samples": samples })).unwrap();
+    let fit = engine.status_fit(&asked).await.expect("a fit");
+    let regulars = fit.samples["regular"]["questionable"].players;
+    let others = fit.samples["other"]["questionable"].players;
+    assert_eq!(regulars + others, samples.len());
+    assert!(regulars > 50 && others > 50, "{regulars} regulars and {others} others");
+    println!("{} notes stand as the morning reads them; {regulars} regulars and {others} others", notes.len());
 }
 
 #[tokio::test(flavor = "multi_thread")]

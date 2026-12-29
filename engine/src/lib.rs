@@ -16,7 +16,7 @@
 //!
 //! What a morning said is checked against what happened by `scorecard`, a night at a time, and
 //! `replay` prices past mornings again, on these weights or others, to be scored the same way. `fit`
-//! asks past seasons what the weights should be.
+//! asks past seasons what the weights should be, and `status_fit` the last weeks what an injury status means.
 //!
 //! One estimate is about games rather than players: `game_chance`, an NBA game's win chance from
 //! its score and clock, which the Scout game sheet shows beside its margin chart.
@@ -38,4 +38,5 @@ pub mod replay;
 pub mod scorecard;
 pub mod service;
 pub mod snapshot;
+pub mod status_fit;
 pub mod steps;

@@ -407,7 +407,16 @@ async fn a_morning_built_to_order_needs_a_request_it_can_read_and_a_database() {
     let tried = json!({"season": "2026-27", "as_of": "2026-12-06", "player_id": 1641705, "note": note});
     // a morning with the season as the model reads it (step 6c) is the same question, read alike
     let with_reading = json!({"season": "2026-27", "as_of": "2026-12-06", "notes": ["hand"], "reading": true});
-    let asks = [("/v1/morning", &morning), ("/v1/morning", &with_reading), ("/v1/morning/try", &tried)];
+    let standing = json!({"season": "2026-27", "as_of": "2026-12-06", "notes": [{"player_id": 1641705, "note": note}]});
+    let samples = json!([{"player_id": 1641705, "game_date": "2026-12-04", "status": "questionable", "played": true}]);
+    let fit = json!({"samples": samples});
+    let asks = [
+        ("/v1/morning", &morning),
+        ("/v1/morning", &with_reading),
+        ("/v1/morning/try", &tried),
+        ("/v1/notes/standing", &standing),
+        ("/v1/status/fit", &fit),
+    ];
 
     for (path, body) in asks {
         let (status, _) = call(app(Some("t")), "POST", path, None, body.clone()).await;
@@ -448,6 +457,12 @@ async fn a_morning_built_to_order_needs_a_request_it_can_read_and_a_database() {
             }}),
             "unknown field",
         ),
+        (
+            "/v1/notes/standing",
+            json!({"season": "2026-27", "as_of": "2028-01-01", "notes": []}),
+            "not a day of 2026-27",
+        ),
+        ("/v1/status/fit", json!({"samples": [{"player_id": 1, "status": "probable", "played": true}]}), "game_date"),
     ];
     for (path, body, why) in refused {
         let (status, answer) = call(app(Some("t")), "POST", path, Some("t"), body.clone()).await;

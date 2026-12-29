@@ -41,11 +41,14 @@ use crate::experiments::bundled_ideas;
 use crate::fit::trial::{trial, Trial, TrialRequest};
 use crate::fit::{refit, Refit, RefitRequest};
 use crate::load::{
-    adopted_table, eastern, load_inputs, newest_stored, nights_told, stored_rows, LoadError, Stored, Weights,
+    adopted_table, eastern, last_tips_of, load_inputs, minutes_before, newest_stored, nights_told, stored_rows,
+    LoadError, Stored, Weights,
 };
+use crate::morning::{stands, StandingAnswer, StandingRequest};
 use crate::opponent::Night;
 use crate::replay;
 use crate::snapshot::{build, projection_version, Inputs};
+use crate::status_fit::{self, StatusFit, StatusFitRequest};
 use crate::steps::{climbs, Climb};
 
 /// Fifty to a hundred a day, and none failed in the week this was written. While there is no state yet
@@ -301,6 +304,44 @@ impl Engine {
             Err(e) => {
                 tracing::warn!(event = "engine_read_failed", season, as_of = %as_of, error = %e);
                 Err(format!("the morning's reads failed: {e}"))
+            }
+        }
+    }
+
+    /// How the notes asked about stand on their morning, read from when their players last played.
+    pub async fn standings(&self, req: &StandingRequest) -> Result<StandingAnswer, String> {
+        let Some(settings) = &self.settings else {
+            return Err("this engine reads no database".into());
+        };
+        let mut link = self.link.lock().await;
+        connect(&mut link, settings).await?;
+        let client = link.client.as_ref().expect("connected above");
+        // through the day, as a morning reads the season (`load_inputs`)
+        match last_tips_of(client, &req.players(), &req.season, req.as_of + chrono::Duration::days(1)).await {
+            Ok(last_played) => Ok(stands(req, &last_played)),
+            Err(e) => {
+                tracing::warn!(event = "engine_standings_unread", as_of = %req.as_of, error = %e);
+                Err(format!("when the notes' players last played could not be read: {e}"))
+            }
+        }
+    }
+
+    /// The chance behind each injury status, fitted on the samples sent: who of them was a regular is read here.
+    pub async fn status_fit(&self, req: &StatusFitRequest) -> Result<StatusFit, String> {
+        let Some(settings) = &self.settings else {
+            return Err("this engine reads no database".into());
+        };
+        let Some(days) = req.days() else {
+            return Ok(status_fit::fit(req, &HashMap::new()));
+        };
+        let mut link = self.link.lock().await;
+        connect(&mut link, settings).await?;
+        let client = link.client.as_ref().expect("connected above");
+        match minutes_before(client, &req.players(), days).await {
+            Ok(minutes) => Ok(status_fit::fit(req, &minutes)),
+            Err(e) => {
+                tracing::warn!(event = "engine_status_minutes_unread", error = %e);
+                Err(format!("the games behind the samples could not be read: {e}"))
             }
         }
     }

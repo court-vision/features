@@ -1,9 +1,8 @@
 //! The morning's reads from Postgres, the adopted status table, and the stored snapshot a state is
 //! compared with.
 //!
-//! The data platform reads some of the same facts for itself (`services/live_projection_inputs.py`
-//! there: what a morning waits on, what the analyst is shown), so a change to a read here is a change
-//! there. Numbers are cast to `float8` in SQL: a `numeric` comes back as the nearest double. Rows are read
+//! This is the only reading of a season: the data platform writes these tables and asks here what they
+//! mean (which notes still hold, `Engine::standings`; who was a regular, `Engine::status_fit`). Numbers are cast to `float8` in SQL: a `numeric` comes back as the nearest double. Rows are read
 //! in the order the database returns them where that order is part of the answer (where each player is
 //! now, which sets the order waiting players are read in).
 
@@ -46,15 +45,16 @@ const SCOPE_PRESEASON: &str = "preseason";
 const SCOPE_SEASON: &str = "season";
 const SCOPE_ANALYST: &str = "analyst";
 /// A regular, for the status table's two roles: `ROLE_GAMES` or more games in the `ROLE_DAYS` days
-/// before, at `ROLE_MINUTES` or more a game (`services/status_table.py`).
+/// before, at `ROLE_MINUTES` or more a game.
 const ROLE_DAYS: i64 = 60;
 const ROLE_GAMES: usize = 3;
 const ROLE_MINUTES: f64 = 15.0;
-const REGULAR: &str = "regular";
-const OTHER: &str = "other";
-/// The hand-set chance of each status a player is read with where nothing fitted one: cv-core's
-/// `NEXT_GAME_CHANCE` less out (`services/status_table.py` `FIXED`).
-const FIXED: [(&str, f64); 4] = [("doubtful", 0.05), ("questionable", 0.15), ("day_to_day", 0.5), ("probable", 0.9)];
+pub(crate) const REGULAR: &str = "regular";
+pub(crate) const OTHER: &str = "other";
+/// The hand-set chance of each status a player is read with where nothing fitted one (`status_fit`): cv-core's
+/// `NEXT_GAME_CHANCE` less out.
+pub(crate) const FIXED: [(&str, f64); 4] =
+    [("doubtful", 0.05), ("questionable", 0.15), ("day_to_day", 0.5), ("probable", 0.9)];
 
 /// A read that failed, or a row that can't be read.
 pub type LoadError = String;
@@ -698,10 +698,52 @@ impl Weights {
 
 /// Whether he is a regular on `day`: `ROLE_GAMES` or more games in the `ROLE_DAYS` days before it,
 /// at `ROLE_MINUTES` or more a game. `minutes`: his games as (date, minutes).
-fn is_regular(minutes: &[(NaiveDate, f64)], day: NaiveDate) -> bool {
+pub(crate) fn is_regular(minutes: &[(NaiveDate, f64)], day: NaiveDate) -> bool {
     let recent: Vec<f64> =
         minutes.iter().filter(|(d, _)| day - Duration::days(ROLE_DAYS) <= *d && *d < day).map(|(_, m)| *m).collect();
     recent.len() >= ROLE_GAMES && crate::pyfloat::sum(recent.iter().copied()) / recent.len() as f64 >= ROLE_MINUTES
+}
+
+/// These players' games since `ROLE_DAYS` before the first of `days`, up to the last, as (date, minutes):
+/// what says who was a regular on each (`is_regular`). The games are the ones the projection reads.
+pub(crate) async fn minutes_before(
+    client: &Client,
+    players: &[i64],
+    (first, last): (NaiveDate, NaiveDate),
+) -> Result<HashMap<i64, Vec<(NaiveDate, f64)>>, LoadError> {
+    let rows = client
+        .query(
+            "SELECT player_id::int8, game_date, COALESCE(min, 0)::float8 FROM nba.player_game_stats \
+             WHERE player_id = ANY($1::int8[]) AND game_date >= $2 AND game_date < $3 AND season_type = 'regular' \
+             AND game_id IS NOT NULL AND team_id IS NOT NULL ORDER BY player_id, game_date",
+            &[&players, &(first - Duration::days(ROLE_DAYS)), &last],
+        )
+        .await
+        .map_err(db)?;
+    let mut out: HashMap<i64, Vec<(NaiveDate, f64)>> = HashMap::new();
+    for r in &rows {
+        out.entry(r.get(0)).or_default().push((r.get(1), r.get(2)));
+    }
+    Ok(out)
+}
+
+/// `last_tips` for a few players, without the season's box scores: what says how a note stands.
+pub(crate) async fn last_tips_of(
+    client: &Client,
+    players: &[i64],
+    season: &str,
+    before: NaiveDate,
+) -> Result<HashMap<i64, NaiveDateTime>, LoadError> {
+    let rows = client
+        .query(
+            "SELECT DISTINCT ON (player_id) player_id::int8, game_date, game_id FROM nba.player_game_stats \
+             WHERE player_id = ANY($1::int8[]) AND season = $2 AND season_type = 'regular' AND game_date < $3 \
+             AND game_id IS NOT NULL AND team_id IS NOT NULL ORDER BY player_id, game_date DESC",
+            &[&players, &season, &before],
+        )
+        .await
+        .map_err(db)?;
+    tips(client, rows.iter().map(|r| (r.get(0), (r.get(1), r.get(2)))).collect(), season, before).await
 }
 
 /// Each player's most recent game before the morning, as the Eastern time it tipped.
@@ -717,6 +759,16 @@ async fn last_tips(
             latest.insert(l.player_id, (l.game_date, &l.game_id));
         }
     }
+    tips(client, latest, season, before).await
+}
+
+/// When each player's `latest` game tipped, Eastern time.
+async fn tips(
+    client: &Client,
+    latest: HashMap<i64, (NaiveDate, &str)>,
+    season: &str,
+    before: NaiveDate,
+) -> Result<HashMap<i64, NaiveDateTime>, LoadError> {
     let mut wanted: Vec<String> = latest.values().map(|(_, g)| g.to_string()).collect();
     wanted.sort();
     wanted.dedup();
@@ -738,7 +790,7 @@ async fn last_tips(
         .collect())
 }
 
-/// Everything one morning's build reads, as the data platform's `load_inputs` reads it, with the
+/// Everything one morning's build reads, with the
 /// analyst's live notes when the analyst is live. Also the schedule from the morning on, the Cup
 /// final included, which the state keeps for the nights it prices and their opponents.
 pub async fn load_inputs(

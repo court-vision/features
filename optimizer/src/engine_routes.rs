@@ -5,7 +5,7 @@
 //! engine. Without a database URL the engine never runs: the reads answer 503, and a rerun answers
 //! 200 with nothing done, so its events do not pile up.
 //!
-//! Two more are the data platform's ("Facts in Python, processing in Rust", step 6a), and each is
+//! Four more are the data platform's ("Facts in Python, processing in Rust", step 6a), and each is
 //! built from what the tables hold when it is asked, for the day it names, not from that state:
 //!
 //! - `POST /v1/morning` (`engine::morning::MorningRequest`): every player's row for a morning as
@@ -13,6 +13,12 @@
 //!   them, or both from the one read. The morning pipeline and the analyst store what it answers.
 //! - `POST /v1/morning/try` (`engine::morning::TryRequest`): one player as he stands and as a note
 //!   would leave him, for the projections editor's preview.
+//!
+//! - `POST /v1/notes/standing` (`engine::morning::StandingRequest`): which parts of some stored notes still
+//!   hold on a morning, for the editor's page and the analyst.
+//! - `POST /v1/status/fit` (`engine::status_fit::StatusFitRequest`): the chance behind each injury status,
+//!   fitted on what players with one went on to do. The morning pipeline stores it before it asks for the
+//!   day, which prices on the newest one adopted.
 //!
 //! A request they never send answers 400; with the engine off, or the tables unreadable, 503, and
 //! the data platform's run fails so that the next one asks again. Neither stores anything, and
@@ -47,10 +53,11 @@ use engine::contract::{self, LinesRequest, LinesResponse, StateRef};
 use engine::experiments::{ExperimentsAnswer, ExperimentsRequest};
 use engine::fit::trial::{Trial, TrialRequest};
 use engine::fit::{Refit, RefitRequest};
-use engine::morning::{self, MorningAnswer, MorningRequest, TryAnswer, TryRequest};
+use engine::morning::{self, MorningAnswer, MorningRequest, StandingAnswer, StandingRequest, TryAnswer, TryRequest};
 use engine::replay::saved::Saved;
 use engine::scorecard::{self, ScoreAnswer, ScoreRequest};
 use engine::service::{Engine, NoRefit, Reads, Refreshed};
+use engine::status_fit::{StatusFit, StatusFitRequest};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -298,6 +305,42 @@ pub async fn morning_try(
         build_ms,
     );
     Ok(Json(WithBuild { answer, read_ms, build_ms }))
+}
+
+/// Which parts of some notes still hold on a morning. Nothing is built for it.
+pub async fn notes_standing(
+    State(config): State<Config>,
+    req: Result<Json<StandingRequest>, JsonRejection>,
+) -> Answer<StandingAnswer> {
+    let Json(req) = req.map_err(|e| bad(&e.body_text()))?;
+    req.check().map_err(|refused| bad(&refused.0))?;
+    let started = Instant::now();
+    let answer = engine_of(&config)?.standings(&req).await.map_err(|why| unavailable(&why))?;
+    let ms = started.elapsed().as_secs_f64() * 1000.0;
+    tracing::info!(event = "engine_notes_standing", as_of = %answer.as_of, notes = answer.standings.len(), ms);
+    Ok(Json(answer))
+}
+
+/// The chance behind each injury status, fitted on the samples sent: a few thousand of them, so it runs on
+/// the request's own thread.
+pub async fn status_fit(
+    State(config): State<Config>,
+    req: Result<Json<StatusFitRequest>, JsonRejection>,
+) -> Answer<StatusFit> {
+    let Json(req) = req.map_err(|e| bad(&e.body_text()))?;
+    let started = Instant::now();
+    let answer = engine_of(&config)?.status_fit(&req).await.map_err(|why| unavailable(&why))?;
+    let ms = started.elapsed().as_secs_f64() * 1000.0;
+    tracing::info!(
+        event = "engine_status_fit",
+        samples = req.samples.len(),
+        test_players = answer.test_players,
+        brier_fixed = ?answer.brier_fixed,
+        brier_fitted = ?answer.brier_fitted,
+        adopted = answer.adopted,
+        ms,
+    );
+    Ok(Json(answer))
 }
 
 /// The ideas for the model, and every run of each on past seasons.
