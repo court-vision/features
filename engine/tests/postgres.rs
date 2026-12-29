@@ -1,9 +1,8 @@
 //! The Postgres reads against a database the data platform seeded and stored a morning in, asking an
 //! engine for it as its own run does.
 //!
-//! Ignored by default: it needs `ENGINE_TEST_DATABASE_URL`, a database the data platform's
-//! `scripts/engine_db_check.py` has seeded (never production). The README has the three commands; the
-//! last is `cargo test --release --test postgres -- --ignored`.
+//! Ignored by default: it needs `ENGINE_TEST_DATABASE_URL`, a database that `tests/on_the_real_tables.sh` made
+//! and seeded (never production). That script runs these too.
 
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;

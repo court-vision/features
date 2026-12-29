@@ -199,9 +199,13 @@ async fn connect(link: &mut Link, settings: &Settings) -> Result<(), String> {
     Ok(())
 }
 
-/// A connection of its own.
+/// A connection of its own, which may read the `nba` schema and nothing else: Postgres refuses the rest
+/// (migration 0102 in the backend makes the role).
 async fn open(settings: &Settings) -> Result<Client, String> {
-    match tokio_postgres::connect(&settings.database_url, NoTls).await {
+    let mut config: tokio_postgres::Config =
+        settings.database_url.parse().map_err(|e| format!("DATABASE_URL can't be read: {e}"))?;
+    config.options("-c role=features");
+    match config.connect(NoTls).await {
         Ok((client, connection)) => {
             tokio::spawn(async move {
                 if let Err(e) = connection.await {
