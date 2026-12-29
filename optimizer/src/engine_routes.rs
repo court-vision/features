@@ -49,7 +49,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use chrono::NaiveDate;
-use engine::contract::{self, LinesRequest, LinesResponse, StateRef};
+use engine::contract::{self, Basis, LinesRequest, LinesResponse, StateRef};
 use engine::experiments::{ExperimentsAnswer, ExperimentsRequest};
 use engine::fit::trial::{Trial, TrialRequest};
 use engine::fit::{Refit, RefitRequest};
@@ -61,6 +61,7 @@ use engine::status_fit::{StatusFit, StatusFitRequest};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use sport::Sport;
 
 use crate::answer::{Answer, Refusal, WithBuild};
 use crate::contract::OrNone;
@@ -153,6 +154,9 @@ pub async fn rows(State(config): State<Config>) -> Result<Response, Refusal> {
 /// in the log.
 #[derive(Default, Deserialize, JsonSchema)]
 pub struct RerunRequest {
+    /// Whose prices: each sport has its own tables and its own state.
+    #[serde(default)]
+    sport: Sport,
     #[serde(default)]
     trigger: Option<String>,
     #[serde(default)]
@@ -193,6 +197,9 @@ pub async fn rerun(State(config): State<Config>, OrNone(req): OrNone<RerunReques
     let mut kinds: Vec<&str> = req.events.iter().filter_map(|e| e.kind.as_deref()).collect();
     kinds.sort_unstable();
     kinds.dedup();
+    if req.sport == Sport::Nfl {
+        return rerun_football(&config, events, &kinds).await;
+    }
     let Some(engine) = config.engine.as_ref() else {
         let skipped = Some("engine off");
         return Ok(Json(RerunAnswer { new_prices: false, skipped, refreshed: None, state: None, events, ms: None }));
@@ -214,6 +221,38 @@ pub async fn rerun(State(config): State<Config>, OrNone(req): OrNone<RerunReques
     let state = engine.current().map(|s| s.reference());
     let new_prices = done.published();
     Ok(Json(RerunAnswer { new_prices, skipped: None, refreshed: Some(done), state, events, ms: Some(ms) }))
+}
+
+/// The same for football, whose build has no stored morning to be held against.
+async fn rerun_football(config: &Config, events: usize, kinds: &[&str]) -> Answer<RerunAnswer> {
+    let nothing = |skipped| RerunAnswer {
+        new_prices: false,
+        skipped: Some(skipped),
+        refreshed: None,
+        state: None,
+        events,
+        ms: None,
+    };
+    let Some(football) = config.football.as_ref() else { return Ok(Json(nothing("engine off"))) };
+    let started = Instant::now();
+    let done: Result<_, String> = football.refresh().await;
+    give_back();
+    let done = done.map_err(|why| unavailable(&why))?;
+    let ms = started.elapsed().as_secs_f64() * 1000.0;
+    tracing::info!(event = "football_rerun_request", events, kinds = ?kinds, refreshed = ?done, ms);
+    if done == football::service::Refreshed::NoSeason {
+        return Ok(Json(nothing("no season in the tables yet")));
+    }
+    let state = football.current().map(|s| StateRef {
+        version: s.version,
+        as_of: s.built.as_of,
+        built_at: s.built_at,
+        stored_run: None,
+        basis: Basis::Rerun,
+        morning: None,
+    });
+    let new_prices = done == football::service::Refreshed::Published;
+    Ok(Json(RerunAnswer { new_prices, skipped: None, refreshed: None, state, events, ms: Some(ms) }))
 }
 
 /// The reads of a morning built to order, and how long they took: 503 when the engine is off or

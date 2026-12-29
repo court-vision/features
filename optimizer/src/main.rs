@@ -23,9 +23,10 @@ async fn main() {
         service: "features",
         url: std::env::var("METRICS_URL").ok(),
         token: std::env::var("METRICS_TOKEN").ok(),
-        measures: &[&engine::service::BUILDS],
+        measures: &[&engine::service::BUILDS, &football::service::BUILDS],
     });
     config.engine = start_engine();
+    config.football = start_football();
     let app = optimizer::server::router(config);
     // The api's port, and Railway's PORT too when it injects another: its healthcheck calls that one.
     let mut ports = vec![API_PORT];
@@ -85,6 +86,23 @@ fn start_engine() -> Option<std::sync::Arc<engine::service::Engine>> {
     let engine = std::sync::Arc::new(engine::service::Engine::reading(own, settings));
     tokio::spawn(engine::service::run(engine.clone()));
     Some(engine)
+}
+
+/// Football's prices, from the same database: built on start, then again when gofer calls `POST /v1/rerun` with
+/// the sport.
+fn start_football() -> Option<std::sync::Arc<football::service::Pricing>> {
+    let database_url = std::env::var("DATABASE_URL").ok().filter(|u| !u.is_empty())?;
+    match football::service::Pricing::new(database_url) {
+        Ok(pricing) => {
+            let pricing = std::sync::Arc::new(pricing);
+            tokio::spawn(football::service::start(pricing.clone()));
+            Some(pricing)
+        }
+        Err(e) => {
+            tracing::error!(event = "football_off", error = %e, "the bundled coefficients do not load");
+            None
+        }
+    }
 }
 
 /// [::] with IPV6_V6ONLY off takes IPv4 and IPv6 (Railway's private network is IPv6), whatever the

@@ -1,13 +1,13 @@
 name: Sport
 
 # What a sport gives the league math (sport/), its slot tables included, and basketball's answer to it
-# over the pricing engine (basketball/): each crate's unit tests.
+# over the pricing engine (basketball/) and football's model (football/): each crate's tests.
 on:
   push:
     branches: [main]
-    paths: ["sport/**", "basketball/**", "engine/**", ".github/workflows/sport.yml"]
+    paths: ["sport/**", "basketball/**", "football/**", "engine/**", ".github/workflows/sport.yml"]
   pull_request:
-    paths: ["sport/**", "basketball/**", "engine/**", ".github/workflows/sport.yml"]
+    paths: ["sport/**", "basketball/**", "football/**", "engine/**", ".github/workflows/sport.yml"]
 
 jobs:
   test:
@@ -15,7 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        crate: [sport, basketball]
+        crate: [sport, basketball, football]
     defaults:
       run:
         working-directory: ${{ matrix.crate }}

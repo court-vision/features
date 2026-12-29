@@ -401,6 +401,22 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 
 [[package]]
+name = "football"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "chrono-tz",
+ "flate2",
+ "metrics_client",
+ "serde",
+ "serde_json",
+ "sport",
+ "tokio",
+ "tokio-postgres",
+ "tracing",
+]
+
+[[package]]
 name = "form_urlencoded"
 version = "1.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -831,6 +847,7 @@ dependencies = [
  "engine",
  "fantasy",
  "flate2",
+ "football",
  "highs-sys",
  "http-body-util",
  "indexmap",
