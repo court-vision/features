@@ -712,7 +712,7 @@ checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 [[package]]
 name = "metrics_client"
 version = "0.1.0"
-source = "git+https://github.com/court-vision/moxie?rev=f445250cf243f2272bfaa8f0fa33743d17300e6e#f445250cf243f2272bfaa8f0fa33743d17300e6e"
+source = "git+https://github.com/court-vision/moxie?rev=5c9439a5c02d95356c00a1ef3294f82ea95c6d35#5c9439a5c02d95356c00a1ef3294f82ea95c6d35"
 dependencies = [
  "axum",
  "chrono",

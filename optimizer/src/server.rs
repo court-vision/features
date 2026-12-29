@@ -139,7 +139,11 @@ pub fn routes() -> Routes {
 pub fn router(config: Config) -> Router {
     // the token is checked before a body is read
     let v1 = routes().router().route_layer(middleware::from_fn_with_state(config.clone(), require_token));
-    let all = Router::new().route("/health", get(health)).merge(v1).layer(DefaultBodyLimit::max(BODY_LIMIT));
+    let all = Router::new()
+        .route("/health", get(health))
+        .route("/hardware", metrics_client::serve_hardware())
+        .merge(v1)
+        .layer(DefaultBodyLimit::max(BODY_LIMIT));
     // around everything, so a refused token is measured too
     metrics_client::requests(all.with_state(config))
 }
