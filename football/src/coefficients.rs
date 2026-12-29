@@ -69,7 +69,8 @@ pub struct Chances {
     /// A quarterback named to start, with nothing said of him, and one who isn't.
     pub starts: f64,
     pub relief: f64,
-    /// By how he stands today (`chance::Standing`), the share who play one, two, ... of the team's games from now.
+    /// By how he stands today (`chance::Standing`, `chance::STARTS_AGAIN`), the share who play the team's next game, the
+    /// one after it, ...
     pub ahead: BTreeMap<String, Vec<f64>>,
 }
 

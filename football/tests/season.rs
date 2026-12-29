@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 
 use chrono::{DateTime, Duration, NaiveDate, Utc};
+use football::chance::Standing;
 use football::coefficients::bundled;
 use football::facts::{Facts, Game, Player, PlayerWeek, WeekReport};
 use football::state::{build, Built, State};
@@ -276,6 +277,42 @@ fn an_old_projection_starts_nobody_who_is_out() {
 }
 
 #[test]
+fn the_one_espn_projects_starts_before_the_one_named() {
+    let mut facts = facts();
+    change(&mut facts, id(0, 1), |r| r.starter = Some(true));
+    let week = |facts: &Facts, number: i64| built(facts).players[&id(0, number)].weeks[0].clone();
+    assert!(week(&facts, 1).chance > 0.95 && week(&facts, 2).chance < 0.3);
+    // ESPN hears of a change before the file that names them does
+    change(&mut facts, id(0, 2), |r| r.espn_line = Some(line(json!({"pass_att": 30, "pass_yds": 210}))));
+    assert!(week(&facts, 1).chance < 0.3 && week(&facts, 2).chance > 0.95);
+}
+
+#[test]
+fn a_starter_who_stands_in_is_not_sure_of_the_weeks_after() {
+    let mut facts = facts();
+    let backup = |facts: &Facts| built(facts).players[&id(0, 2)].weeks.iter().map(|w| w.chance).collect::<Vec<_>>();
+    // he has played none of the four games so far, and starts this week and the next
+    change(&mut facts, id(0, 1), |r| r.roster_status = Some("RES".into()));
+    let chances = backup(&facts);
+    assert!(chances[0] > 0.95 && (0.7..0.85).contains(&chances[1]), "{chances:?}");
+}
+
+#[test]
+fn a_practice_squad_plays_when_it_is_called_up() {
+    let mut facts = facts();
+    let chances = |facts: &Facts| built(facts).players[&id(0, 6)].weeks.iter().map(|w| w.chance).collect::<Vec<_>>();
+    change(&mut facts, id(0, 6), |r| r.roster_status = Some("DEV".into()));
+    let squad = chances(&facts);
+    assert!(squad.iter().all(|chance| (0.01..0.12).contains(chance)), "{squad:?}");
+    // an empty line is ESPN expecting nothing of him
+    change(&mut facts, id(0, 6), |r| r.espn_line = Some(Stored::default()));
+    assert_eq!(chances(&facts), squad);
+    change(&mut facts, id(0, 6), |r| r.espn_line = Some(line(json!({"targets": 5, "rec": 3, "rec_yds": 40}))));
+    let called = chances(&facts);
+    assert!(called[0] > 0.75 && (0.4..called[0]).contains(&called[1]), "{called:?}");
+}
+
+#[test]
 fn questionable_goes_by_how_he_practiced_and_espns_word_of_today_counts() {
     let mut facts = facts();
     let mut chance = |practice: &str| {
@@ -342,6 +379,6 @@ fn the_fitted_numbers_name_only_stats_there_are() {
         assert!(names.contains_key(key.as_str()), "{key}");
     }
     assert_eq!(c.roles.len(), Position::OFFENSE.len());
-    assert!(c.chances.unsaid.len() == 6 && c.chances.ahead.len() == 6);
+    assert!(c.chances.unsaid.len() == 6 && c.chances.ahead.len() == Standing::ALL.len() + 1);
     assert_eq!(KEYS.len(), football::stats::N);
 }
