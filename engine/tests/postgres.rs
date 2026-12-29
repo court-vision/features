@@ -29,6 +29,7 @@ fn own() -> Weights {
 }
 
 /// A connection, and settings that price from the stored morning's day (not the clock's).
+#[expect(clippy::disallowed_methods, reason = "it seeds what the engine then reads, as the tables' owner")]
 async fn connect() -> (Client, Settings, NaiveDate) {
     let url = std::env::var("ENGINE_TEST_DATABASE_URL").expect("ENGINE_TEST_DATABASE_URL");
     let (client, connection) = tokio_postgres::connect(&url, NoTls).await.expect("connect");
