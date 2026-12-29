@@ -99,6 +99,9 @@ pub fn line_request(
     priced: &Priced,
     line: &LineIn,
 ) -> Result<(LineRequest, Vec<ShownPlayer>), Refused> {
+    if req.sport.days_per_period() > 1 {
+        return bad(format!("{} has no streaming line: one lineup covers a week there", req.sport.key()));
+    }
     let Some(mine) = req.mine else {
         return bad("the line is worked out for your team: the league request names none");
     };

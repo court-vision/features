@@ -247,7 +247,9 @@ impl History {
 
     /// What a team and its opponent have been doing.
     pub fn side(&self, team: &str, opponent: &str, season: i16) -> Side {
-        let (league_offense, league_defense) = self.last.as_ref().unwrap_or(&self.this).average();
+        // the last whole season: the one read until now, when no week of `season` has been taken in
+        let whole = if season > self.season && self.this.games > 0.0 { None } else { self.last.as_ref() };
+        let (league_offense, league_defense) = whole.unwrap_or(&self.this).average();
         let none = TeamPast::default();
         let (us, them) = (self.teams.get(team).unwrap_or(&none), self.teams.get(opponent).unwrap_or(&none));
         let turned = |t: &TeamPast| (season - t.season).clamp(0, 3) as i32;

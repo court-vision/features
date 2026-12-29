@@ -391,6 +391,13 @@ impl<'a> Desk<'a> {
         holds.lane_holders.iter().copied().chain(holds.pending.iter().filter_map(|p| p.drop)).collect()
     }
 
+    /// The players whose games have begun, where one lineup covers a week: ESPN lets none of them go before the
+    /// week is over. A day's lineup is over by morning, and whoever played in it leaves then.
+    pub fn locked_in(&self) -> Vec<i64> {
+        let board = self.espn_today().filter(|b| b.sport.days_per_period() > 1);
+        board.map(|b| b.players.iter().filter(|p| p.locked).map(|p| p.player_id).collect()).unwrap_or_default()
+    }
+
     /// Open roster spots once every staged drop is made.
     pub fn room(&self) -> i64 {
         let today = || self.espn_today().or(anchor(&self.boards, self.today));

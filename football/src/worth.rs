@@ -120,7 +120,7 @@ impl Weights {
 
 /// The line by stat key, with the chances beside it. What is nothing is left out.
 pub fn stat_line(position: Position, line: &Line, c: &Coefficients) -> StatLine {
-    KEYS.into_iter().zip(line.iter().copied()).chain(beside(position, line, c)).filter(|(_, n)| *n > 0.0).collect()
+    KEYS.into_iter().zip(line.iter().copied()).chain(beside(position, line, c)).filter(|(_, n)| *n != 0.0).collect()
 }
 
 #[cfg(test)]

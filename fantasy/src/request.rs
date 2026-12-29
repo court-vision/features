@@ -35,8 +35,9 @@ fn default_runs() -> usize {
     SIMULATIONS
 }
 
-/// One week of the season calendar: its number, first day and length in days (the All-Star week is
-/// longer). Which NBA teams play each day comes from the engine's schedule, not the calendar.
+/// One week of the season calendar: its number, first day and length in lineup days (basketball's
+/// All-Star week is longer; a football week is one, its Tuesday). Which teams play each day comes from
+/// the model's schedule, not the calendar.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct WeekSpan {
     pub number: i64,
@@ -124,7 +125,8 @@ pub struct LeagueRequest {
     /// The sport the league plays; basketball when it isn't said.
     #[serde(default)]
     pub sport: Sport,
-    /// The fantasy day (ESPN's, from 3 AM Eastern): the first day projected.
+    /// The lineup day we are in (ESPN's, from 3 AM Eastern; in football the Tuesday the week opened on):
+    /// the first day projected.
     pub today: NaiveDate,
     /// The league's points per stat, by the sport's stat keys (basketball's are the engine's, and
     /// `min`, `dd` and `td`).

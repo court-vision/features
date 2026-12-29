@@ -8,7 +8,7 @@ use crate::coefficients::RANKS;
 use crate::facts::{Player, WeekReport};
 use crate::history::{History, Seen};
 use crate::model::{leaves, Said, Vacated, CARRIES, THROWN_TO};
-use crate::stats::{Line, Position, FG_0_39, FG_40_49, PASS_ATT, PAT};
+use crate::stats::{Line, Position, FG_0_39, FG_40_49, FG_50, PASS_ATT, PAT};
 
 /// The overall pick of one nobody drafted: past the last.
 const UNDRAFTED: f64 = 260.0;
@@ -36,7 +36,7 @@ const A_STARTERS_THROWS: f64 = 10.0;
 pub fn starters_work(position: Position, projected: &Line) -> f64 {
     match position {
         Position::Qb if projected[PASS_ATT] >= A_STARTERS_THROWS => projected[PASS_ATT],
-        Position::K => projected[PAT] + projected[FG_0_39] + projected[FG_40_49],
+        Position::K => projected[PAT] + projected[FG_0_39] + projected[FG_40_49] + projected[FG_50],
         _ => 0.0,
     }
 }

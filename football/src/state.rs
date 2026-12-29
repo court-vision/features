@@ -172,9 +172,15 @@ impl<'a> Reports<'a> {
         out
     }
 
+    /// What is said of him for a week, by the team he is on now: a word from before he changed teams is of
+    /// another job.
+    fn of_week(&self, one: &His, week: i16) -> Option<&'a WeekReport> {
+        self.by_week.get(&(one.id, week)).copied().filter(|r| r.team == one.before.seen.team)
+    }
+
     /// ESPN's projection of him for a week; none where it expects nothing, which is no word on one who plays.
-    fn espn(&self, id: i64, week: i16) -> Option<&'a Line> {
-        self.by_week.get(&(id, week))?.projected()
+    fn espn(&self, one: &His, week: i16) -> Option<&'a Line> {
+        self.of_week(one, week)?.projected()
     }
 }
 
@@ -240,7 +246,7 @@ impl Known<'_> {
                 }
                 let mut line = self.line(&one.before.seen, &said, &gone.less(&leaving), &side, &game);
                 if let (Some(espn), Some(role)) =
-                    (self.reports.espn(one.id, ahead.week), self.c.role(one.before.seen.position))
+                    (self.reports.espn(one, ahead.week), self.c.role(one.before.seen.position))
                 {
                     line = with_espn(line, espn, role);
                 }
@@ -288,8 +294,8 @@ impl Known<'_> {
     /// named, else the highest on the depth chart who is likely to be there, else whoever has been playing. The names
     /// come once a week and can be old: where the two differed, from 2023 on, ESPN had 38 of 40 right.
     fn starts(&self, his: &[His], position: Position, k: usize, week: i16) -> Option<i64> {
-        let named = |one: &His| self.reports.by_week.get(&(one.id, week)).is_some_and(|r| r.starter == Some(true));
-        let expected = |one: &His| self.reports.espn(one.id, week).map_or(0.0, |line| starters_work(position, line));
+        let named = |one: &His| self.reports.of_week(one, week).is_some_and(|r| r.starter == Some(true));
+        let expected = |one: &His| self.reports.espn(one, week).map_or(0.0, |line| starters_work(position, line));
         his.iter()
             .filter(|one| one.before.seen.position == position)
             .map(|one| {

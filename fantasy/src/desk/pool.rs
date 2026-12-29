@@ -171,7 +171,8 @@ impl<'d> Drops<'d> {
 
     fn cheapest(&self, k: usize) -> Vec<i64> {
         let Desk { facts, choices, boards, today, source, .. } = self.desk;
-        let kept: BTreeSet<i64> = facts.protected.iter().chain(&choices.drops).copied().collect();
+        let mut kept: BTreeSet<i64> = facts.protected.iter().chain(&choices.drops).copied().collect();
+        kept.extend(self.desk.locked_in());
         drop_candidates(source, anchor(boards, *today), k, &kept)
     }
 

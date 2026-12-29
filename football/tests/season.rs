@@ -288,6 +288,19 @@ fn the_one_espn_projects_starts_before_the_one_named() {
 }
 
 #[test]
+fn what_was_said_of_him_on_another_team_is_of_another_job() {
+    let mut facts = facts();
+    let backup = |facts: &Facts| built(facts).players[&id(0, 2)].weeks[0].clone();
+    change(&mut facts, id(0, 2), |r| r.team = TEAMS[1].into());
+    let nothing_said = backup(&facts);
+    // projected, and named, to start for the team he has just left
+    change(&mut facts, id(0, 2), |r| {
+        (r.starter, r.espn_line) = (Some(true), Some(line(json!({"pass_att": 36, "pass_yds": 280}))));
+    });
+    assert_eq!(backup(&facts), nothing_said);
+}
+
+#[test]
 fn a_starter_who_stands_in_is_not_sure_of_the_weeks_after() {
     let mut facts = facts();
     let backup = |facts: &Facts| built(facts).players[&id(0, 2)].weeks.iter().map(|w| w.chance).collect::<Vec<_>>();

@@ -376,6 +376,9 @@ pub fn slots_from_positions(sport: Sport, names: &[&str]) -> Vec<i64> {
     ids
 }
 
+/// More letters than the name of any position has ("D/ST" is four), with room for a space or two.
+const LONGEST_POSITION: usize = 8;
+
 /// The positions a text lists, one by one: "PG/SG" is two. A position's own name can hold the slash:
 /// "RB/D/ST" is two as well.
 pub(crate) fn listed_positions(sport: Sport, text: &str) -> Vec<&str> {
@@ -383,9 +386,11 @@ pub(crate) fn listed_positions(sport: Sport, text: &str) -> Vec<&str> {
     let mut out = Vec::new();
     for mut rest in text.split(',') {
         loop {
-            // The longest start of it that is a position, else as far as the first slash
+            // The longest start of it that is a position, else as far as the first slash. No name is longer
+            // than a few letters, so what is further along a long text isn't read again and again.
             let ends = || rest.match_indices('/').map(|(at, _)| at).chain([rest.len()]);
-            let Some(end) = ends().rfind(|&end| one(&rest[..end])).or_else(|| ends().next()) else { break };
+            let near = ends().take_while(|&end| end <= LONGEST_POSITION);
+            let Some(end) = near.filter(|&end| one(&rest[..end])).last().or_else(|| ends().next()) else { break };
             out.push(&rest[..end]);
             match rest.get(end + 1..) {
                 Some(more) => rest = more,
@@ -1178,6 +1183,11 @@ mod tests {
         assert_eq!(listed_positions(Sport::Nfl, "RB/D/ST"), ["RB", "D/ST"]);
         assert_eq!(listed_positions(Sport::Nfl, "D/ST/TE,K"), ["D/ST", "TE", "K"]);
         assert_eq!(listed_positions(Sport::Nba, "SF, PF/C"), ["SF", " PF", "C"]);
+        for sport in [Sport::Nba, Sport::Nfl] {
+            assert!(sport.slots().positions().iter().all(|p| p.len() + 2 <= LONGEST_POSITION));
+        }
+        // However much is asked for
+        assert_eq!(listed_positions(Sport::Nfl, &"D/ST/".repeat(20_000)).len(), 20_001);
     }
 
     #[test]
