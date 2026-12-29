@@ -10,8 +10,7 @@ chrono = { version = "0.4", default-features = false, features = ["std", "serde"
 # Reads a type's shape off its serde attributes, for the service's contract (optimizer/src/contract.rs).
 schemars = { version = "1.2", features = ["chrono04"] }
 serde = { version = "1", features = ["derive"] }
-
-[dev-dependencies]
+# Reads the slot tables (`sports.json`, compiled in).
 serde_json = "1"
 
 [profile.release]

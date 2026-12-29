@@ -10,6 +10,7 @@ use fantasy::week::source::{
     DayGame, DayKind, GameStatus, Gone, MatchupCategory, PerSide, Ruling, Side, SourceOpponent, SourcePlayer, StatLine,
     WeekCategory, WeekDay, WeekSource,
 };
+use sport::Sport;
 
 const PG: i64 = 0;
 const G: i64 = 5;
@@ -81,6 +82,7 @@ fn theirs(id: i64, slot: &str, avg: f64) -> SourceOpponent {
 fn source(today: Option<usize>, players: Vec<SourcePlayer>, opponents: Vec<SourceOpponent>) -> WeekSource {
     let nothing = || vec![None; 7];
     WeekSource {
+        sport: Sport::Nba,
         period: 4,
         days: week(today),
         today_index: today,
@@ -637,7 +639,7 @@ mod the_market {
         let days = week(Some(1));
         let schedule =
             [TeamGame { date: "2026-11-11".into(), home: false, opponent: "DEN".into(), status: "scheduled".into() }];
-        let p = free_agent(&[1, 2, 4], Some(&[9.0, 12.0, 30.0])).on_grid(&days, &schedule, Some(2));
+        let p = free_agent(&[1, 2, 4], Some(&[9.0, 12.0, 30.0])).on_grid(Sport::Nba, &days, &schedule, Some(2));
         assert_eq!(
             p.games.iter().map(Option::is_some).collect::<Vec<_>>(),
             [false, false, true, false, true, false, false]
@@ -848,7 +850,7 @@ mod a_stream_lane {
     fn a_free_agent_the_pool_does_not_list_plays_the_days_he_adds_something() {
         let mut ahead = projection(2, &[A, A, B]).unwrap();
         ahead.days[1].value = 0.0;
-        let p = projected_player(&lp(A), &ahead, &week(Some(1)));
+        let p = projected_player(&lp(A), &ahead, Sport::Nba, &week(Some(1)));
         assert_eq!(
             p.games.iter().map(Option::is_some).collect::<Vec<_>>(),
             [false, false, true, false, false, false, false]

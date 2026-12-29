@@ -1,0 +1,32 @@
+name: Sport
+
+# What a sport gives the league math (sport/), its slot tables included, and basketball's answer to it
+# over the pricing engine (basketball/): each crate's unit tests.
+on:
+  push:
+    branches: [main]
+    paths: ["sport/**", "basketball/**", "engine/**", ".github/workflows/sport.yml"]
+  pull_request:
+    paths: ["sport/**", "basketball/**", "engine/**", ".github/workflows/sport.yml"]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        crate: [sport, basketball]
+    defaults:
+      run:
+        working-directory: ${{ matrix.crate }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ${{ matrix.crate }}
+      - name: Format
+        run: cargo fmt --check
+      - name: Lints
+        run: cargo clippy --release --locked --all-targets -- -D warnings
+      - name: Tests
+        run: cargo test --release --locked -- --nocapture

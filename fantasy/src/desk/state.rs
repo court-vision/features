@@ -20,7 +20,7 @@ use crate::adds::Acquisitions;
 use crate::lineup_rules::{moves, Move};
 use crate::pickup_timing::{adds_count_from, first_tip};
 use crate::roster_rules::{drop_refusal, roster_room, Drop, Holds, Named, Pending};
-use crate::week::board::{normalize, LineupState, Staged, IR_SLOT_ID};
+use crate::week::board::{normalize, LineupState, Staged};
 use crate::week::facts::Facts;
 use crate::week::grid::{
     build_week_grid, default_view_day, week_finish, week_roster, DayBoard, Finish, GridInput, Incoming, Leave, Mode,
@@ -315,7 +315,7 @@ impl<'a> Desk<'a> {
     pub fn coming(&self, fa: &FreeAgent, drop: Option<i64>, from: Option<usize>) -> Incoming {
         let from = from.or(self.adds_from);
         let games = self.facts.schedules.get(&fa.team).map(Vec::as_slice).unwrap_or_default();
-        incoming(fa.on_grid(&self.source.days, games, from), drop, from)
+        incoming(fa.on_grid(self.source.sport, &self.source.days, games, from), drop, from)
     }
 
     /// The week with these free agents on it.
@@ -435,6 +435,7 @@ fn adds_from(source: &WeekSource, board: Option<&LineupState>, now: Option<Naive
 /// it (a player on IR frees no spot).
 fn paired_drop(choices: &Choices, joins: Option<&LineupState>) -> Option<i64> {
     let board = joins.filter(|b| choices.add.is_some_and(|a| a.drop.is_none()) && roster_room(b) == 0)?;
-    let frees = |id: i64| board.players.iter().any(|p| p.player_id == id && p.lineup_slot_id != IR_SLOT_ID);
+    let ir = board.sport.slots().ir();
+    let frees = |id: i64| board.players.iter().any(|p| p.player_id == id && p.lineup_slot_id != ir);
     choices.drops.iter().copied().find(|&id| frees(id))
 }

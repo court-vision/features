@@ -4,7 +4,9 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use super::board::{is_active_slot, LineupState, SLOT_ORDER, UTIL_SLOT_ID};
+use sport::Sport;
+
+use super::board::LineupState;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PlanSlot {
@@ -21,10 +23,11 @@ pub struct PlanCandidate {
 
 /// The best lineup for one day: candidate id -> active slot id. Greedy by projected points with an
 /// augmenting path for each candidate, which is optimal here (the sets of players that can all be
-/// seated form a matroid). Specific slots are tried before flexible ones.
-pub fn plan_day(cands: &[PlanCandidate], slots: &[PlanSlot]) -> HashMap<i64, i64> {
+/// seated form a matroid). Specific slots are tried before flexible ones, as the sport orders them.
+pub fn plan_day(cands: &[PlanCandidate], slots: &[PlanSlot], sport: Sport) -> HashMap<i64, i64> {
+    let order = sport.slots().order();
     let mut sorted_slots = slots.to_vec();
-    sorted_slots.sort_by_key(|s| s.slot_id);
+    sorted_slots.sort_by_key(|s| order.iter().position(|&id| id == s.slot_id));
     let instances: Vec<i64> =
         sorted_slots.iter().flat_map(|s| std::iter::repeat_n(s.slot_id, s.count.max(0) as usize)).collect();
     let mut sorted: Vec<&PlanCandidate> = cands.iter().collect();
@@ -58,27 +61,30 @@ pub fn plan_day(cands: &[PlanCandidate], slots: &[PlanSlot]) -> HashMap<i64, i64
     owner.iter().enumerate().filter_map(|(i, ci)| ci.map(|ci| (sorted[ci].id, instances[i]))).collect()
 }
 
-/// The league's active slots (PG ... UT), or `count` UT spots without a board.
-pub fn active_slots(state: Option<&LineupState>, count: i64) -> Vec<PlanSlot> {
+/// The league's active slots (PG ... UT), or without a board `count` of the sport's widest one.
+pub fn active_slots(state: Option<&LineupState>, sport: Sport, count: i64) -> Vec<PlanSlot> {
+    let slots = sport.slots();
     match state {
-        None => vec![PlanSlot { slot_id: UTIL_SLOT_ID, count }],
+        None => vec![PlanSlot { slot_id: slots.flex(), count }],
         Some(s) => s
             .slots
             .iter()
-            .filter(|d| is_active_slot(d.slot_id) && d.count > 0)
+            .filter(|d| slots.is_active(d.slot_id) && d.count > 0)
             .map(|d| PlanSlot { slot_id: d.slot_id, count: d.count })
             .collect(),
     }
 }
 
 /// The active spots finished days' records name (each as often as one day filled it), for when no
-/// board says. A spot left empty on every day still exists, so UT spots make up any shortfall.
-pub fn recorded_slots(lineups: &[Option<&[(i64, i64)]>], count: i64) -> Vec<PlanSlot> {
+/// board says. A spot left empty on every day still exists, so the sport's widest slot makes up any
+/// shortfall.
+pub fn recorded_slots(lineups: &[Option<&[(i64, i64)]>], sport: Sport, count: i64) -> Vec<PlanSlot> {
+    let slots = sport.slots();
     let mut most: BTreeMap<i64, i64> = BTreeMap::new();
     for lineup in lineups.iter().flatten() {
         let mut held: BTreeMap<i64, i64> = BTreeMap::new();
         for (_, slot) in lineup.iter() {
-            if is_active_slot(*slot) {
+            if slots.is_active(*slot) {
                 *held.entry(*slot).or_insert(0) += 1;
             }
         }
@@ -92,9 +98,9 @@ pub fn recorded_slots(lineups: &[Option<&[(i64, i64)]>], count: i64) -> Vec<Plan
     }
     let short = count - most.values().sum::<i64>();
     if short > 0 {
-        *most.entry(UTIL_SLOT_ID).or_insert(0) += short;
+        *most.entry(slots.flex()).or_insert(0) += short;
     }
-    SLOT_ORDER.iter().filter_map(|id| most.get(id).map(|&count| PlanSlot { slot_id: *id, count })).collect()
+    slots.order().iter().filter_map(|id| most.get(id).map(|&count| PlanSlot { slot_id: *id, count })).collect()
 }
 
 /// Minimum-cost assignment of rows to columns (rows <= columns), the Hungarian method:
@@ -175,10 +181,19 @@ mod tests {
     #[test]
     fn a_center_lands_at_c_and_the_best_fill_the_rest() {
         let slots = [PlanSlot { slot_id: 4, count: 1 }, PlanSlot { slot_id: 11, count: 1 }];
-        let plan = plan_day(&[cand(1, 40.0, &[4, 11]), cand(2, 30.0, &[0, 11]), cand(3, 10.0, &[4, 11])], &slots);
+        let plan =
+            plan_day(&[cand(1, 40.0, &[4, 11]), cand(2, 30.0, &[0, 11]), cand(3, 10.0, &[4, 11])], &slots, Sport::Nba);
         assert_eq!(plan.get(&1), Some(&4));
         assert_eq!(plan.get(&2), Some(&11));
         assert_eq!(plan.get(&3), None);
+    }
+
+    #[test]
+    fn a_position_goes_before_the_wider_slot_whatever_its_id() {
+        // Football's RB/WR is 3 and its WR 4.
+        let slots = [PlanSlot { slot_id: 3, count: 1 }, PlanSlot { slot_id: 4, count: 1 }];
+        let plan = plan_day(&[cand(1, 12.0, &[3, 4, 23])], &slots, Sport::Nfl);
+        assert_eq!(plan.get(&1), Some(&4));
     }
 
     #[test]
@@ -191,7 +206,7 @@ mod tests {
     fn records_name_their_spots_and_ut_fills_the_rest() {
         let a: Vec<(i64, i64)> = vec![(1, 0), (2, 11), (3, 12)];
         let b: Vec<(i64, i64)> = vec![(1, 0), (2, 4), (4, 4)];
-        let slots = recorded_slots(&[Some(&a), None, Some(&b)], 5);
+        let slots = recorded_slots(&[Some(&a), None, Some(&b)], Sport::Nba, 5);
         assert_eq!(
             slots,
             vec![

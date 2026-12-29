@@ -13,7 +13,6 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use schemars::JsonSchema;
 use serde::Serialize;
 
-use crate::week::board::slot_name;
 use crate::week::grid::{round1, Seat, SeatGroup, WeekGrid};
 use crate::week::source::{
     avg_on, DayGame, DayKind, GameStatus, MatchupCategory, PerSide, SourceOpponent, SourcePlayer, StatLine, WeekSource,
@@ -262,7 +261,7 @@ fn duel_day(source: &WeekSource, grid: &WeekGrid, players: &HashMap<i64, &Source
         Some(stood) => {
             for o in source.opponents.iter().chain(&source.gone.opp) {
                 if let Some(&slot) = stood.get(&o.id) {
-                    wait(slot_word(&slot_name(slot)), o);
+                    wait(slot_word(&source.sport.slots().name(slot)), o);
                 }
             }
         }

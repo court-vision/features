@@ -11,10 +11,14 @@ use fantasy::desk::market::FreeAgent;
 use fantasy::desk::state::{Desk, DeskFacts};
 use fantasy::roster_rules::{Named, Pending};
 use fantasy::terminal::plans::{answer, Plan, PlanAnswer, PlanAsk, PlanOp, PlanRequest, Write};
-use fantasy::week::board::{is_active_slot, LineupPlayer, LineupState, BENCH_SLOT_ID, IR_SLOT_ID};
+use fantasy::week::board::{LineupPlayer, LineupState};
 use fantasy::week::facts::Facts;
 use fantasy::week::source::DayKind;
 use serde::Deserialize;
+use sport::Sport;
+
+const BE: i64 = 12;
+const IR: i64 = 13;
 
 #[derive(Deserialize)]
 struct Case {
@@ -149,7 +153,7 @@ fn auto_on_today_is_the_lineup_editors_fill() {
     let board = boards(&req).find(|(d, _)| Some(*d) == today).expect("today's board").1;
     let (p, _) = benched(board).expect("someone to bench");
     let mut ask = asked(&req, None, PlanOp::Auto { week: false });
-    ask.ask.today = Some(vec![(p, BENCH_SLOT_ID)]);
+    ask.ask.today = Some(vec![(p, BE)]);
     match made(&ask) {
         Ok((_, Write::Lineup { day, moves, .. })) => {
             assert_eq!(Some(day), today);
@@ -163,29 +167,28 @@ fn auto_on_today_is_the_lineup_editors_fill() {
 
 /// A starter who can go to the bench, and his spot.
 fn benched(board: &LineupState) -> Option<(i64, i64)> {
-    let can = |p: &&LineupPlayer| is_active_slot(p.lineup_slot_id) && !p.locked && p.has_game_today;
+    let can = |p: &&LineupPlayer| Sport::Nba.slots().is_active(p.lineup_slot_id) && !p.locked && p.has_game_today;
     board.players.iter().find(can).map(|p| (p.player_id, p.lineup_slot_id))
 }
 
 #[test]
 fn ir_takes_an_injured_player_while_a_spot_is_open() {
-    let injured = |p: &LineupPlayer| {
-        p.injury_status.as_deref() == Some("OUT") && p.eligible_slot_ids.contains(&IR_SLOT_ID) && !p.locked
-    };
+    let injured =
+        |p: &LineupPlayer| p.injury_status.as_deref() == Some("OUT") && p.eligible_slot_ids.contains(&IR) && !p.locked;
     let (mut moved, mut full, mut healthy, mut back) = (0, 0, 0, 0);
     for req in weeks() {
         for (day, board) in boards(&req).filter(|(_, b)| b.can_write) {
-            let spots = board.slots.iter().find(|s| s.slot_id == IR_SLOT_ID).map_or(0, |s| s.count);
-            let held = board.players.iter().filter(|p| p.lineup_slot_id == IR_SLOT_ID).count() as i64;
+            let spots = board.slots.iter().find(|s| s.slot_id == IR).map_or(0, |s| s.count);
+            let held = board.players.iter().filter(|p| p.lineup_slot_id == IR).count() as i64;
             for p in &board.players {
                 let got = made(&asked(&req, Some(day), PlanOp::Ir { p: p.player_id }));
-                if p.lineup_slot_id == IR_SLOT_ID {
+                if p.lineup_slot_id == IR {
                     assert!(got.unwrap_err().contains("is on IR already: start "));
                     back += 1;
                 } else if injured(p) && held < spots {
                     let Ok((plan, Write::Lineup { moves, .. })) = got else { panic!("{got:?}") };
                     let m = moves.iter().map(|m| (m.player_id, m.to_slot_id)).collect::<Vec<_>>();
-                    assert_eq!((m, plan.moves[0].to.as_str()), (vec![(p.player_id, IR_SLOT_ID)], "IR"));
+                    assert_eq!((m, plan.moves[0].to.as_str()), (vec![(p.player_id, IR)], "IR"));
                     moved += 1;
                 } else if injured(p) && spots > 0 {
                     let why = got.unwrap_err();
@@ -259,7 +262,7 @@ fn a_player_a_move_made_drops_is_refused_by_name() {
             let ops = [
                 PlanOp::Bench { p },
                 PlanOp::Ir { p },
-                PlanOp::Set { moves: vec![[p, BENCH_SLOT_ID]] },
+                PlanOp::Set { moves: vec![[p, BE]] },
                 PlanOp::Swap { a: p, b: board.players.iter().find(|x| x.player_id != p).expect("two").player_id },
             ];
             // Until then the bench takes him.
@@ -285,7 +288,7 @@ fn nothing_planned_moves_a_player_a_move_made_drops() {
     for req in weeks() {
         for (day, board) in with_next(&req) {
             // A start that bumps a starter with no game to the bench leaves him where he is instead.
-            for q in board.players.iter().filter(|q| q.lineup_slot_id == BENCH_SLOT_ID) {
+            for q in board.players.iter().filter(|q| q.lineup_slot_id == BE) {
                 let Ok((_, write)) = made(&asked(&req, Some(day), PlanOp::Start { p: q.player_id })) else { continue };
                 let Some(&p) = moved_on(&write, day).iter().find(|&&m| m != q.player_id) else { continue };
                 let held = made(&asked(&dropping(&req, day, p), Some(day), PlanOp::Start { p: q.player_id }));

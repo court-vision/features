@@ -7,10 +7,10 @@ use chrono::{Datelike, NaiveDate, NaiveTime, TimeZone, Timelike};
 use chrono_tz::Tz;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use sport::Sport;
 
 use super::grid::{CellState, GridCell, Incoming, SeatGroup, WeekGrid};
 use super::source::{DayKind, StatLine, WeekSource};
-use crate::congestion::ESPN_POSITIONS;
 use crate::desk::market::FreeAgent;
 
 /// Who the layout is for: the team as our app names it, and the reader's time zone.
@@ -243,9 +243,11 @@ pub(crate) fn day_keys(source: &WeekSource) -> Vec<(String, String)> {
         .collect()
 }
 
-pub(crate) fn positions_of(eligible: &[i64]) -> Option<String> {
-    let names: Vec<&str> =
-        ESPN_POSITIONS.iter().enumerate().filter(|(i, _)| eligible.contains(&(*i as i64))).map(|(_, p)| *p).collect();
+/// A player's positions ("PG/SG"), off the slots he may start in: each position has a slot of its own.
+pub(crate) fn positions_of(sport: Sport, eligible: &[i64]) -> Option<String> {
+    let slots = sport.slots();
+    let starts = |p: &&String| slots.starting(p).is_some_and(|slot| eligible.contains(&slot));
+    let names: Vec<&str> = slots.positions().iter().filter(starts).map(String::as_str).collect();
     (!names.is_empty()).then(|| names.join("/"))
 }
 
@@ -255,7 +257,7 @@ pub fn shell_players(source: &WeekSource) -> Vec<ShellPlayer> {
     let mine = source.mine.iter().chain(&source.arriving).map(|p| ShellPlayer {
         name: p.name.clone(),
         team: Some(p.team.clone()),
-        pos: positions_of(&p.eligible),
+        pos: positions_of(source.sport, &p.eligible),
         nba_id: p.nba_id,
         espn_id: Some(p.id),
         r#where: "roster".into(),
@@ -272,8 +274,9 @@ pub fn shell_players(source: &WeekSource) -> Vec<ShellPlayer> {
 }
 
 /// A free agent as the shell names him: "PG/SG" from the positions he may play.
-pub fn market_player(fa: &FreeAgent) -> ShellPlayer {
-    let pos: Vec<&str> = fa.valid_positions.iter().map(String::as_str).filter(|p| ESPN_POSITIONS.contains(p)).collect();
+pub fn market_player(sport: Sport, fa: &FreeAgent) -> ShellPlayer {
+    let slots = sport.slots();
+    let pos: Vec<&str> = fa.valid_positions.iter().map(String::as_str).filter(|p| slots.is_position(p)).collect();
     ShellPlayer {
         name: fa.name.clone(),
         team: Some(fa.team.clone()),

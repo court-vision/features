@@ -13,7 +13,7 @@
 //! - ESPN lists IR for every player and refuses it when the move lands unless he is injured
 //!   (`TRAN_ROSTER_INELIGIBLE_IR_NOT_INJURED`). A suspension is not an injury.
 //! - Coming off IR takes a roster spot.
-//! - Slots 14 and 15 are never edited.
+//! - ESPN's own slots (basketball's 14 and 15) are never edited.
 //!
 //! The backend checks every send again before it asks ESPN (`services/lineup_planner.py`,
 //! `validate_moves`); the codes and the sentences here are that check's.
@@ -22,11 +22,9 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use sport::Sport;
 
-use crate::week::board::{
-    is_active_slot, normalize, slot_name, slot_of, LineupPlayer, LineupState, Staged, BENCH_SLOT_ID, IR_SLOT_ID,
-    SLOT_ORDER,
-};
+use crate::week::board::{normalize, slot_of, LineupPlayer, LineupState, Staged};
 
 /// The injury words ESPN's own IR rule takes, as cv-core spells them (`IR_STATUSES`).
 const IR_STATUSES: [&str; 5] = ["OUT", "O", "IL", "IL+", "INJURY_RESERVE"];
@@ -41,10 +39,12 @@ pub struct Move {
 }
 
 impl Move {
-    pub fn role(&self) -> Role {
-        if self.from_slot_id == BENCH_SLOT_ID && is_active_slot(self.to_slot_id) {
+    /// What it does on a board of this sport.
+    pub fn role(&self, sport: Sport) -> Role {
+        let slots = sport.slots();
+        if self.from_slot_id == slots.bench() && slots.is_active(self.to_slot_id) {
             Role::Start
-        } else if self.to_slot_id == BENCH_SLOT_ID {
+        } else if self.to_slot_id == slots.bench() {
             Role::Bench
         } else {
             Role::Shift
@@ -71,10 +71,6 @@ pub struct MoveError {
     pub message: String,
 }
 
-fn is_editable(slot: i64) -> bool {
-    SLOT_ORDER.contains(&slot)
-}
-
 /// How many of a slot the league has.
 fn slot_count(board: &LineupState, slot: i64) -> i64 {
     let named = || board.slots.iter().find(|s| s.slot_id == slot).map_or(0, |s| s.count);
@@ -86,12 +82,13 @@ fn slot_count(board: &LineupState, slot: i64) -> i64 {
 pub fn roster_spots(board: &LineupState) -> i64 {
     let counted = board.slot_counts.keys().filter_map(|k| k.parse::<i64>().ok());
     let ids: BTreeSet<i64> = counted.chain(board.slots.iter().map(|s| s.slot_id)).collect();
-    ids.into_iter().filter(|&id| id != IR_SLOT_ID).map(|id| slot_count(board, id)).sum()
+    let ir = board.sport.slots().ir();
+    ids.into_iter().filter(|&id| id != ir).map(|id| slot_count(board, id)).sum()
 }
 
 /// How many players a slot can hold: its count, or the whole roster for the bench.
 pub fn slot_capacity(board: &LineupState, slot: i64) -> i64 {
-    if slot == BENCH_SLOT_ID {
+    if slot == board.sport.slots().bench() {
         roster_spots(board)
     } else {
         slot_count(board, slot)
@@ -105,8 +102,9 @@ pub fn is_injured(p: &LineupPlayer) -> bool {
 }
 
 /// Whether ESPN lets him sit in a slot at all, whoever else is in it.
-pub fn can_occupy(p: &LineupPlayer, slot: i64) -> bool {
-    slot == BENCH_SLOT_ID || (p.eligible_slot_ids.contains(&slot) && (slot != IR_SLOT_ID || is_injured(p)))
+pub fn can_occupy(board: &LineupState, p: &LineupPlayer, slot: i64) -> bool {
+    let slots = board.sport.slots();
+    slot == slots.bench() || (p.eligible_slot_ids.contains(&slot) && (slot != slots.ir() || is_injured(p)))
 }
 
 fn player(board: &LineupState, id: i64) -> Option<&LineupPlayer> {
@@ -119,8 +117,13 @@ pub fn occupants<'a>(board: &'a LineupState, staged: &Staged, slot: i64) -> Vec<
 }
 
 /// The first holder of a slot who can take `slot_back` in exchange.
-fn partner<'a>(holders: &[&'a LineupPlayer], mover: i64, slot_back: i64) -> Option<&'a LineupPlayer> {
-    holders.iter().copied().find(|h| h.player_id != mover && !h.locked && can_occupy(h, slot_back))
+fn partner<'a>(
+    board: &LineupState,
+    holders: &[&'a LineupPlayer],
+    mover: i64,
+    slot_back: i64,
+) -> Option<&'a LineupPlayer> {
+    holders.iter().copied().find(|h| h.player_id != mover && !h.locked && can_occupy(board, h, slot_back))
 }
 
 /// The slots a player may move to right now: one with a spare place, or a full one with a holder who
@@ -128,18 +131,19 @@ fn partner<'a>(holders: &[&'a LineupPlayer], mover: i64, slot_back: i64) -> Opti
 pub fn targets(board: &LineupState, staged: &Staged, id: i64) -> Vec<i64> {
     let Some(mover) = player(board, id).filter(|p| !p.locked) else { return Vec::new() };
     let current = slot_of(mover, staged);
-    if !is_editable(current) {
+    let slots = board.sport.slots();
+    if !slots.touches(current) {
         return Vec::new();
     }
     let open = |&slot: &i64| {
-        if slot == current || !can_occupy(mover, slot) {
+        if slot == current || !can_occupy(board, mover, slot) {
             return false;
         }
         let capacity = slot_capacity(board, slot);
         let holders = occupants(board, staged, slot);
-        capacity > 0 && ((holders.len() as i64) < capacity || partner(&holders, id, current).is_some())
+        capacity > 0 && ((holders.len() as i64) < capacity || partner(board, &holders, id, current).is_some())
     };
-    SLOT_ORDER.iter().copied().filter(open).collect()
+    slots.order().iter().copied().filter(open).collect()
 }
 
 /// Who swaps out when a player moves into a full slot. None when the slot has a spare place, or when
@@ -150,18 +154,19 @@ pub fn swap_partner<'a>(board: &'a LineupState, staged: &Staged, id: i64, target
     if (holders.len() as i64) < slot_capacity(board, target) {
         return None;
     }
-    partner(&holders, id, current)
+    partner(board, &holders, id, current)
 }
 
 /// The staging with a player moved into a slot: into a spare place when there is one, else swapped
 /// with the first holder who can take his. The same staging when the move can't be made.
 pub fn stage(board: &LineupState, staged: &Staged, id: i64, target: i64) -> Staged {
-    let Some(mover) = player(board, id).filter(|p| !p.locked && can_occupy(p, target)) else {
+    let Some(mover) = player(board, id).filter(|p| !p.locked && can_occupy(board, p, target)) else {
         return staged.clone();
     };
     let current = slot_of(mover, staged);
     let capacity = slot_capacity(board, target);
-    if target == current || !is_editable(target) || !is_editable(current) || capacity <= 0 {
+    let slots = board.sport.slots();
+    if target == current || !slots.touches(target) || !slots.touches(current) || capacity <= 0 {
         return staged.clone();
     }
     let mut next = staged.clone();
@@ -254,7 +259,7 @@ pub fn moves(board: &LineupState, staged: &Staged) -> Vec<Move> {
         .map(|p| Move { player_id: p.player_id, from_slot_id: p.lineup_slot_id, to_slot_id: slot_of(p, staged) })
         .filter(|m| m.from_slot_id != m.to_slot_id)
         .collect();
-    left.sort_by_key(Move::role);
+    left.sort_by_key(|m| m.role(board.sport));
     let mut out = Vec::with_capacity(left.len());
     while !left.is_empty() {
         let m = left.remove(0);
@@ -267,25 +272,27 @@ pub fn moves(board: &LineupState, staged: &Staged) -> Vec<Move> {
     out
 }
 
-fn ineligible(p: &LineupPlayer, slot: i64) -> String {
-    if slot == IR_SLOT_ID {
+fn ineligible(board: &LineupState, p: &LineupPlayer, slot: i64) -> String {
+    let slots = board.sport.slots();
+    if slot == slots.ir() {
         return format!("{} can't go on IR — ESPN only allows players it lists as injured (OUT) there", p.name);
     }
     let eligible: Vec<String> =
-        p.eligible_slot_ids.iter().copied().filter(|&s| is_active_slot(s)).map(slot_name).collect();
+        p.eligible_slot_ids.iter().copied().filter(|&s| slots.is_active(s)).map(|s| slots.name(s)).collect();
     let at = if eligible.is_empty() { String::new() } else { format!(" (eligible: {})", eligible.join(", ")) };
-    format!("{} isn't eligible at {}{at}", p.name, slot_name(slot))
+    format!("{} isn't eligible at {}{at}", p.name, slots.name(slot))
 }
 
-fn move_error(p: &LineupPlayer, m: &Move) -> Option<MoveError> {
+fn move_error(board: &LineupState, p: &LineupPlayer, m: &Move) -> Option<MoveError> {
     let refused = |code, message| Some(MoveError { player_id: Some(p.player_id), code, message });
-    if !is_editable(m.from_slot_id) || !is_editable(m.to_slot_id) {
+    let slots = board.sport.slots();
+    if !slots.touches(m.from_slot_id) || !slots.touches(m.to_slot_id) {
         refused("UNTOUCHABLE_SLOT", "That slot cannot be edited".to_string())
     } else if p.locked {
         let why = if p.game_started { " (game started)" } else { "" };
         refused("LOCKED", format!("{} is locked{why}", p.name))
-    } else if !can_occupy(p, m.to_slot_id) {
-        refused("INELIGIBLE", ineligible(p, m.to_slot_id))
+    } else if !can_occupy(board, p, m.to_slot_id) {
+        refused("INELIGIBLE", ineligible(board, p, m.to_slot_id))
     } else {
         None
     }
@@ -294,9 +301,10 @@ fn move_error(p: &LineupPlayer, m: &Move) -> Option<MoveError> {
 /// Why a staging can't be sent; empty when it can. Each move is judged first, and only when all of
 /// them stand on their own are the slots and the roster counted.
 pub fn validate(board: &LineupState, staged: &Staged) -> Vec<MoveError> {
+    let slots = board.sport.slots();
     let moves = moves(board, staged);
     let mut errors: Vec<MoveError> =
-        moves.iter().filter_map(|m| player(board, m.player_id).and_then(|p| move_error(p, m))).collect();
+        moves.iter().filter_map(|m| player(board, m.player_id).and_then(|p| move_error(board, p, m))).collect();
     if !errors.is_empty() {
         return errors;
     }
@@ -304,17 +312,17 @@ pub fn validate(board: &LineupState, staged: &Staged) -> Vec<MoveError> {
     for p in &board.players {
         *held.entry(slot_of(p, staged)).or_default() += 1;
     }
-    let landed: BTreeSet<i64> = moves.iter().map(|m| m.to_slot_id).filter(|&s| s != BENCH_SLOT_ID).collect();
+    let landed: BTreeSet<i64> = moves.iter().map(|m| m.to_slot_id).filter(|&s| s != slots.bench()).collect();
     for slot in landed {
         let (n, limit) = (held[&slot], slot_capacity(board, slot));
         if n > limit {
-            let message = format!("{} would hold {n} players (limit {limit})", slot_name(slot));
+            let message = format!("{} would hold {n} players (limit {limit})", slots.name(slot));
             errors.push(MoveError { player_id: None, code: "CAPACITY", message });
         }
     }
     // Coming off IR needs a roster spot; a board already over its limit isn't this send's doing.
-    let before = board.players.iter().filter(|p| p.lineup_slot_id != IR_SLOT_ID).count() as i64;
-    let after = board.players.iter().filter(|p| slot_of(p, staged) != IR_SLOT_ID).count() as i64;
+    let before = board.players.iter().filter(|p| p.lineup_slot_id != slots.ir()).count() as i64;
+    let after = board.players.iter().filter(|p| slot_of(p, staged) != slots.ir()).count() as i64;
     let spots = roster_spots(board);
     if after > before && after > spots {
         errors.push(MoveError {

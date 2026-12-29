@@ -8,16 +8,16 @@
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use sport::Sport;
 
 use super::read::{health, refuse, who, DayTag, Read, WeekTag};
 use crate::adds::MatchupAdds;
-use crate::congestion::ESPN_POSITIONS;
 use crate::desk::market::{open_spots, FreeAgent, Gain, TeamGame, RANKED};
 use crate::desk::pool::{best_of, Drops};
 use crate::desk::view::{adds, schedulable};
 use crate::pickup_timing::one_day_target;
 use crate::week::grid::{round1, week_roster};
-use crate::week::source::{DayKind, WeekDay};
+use crate::week::source::{listed_positions, DayKind, WeekDay};
 use crate::week::terminal::{market_player, ShellPlayer, Who};
 use crate::Refused;
 
@@ -104,7 +104,7 @@ pub(super) fn free_agents(read: &Read, pool: &[FreeAgent], ask: &FreeAgentsAsk) 
         None => None,
         Some(d) => Some(open_day(read, d, one_day_target(days.len(), first_open, d, desk.adds_from))?),
     };
-    let fits = positions(ask.pos.as_deref())?;
+    let fits = positions(desk.source.sport, ask.pos.as_deref())?;
     let from = day.filter(|&d| schedulable(desk, d));
     let counts_from = from.or(desk.adds_from).or(first_open);
 
@@ -137,7 +137,7 @@ pub(super) fn free_agents(read: &Read, pool: &[FreeAgent], ask: &FreeAgentsAsk) 
     let first = weighed.first().and_then(|(_, g)| g.drop);
     let same = weighed.iter().all(|(_, g)| g.drop == first);
     let rows = weighed.iter().map(|(fa, g)| Row {
-        player: market_player(fa),
+        player: market_player(desk.source.sport, fa),
         opp: day.and_then(|d| opponent(desk.facts.schedules.get(&fa.team)?, days.get(d)?)),
         day: day.map(|d| g.by_day.get(d).copied().unwrap_or(0.0)),
         week: g.week,
@@ -176,17 +176,21 @@ fn open_day(read: &Read, asked: usize, target: Option<usize>) -> Result<usize, R
     }
 }
 
-/// The base positions a filter names: "G" is PG and SG, "F" SF and PF. Empty: anyone.
-fn positions(asked: Option<&str>) -> Result<Vec<&'static str>, Refused> {
+/// The base positions a filter names: in basketball "G" is PG and SG, "F" SF and PF. Empty: anyone.
+fn positions(sport: Sport, asked: Option<&str>) -> Result<Vec<&'static str>, Refused> {
+    let known = sport.slots().positions();
     let mut out: Vec<&'static str> = Vec::new();
-    for word in asked.unwrap_or("").split([',', '/', ' ']).filter(|w| !w.is_empty()) {
-        let upper = word.to_uppercase();
-        match upper.as_str() {
-            "G" => out.extend(["PG", "SG"]),
-            "F" => out.extend(["SF", "PF"]),
-            one => match ESPN_POSITIONS.iter().find(|p| **p == one) {
+    for word in asked.unwrap_or("").split([',', ' ']).flat_map(|w| listed_positions(sport, w)).filter(|w| !w.is_empty())
+    {
+        match (sport, word.to_uppercase().as_str()) {
+            (Sport::Nba, "G") => out.extend(["PG", "SG"]),
+            (Sport::Nba, "F") => out.extend(["SF", "PF"]),
+            (_, one) => match known.iter().find(|p| *p == one) {
                 Some(p) => out.push(p),
-                None => return Err(refuse(format!("no position {word}: {}, G or F", ESPN_POSITIONS.join(", ")))),
+                None => {
+                    let shorthands = if sport == Sport::Nba { ", G or F" } else { "" };
+                    return Err(refuse(format!("no position {word}: {}{shorthands}", known.join(", "))));
+                }
             },
         }
     }
@@ -208,10 +212,20 @@ mod tests {
 
     #[test]
     fn a_position_filter_takes_the_shorthands() {
+        let positions = |asked| positions(Sport::Nba, asked);
         assert_eq!(positions(None).unwrap(), Vec::<&str>::new());
         assert_eq!(positions(Some("c")).unwrap(), ["C"]);
         assert_eq!(positions(Some("G,PF")).unwrap(), ["PG", "SG", "PF"]);
         assert_eq!(positions(Some("pf/c")).unwrap(), ["PF", "C"]);
         assert_eq!(positions(Some("UT")).unwrap_err().message, "no position UT: PG, SG, SF, PF, C, G or F");
+    }
+
+    #[test]
+    fn a_football_filter_takes_footballs_positions() {
+        let positions = |asked| positions(Sport::Nfl, asked);
+        assert_eq!(positions(Some("rb/wr")).unwrap(), ["RB", "WR"]);
+        assert_eq!(positions(Some("te d/st")).unwrap(), ["TE", "D/ST"]);
+        let refused = positions(Some("G")).unwrap_err().message;
+        assert!(refused.starts_with("no position G: QB, RB, WR, TE, K, ") && refused.ends_with(", D/ST"), "{refused}");
     }
 }

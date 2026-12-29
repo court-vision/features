@@ -188,7 +188,7 @@ pub fn answer(req: &WeekRequest) -> Result<WeekAnswer, Refused> {
     let terminal = req.terminal.as_ref().map(|t| {
         let mut week = team_week(&source, &grid, &ask.incoming, t);
         if req.market {
-            week.players.extend(req.pool.iter().map(market_player));
+            week.players.extend(req.pool.iter().map(|fa| market_player(source.sport, fa)));
             week.market_ready = true;
         }
         week

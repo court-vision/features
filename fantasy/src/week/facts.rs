@@ -5,6 +5,7 @@
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use sport::Sport;
 
 /// Everything the week reads: the matchup's days, tonight's live overlay (or the plain matchup
 /// when live could not answer), ESPN's board for today and for each later day, and our verdicts.
@@ -12,6 +13,9 @@ use serde::{Deserialize, Serialize};
 #[schemars(rename = "WeekFacts")]
 #[serde(default)]
 pub struct Facts {
+    /// The sport the league plays; basketball when it isn't said. Read for a week with no board: a
+    /// board says its own.
+    pub sport: Sport,
     /// `GET /matchups/week/{team}`: every day of the period for both sides.
     pub week: WeeklyMatchup,
     /// `GET /matchups/live/{team}`: both rosters with tonight's box scores and the official score.
@@ -202,6 +206,8 @@ pub struct CategoryItem {
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, JsonSchema)]
 #[serde(default)]
 pub struct LineupState {
+    /// The sport whose slot ids it is in; basketball when it isn't said.
+    pub sport: Sport,
     /// The ESPN day this board is for.
     pub nba_date: Option<String>,
     pub scoring_period_id: Option<i64>,

@@ -5,9 +5,9 @@ name: Fantasy
 on:
   push:
     branches: [main]
-    paths: ["fantasy/**", "engine/**", ".github/workflows/fantasy.yml"]
+    paths: ["fantasy/**", "engine/**", "sport/**", "basketball/**", ".github/workflows/fantasy.yml"]
   pull_request:
-    paths: ["fantasy/**", "engine/**", ".github/workflows/fantasy.yml"]
+    paths: ["fantasy/**", "engine/**", "sport/**", "basketball/**", ".github/workflows/fantasy.yml"]
 
 jobs:
   test:

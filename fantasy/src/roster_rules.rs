@@ -13,7 +13,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::lineup_rules::unstage_leaving;
-use crate::week::board::{LineupState, Staged, IR_SLOT_ID};
+use crate::week::board::{LineupState, Staged};
 
 /// A player a move names.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq, JsonSchema)]
@@ -41,8 +41,9 @@ pub fn unstage_from(
 
 /// Open roster spots: room to add without dropping anyone.
 pub fn roster_room(board: &LineupState) -> i64 {
-    let spots: i64 = board.slots.iter().filter(|s| s.slot_id != IR_SLOT_ID).map(|s| s.count).sum();
-    let held = board.players.iter().filter(|p| p.lineup_slot_id != IR_SLOT_ID).count() as i64;
+    let ir = board.sport.slots().ir();
+    let spots: i64 = board.slots.iter().filter(|s| s.slot_id != ir).map(|s| s.count).sum();
+    let held = board.players.iter().filter(|p| p.lineup_slot_id != ir).count() as i64;
     (spots - held).max(0)
 }
 
@@ -241,6 +242,7 @@ pub fn add_refusal(a: &Add, holds: &Holds) -> Option<String> {
         return None;
     }
     let Some(out) = a.drop else { return Some("Your roster is full: pick someone to drop.".to_string()) };
-    let on_ir = roster.players.iter().any(|p| p.player_id == out.id && p.lineup_slot_id == IR_SLOT_ID);
+    let ir = roster.sport.slots().ir();
+    let on_ir = roster.players.iter().any(|p| p.player_id == out.id && p.lineup_slot_id == ir);
     on_ir.then(|| format!("Your roster is full, and dropping {} from IR frees no spot.", out.name))
 }

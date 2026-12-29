@@ -23,7 +23,6 @@ use serde::{Deserialize, Serialize};
 
 use super::macros::{day_label, game_label, MAX_TEAM_NAME};
 use crate::adds::matchup_adds;
-use crate::congestion::ESPN_POSITIONS;
 use crate::desk::autoslot::{whole_lineup, with_lineup};
 use crate::desk::check_days;
 use crate::desk::choices::{apply, Act, Acted, Choices};
@@ -35,9 +34,7 @@ use crate::lineup_rules::{
 };
 use crate::pickup_timing::{pickup_timing, Leaving};
 use crate::roster_rules::{add_refusal, gone_after, write_blocked, Add, Named};
-use crate::week::board::{
-    is_active_slot, normalize, slot_name, LineupPlayer, LineupState, Staged, BENCH_SLOT_ID, IR_SLOT_ID,
-};
+use crate::week::board::{normalize, LineupPlayer, LineupState, Staged};
 use crate::week::facts::Facts;
 use crate::week::grid::{week_roster, Leave};
 use crate::week::source::{DayKind, SourcePlayer};
@@ -421,7 +418,8 @@ impl<'d, 'a> Planner<'d, 'a> {
 
     fn plan_move(&self, board: &LineupState, m: &Move, date: &str) -> PlanMove {
         let p = board.players.iter().find(|y| y.player_id == m.player_id);
-        let role = match m.role() {
+        let slots = board.sport.slots();
+        let role = match m.role(board.sport) {
             Role::Start => "start",
             Role::Bench => "bench",
             Role::Shift => "move",
@@ -437,8 +435,8 @@ impl<'d, 'a> Planner<'d, 'a> {
                 espn_id: Some(m.player_id),
             },
             role: role.into(),
-            from: slot_name(m.from_slot_id),
-            to: slot_name(m.to_slot_id),
+            from: slots.name(m.from_slot_id),
+            to: slots.name(m.to_slot_id),
             game: p.map(|p| game_label(p, date, self.tz)).filter(|g| !g.is_empty()),
             status,
             proj: p.map(|p| p.live_night.unwrap_or(p.avg_points)),
@@ -507,8 +505,8 @@ impl<'d, 'a> Planner<'d, 'a> {
         };
         let pending: Vec<NaiveDate> = desk.facts.pickups.iter().map(|p| p.date).collect();
         let adds_left = desk.facts.adds.as_ref().and_then(|limits| matchup_adds(limits, &pending, &[]).left);
-        let pos: Vec<&str> =
-            f.valid_positions.iter().map(String::as_str).filter(|p| ESPN_POSITIONS.contains(p)).collect();
+        let slots = desk.source.sport.slots();
+        let pos: Vec<&str> = f.valid_positions.iter().map(String::as_str).filter(|p| slots.is_position(p)).collect();
         let team =
             [pos.join("/"), f.team.clone()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
         let gain = desk.finish_with(&[desk.coming(f, drop, from)]).week - self.now;
@@ -676,7 +674,7 @@ fn plan_swap(board: &LineupState, a: &Named, b: &Named) -> LineupPlan {
         return Err("name two different players".into());
     }
     if pa.lineup_slot_id == pb.lineup_slot_id {
-        let at = slot_name(pa.lineup_slot_id);
+        let at = board.sport.slots().name(pa.lineup_slot_id);
         return Err(format!("{} and {} are both at {at}: nothing to swap", pa.name, pb.name));
     }
     checked(board, Staged::from([(pa.player_id, pb.lineup_slot_id), (pb.player_id, pa.lineup_slot_id)]))
@@ -704,25 +702,27 @@ fn plan_set(board: &LineupState, wanted: &[[i64; 2]], named: impl Fn(i64) -> Nam
 /// `bench p`: to the bench.
 fn plan_bench(board: &LineupState, p: &Named) -> LineupPlan {
     let lp = on_board(board, p)?;
-    if lp.lineup_slot_id == BENCH_SLOT_ID {
+    let bench = board.sport.slots().bench();
+    if lp.lineup_slot_id == bench {
         return Err(format!("{} is on the bench already", lp.name));
     }
-    checked(board, Staged::from([(lp.player_id, BENCH_SLOT_ID)]))
+    checked(board, Staged::from([(lp.player_id, bench)]))
 }
 
 /// `ir p`: to an IR spot, which only a player ESPN lists as out may take.
 fn plan_ir(board: &LineupState, p: &Named) -> LineupPlan {
     let lp = on_board(board, p)?;
+    let ir = board.sport.slots().ir();
     let last = |name: &str| name.split(' ').next_back().unwrap_or_default().to_lowercase();
     let short = last(&lp.name);
-    if lp.lineup_slot_id == IR_SLOT_ID {
+    if lp.lineup_slot_id == ir {
         return Err(format!("{} is on IR already: start {short} or bench {short} brings him back", lp.name));
     }
-    let staged = Staged::from([(lp.player_id, IR_SLOT_ID)]);
-    let holders = occupants(board, &Staged::new(), IR_SLOT_ID);
+    let staged = Staged::from([(lp.player_id, ir)]);
+    let holders = occupants(board, &Staged::new(), ir);
     // His own refusals (healthy, locked) come before the spot's.
-    let allowed = can_occupy(lp, IR_SLOT_ID) && !lp.locked;
-    if allowed && !holders.is_empty() && holders.len() as i64 >= slot_capacity(board, IR_SLOT_ID) {
+    let allowed = can_occupy(board, lp, ir) && !lp.locked;
+    if allowed && !holders.is_empty() && holders.len() as i64 >= slot_capacity(board, ir) {
         let names: Vec<&str> = holders.iter().map(|h| h.name.as_str()).collect();
         let first = last(&holders[0].name);
         return Err(format!("IR is full ({}): swap {short} {first} trades their spots", names.join(", ")));
@@ -734,14 +734,15 @@ fn plan_ir(board: &LineupState, p: &Named) -> LineupPlan {
 /// starter with no game that day. A starter who plays stays: that's a `swap` to choose.
 fn plan_start(board: &LineupState, p: &Named) -> LineupPlan {
     let lp = on_board(board, p)?;
-    if is_active_slot(lp.lineup_slot_id) {
-        return Err(format!("{} starts at {} already", lp.name, slot_name(lp.lineup_slot_id)));
+    let slots = board.sport.slots();
+    if slots.is_active(lp.lineup_slot_id) {
+        return Err(format!("{} starts at {} already", lp.name, slots.name(lp.lineup_slot_id)));
     }
     if lp.locked {
         return Err(format!("{} is locked{}", lp.name, if lp.game_started { " (game started)" } else { "" }));
     }
     let none = Staged::new();
-    let open: Vec<i64> = targets(board, &none, lp.player_id).into_iter().filter(|&s| is_active_slot(s)).collect();
+    let open: Vec<i64> = targets(board, &none, lp.player_id).into_iter().filter(|&s| slots.is_active(s)).collect();
     // Each candidate is checked as ESPN would (a full roster can't take an IR player into an open spot,
     // say); one that fails gives way to the next, and the first reason is kept for the end.
     let mut refusals: Vec<String> = Vec::new();
@@ -765,7 +766,7 @@ fn plan_start(board: &LineupState, p: &Named) -> LineupPlan {
         for o in occupants(board, &none, slot) {
             let ruled_out = o.injury_status.as_deref().is_some_and(|s| s.eq_ignore_ascii_case("OUT"));
             let idle = !o.locked && (!o.has_game_today || ruled_out);
-            if !idle || (lp.lineup_slot_id == IR_SLOT_ID && !is_injured(o)) {
+            if !idle || (lp.lineup_slot_id == slots.ir() && !is_injured(o)) {
                 continue;
             }
             if let Some(plan) = tried(Staged::from([(lp.player_id, slot), (o.player_id, lp.lineup_slot_id)])) {

@@ -8,8 +8,9 @@ use std::collections::{HashMap, HashSet};
 
 use schemars::{json_schema, JsonSchema, Schema, SchemaGenerator};
 use serde::{Deserialize, Serialize};
+use sport::Sport;
 
-use super::board::{is_active_slot, LineupPlayer, LineupState, BENCH_SLOT_ID, IR_SLOT_ID};
+use super::board::{LineupPlayer, LineupState};
 use super::facts::{DailyMatchup, DailyTeam, DayEntry, Facts, Matchup, MatchupPlayer, Verdict, WeeklyMatchup};
 
 /// Whether a day is over, today, or still to come.
@@ -260,6 +261,9 @@ pub type Stood = Vec<(i64, i64)>;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct WeekSource {
+    /// The sport whose slot ids it is in; left out when it is basketball's.
+    #[serde(default, skip_serializing_if = "Sport::is_default")]
+    pub sport: Sport,
     pub period: i64,
     pub days: Vec<WeekDay>,
     pub today_index: Option<usize>,
@@ -295,37 +299,47 @@ pub fn is_out_status(status: Option<&str>) -> bool {
     status.is_some_and(|s| !s.is_empty() && OUT_STATUSES.contains(&s.to_uppercase().as_str()))
 }
 
-/// ["PG", "SG", "G", "UT"] -> active slot ids; UT is always added (anyone can play it).
-pub fn slots_from_positions(names: &[&str]) -> Vec<i64> {
+/// The wider slots a position starts in beside its own. Basketball's combinations (SG/SF, PF/C) are
+/// left out: a player has one only when he is listed at it.
+fn wider_slots(sport: Sport, position: &str) -> &'static [&'static str] {
+    match (sport, position) {
+        (Sport::Nba, "PG" | "SG") => &["G"],
+        (Sport::Nba, "SF" | "PF") => &["F"],
+        (Sport::Nfl, "QB") => &["OP"],
+        (Sport::Nfl, "RB") => &["RB/WR", "FLEX", "OP"],
+        (Sport::Nfl, "WR") => &["RB/WR", "WR/TE", "FLEX", "OP"],
+        (Sport::Nfl, "TE") => &["WR/TE", "FLEX", "OP"],
+        (Sport::Nfl, "DT" | "DE") => &["DL", "DP"],
+        (Sport::Nfl, "CB" | "S") => &["DB", "DP"],
+        (Sport::Nfl, "LB") => &["DP"],
+        _ => &[],
+    }
+}
+
+/// The active slot ids of the positions and slots a player is listed at: ["PG", "SG"] is PG, SG, G and
+/// UT. In basketball UT is always among them (anyone can play it); in football a kicker has no slot but
+/// his own.
+pub fn slots_from_positions(sport: Sport, names: &[&str]) -> Vec<i64> {
+    let slots = sport.slots();
     let mut ids: Vec<i64> = Vec::new();
     for n in names {
-        let id = match n.trim().to_uppercase().as_str() {
-            "PG" => 0,
-            "SG" => 1,
-            "SF" => 2,
-            "PF" => 3,
-            "C" => 4,
-            "G" => 5,
-            "F" => 6,
-            "SG/SF" => 7,
-            "G/F" => 8,
-            "PF/C" => 9,
-            "F/C" => 10,
-            "UT" | "UTIL" => 11,
-            _ => continue,
-        };
-        ids.push(id);
+        let name = n.trim().to_uppercase();
+        ids.extend(slots.starting(&name));
+        ids.extend(wider_slots(sport, &name).iter().filter_map(|wide| slots.starting(wide)));
     }
-    if ids.contains(&0) || ids.contains(&1) {
-        ids.push(5);
+    if sport == Sport::Nba {
+        ids.push(slots.flex());
     }
-    if ids.contains(&2) || ids.contains(&3) {
-        ids.push(6);
-    }
-    ids.push(11);
     ids.sort_unstable();
     ids.dedup();
     ids
+}
+
+/// The positions a text lists, one by one: "PG/SG" is two. A position's own name can hold the slash
+/// ("D/ST").
+pub(crate) fn listed_positions(sport: Sport, text: &str) -> Vec<&str> {
+    let one = |p: &str| sport.slots().is_position(&p.trim().to_uppercase());
+    text.split(',').flat_map(|p| if one(p) { vec![p] } else { p.split('/').collect() }).collect()
 }
 
 /// The leading run of ASCII digits in `s`, and the rest.
@@ -425,9 +439,10 @@ fn side_of(day: &DailyMatchup, side: Which) -> &DailyTeam {
     }
 }
 
-/// A finished day's lineup as it stood, or None when today's roster stood in for it. ESPN's slots
-/// past IR count no more than the bench does, and sit there.
-fn stood_lineup(day: &DailyMatchup, side: Which) -> Option<Stood> {
+/// A finished day's lineup as it stood, or None when today's roster stood in for it. ESPN's own slots
+/// count no more than the bench does, and sit there.
+fn stood_lineup(day: &DailyMatchup, side: Which, sport: Sport) -> Option<Stood> {
+    let slots = sport.slots();
     let team = side_of(day, side);
     match team.roster_source.as_deref() {
         None | Some("current") => return None,
@@ -436,7 +451,7 @@ fn stood_lineup(day: &DailyMatchup, side: Which) -> Option<Stood> {
     let mut out: Stood = Vec::new();
     for p in &team.roster {
         let (true, Some(slot)) = (p.is_past(), p.lineup_slot_id) else { continue };
-        let slot = if is_active_slot(slot) || slot == IR_SLOT_ID { slot } else { BENCH_SLOT_ID };
+        let slot = if slots.touches(slot) { slot } else { slots.bench() };
         match out.iter_mut().find(|(id, _)| *id == p.player_id) {
             Some(entry) => entry.1 = slot,
             None => out.push((p.player_id, slot)),
@@ -536,6 +551,8 @@ pub fn source_from_facts(
     boards: Option<&[Option<LineupState>]>,
 ) -> WeekSource {
     let week = &facts.week;
+    let sport = board.map_or(facts.sport, |b| b.sport);
+    let table = sport.slots();
     let live = facts.live.as_ref();
     let matchup = facts.matchup.as_ref();
     let mut sorted: Vec<&DailyMatchup> = week.days.iter().collect();
@@ -651,12 +668,12 @@ pub fn source_from_facts(
         you: sorted
             .iter()
             .enumerate()
-            .map(|(i, d)| (days[i].kind == DayKind::Past).then(|| stood_lineup(d, Which::Yours)).flatten())
+            .map(|(i, d)| (days[i].kind == DayKind::Past).then(|| stood_lineup(d, Which::Yours, sport)).flatten())
             .collect(),
         opp: sorted
             .iter()
             .enumerate()
-            .map(|(i, d)| (days[i].kind == DayKind::Past).then(|| stood_lineup(d, Which::Theirs)).flatten())
+            .map(|(i, d)| (days[i].kind == DayKind::Past).then(|| stood_lineup(d, Which::Theirs, sport)).flatten())
             .collect(),
     };
 
@@ -758,8 +775,8 @@ pub fn source_from_facts(
                 day_avg: nights_of(id),
                 season: b.and_then(|b| b.live_season),
                 eligible: match b {
-                    Some(b) => b.eligible_slot_ids.iter().copied().filter(|s| is_active_slot(*s)).collect(),
-                    None => slots_from_positions(&position.split([',', '/']).collect::<Vec<_>>()),
+                    Some(b) => b.eligible_slot_ids.iter().copied().filter(|s| table.is_active(*s)).collect(),
+                    None => slots_from_positions(sport, &listed_positions(sport, &position)),
                 },
                 games: games_for(id, Which::Yours, live_row, injury.as_deref()),
                 injury,
@@ -793,7 +810,7 @@ pub fn source_from_facts(
             day_avg: nights_of(*id),
             season: p.live_season,
             injury: p.injury_status.clone(),
-            eligible: p.eligible_slot_ids.iter().copied().filter(|s| is_active_slot(*s)).collect(),
+            eligible: p.eligible_slot_ids.iter().copied().filter(|s| table.is_active(*s)).collect(),
             games: roster_boards
                 .iter()
                 .enumerate()
@@ -864,7 +881,7 @@ pub fn source_from_facts(
             .or_else(|| matchup.and_then(|m| m.category_comparison.as_ref())),
     };
     let active_slot_count = match board {
-        Some(b) => b.slots.iter().filter(|s| is_active_slot(s.slot_id)).map(|s| s.count).sum(),
+        Some(b) => b.slots.iter().filter(|s| table.is_active(s.slot_id)).map(|s| s.count).sum(),
         None => 10,
     };
     let team_name = |side: Which| -> String {
@@ -906,6 +923,7 @@ pub fn source_from_facts(
     };
 
     let source = WeekSource {
+        sport,
         period: week.matchup_period,
         today_index: today,
         you: Side { name: team_name(Which::Yours), current: current(Which::Yours) },
@@ -1028,9 +1046,29 @@ mod tests {
 
     #[test]
     fn positions_name_their_slots() {
-        assert_eq!(slots_from_positions(&["PG", "SG"]), vec![0, 1, 5, 11]);
-        assert_eq!(slots_from_positions(&["C"]), vec![4, 11]);
-        assert_eq!(slots_from_positions(&["sf ", "x"]), vec![2, 6, 11]);
+        let slots = |names: &[&str]| slots_from_positions(Sport::Nba, names);
+        assert_eq!(slots(&["PG", "SG"]), vec![0, 1, 5, 11]);
+        assert_eq!(slots(&["C"]), vec![4, 11]);
+        assert_eq!(slots(&["sf ", "x"]), vec![2, 6, 11]);
+        assert_eq!(slots(&["SG/SF", "UT"]), vec![7, 11]);
+    }
+
+    #[test]
+    fn footballs_positions_name_the_slots_espn_gives_them() {
+        let slots = |names: &[&str]| slots_from_positions(Sport::Nfl, names);
+        assert_eq!(slots(&["QB"]), vec![0, 7]);
+        assert_eq!(slots(&["RB"]), vec![2, 3, 7, 23]);
+        assert_eq!(slots(&["WR"]), vec![3, 4, 5, 7, 23]);
+        assert_eq!(slots(&["TE"]), vec![5, 6, 7, 23]);
+        assert_eq!(slots(&["K"]), vec![17]);
+        assert_eq!(slots(&listed_positions(Sport::Nfl, "D/ST")), vec![16]);
+        assert_eq!(slots(&listed_positions(Sport::Nfl, "RB, WR")), vec![2, 3, 4, 5, 7, 23]);
+    }
+
+    #[test]
+    fn a_row_lists_its_positions_with_a_comma_or_a_slash() {
+        assert_eq!(listed_positions(Sport::Nba, "PG/SG"), ["PG", "SG"]);
+        assert_eq!(listed_positions(Sport::Nba, "SF, PF/C"), ["SF", " PF", "C"]);
     }
 
     #[test]

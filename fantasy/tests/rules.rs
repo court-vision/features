@@ -11,6 +11,7 @@ use fantasy::roster_rules::{add_refusal, drop_refusal, roster_room, unstage_from
 use fantasy::week::board::{LineupPlayer, LineupSlotDef, LineupState, Staged};
 use fantasy::week::grid::Leave;
 use fantasy::week::without_dropped;
+use sport::Sport;
 
 const PG: i64 = 0;
 const SG: i64 = 1;
@@ -231,12 +232,12 @@ mod sending {
     fn starts_go_first_with_the_other_half_of_the_swap_behind() {
         let sent = moves(&board(roster()), &staged([(4, BE), (6, UT), (5, BE)]));
         assert_eq!(sent.iter().map(|m| m.player_id).collect::<Vec<_>>(), [6, 4, 5]);
-        assert_eq!((sent[0].role(), sent[1].role()), (Role::Start, Role::Bench));
+        assert_eq!((sent[0].role(Sport::Nba), sent[1].role(Sport::Nba)), (Role::Start, Role::Bench));
     }
 
     #[test]
     fn a_move_into_or_off_ir_is_not_a_start() {
-        let role = |from_slot_id, to_slot_id| Move { player_id: 1, from_slot_id, to_slot_id }.role();
+        let role = |from_slot_id, to_slot_id| Move { player_id: 1, from_slot_id, to_slot_id }.role(Sport::Nba);
         assert_eq!((role(IR, BE), role(BE, IR), role(PG, G)), (Role::Bench, Role::Shift, Role::Shift));
     }
 

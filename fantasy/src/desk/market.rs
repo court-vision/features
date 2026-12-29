@@ -15,8 +15,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use sport::Sport;
 
-use crate::week::board::{LineupState, IR_SLOT_ID};
+use crate::week::board::LineupState;
 use crate::week::grid::{round1, CellState, DayTotal, Finish, Incoming, SeatGroup, WeekGrid};
 use crate::week::source::{
     is_out_status, slots_from_positions, DayGame, DayKind, GameStatus, SourcePlayer, WeekDay, WeekSource,
@@ -74,7 +75,13 @@ impl FreeAgent {
     /// Him as a player on the week's grid. `first_day` is the first day the add counts: ESPN puts a
     /// pickup made after the day's first tip on the next day. His opponents and whether today's game
     /// has tipped come from his team's schedule, when it was read.
-    pub fn on_grid(&self, days: &[WeekDay], schedule: &[TeamGame], first_day: Option<usize>) -> SourcePlayer {
+    pub fn on_grid(
+        &self,
+        sport: Sport,
+        days: &[WeekDay],
+        schedule: &[TeamGame],
+        first_day: Option<usize>,
+    ) -> SourcePlayer {
         let prices = self.nightly();
         let positions: Vec<&str> = self.valid_positions.iter().map(String::as_str).collect();
         let out = is_out_status(self.injury_status.as_deref());
@@ -108,7 +115,7 @@ impl FreeAgent {
             day_avg: prices.map(|p| days.iter().map(|d| p.get(&d.index).copied()).collect()),
             season: None,
             injury: self.injury_status.clone(),
-            eligible: slots_from_positions(&positions),
+            eligible: slots_from_positions(sport, &positions),
             games: days.iter().map(game).collect(),
         }
     }
@@ -190,8 +197,10 @@ pub fn drop_price(p: &SourcePlayer) -> f64 {
 /// one already leaving. The cost is the rest of the season's, so a slow fortnight or a week on the
 /// injury report does not put a good player on the list.
 pub fn drop_candidates(source: &WeekSource, board: Option<&LineupState>, k: usize, kept: &BTreeSet<i64>) -> Vec<i64> {
-    let on_ir =
-        |id: i64| board.is_some_and(|b| b.players.iter().any(|p| p.player_id == id && p.lineup_slot_id == IR_SLOT_ID));
+    let on_ir = |id: i64| {
+        let ir = source.sport.slots().ir();
+        board.is_some_and(|b| b.players.iter().any(|p| p.player_id == id && p.lineup_slot_id == ir))
+    };
     let mut players: Vec<&SourcePlayer> =
         source.mine.iter().filter(|p| !on_ir(p.id) && !kept.contains(&p.id)).collect();
     players.sort_by(|a, b| falling(drop_price(b), drop_price(a)));

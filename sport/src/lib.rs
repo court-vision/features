@@ -10,8 +10,10 @@
 //! Tuesday it opens on, however many days its games are spread over. A football matchup is then a
 //! calendar week with one lineup in it, and nothing downstream has to know.
 //!
-//! **Adding a sport**: a variant of [`Sport`], a crate that implements [`Source`], and one arm where
-//! the service picks a source (`optimizer/src/sources.rs`).
+//! **A board's slots are ESPN's ids**, and each sport has its own ([`slots`]).
+//!
+//! **Adding a sport**: a variant of [`Sport`] and its slots, a crate that implements [`Source`], and
+//! one arm where the service picks a source (`optimizer/src/sources.rs`).
 
 use std::collections::BTreeMap;
 
@@ -20,6 +22,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 pub mod normal;
+pub mod slots;
 
 /// The sports a league can play. A request that names none is basketball's, as every request was
 /// before there was a second one.
@@ -38,6 +41,11 @@ impl Sport {
             Sport::Nba => "nba",
             Sport::Nfl => "nfl",
         }
+    }
+
+    /// The sport of a message that names none, which an answer leaves out.
+    pub fn is_default(&self) -> bool {
+        *self == Sport::default()
     }
 
     /// How far its scores stray from what they are projected at. Neither is calibrated yet:

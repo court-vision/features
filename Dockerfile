@@ -27,6 +27,7 @@ COPY engine/src ../engine/src
 COPY engine/coefficients ../engine/coefficients
 COPY engine/experiments ../engine/experiments
 COPY sport/src ../sport/src
+COPY sport/sports.json ../sport/
 COPY basketball/src ../basketball/src
 COPY fantasy/src ../fantasy/src
 COPY optimizer/src ./src
