@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use chrono::{DateTime, Duration, NaiveDate, NaiveDateTime, Utc};
 
-use crate::before::Before;
+use crate::before::{starters_work, Before};
 use crate::chance::{later_game, next_game, Standing};
 use crate::coefficients::{Coefficients, RANKS};
 use crate::facts::{tuesday, Facts, Game, WeekReport, FINAL};
@@ -14,8 +14,6 @@ use crate::stats::*;
 
 /// A game that hasn't ended this long after its kickoff was called off, and nobody waits for it.
 const CALLED_OFF: Duration = Duration::days(5);
-/// The throws ESPN projects for one it takes to start, and for one it doesn't.
-const A_STARTERS_THROWS: f64 = 10.0;
 /// One less likely than this to play is out for all anybody knows: doubtful ones are.
 const RULED_OUT: f64 = 0.1;
 
@@ -176,7 +174,7 @@ impl<'a> Reports<'a> {
 
     /// ESPN's projection of him for a week; none where it expects nothing, which is no word on one who plays.
     fn espn(&self, id: i64, week: i16) -> Option<&'a Line> {
-        self.by_week.get(&(id, week))?.espn_line.as_ref().filter(|line| !line.is_empty()).map(|line| &line.0)
+        self.by_week.get(&(id, week))?.projected()
     }
 }
 
@@ -277,7 +275,7 @@ impl Known<'_> {
         if seen.position == Position::Dst {
             return next;
         }
-        let chance = later_game(*standing, next, one.since(k), &self.c.chances);
+        let chance = later_game(*standing, starter, next, one.since(k), &self.c.chances);
         // one who only comes in for another stays as rare when he is fit again
         if matches!(seen.position, Position::Qb | Position::K) && !starter {
             chance.min(self.c.chances.relief)
@@ -286,18 +284,12 @@ impl Known<'_> {
         }
     }
 
-    /// Who of a team's quarterbacks or kickers starts its `k`-th game from now: the one named, else the one
-    /// ESPN projects to, else the highest on the depth chart who is likely to be there, else whoever has been playing.
+    /// Who of a team's quarterbacks or kickers starts its `k`-th game from now: the one ESPN projects to, else the one
+    /// named, else the highest on the depth chart who is likely to be there, else whoever has been playing. The names
+    /// come once a week and can be old: where the two differed, from 2023 on, ESPN had 38 of 40 right.
     fn starts(&self, his: &[His], position: Position, k: usize, week: i16) -> Option<i64> {
         let named = |one: &His| self.reports.by_week.get(&(one.id, week)).is_some_and(|r| r.starter == Some(true));
-        let expected = |one: &His| {
-            let does = |line: &Line| match position {
-                Position::Qb if line[PASS_ATT] >= A_STARTERS_THROWS => line[PASS_ATT],
-                Position::K => line[PAT] + line[FG_0_39] + line[FG_40_49],
-                _ => 0.0,
-            };
-            self.reports.espn(one.id, week).map_or(0.0, does)
-        };
+        let expected = |one: &His| self.reports.espn(one.id, week).map_or(0.0, |line| starters_work(position, line));
         his.iter()
             .filter(|one| one.before.seen.position == position)
             .map(|one| {
@@ -306,7 +298,7 @@ impl Known<'_> {
                 // a projection of one who is as good as ruled out is from before he was
                 let expected = if chance < RULED_OUT { 0.0 } else { expected(one) };
                 let Before { seen, said, .. } = &one.before;
-                ((there && named(one), expected, there, RANKS - said.rank, seen.fast.games), one.id)
+                ((expected, there && named(one), there, RANKS - said.rank, seen.fast.games), one.id)
             })
             .max_by(|(a, _), (b, _)| a.partial_cmp(b).expect("no number is missing"))
             .map(|(_, id)| id)

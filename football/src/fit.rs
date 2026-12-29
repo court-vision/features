@@ -8,10 +8,10 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde_json::json;
 
-use crate::before::Before;
-use crate::chance::{missed_row, part, practiced, Standing, AHEAD, MISSED};
+use crate::before::{starters_work, Before};
+use crate::chance::{missed_row, part, practiced, Standing, AHEAD, MISSED, STARTS_AGAIN};
 use crate::coefficients::{Chances, Coefficients, Defending, Kicking, Role, Yield, RANKS};
-use crate::facts::{Facts, Player, FINAL};
+use crate::facts::{Facts, Player, WeekReport, FINAL};
 use crate::history::{
     team_lines, weeks, History, Seen, Side, TeamLine, T, TEAM_ATT, TEAM_POINTS, TEAM_RUSH, TEAM_TARGETS,
 };
@@ -89,6 +89,8 @@ impl Rows {
         // the weeks each team played, and who played in each
         let mut calendar: HashMap<(i16, &str), Vec<i16>> = HashMap::new();
         let mut took_part: HashSet<(i16, i16, i64)> = HashSet::new();
+        // who was on whose practice squad in the team's last game
+        let mut squads: HashMap<i64, (i16, &str)> = HashMap::new();
         for ((season, week), facts) in &weeks {
             for game in facts.games.iter().filter(|g| g.status == FINAL) {
                 for team in [&game.home_team, &game.away_team] {
@@ -127,61 +129,73 @@ impl Rows {
             }
             let mut gone: HashMap<&str, Vacated> = HashMap::new();
             let mut reports = HashMap::new();
+            let starting = starters(&facts.reports);
+            let before = |id: i64, position: Position, team: &str, report: Option<&WeekReport>| {
+                let mut before =
+                    Before::of(&history, (id, position), people.get(&id).copied(), (season, team), report, None);
+                before.said.starter = starting.contains(&id);
+                before
+            };
             for report in facts.reports.iter().filter(|_| season >= FROM) {
                 reports.insert(report.player_id, *report);
                 let Some(position) = Position::of(&report.position) else { continue };
                 if !team_at.contains_key(report.team.as_str()) || position == Position::Dst {
                     continue;
                 }
-                let player = people.get(&report.player_id).copied();
-                let before = Before::of(
-                    &history,
-                    (report.player_id, position),
-                    player,
-                    (season, &report.team),
-                    Some(report),
-                    None,
-                );
+                let before = before(report.player_id, position, &report.team, Some(report));
                 let inactive = report.roster_status.as_deref() == Some("INA");
-                if inactive || matches!(before.standing, Standing::Doubtful | Standing::Out | Standing::Aside) {
+                if inactive
+                    || matches!(before.standing, Standing::Doubtful | Standing::Out | Standing::Aside | Standing::Squad)
+                {
                     let sum = gone.entry(&report.team).or_default();
                     *sum = sum.plus(&before.leaving(1.0));
                 }
                 if season >= WORDS_FROM && report.roster_status.is_some() {
                     let calendar = &calendar[&(season, report.team.as_str())];
                     let usually = before.seen.fast.snaps / before.seen.fast.games.max(1e-9);
-                    out.chances.push(ChanceRow {
-                        season,
-                        standing: before.standing,
-                        position,
-                        missed: before.seen.missed,
-                        part: part(&before.seen, before.said.rank),
-                        regular: before.said.rank == 1 || usually > 0.3,
-                        starter: before.said.starter,
-                        practice: practiced(report.practice.as_deref()),
-                        played: calendar
-                            .iter()
-                            .filter(|w| **w >= week)
-                            .take(AHEAD + 1)
-                            .map(|w| took_part.contains(&(season, *w, report.player_id)))
-                            .collect(),
-                    });
+                    // The week's rosters are as of its games, when whoever was called up is off the squad. Who was on
+                    // it a game ago is what is known before.
+                    let squad = |s: Standing| matches!(s, Standing::Squad | Standing::CalledUp);
+                    let was = squads.get(&report.player_id) == Some(&(season, report.team.as_str()));
+                    let called = if report.projected().is_some() { Standing::CalledUp } else { Standing::Squad };
+                    let now = Some(before.standing).filter(|s| !squad(*s));
+                    out.chances.extend(now.into_iter().chain(was.then_some(called)).map(|standing| {
+                        ChanceRow {
+                            season,
+                            standing,
+                            position,
+                            missed: before.seen.missed,
+                            part: part(&before.seen, before.said.rank),
+                            regular: before.said.rank == 1 || usually > 0.3,
+                            starter: before.said.starter,
+                            practice: practiced(report.practice.as_deref()),
+                            played: calendar
+                                .iter()
+                                .filter(|w| **w >= week)
+                                .take(AHEAD + 1)
+                                .map(|w| took_part.contains(&(season, *w, report.player_id)))
+                                .collect(),
+                        }
+                    }));
+                }
+                if report.roster_status.as_deref() == Some("DEV") {
+                    squads.insert(report.player_id, (season, &report.team));
+                } else {
+                    squads.remove(&report.player_id);
                 }
             }
             for did in &facts.did {
                 let Some(&team) = team_at.get(did.team.as_str()) else { continue };
                 let Some(position) = Position::of(&did.position).filter(|p| *p != Position::Dst) else { continue };
                 let report = reports.get(&did.player_id).copied();
-                let player = people.get(&did.player_id).copied();
                 out.players.push(PlayerRow {
                     season,
                     week,
                     team,
-                    before: Before::of(&history, (did.player_id, position), player, (season, &did.team), report, None),
+                    before: before(did.player_id, position, &did.team, report),
                     gone: gone.get(did.team.as_str()).copied().unwrap_or_default(),
                     did: did.line.0,
-                    // one it expects nothing of has no projection: that says he won't play, not what he does if he plays
-                    espn: report.and_then(|r| r.espn_line).map(|line| line.0).filter(|l| l.iter().any(|v| *v > 0.0)),
+                    espn: report.and_then(WeekReport::projected).copied(),
                     games: calendar[&(season, did.team.as_str())]
                         .iter()
                         .filter(|w| **w >= week)
@@ -193,6 +207,21 @@ impl Rows {
         }
         out
     }
+}
+
+/// Who starts a week's games at the positions that have one man each: the one ESPN projects to, else the one named.
+fn starters(reports: &[&WeekReport]) -> HashSet<i64> {
+    let mut best: HashMap<(&str, &str), (f64, i64)> = HashMap::new();
+    for r in reports {
+        let Some(position @ (Position::Qb | Position::K)) = Position::of(&r.position) else { continue };
+        let named = if r.starter == Some(true) { 0.5 } else { 0.0 }; // less than any projection
+        let work = r.projected().map_or(0.0, |line| starters_work(position, line)).max(named);
+        let to = best.entry((&r.team, &r.position)).or_insert((0.0, 0));
+        if work > to.0 {
+            *to = (work, r.player_id);
+        }
+    }
+    best.into_values().filter(|(work, _)| *work > 0.0).map(|(_, id)| id).collect()
 }
 
 /// The past up to and with `through`, fitted; ESPN is given no part yet.
@@ -383,16 +412,20 @@ fn chances_of(rows: &Rows, through: i16) -> Chances {
         relief: share(&|r| open(r) && r.position == Position::Qb && !r.starter, 0.2),
         ahead: BTreeMap::new(),
     };
+    let curve = |of: &dyn Fn(&ChanceRow) -> bool| -> Vec<f64> {
+        let share = |k: usize| {
+            let his = past.iter().filter(|r| r.played.len() > k && of(r));
+            let (n, played) = his.fold((0.0, 0.0), |(n, sum), r| (n + 1.0, sum + f64::from(r.played[k])));
+            played / f64::max(n, 1.0)
+        };
+        (0..=AHEAD).map(share).collect()
+    };
     for standing in Standing::ALL {
-        let curve = (0..=AHEAD)
-            .map(|k| {
-                let his = past.iter().filter(|r| r.standing == standing && r.regular && r.played.len() > k);
-                let (n, played) = his.fold((0.0, 0.0), |(n, sum), r| (n + 1.0, sum + f64::from(r.played[k])));
-                played / f64::max(n, 1.0)
-            })
-            .collect();
-        out.ahead.insert(standing.key().into(), curve);
+        // nobody on a practice squad is a regular
+        let squad = matches!(standing, Standing::Squad | Standing::CalledUp);
+        out.ahead.insert(standing.key().into(), curve(&|r| r.standing == standing && (r.regular || squad)));
     }
+    out.ahead.insert(STARTS_AGAIN.into(), curve(&|r| r.standing == Standing::Back && r.starter));
     out
 }
 

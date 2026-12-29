@@ -26,11 +26,23 @@ pub enum Standing {
     Out,
     /// Put aside for weeks: injured reserve, suspended, not on the team's active list.
     Aside,
+    /// On the practice squad, which plays only when it is called up; and there with a projection from ESPN, which
+    /// hears of that first.
+    Squad,
+    CalledUp,
 }
 
 impl Standing {
-    pub const ALL: [Standing; 6] =
-        [Standing::Fit, Standing::Back, Standing::Questionable, Standing::Doubtful, Standing::Out, Standing::Aside];
+    pub const ALL: [Standing; 8] = [
+        Standing::Fit,
+        Standing::Back,
+        Standing::Questionable,
+        Standing::Doubtful,
+        Standing::Out,
+        Standing::Aside,
+        Standing::Squad,
+        Standing::CalledUp,
+    ];
 
     pub fn key(self) -> &'static str {
         match self {
@@ -40,6 +52,8 @@ impl Standing {
             Standing::Doubtful => "doubtful",
             Standing::Out => "out",
             Standing::Aside => "aside",
+            Standing::Squad => "squad",
+            Standing::CalledUp => "called_up",
         }
     }
 
@@ -52,9 +66,12 @@ impl Standing {
             Some("INJURY_RESERVE" | "SUSPENSION") => return Standing::Aside,
             _ => {}
         }
-        // `INA` is on the team's active list and was left out of uniform on the day, which nobody knew before
-        if report.and_then(|r| r.roster_status.as_deref()).is_some_and(|s| s != "ACT" && s != "INA") {
-            return Standing::Aside;
+        match report.and_then(|r| r.roster_status.as_deref()) {
+            // `INA` is on the team's active list and was left out of uniform on the day, which nobody knew before
+            None | Some("ACT" | "INA") => {}
+            Some("DEV") if report.is_some_and(|r| r.projected().is_some()) => return Standing::CalledUp,
+            Some("DEV") => return Standing::Squad,
+            Some(_) => return Standing::Aside,
         }
         match report.and_then(|r| r.report_status.as_deref()) {
             Some("Out") => Standing::Out,
@@ -114,6 +131,8 @@ pub fn next_game(
             Position::Qb | Position::K => c.relief,
             _ => c.unsaid[missed_row(seen.missed)][part(seen, rank)],
         },
+        Standing::CalledUp if matches!(seen.position, Position::Qb | Position::K) && starter => c.starts,
+        Standing::Squad | Standing::CalledUp => c.ahead.get(standing.key()).map_or(0.0, |curve| curve[0]),
     };
     if matches!(seen.position, Position::Qb | Position::K) && !starter {
         usual.min(c.relief)
@@ -122,9 +141,15 @@ pub fn next_game(
     }
 }
 
-/// The chance he plays the `game`-th of his team's games from now, 0 the next, whose own chance is `next`.
-pub fn later_game(standing: Standing, next: f64, game: usize, c: &Chances) -> f64 {
-    let curve = c.ahead.get(standing.key()).filter(|curve| !curve.is_empty());
+/// The row of `Chances::ahead` for a quarterback or kicker who has been missing games and starts the next: often he
+/// stands in for another, and gives the place back.
+pub const STARTS_AGAIN: &str = "starts_again";
+
+/// The chance he plays the `game`-th of his team's games from now, 0 the next, whose own chance is `next`. `starter`: he
+/// is the quarterback or the kicker who starts.
+pub fn later_game(standing: Standing, starter: bool, next: f64, game: usize, c: &Chances) -> f64 {
+    let key = if standing == Standing::Back && starter { STARTS_AGAIN } else { standing.key() };
+    let curve = c.ahead.get(key).filter(|curve| !curve.is_empty());
     match (game, curve) {
         (0, _) | (_, None) => next,
         // one who may play this week is as likely as others who stood so; what makes him less so than they

@@ -647,7 +647,8 @@ The model (`model.rs`), each step a straight line through a few numbers:
 4. ESPN's projection taken for a part of each stat, where there is one. Kickers and defenses do better without it
 
 `chance.rs` says how likely he is to play: this week by the injury report and how he practiced, or by the games he has
-been missing, and the weeks after by what became of others who stood as he does. `worth.rs` turns a line into a
+been missing, and the weeks after by what became of others who stood as he does. One on a practice squad hardly
+ever plays, unless ESPN projects him. Who starts at quarterback is ESPN's word first: nflverse's names come late. `worth.rs` turns a line into a
 league's points, with the chance of what a line can't hold: a 100-yard game, the points a defense allows.
 
 **How good it is.** PPR points a game, 2023 to 2026, each season projected by a fit on the seasons before it alone, for
@@ -656,15 +657,16 @@ root of the mean square):
 
 | | games | ESPN's own | this model alone | what is served |
 |---|---|---|---|---|
-| Quarterbacks | 2,101 | 6.17 (7.69) | 6.13 (7.71) | 6.07 (7.62) |
-| Running backs | 3,810 | 5.32 (6.83) | 5.35 (6.98) | 5.26 (6.79) |
-| Receivers | 6,072 | 5.41 (6.94) | 5.36 (7.03) | 5.33 (6.91) |
-| Tight ends | 2,254 | 4.78 (6.14) | 4.75 (6.20) | 4.73 (6.13) |
+| Quarterbacks | 2,099 | 6.17 (7.69) | 6.06 (7.60) | 6.04 (7.57) |
+| Running backs | 3,828 | 5.30 (6.82) | 5.36 (6.99) | 5.25 (6.79) |
+| Receivers | 6,096 | 5.41 (6.94) | 5.36 (7.03) | 5.33 (6.90) |
+| Tight ends | 2,256 | 4.78 (6.14) | 4.76 (6.20) | 4.73 (6.13) |
 | Kickers | 2,079 | 3.71 (4.67) | 3.65 (4.61) | 3.65 (4.61) |
-| All | 16,316 | 5.18 (6.66) | 5.16 (6.74) | 5.11 (6.62) |
+| All | 16,358 | 5.18 (6.66) | 5.15 (6.73) | 5.11 (6.62) |
 
-What is served misses by 0.07 points a game less than ESPN (give or take 0.01), and by less in 57 of the 70 weeks. That is
-a small edge on a noisy thing: most of a week's miss is luck that nobody projects. This model alone has the smaller
+What is served misses by 0.07 points a game less than ESPN (give or take 0.01), and by less in 59 of the 70 weeks. That is
+a small edge on a noisy thing, 1.4% of the typical miss and 0.7% of the root of the mean square: most of a week's miss is
+luck that nobody projects. This model alone has the smaller
 typical miss but the bigger misses, and is no better than ESPN. Trees over the same numbers did no better, and neither did
 expected touchdowns from where the ball was thrown and carried.
 

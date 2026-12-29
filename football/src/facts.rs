@@ -5,7 +5,7 @@ use chrono::{DateTime, Datelike, Duration, NaiveDate, Utc};
 use chrono_tz::US::Eastern;
 use serde::Deserialize;
 
-use crate::stats::Stored;
+use crate::stats::{Line, Stored};
 
 /// The game is over.
 pub const FINAL: i16 = 3;
@@ -87,6 +87,14 @@ pub struct WeekReport {
     pub starter: Option<bool>,
     /// ESPN's projection. Empty: it expects nothing of him; none: it says nothing.
     pub espn_line: Option<Stored>,
+}
+
+impl WeekReport {
+    /// What ESPN projects of him, where it expects something: an empty line says that he won't play, not what he does
+    /// if he plays.
+    pub fn projected(&self) -> Option<&Line> {
+        self.espn_line.as_ref().filter(|line| !line.is_empty()).map(|line| &line.0)
+    }
 }
 
 #[derive(Clone, Debug, Default)]

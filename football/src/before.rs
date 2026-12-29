@@ -8,7 +8,7 @@ use crate::coefficients::RANKS;
 use crate::facts::{Player, WeekReport};
 use crate::history::{History, Seen};
 use crate::model::{leaves, Said, Vacated, CARRIES, THROWN_TO};
-use crate::stats::Position;
+use crate::stats::{Line, Position, FG_0_39, FG_40_49, PASS_ATT, PAT};
 
 /// The overall pick of one nobody drafted: past the last.
 const UNDRAFTED: f64 = 260.0;
@@ -25,6 +25,19 @@ pub fn said(player: Option<&Player>, season: i16, report: Option<&WeekReport>, s
         age: born.unwrap_or(USUAL_AGE),
         pick: player.and_then(|p| p.draft_pick).map_or(UNDRAFTED, f64::from),
         rookie: player.is_some_and(|p| p.rookie_season == Some(season)),
+    }
+}
+
+/// The throws ESPN projects for one it takes to start, and for one it doesn't.
+const A_STARTERS_THROWS: f64 = 10.0;
+
+/// How much ESPN gives him of what one man does for his team, a quarterback's throws or a kicker's kicks: none for
+/// one it doesn't take to start.
+pub fn starters_work(position: Position, projected: &Line) -> f64 {
+    match position {
+        Position::Qb if projected[PASS_ATT] >= A_STARTERS_THROWS => projected[PASS_ATT],
+        Position::K => projected[PAT] + projected[FG_0_39] + projected[FG_40_49],
+        _ => 0.0,
     }
 }
 
