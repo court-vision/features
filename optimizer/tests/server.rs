@@ -53,6 +53,12 @@ async fn health_answers_without_a_token() {
 }
 
 #[tokio::test]
+async fn hardware_isnt_for_who_has_the_tokens_of_the_other_routes() {
+    let (status, _) = call(app(Some("t0ken")), "POST", "/hardware", Some("t0ken"), Value::Null).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
 async fn a_plan_needs_the_token() {
     let (status, _) = call(app(Some("t0ken")), "POST", "/v1/stream/plan", None, plan_request()).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);

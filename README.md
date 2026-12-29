@@ -41,6 +41,7 @@ here; see `terminal/README.md`.
 | Route | Auth | What it does |
 |---|---|---|
 | `GET /health` | none | `{"status": "ok", "version": "<commit>"}` |
+| `POST /hardware` | `Authorization: Bearer $METRICS_TOKEN` | A reading of how much memory and processor the container takes, sent to the metrics proxy. gofer's clock asks for it. |
 | `POST /v1/stream/plan` | `Authorization: Bearer $FEATURES_TOKEN` | `plan_streams`'s arguments in, its plan out. A refused input is a 400 with the planner's reason. |
 | `POST /v1/stream/line` | same | A window's players and free agents (each day's expected points, and a free agent's expected games) and its matchups in; each matchup's `matchup_line` out, every matchup and lane count solved side by side. |
 | `POST /v1/trades/find` | same | A league's rosters and free agents (each player's expected points on each window day he plays, and the seats he can fill) in; the trades both sides gain from, each side's own free-agent moves and the search's counts out, players named by their index in the request. |
