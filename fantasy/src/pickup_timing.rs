@@ -4,8 +4,9 @@
 //! `pickupTiming` (`lib/pickups.ts`) ("Move browser processing to the server", step 1).
 //!
 //! ESPN puts an add made after a day's first tip, whoever plays in it, on the next day. So a pickup
-//! for a day is first tried at the first tip of the day before; when the player it drops plays that
-//! day, it waits for the rollover so his game still counts (the backend's `attempt_window`).
+//! for a day is first tried at the first tip of the day before (the backend's `attempt_window`). The
+//! player it drops is off the roster only on the next day too, so his game that night still counts. A
+//! day before without games has no tip to wait for: the pickup is made as that day begins.
 //!
 //! Times are Eastern wall-clock, as the board gives its tips. Nothing here reads a clock: the caller
 //! sends the time.
@@ -13,6 +14,7 @@
 use chrono::{NaiveDate, NaiveDateTime, NaiveTime};
 
 use crate::week::board::LineupState;
+use crate::week::source::WeekDay;
 
 /// When a day's first NBA game tips, off that day's board: the slate's first tip, not only the two
 /// rosters'. None for another day's board, or a day without games.
@@ -36,26 +38,24 @@ pub fn one_day_target(days: usize, first_open: Option<usize>, asked: usize, adds
     (day < days).then_some(day)
 }
 
-/// The player a pickup drops: his name, and whether he plays each day of the week.
-pub struct Leaving<'a> {
-    pub name: &'a str,
-    pub plays: &'a [bool],
-}
-
-/// When a pickup for `day` is made, in words. `dows` names the week's days ("Mon"), `adds_from` is
+/// When a pickup for `day` is made, in words. `boards` holds the week's boards by day, `adds_from` is
 /// the first day an add made now counts once that is no longer today.
 pub fn pickup_timing(
-    dows: &[String],
+    days: &[WeekDay],
+    boards: &[Option<LineupState>],
     day: usize,
-    drop: Option<&Leaving>,
     today: Option<usize>,
     adds_from: Option<usize>,
 ) -> String {
-    let Some(dow) = dows.get(day) else { return String::new() };
+    let Some(WeekDay { dow, .. }) = days.get(day) else { return String::new() };
     let Some(before) = day.checked_sub(1) else { return format!("Made before {dow}'s first game") };
-    let eve = &dows[before];
-    if let Some(drop) = drop.filter(|d| d.plays.get(before).copied().unwrap_or(false)) {
-        return format!("Made overnight into {dow}, after {} plays {eve}", last_name(drop.name));
+    let WeekDay { dow: eve, date, .. } = &days[before];
+    if boards.get(before).and_then(Option::as_ref).is_some_and(|b| without_games(b, date)) {
+        return if today == Some(before) {
+            "Made right away: there are no games today".to_string()
+        } else {
+            format!("Made overnight into {eve}, a day without games")
+        };
     }
     if today == Some(before) && adds_from == Some(day) {
         return "Made right away: today's games have started".to_string();
@@ -63,13 +63,19 @@ pub fn pickup_timing(
     format!("Made at {eve}'s first tip-off")
 }
 
-fn last_name(name: &str) -> &str {
-    name.split_once(' ').map(|(_, last)| last).filter(|last| !last.is_empty()).unwrap_or(name)
+/// Whether the board is that date's (around ESPN's rollover it can be the next one's) and nobody in the
+/// league plays on it.
+fn without_games(board: &LineupState, date: &str) -> bool {
+    board.nba_date.as_deref() == Some(date)
+        && board.first_game_time_et.is_none()
+        && !board.players.iter().any(|p| p.has_game_today)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::week::board::LineupPlayer;
+    use crate::week::source::DayKind;
 
     const TODAY: usize = 1;
 
@@ -89,8 +95,20 @@ mod tests {
         }
     }
 
-    fn dows() -> Vec<String> {
-        ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map(str::to_string).to_vec()
+    fn days() -> Vec<WeekDay> {
+        let dows = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map(str::to_string);
+        let day =
+            |(index, dow)| WeekDay { index, date: format!("2026-11-{:02}", 9 + index), dow, kind: DayKind::Future };
+        dows.into_iter().enumerate().map(day).collect()
+    }
+
+    /// A week whose days all have games, but those in `without`.
+    fn boards(without: &[usize]) -> Vec<Option<LineupState>> {
+        let board = |d: WeekDay| LineupState {
+            nba_date: Some(d.date),
+            ..slate((!without.contains(&d.index)).then_some("19:00"))
+        };
+        days().into_iter().map(board).map(Some).collect()
     }
 
     #[test]
@@ -126,19 +144,8 @@ mod tests {
     }
 
     #[test]
-    fn a_pickup_waits_for_the_game_of_the_player_it_drops() {
-        let plays_friday = [false, true, false, false, true, false, false];
-        let barnes = Leaving { name: "Scottie Barnes", plays: &plays_friday };
-        assert_eq!(
-            pickup_timing(&dows(), 5, Some(&barnes), Some(TODAY), None),
-            "Made overnight into Sat, after Barnes plays Fri"
-        );
-        assert_eq!(pickup_timing(&dows(), 4, Some(&barnes), Some(TODAY), None), "Made at Thu's first tip-off");
-    }
-
-    #[test]
-    fn otherwise_it_goes_at_the_first_tip_of_the_day_before() {
-        let timing = |day, from| pickup_timing(&dows(), day, None, Some(TODAY), from);
+    fn a_pickup_goes_at_the_first_tip_of_the_day_before() {
+        let timing = |day, from| pickup_timing(&days(), &boards(&[]), day, Some(TODAY), from);
         assert_eq!(timing(5, None), "Made at Fri's first tip-off");
         assert_eq!(timing(TODAY + 1, Some(TODAY + 1)), "Made right away: today's games have started");
         assert_eq!(timing(0, None), "Made before Mon's first game");
@@ -146,8 +153,26 @@ mod tests {
     }
 
     #[test]
-    fn a_last_name_keeps_its_suffix() {
-        assert_eq!(last_name("Jaren Jackson Jr."), "Jackson Jr.");
-        assert_eq!(last_name("Nene"), "Nene");
+    fn with_no_games_the_day_before_it_goes_as_that_day_begins() {
+        let timing = |day| pickup_timing(&days(), &boards(&[TODAY, 3]), day, Some(TODAY), None);
+        assert_eq!(timing(4), "Made overnight into Thu, a day without games");
+        assert_eq!(timing(TODAY + 1), "Made right away: there are no games today");
+    }
+
+    #[test]
+    fn a_day_nobody_could_read_isnt_called_empty() {
+        let says = |thursday: Option<LineupState>| {
+            let mut boards = boards(&[3]);
+            boards[3] = thursday;
+            pickup_timing(&days(), &boards, 4, Some(TODAY), None)
+        };
+        let empty = boards(&[3])[3].clone().unwrap();
+        assert_eq!(says(Some(empty.clone())), "Made overnight into Thu, a day without games");
+        assert_eq!(says(None), "Made at Thu's first tip-off");
+        // Another day's board, and one that lacks a tip but has a player with a game.
+        let friday = LineupState { nba_date: Some(days()[4].date.clone()), ..empty.clone() };
+        assert_eq!(says(Some(friday)), "Made at Thu's first tip-off");
+        let players = vec![LineupPlayer { has_game_today: true, ..Default::default() }];
+        assert_eq!(says(Some(LineupState { players, ..empty })), "Made at Thu's first tip-off");
     }
 }

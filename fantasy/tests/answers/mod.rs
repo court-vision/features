@@ -60,6 +60,16 @@ pub fn diff(path: &str, want: &Value, got: &Value, out: &mut Vec<String>) {
     }
 }
 
+/// The browser had a pickup wait for the game of the player it drops, which the server never did: it goes at
+/// the first tip of the day before.
+pub fn goes_at_the_tip(timing: Option<&mut Value>) {
+    if let Some(Value::String(says)) = timing {
+        if let Some((_, eve)) = says.split_once(", after ").and_then(|(_, game)| game.rsplit_once(" plays ")) {
+            *says = format!("Made at {eve}'s first tip-off");
+        }
+    }
+}
+
 /// Fails with the first differences of the first cases that have any.
 pub fn check(what: &str, answers: impl IntoIterator<Item = Vec<String>>) {
     let (mut all, mut failed) = (0, 0);
