@@ -341,7 +341,7 @@ fn places(board: &LineupState, staged: &Staged, id: i64) -> Vec<Target> {
 fn roster_moves(desk: &Desk, now: f64) -> Vec<RosterMove> {
     let gain = |id: i64| {
         let from = desk.drops_from?;
-        let leaves: Vec<Leave> = desk.leaves.iter().copied().chain([Leave { id, from }]).collect();
+        let leaves: Vec<Leave> = desk.leaves.iter().copied().chain([desk.leave(id, from)]).collect();
         let staged = unstage_from(&desk.boards, &desk.choices.staged, id, from);
         Some(round1(desk.week_with(&leaves, &staged, &[]) - now))
     };
@@ -497,7 +497,7 @@ fn add_gain(desk: &Desk, fa: &FreeAgent, drop: Option<i64>, from: Option<usize>)
     };
     let staged = &desk.choices.staged;
     let without: Vec<Leave> = desk.leaves.iter().copied().filter(|l| l.id != paired).collect();
-    let gone = Leave { id: paired, from: from.or(desk.adds_from).unwrap_or(today) };
+    let gone = desk.leave(paired, from.or(desk.adds_from).unwrap_or(today));
     let with: Vec<Leave> = without.iter().copied().chain([gone]).collect();
     round1(desk.week_with(&with, staged, &coming) - desk.week_with(&without, staged, &[]))
 }

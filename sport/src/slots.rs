@@ -24,6 +24,14 @@ impl Sport {
         &self.table().slots
     }
 
+    /// The starting slot any player can fill: basketball's UT. Football has none: no kicker plays FLEX.
+    pub fn anyones_slot(self) -> Option<i64> {
+        match self {
+            Sport::Nba => Some(self.slots().flex()),
+            Sport::Nfl => None,
+        }
+    }
+
     /// How many days one lineup covers, which is ESPN's scoring period: one in basketball, a week in
     /// football.
     pub fn days_per_period(self) -> i64 {

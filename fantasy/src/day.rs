@@ -894,10 +894,12 @@ pub fn answer(req: &DayRequest, source: Option<&dyn Source>) -> Result<DayAnswer
     let v = Vocab::of(&req.rules);
     let b = Board::new(&v, &req.slot_counts);
 
+    let none = BTreeMap::new();
     let scoring = match (&req.weights, req.categories.as_deref()) {
-        (None, None) => None,
+        (None, None) if req.position_weights.is_empty() => None,
         (w, cats) => {
-            Some(scoring_for(w.as_ref().unwrap_or(&BTreeMap::new()), &req.position_weights, cats, source, BAD)?)
+            let w = w.as_ref().unwrap_or(&none);
+            Some(scoring_for(req.sport, w, &req.position_weights, cats, source, BAD)?)
         }
     };
     let prices = source.zip(scoring.as_ref()).map(|(s, scoring)| Prices::under(s, scoring));

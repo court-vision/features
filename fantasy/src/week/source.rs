@@ -370,19 +370,30 @@ pub fn slots_from_positions(sport: Sport, names: &[&str]) -> Vec<i64> {
         ids.extend(slots.starting(&name));
         ids.extend(wider_slots(sport, &name).iter().filter_map(|wide| slots.starting(wide)));
     }
-    if sport == Sport::Nba {
-        ids.push(slots.flex());
-    }
+    ids.extend(sport.anyones_slot());
     ids.sort_unstable();
     ids.dedup();
     ids
 }
 
-/// The positions a text lists, one by one: "PG/SG" is two. A position's own name can hold the slash
-/// ("D/ST").
+/// The positions a text lists, one by one: "PG/SG" is two. A position's own name can hold the slash:
+/// "RB/D/ST" is two as well.
 pub(crate) fn listed_positions(sport: Sport, text: &str) -> Vec<&str> {
     let one = |p: &str| sport.slots().is_position(&p.trim().to_uppercase());
-    text.split(',').flat_map(|p| if one(p) { vec![p] } else { p.split('/').collect() }).collect()
+    let mut out = Vec::new();
+    for mut rest in text.split(',') {
+        loop {
+            // The longest start of it that is a position, else as far as the first slash
+            let ends = || rest.match_indices('/').map(|(at, _)| at).chain([rest.len()]);
+            let Some(end) = ends().rfind(|&end| one(&rest[..end])).or_else(|| ends().next()) else { break };
+            out.push(&rest[..end]);
+            match rest.get(end + 1..) {
+                Some(more) => rest = more,
+                None => break,
+            }
+        }
+    }
+    out
 }
 
 /// The leading run of ASCII digits in `s`, and the rest.
@@ -1163,6 +1174,9 @@ mod tests {
     #[test]
     fn a_row_lists_its_positions_with_a_comma_or_a_slash() {
         assert_eq!(listed_positions(Sport::Nba, "PG/SG"), ["PG", "SG"]);
+        assert_eq!(listed_positions(Sport::Nba, ""), [""]);
+        assert_eq!(listed_positions(Sport::Nfl, "RB/D/ST"), ["RB", "D/ST"]);
+        assert_eq!(listed_positions(Sport::Nfl, "D/ST/TE,K"), ["D/ST", "TE", "K"]);
         assert_eq!(listed_positions(Sport::Nba, "SF, PF/C"), ["SF", " PF", "C"]);
     }
 

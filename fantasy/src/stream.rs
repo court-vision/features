@@ -332,9 +332,10 @@ pub(crate) fn game_day_prices(
     // checked: a date past the calendar's end prices nothing rather than panic
     let reach = today.checked_add_signed(Duration::days(REACH_DAYS))?;
     let mut out = Vec::with_capacity(game_days.len());
+    let now = sport.periods_between(start, today);
     for &d in game_days {
         let day = sport.period_after(start, d)?;
-        if day < today || day > reach || nights.binary_search(&day).is_err() {
+        if d < now || day > reach || nights.binary_search(&day).is_err() {
             return None;
         }
         let n = (x.on)(day);
@@ -513,7 +514,7 @@ fn swap(list: &[Priced], req: &StreamRequest, ask: &SwapAsk, prices: Option<&Pri
 /// the engine (`source` None) every player keeps his stored average.
 pub fn answer(req: &StreamRequest, source: Option<&dyn Source>) -> Result<StreamAnswer, Refused> {
     check(req)?;
-    let w = scoring_for(&req.weights, &req.position_weights, req.categories.as_deref(), source, BAD)?;
+    let w = scoring_for(req.sport, &req.weights, &req.position_weights, req.categories.as_deref(), source, BAD)?;
     let prices = source.map(|s| Prices::under(s, &w));
     let prices = prices.as_ref();
     let mut list: Vec<Priced> = req.players.iter().map(|p| priced(p, req, prices)).collect();
@@ -564,7 +565,7 @@ pub fn season_prices(req: &SeasonRequest, source: Option<&dyn Source>) -> Result
     if req.days.len() > MAX_SEASON_DAYS || req.days.windows(2).any(|d| d[0] >= d[1]) {
         return bad(format!("at most {MAX_SEASON_DAYS} days, in order, each once"));
     }
-    let w = scoring_for(&req.weights, &req.position_weights, req.categories.as_deref(), source, BAD)?;
+    let w = scoring_for(req.sport, &req.weights, &req.position_weights, req.categories.as_deref(), source, BAD)?;
     let prices = source.map(|s| Prices::under(s, &w));
     let prices = prices.as_ref();
     let players: Vec<SeasonPrice> = req

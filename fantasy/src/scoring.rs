@@ -15,7 +15,7 @@
 
 use std::collections::BTreeMap;
 
-use sport::{PositionWeights, Scoring, Source, StatLine};
+use sport::{PositionWeights, Scoring, Source, Sport, StatLine};
 
 use crate::valuation::{fsum, Category};
 use crate::Refused;
@@ -99,12 +99,14 @@ pub fn category_scoring(categories: &[Category], pool: &[StatLine], code: &str) 
 /// the sport's model (`category_scoring`). Without a model (`source` None) nobody is priced by it, and
 /// every player keeps the backend's value.
 pub fn scoring_for(
+    sport: Sport,
     weights: &BTreeMap<String, f64>,
     position_weights: &PositionWeights,
     categories: Option<&[Category]>,
     source: Option<&dyn Source>,
     code: &str,
 ) -> Result<Scoring, Refused> {
+    check_positions(sport, position_weights, code)?;
     match categories {
         None => Ok(Scoring { weights: weights.clone(), position_weights: position_weights.clone(), offset: 0.0 }),
         Some(_) if !weights.is_empty() || !position_weights.is_empty() => {
@@ -112,6 +114,14 @@ pub fn scoring_for(
         }
         Some(cats) => category_scoring(cats, &source.map(|s| s.pool()).unwrap_or_default(), code),
     }
+}
+
+/// Refuses weights of a position's own where the sport's prices pay every position alike: basketball's.
+pub fn check_positions(sport: Sport, position_weights: &PositionWeights, code: &str) -> Result<(), Refused> {
+    if sport == Sport::Nba && !position_weights.is_empty() {
+        return Err(Refused::new(code, "basketball pays every position alike: leave out position_weights"));
+    }
+    Ok(())
 }
 
 /// Refuses a category the request names in a way no league does: a rate needs both its makes and
@@ -198,10 +208,10 @@ mod tests {
     fn a_league_names_points_or_categories() {
         let w: BTreeMap<String, f64> = [("pts".to_string(), 1.0)].into_iter().collect();
         let own = PositionWeights::new();
-        assert!(scoring_for(&w, &own, Some(&[cat("pts")]), None, "X").is_err());
-        assert_eq!(scoring_for(&w, &own, None, None, "X").unwrap(), Scoring::points(&w));
+        assert!(scoring_for(Sport::Nfl, &w, &own, Some(&[cat("pts")]), None, "X").is_err());
+        assert_eq!(scoring_for(Sport::Nfl, &w, &own, None, None, "X").unwrap(), Scoring::points(&w));
         // no model: nothing is priced by it, but the request still reads
-        assert!(scoring_for(&BTreeMap::new(), &own, Some(&[cat("pts")]), None, "X").is_ok());
+        assert!(scoring_for(Sport::Nfl, &BTreeMap::new(), &own, Some(&[cat("pts")]), None, "X").is_ok());
     }
 
     #[test]
