@@ -10,8 +10,12 @@ use std::collections::BTreeMap;
 
 use schemars::JsonSchema;
 use serde::Serialize;
+use sport::Sport;
 
-use crate::congestion::{slot_members, ESPN_POSITIONS};
+use crate::week::source::admits;
+
+/// The five ESPN positions a player can be primary at.
+pub(crate) const ESPN_POSITIONS: [&str; 5] = ["PG", "SG", "SF", "PF", "C"];
 
 /// ESPN's lineup slots in the order they are shown: the most specific first, the bench last. IR is
 /// filled from the roster, never from the draft.
@@ -98,7 +102,7 @@ pub struct Lineup {
 fn starts_at(player: &Drafted, slot: &str) -> bool {
     match (player.slots.filter(|s| !s.is_empty()), player.primary) {
         (Some(slots), _) => slots.iter().any(|s| canonical(s) == slot),
-        (None, Some(position)) if ESPN_POSITIONS.contains(&position) => slot_members(slot).contains(&position),
+        (None, Some(position)) if ESPN_POSITIONS.contains(&position) => admits(Sport::Nba, slot, position),
         (None, _) => slot == ANYONE,
     }
 }

@@ -138,7 +138,7 @@ pub(super) fn free_agents(read: &Read, pool: &[FreeAgent], ask: &FreeAgentsAsk) 
     let same = weighed.iter().all(|(_, g)| g.drop == first);
     let rows = weighed.iter().map(|(fa, g)| Row {
         player: market_player(desk.source.sport, fa),
-        opp: day.and_then(|d| opponent(desk.facts.schedules.get(&fa.team)?, days.get(d)?)),
+        opp: day.and_then(|d| opponent(desk.facts.schedules.get(&fa.team)?, days.get(d)?, desk.source.sport)),
         day: day.map(|d| g.by_day.get(d).copied().unwrap_or(0.0)),
         week: g.week,
         worth: round1(fa.worth(day, counts_from).value),
@@ -201,8 +201,8 @@ fn on_waivers(fa: &FreeAgent) -> bool {
     fa.acquisition_status.as_deref() == Some("waivers")
 }
 
-fn opponent(games: &[TeamGame], day: &WeekDay) -> Option<String> {
-    let g = games.iter().rev().find(|g| g.date.get(..10) == Some(&day.date))?;
+fn opponent(games: &[TeamGame], day: &WeekDay, sport: Sport) -> Option<String> {
+    let g = games.iter().rev().find(|g| g.is_on(day, sport))?;
     Some(if g.home { g.opponent.clone() } else { format!("@{}", g.opponent) })
 }
 

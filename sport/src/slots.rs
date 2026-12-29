@@ -1,4 +1,5 @@
-//! A sport's lineup slots: ESPN's ids for them, which every board is laid out, checked and sent in.
+//! A sport's lineup slots: ESPN's ids for them, which every board is laid out, checked and sent in,
+//! and how many days one lineup stands for.
 //!
 //! ESPN numbers each sport's slots on its own. 12 is the bench in basketball and a cornerback in
 //! football, where the bench is 20. So code that reads a slot id asks the board's sport what it is,
@@ -20,6 +21,45 @@ use crate::Sport;
 impl Sport {
     /// Its lineup slots.
     pub fn slots(self) -> &'static Slots {
+        &self.table().slots
+    }
+
+    /// How many days one lineup covers, which is ESPN's scoring period: one in basketball, a week in
+    /// football.
+    pub fn days_per_period(self) -> i64 {
+        match self.table().lineup_period {
+            LineupPeriod::Day => 1,
+            LineupPeriod::Week => 7,
+        }
+    }
+
+    /// The lineup a league is taken to have when nobody has read its own: each slot's id and how many
+    /// of it. Basketball's is ten spots anyone can fill, with nothing said of the bench. Football's is
+    /// ESPN's usual one.
+    pub fn usual_lineup(self) -> Vec<(i64, i64)> {
+        let usual: &[(&str, i64)] = match self {
+            Sport::Nba => &[("UT", 10)],
+            Sport::Nfl => &[
+                ("QB", 1),
+                ("RB", 2),
+                ("WR", 2),
+                ("TE", 1),
+                ("FLEX", 1),
+                ("D/ST", 1),
+                ("K", 1),
+                ("BE", 7),
+                ("IR", 1),
+            ],
+        };
+        let slots = self.slots();
+        let id = |name| slots.by_id.iter().flatten().find(|s| s.name == name);
+        usual
+            .iter()
+            .filter_map(|&(name, count)| Some((id(name)?.id, count)))
+            .collect()
+    }
+
+    fn table(self) -> &'static Table {
         static TABLES: OnceLock<Tables> = OnceLock::new();
         let read = || serde_json::from_str(include_str!("../sports.json"));
         let tables = TABLES.get_or_init(|| read().expect("sports.json is as cv-core writes it"));
@@ -33,13 +73,29 @@ impl Sport {
 /// `sports.json`: a field for each sport there is, so one the file lacks can't go unseen.
 #[derive(Deserialize)]
 struct Tables {
-    nba: Slots,
-    nfl: Slots,
+    nba: Table,
+    nfl: Table,
+}
+
+/// What `sports.json` says of a sport, the parts read here.
+#[derive(Deserialize)]
+struct Table {
+    lineup_period: LineupPeriod,
+    #[serde(flatten)]
+    slots: Slots,
+}
+
+/// How long one lineup stands.
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum LineupPeriod {
+    Day,
+    Week,
 }
 
 /// A sport's lineup slots, by ESPN's ids.
 #[derive(Debug, Deserialize)]
-#[serde(try_from = "Table")]
+#[serde(try_from = "Listed")]
 pub struct Slots {
     /// The slots a lineup is made of, each at its id.
     by_id: Vec<Option<Slot>>,
@@ -124,18 +180,18 @@ struct Slot {
     kind: Kind,
 }
 
-/// What `sports.json` says of a sport, the parts read here.
+/// A sport's slots and positions as `sports.json` lists them.
 #[derive(Deserialize)]
-struct Table {
+struct Listed {
     flex_slot: String,
     slots: Vec<Slot>,
     positions: Vec<String>,
 }
 
-impl TryFrom<Table> for Slots {
+impl TryFrom<Listed> for Slots {
     type Error = String;
 
-    fn try_from(table: Table) -> Result<Slots, String> {
+    fn try_from(table: Listed) -> Result<Slots, String> {
         let of = |kind: Kind| table.slots.iter().filter(move |s| s.kind == kind);
         let one = |kind: Kind| {
             let id = of(kind).map(|s| s.id).next();
@@ -224,6 +280,17 @@ mod tests {
             }
         }
         assert_eq!(Sport::Nba.slots().name(-1), "Slot -1");
+    }
+
+    #[test]
+    fn a_lineup_nobody_has_read_is_the_sports_usual_one() {
+        assert_eq!(Sport::Nba.usual_lineup(), [(11, 10)]);
+        let slots = Sport::Nfl.slots();
+        let usual = Sport::Nfl.usual_lineup();
+        let starters = usual.iter().filter(|(id, _)| slots.is_active(*id));
+        assert_eq!(starters.map(|(_, count)| count).sum::<i64>(), 9);
+        assert_eq!(usual.len(), 9, "every name is one of its slots");
+        assert!(usual.contains(&(slots.bench(), 7)) && usual.contains(&(slots.ir(), 1)));
     }
 
     #[test]

@@ -2,6 +2,12 @@
 //! Week desk read from the API in the browser (the backend's `schemas/matchup.py`,
 //! `schemas/lineup_editor.py` and `schemas/availability.py`), in their own snake_case fields.
 //! Only the fields the week reads are named; the rest are ignored.
+//!
+//! A day is a lineup day. In football that is a whole week, filed under the Tuesday it opens on, so a
+//! game there says its own date (`game_date`). A player's box score has basketball's columns; any other
+//! sport's is in `stats`, by the sport's own keys.
+
+use std::collections::BTreeMap;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -89,6 +95,7 @@ pub struct DailyTeam {
 #[serde(default)]
 pub struct DayEntry {
     pub player_id: i64,
+    /// The id our own tables know him by: his NBA id, or in football his ESPN one.
     pub nba_player_id: Option<i64>,
     pub name: String,
     pub team: String,
@@ -110,17 +117,28 @@ pub struct DayEntry {
     pub fg3m: Option<f64>,
     pub ftm: Option<f64>,
     pub fta: Option<f64>,
+    /// His box score in a sport other than basketball: "pass_yds", "rush_td".
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub stats: BTreeMap<String, f64>,
     /// Set on a later day's entry only.
     pub has_game: Option<bool>,
     // These two are on every entry with a game: today's has the finished shape before the tip too.
     pub opponent: Option<String>,
     pub game_time_et: Option<String>,
+    /// YYYY-MM-DD: the date his game is on, where a day covers more than one. None: the day's own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub game_date: Option<String>,
 }
 
 impl DayEntry {
     /// A finished day's entry (a box score or none), not a later day's schedule.
     pub fn is_past(&self) -> bool {
         self.had_game.is_some()
+    }
+
+    /// Something was recorded of him: he played.
+    pub fn has_line(&self) -> bool {
+        self.fpts.is_some() || !self.stats.is_empty()
     }
 }
 
@@ -130,7 +148,7 @@ impl DayEntry {
 pub struct Matchup {
     pub your_team: MatchupTeam,
     pub opponent_team: MatchupTeam,
-    /// Live only: the one day its box scores are from.
+    /// Live only: the one day its box scores are from, or in football any date of their week.
     pub game_date: Option<String>,
     pub scoring_format: Option<String>,
     pub category_comparison: Option<CategoryComparison>,
@@ -177,6 +195,9 @@ pub struct LiveStats {
     pub live_fg3m: f64,
     pub live_ftm: f64,
     pub live_fta: f64,
+    /// His box score in a sport other than basketball, as `DayEntry` has it.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub stats: BTreeMap<String, f64>,
     /// 1 scheduled, 2 in progress, 3 final.
     pub game_status: i64,
     pub period: Option<i64>,
@@ -213,11 +234,14 @@ pub struct LineupState {
     pub scoring_period_id: Option<i64>,
     /// The first tip on the whole slate that day ("19:00", Eastern).
     pub first_game_time_et: Option<String>,
+    /// YYYY-MM-DD: the date that tip is on, where a day covers more than one. None: the board's own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub first_game_date: Option<String>,
     /// Whether ESPN takes changes for this team now, and why it doesn't.
     pub can_write: bool,
     pub write_blocked_reason: Option<String>,
     /// Id-keyed ("11": 3).
-    pub slot_counts: std::collections::BTreeMap<String, i64>,
+    pub slot_counts: BTreeMap<String, i64>,
     /// Ordered rows for rendering.
     pub slots: Vec<LineupSlotDef>,
     pub players: Vec<LineupPlayer>,
@@ -251,6 +275,9 @@ pub struct LineupPlayer {
     pub has_game_today: bool,
     pub opponent: Option<String>,
     pub game_time_et: Option<String>,
+    /// YYYY-MM-DD: the date his game is on, where a day covers more than one. None: the board's own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub game_date: Option<String>,
     pub game_started: bool,
     /// He can't be moved: his game has started, or ESPN locked him.
     pub locked: bool,
@@ -264,6 +291,7 @@ pub struct LineupPlayer {
 #[serde(default)]
 pub struct Verdict {
     pub nba_player_id: i64,
+    /// YYYY-MM-DD: the game's own date, or the lineup day it falls in.
     pub game_date: String,
     /// out, doubtful, questionable, day_to_day, probable or available.
     pub verdict: String,

@@ -23,7 +23,7 @@ use crate::week::board::LineupPlayer;
 use crate::week::facts::Facts;
 use crate::week::grid::week_roster;
 use crate::week::source::SourcePlayer;
-use crate::week::terminal::{market_player, shell_players, tip, ShellPlayer};
+use crate::week::terminal::{market_player, shell_players, tip_on, ShellPlayer};
 use crate::week::{BAD, MAX_BOARD_SEATS};
 use crate::Refused;
 
@@ -323,12 +323,12 @@ pub(crate) fn day_label(desk: &Desk, d: usize) -> String {
     }
 }
 
-/// A board player's game, as the phone's lineup words it: "@LAL 7:30P".
+/// A board player's game, as the phone's lineup words it: "@LAL 7:30P". `date` is the lineup's.
 pub(crate) fn game_label(p: &LineupPlayer, date: &str, tz: Tz) -> String {
     if !p.has_game_today {
         return "No game".into();
     }
-    let time = tip(p.game_time_et.as_deref(), date, tz);
+    let time = tip_on(p.game_time_et.as_deref(), p.game_date.as_deref(), date, tz);
     let parts: Vec<&str> =
         [p.opponent.as_deref().unwrap_or(""), time.as_str()].into_iter().filter(|s| !s.is_empty()).collect();
     if parts.is_empty() {

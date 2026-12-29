@@ -1,19 +1,28 @@
 //! The lineup rules, the week and the terminal's commands on a football league: ESPN's football slot
-//! ids, and a week that is one lineup day.
+//! ids, a week that is one lineup day, and box scores in football's own stats.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use fantasy::desk::autoslot::best_day_staging;
-use fantasy::desk::market::FreeAgent;
+use fantasy::desk::duel::{duel_days, week_bars, DuelDay};
+use fantasy::desk::market::{FreeAgent, TeamGame};
 use fantasy::lineup_rules::{can_occupy, moves, roster_spots, stage, targets, validate, Role};
+use fantasy::moves::player_row;
+use fantasy::price::Player;
 use fantasy::roster_rules::roster_room;
+use fantasy::terminal::games::NbaGame;
 use fantasy::terminal::plans::{self, PlanAnswer, PlanAsk, PlanOp, PlanRequest, Write};
 use fantasy::terminal::read::{self, ReadAnswer, ReadAsk, ReadRequest};
 use fantasy::week::board::{slot_rows, LineupPlayer, LineupSlotDef, LineupState, Staged};
 use fantasy::week::facts::{
-    DailyMatchup, DailyTeam, DayEntry, Facts, Matchup, MatchupPlayer, MatchupTeam, WeeklyMatchup,
+    DailyMatchup, DailyTeam, DayEntry, Facts, LiveStats, Matchup, MatchupPlayer, MatchupTeam, Verdict, WeeklyMatchup,
 };
-use fantasy::week::grid::{CellTag, Incoming, SeatGroup, WeekGrid};
+use fantasy::week::grid::{CellState, CellTag, GridCell, Incoming, SeatGroup, WeekGrid};
+use fantasy::week::terminal::TerminalAsk;
 use fantasy::week::{answer, WeekAnswer, WeekAsk, WeekRequest};
 use sport::Sport;
+
+mod prices;
 
 const QB: i64 = 0;
 const RB: i64 = 2;
@@ -28,6 +37,9 @@ const FLEX: i64 = 23;
 
 /// The Tuesday the week opens on: what its one lineup is filed under.
 const TUESDAY: &str = "2026-09-15";
+const SUNDAY: &str = "2026-09-20";
+/// The Tuesday after, which a two-week round's second lineup is filed under.
+const NEXT_TUESDAY: &str = "2026-09-22";
 
 /// ESPN's eligible slots, by position.
 fn eligible(position: &str) -> Vec<i64> {
@@ -129,6 +141,34 @@ fn week(facts: Facts) -> WeekAnswer {
 fn row(grid: &WeekGrid, id: i64) -> (&str, bool, Option<CellTag>, f64) {
     let r = grid.rows.iter().find(|r| r.player_id == Some(id)).expect("a row");
     (&r.slot, r.cells[0].counts, r.cells[0].tag, r.total)
+}
+
+fn cell(got: &WeekAnswer, id: i64) -> &GridCell {
+    &got.grid.rows.iter().find(|r| r.player_id == Some(id)).expect("a row").cells[0]
+}
+
+fn stats(of: &[(&str, f64)]) -> BTreeMap<String, f64> {
+    of.iter().map(|&(key, n)| (key.to_string(), n)).collect()
+}
+
+/// A finished week's entry: his slot, his points when he played and his box score.
+fn played(player_id: i64, slot: i64, fpts: Option<f64>, line: &[(&str, f64)]) -> DayEntry {
+    DayEntry {
+        player_id,
+        had_game: Some(true),
+        lineup_slot_id: Some(slot),
+        fpts,
+        stats: stats(line),
+        game_date: Some(SUNDAY.into()),
+        ..Default::default()
+    }
+}
+
+/// The matchup's one day, and its bars by key: (yours, theirs).
+fn duel(got: &WeekAnswer) -> (DuelDay, HashMap<String, (f64, f64)>) {
+    let mut days = duel_days(&got.source, &got.grid, &[]);
+    let bars = week_bars(&got.source, &got.grid, &days).into_iter().map(|b| (b.key, (b.you, b.opp))).collect();
+    (days.remove(0), bars)
 }
 
 fn planned(op: PlanOp) -> Result<(String, String, i64), String> {
@@ -256,6 +296,158 @@ mod the_week {
     }
 
     #[test]
+    fn a_finished_weeks_box_scores_are_footballs() {
+        let on_record = |roster| DailyTeam { roster, roster_source: Some("snapshot".into()), ..Default::default() };
+        let yours = vec![
+            played(1, QB, Some(24.3), &[("pass_yds", 301.0), ("pass_td", 2.0), ("pass_int", 1.0)]),
+            played(2, RB, Some(18.1), &[("rush_yds", 91.0), ("rush_td", 1.0), ("rec", 3.0)]),
+            played(3, FLEX, Some(9.0), &[("rush_yds", 40.0), ("rec", 5.0)]),
+            played(4, BE, Some(30.0), &[("rush_yds", 180.0), ("rush_td", 2.0)]),
+            // In uniform and never on the field, and one whose points nobody has worked out yet.
+            played(5, WR, None, &[]),
+            played(6, TE, None, &[("rec", 2.0)]),
+        ];
+        let theirs = vec![played(21, RB, Some(7.0), &[("rush_yds", 70.0)])];
+        let mut facts = Facts { sport: Sport::Nfl, week: one_day("past", on_record(yours)), ..Default::default() };
+        facts.week.days[0].opponent_team = on_record(theirs);
+        let got = week(facts);
+
+        let passer = cell(&got, 1);
+        assert_eq!((passer.state, passer.value, passer.counts), (CellState::Final, Some(24.3), true));
+        assert_eq!(passer.date.as_deref(), Some(SUNDAY));
+        let line = passer.line.as_ref().expect("a line");
+        assert_eq!(line.stats, stats(&[("pass_yds", 301.0), ("pass_td", 2.0), ("pass_int", 1.0)]));
+        assert_eq!((line.pts, line.min), (0.0, None));
+        assert_eq!((cell(&got, 5).state, &cell(&got, 5).line), (CellState::Dnp, &None));
+        assert_eq!((cell(&got, 6).state, cell(&got, 6).value), (CellState::Final, None));
+
+        // The starters' points, and the starters' stats: the back on the bench ran for nobody.
+        assert_eq!((got.grid.you[0].actual, got.grid.opp[0].actual), (Some(51.4), Some(7.0)));
+        let (day, bars) = duel(&got);
+        let sum = [("pass_int", 1.0), ("pass_td", 2.0), ("pass_yds", 301.0)];
+        assert_eq!(
+            day.you.line.stats,
+            stats(&[&sum[..], &[("rec", 10.0), ("rush_td", 1.0), ("rush_yds", 131.0)]].concat())
+        );
+        assert_eq!((bars["rush_yds"], bars["pass_yds"]), ((131.0, 70.0), (301.0, 0.0)));
+        // A stat neither side has is left out, and so are basketball's.
+        assert!(!bars.contains_key("fum_lost") && !bars.contains_key("pts") && !bars.contains_key("fg_pct"));
+        let thrown = day.bars.iter().find(|b| b.key == "pass_int").expect("a bar");
+        assert!(thrown.lower_is_better && thrown.label == "INT");
+    }
+
+    #[test]
+    fn a_week_under_way_has_games_over_on_and_to_come() {
+        let mut players = roster();
+        let sunday = |p: &mut LineupPlayer| {
+            p.opponent = Some("@ DAL".into());
+            p.game_time_et = Some("13:00".into());
+            p.game_date = Some(SUNDAY.into());
+        };
+        players.iter_mut().filter(|p| [4, 5].contains(&p.player_id)).for_each(sunday);
+        let scored = |player_id, live| MatchupPlayer { player_id, live: Some(live), ..Default::default() };
+        // The back played on Thursday, and it is Sunday afternoon: the receiver's game is in its third quarter.
+        let over = LiveStats {
+            live_fpts: 18.1,
+            stats: stats(&[("rush_yds", 91.0), ("rush_td", 1.0)]),
+            game_status: 3,
+            ..Default::default()
+        };
+        let on = LiveStats {
+            live_fpts: 7.5,
+            stats: stats(&[("rec", 4.0), ("rec_yds", 35.0)]),
+            game_status: 2,
+            period: Some(3),
+            game_clock: Some("3:00".into()),
+            ..Default::default()
+        };
+        let your_team = MatchupTeam { roster: vec![scored(2, over), scored(4, on)], ..Default::default() };
+        let live = Matchup { your_team, game_date: Some(SUNDAY.into()), ..Default::default() };
+        let facts = Facts { live: Some(live), ..this_week(players) };
+        let terminal = Some(TerminalAsk { team_name: "Niners".into(), ..Default::default() });
+        let got = answer(&WeekRequest { facts, terminal, ..Default::default() }).expect("an answer");
+
+        let (back, receiver, waiting) = (cell(&got, 2), cell(&got, 4), cell(&got, 5));
+        assert_eq!((back.state, back.value), (CellState::Final, Some(18.1)));
+        assert_eq!(back.line.as_ref().unwrap().stats["rush_yds"], 91.0);
+        // His game said no date of its own, so the lineup's stands for it.
+        assert_eq!(back.date.as_deref(), Some(TUESDAY));
+        assert_eq!((receiver.state, receiver.note.as_deref()), (CellState::Live, Some("Q3 3:00")));
+        assert_eq!(receiver.line.as_ref().unwrap().stats, stats(&[("rec", 4.0), ("rec_yds", 35.0)]));
+        assert_eq!((waiting.state, waiting.value), (CellState::Upcoming, Some(12.0)));
+        assert_eq!((waiting.date.as_deref(), waiting.note.as_deref()), (Some(SUNDAY), Some("13:00")));
+
+        // 18 of the receiver's 60 minutes are left, so 0.3 of his 13.
+        assert_eq!(got.grid.you[0].actual, Some(25.6));
+        assert_eq!(got.grid.projected.you, 106.0 - 15.0 + 18.1 - 13.0 + 7.5 + 3.9);
+
+        let seats = &got.terminal.as_ref().expect("the terminal's week").days[0].lineup;
+        let word = |i: usize| seats[i].game.as_ref().expect("a game").text.as_str();
+        assert_eq!((word(3), word(4)), ("@DAL Q3 3:00", "@DAL Sun 1:00P"));
+    }
+
+    #[test]
+    fn a_ruling_on_sundays_game_is_the_weeks() {
+        let ruled = |game_date: &str| {
+            let mut players = roster();
+            for p in &mut players {
+                p.nba_player_id = Some(p.player_id);
+                p.game_date = Some(SUNDAY.into());
+            }
+            let out =
+                Verdict { nba_player_id: 4, game_date: game_date.into(), verdict: "out".into(), ..Default::default() };
+            let got = week(Facts { verdicts: vec![out], ..this_week(players) });
+            (cell(&got, 4).state, got.source.mine.iter().find(|p| p.id == 4).unwrap().injury.clone())
+        };
+        let out = (CellState::Out, Some("OUT".to_string()));
+        assert_eq!((ruled(SUNDAY), ruled(TUESDAY)), (out.clone(), out));
+        assert_eq!(ruled(NEXT_TUESDAY), (CellState::Upcoming, None));
+    }
+
+    #[test]
+    fn a_free_agents_game_is_the_one_his_team_plays_that_week() {
+        let days = week(this_week(roster())).source.days;
+        let game = |date: &str, opponent: &str, status: &str| TeamGame {
+            date: date.into(),
+            home: false,
+            opponent: opponent.into(),
+            status: status.into(),
+        };
+        let fa = FreeAgent { player_id: 90, game_days: vec![0], ..Default::default() };
+        let on = |schedule: &[TeamGame]| fa.on_grid(Sport::Nfl, &days, schedule, None).games[0].clone();
+        let next = game("2026-09-27", "SEA", "scheduled");
+        let got = on(&[game("2026-09-20T17:00:00Z", "DAL", "scheduled"), next.clone()]).expect("a game");
+        assert_eq!((got.opp.as_deref(), got.date.as_deref()), (Some("@ DAL"), Some(SUNDAY)));
+        assert_eq!(on(&[game("2026-09-17", "DAL", "final"), next]), None, "played on Thursday already");
+    }
+
+    #[test]
+    fn with_no_board_and_no_record_its_lineup_is_footballs_usual_one() {
+        let got = week(Facts { sport: Sport::Nfl, week: one_day("today", DailyTeam::default()), ..Default::default() });
+        assert_eq!(got.source.active_slot_count, 9);
+        let names: Vec<&str> = got.grid.lineups.slots.iter().map(|s| s.slot.as_str()).collect();
+        assert_eq!(names[..9], ["QB", "RB", "RB", "WR", "WR", "TE", "FLEX", "D/ST", "K"]);
+        assert_eq!((&names[9..16], &names[16..]), (&["BE"; 7][..], &["IR"][..]));
+    }
+
+    #[test]
+    fn an_answer_says_nothing_of_what_only_football_has() {
+        let entry = DayEntry {
+            player_id: 1,
+            had_game: Some(true),
+            lineup_slot_id: Some(11),
+            fpts: Some(41.0),
+            pts: Some(30.0),
+            ..Default::default()
+        };
+        let team = DailyTeam { roster: vec![entry], roster_source: Some("snapshot".into()), ..Default::default() };
+        let got = serde_json::to_value(week(Facts { week: one_day("past", team), ..Default::default() })).unwrap();
+        let game = &got["source"]["mine"][0]["games"][0];
+        assert_eq!((&game["line"]["pts"], &game["fpts"]), (&30.0.into(), &41.0.into()));
+        assert!(game.get("date").is_none() && game["line"].get("stats").is_none(), "{game}");
+    }
+
+    #[test]
     fn an_answer_names_the_sport_unless_it_is_basketball() {
         let said = |facts| serde_json::to_value(week(facts).source).unwrap().get("sport").cloned();
         assert_eq!(said(this_week(roster())), Some("nfl".into()));
@@ -304,6 +496,118 @@ mod the_week {
     }
 }
 
+/// A two-week playoff round: two lineups, seven days apart.
+mod two_weeks {
+    use super::*;
+    use fantasy::matchup::{self, MatchupRequest};
+    use fantasy::stream::{self, StreamRequest};
+    use prices::{FixturePlayer, FixtureSource};
+    use serde_json::{json, Value};
+
+    /// The first week's board is read, the second's isn't.
+    fn round() -> Facts {
+        let mut facts = this_week(roster());
+        facts.week.days.push(DailyMatchup {
+            date: NEXT_TUESDAY.into(),
+            day_type: "future".into(),
+            day_index: 1,
+            day_of_week: "Tue".into(),
+            ..Default::default()
+        });
+        facts.boards = Some(vec![Some(board(roster())), None]);
+        facts
+    }
+
+    /// San Francisco plays both weeks, and one back is worth 12 a week at nine chances in ten.
+    fn engine() -> FixtureSource {
+        let weeks = [TUESDAY, NEXT_TUESDAY].map(|d| d.parse().unwrap());
+        let back =
+            FixturePlayer { team: "SF".into(), value: 12.0, chance: weeks.iter().map(|&day| (day, 0.9)).collect() };
+        FixtureSource {
+            known_from: weeks[0],
+            nights: BTreeMap::from([("SF".into(), weeks.to_vec())]),
+            players: HashMap::from([(90, back)]),
+        }
+    }
+
+    #[test]
+    fn a_pickup_for_the_second_week_is_for_the_next_scoring_period() {
+        let back = FreeAgent {
+            player_id: 90,
+            name: "RB 90".into(),
+            valid_positions: vec!["RB".into()],
+            avg_points_season: 16.0,
+            game_days: vec![0, 1],
+            games_remaining: 2,
+            ..Default::default()
+        };
+        let op = PlanOp::Add { fa: 90, drop: Some(13) };
+        let ask = PlanAsk { team: "Niners".into(), day: Some(1), op, tz: None, today: None };
+        let req = PlanRequest { week: round(), desk: Default::default(), pool: vec![back], ask };
+        let got = plans::answer(&req).expect("an answer");
+        // The board's own period is 2.
+        assert_eq!(
+            got.write,
+            Some(Write::Schedule { add: 90, drop: Some(13), day: 1, scoring_period_id: 3 }),
+            "{got:?}"
+        );
+    }
+
+    #[test]
+    fn a_free_agents_second_game_is_a_week_after_his_first() {
+        let list = |on_day: &str| -> Value {
+            let req: StreamRequest = serde_json::from_value(json!({
+                "mode": "week", "start": TUESDAY, "today": TUESDAY, "on_day": on_day, "sport": "nfl", "weights": {},
+                "players": [{"espn_id": 90, "nba_id": 90, "name": "RB 90", "game_days": [0, 1]}],
+            }))
+            .unwrap();
+            let got = stream::answer(&req, Some(&engine())).expect("an answer");
+            serde_json::to_value(&got.players[0]).unwrap()
+        };
+        let got = list(NEXT_TUESDAY);
+        assert_eq!((&got["live_values"], &got["live_day"]), (&json!([10.8, 10.8]), &json!(10.8)));
+        assert_eq!(got["score"], json!(21.6));
+    }
+
+    #[test]
+    fn the_what_if_counts_weeks() {
+        let side = json!([{"player_id": 90, "name": "RB 90", "value": 5.0, "game_days": [1]}]);
+        let mut req: MatchupRequest = serde_json::from_value(json!({
+            "start": TUESDAY, "today": NEXT_TUESDAY, "last_day": 1, "sport": "nfl", "weights": {},
+            "current": [100.0, 90.0], "you": side, "opponent": [],
+        }))
+        .unwrap();
+        let finish = |req: &MatchupRequest| matchup::answer(req, Some(&engine())).map(|a| a.you.before);
+        assert_eq!(finish(&req).unwrap(), 110.8);
+        // His first game is behind him: today is the round's second day.
+        req.you[0].game_days = vec![0, 1];
+        assert!(finish(&req).unwrap_err().message.contains("game days are today (1) to"));
+    }
+}
+
+#[test]
+fn a_trade_names_footballs_positions() {
+    let listed = |slots: &[&str]| {
+        let player = Player {
+            name: "WR 4".into(),
+            espn_id: Some(4),
+            player_id: Some(4),
+            team: Some("SF".into()),
+            slots: slots.iter().map(|s| s.to_string()).collect::<BTreeSet<String>>(),
+            slot: None,
+            projected: true,
+            unplayed: false,
+            nights: BTreeMap::new(),
+            per_game: 13.0,
+        };
+        player_row(Sport::Nfl, &player, &HashMap::new()).positions
+    };
+    assert_eq!(listed(&["RB", "RB/WR", "FLEX", "OP", "BE", "IR"]), ["RB"]);
+    assert_eq!(listed(&["D/ST", "BE", "IR"]), ["D/ST"]);
+    // Listed at two: a receiver who lines up in the backfield.
+    assert_eq!(listed(&["WR", "RB", "RB/WR", "WR/TE", "FLEX", "OP", "BE"]), ["RB", "WR"]);
+}
+
 #[test]
 fn the_terminal_reads_both_rosters_in_footballs_order() {
     let theirs = |(player_id, slot): (i64, &str)| MatchupPlayer {
@@ -324,4 +628,29 @@ fn the_terminal_reads_both_rosters_in_footballs_order() {
     assert_eq!(slots, ["QB", "TE", "FLEX", "D/ST", "K", "BE", "IR"]);
     let positions: Vec<Option<String>> = rows(false)[..9].iter().map(|r| r.player.as_ref()?.pos.clone()).collect();
     assert_eq!(positions, ["QB", "RB", "RB", "WR", "WR", "TE", "WR", "D/ST", "K"].map(|p| Some(p.to_string())));
+}
+
+#[test]
+fn a_weeks_games_say_the_day_each_is_on() {
+    let game = |home: &str, date: Option<&str>| NbaGame {
+        home_team: home.into(),
+        away_team: "DAL".into(),
+        status: "scheduled".into(),
+        start_time_et: Some("13:00".into()),
+        game_date: date.map(str::to_string),
+        ..Default::default()
+    };
+    let read = |date: &str, games: Vec<NbaGame>| {
+        let ask = ReadAsk::Games { date: date.into() };
+        let req = ReadRequest { week: this_week(roster()), ask, games, ..Default::default() };
+        let ReadAnswer::Games(night) = read::answer(&req).expect("an answer") else { panic!("games") };
+        let day = night.day.map(|d| d.index);
+        (day, night.games.iter().map(|g| (g.when.clone(), g.you.len())).collect::<Vec<_>>())
+    };
+    // The week as one night, by its Tuesday.
+    let week = read(TUESDAY, vec![game("SF", Some(SUNDAY)), game("SEA", None)]);
+    assert_eq!(week, (Some(0), vec![("Sun 1:00P".into(), 12), ("1:00P".into(), 0)]));
+    // Sunday alone is in the same lineup.
+    assert_eq!(read(SUNDAY, vec![game("SF", Some(SUNDAY))]), (Some(0), vec![("1:00P".into(), 12)]));
+    assert_eq!(read(NEXT_TUESDAY, vec![game("SF", None)]), (None, vec![("1:00P".into(), 0)]));
 }

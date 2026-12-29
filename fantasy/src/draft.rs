@@ -34,6 +34,7 @@ use engine::pyfloat;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sport::Sport;
 
 use crate::boards::{
     blend, calendar_of, check_line, finite, games_by_week, games_from, named, phase_games, playoff_weight_of,
@@ -41,8 +42,8 @@ use crate::boards::{
     MAX_BOARD_PLAYERS, MAX_CATEGORIES, MAX_WEIGHTS, MODEL_IN_SEASON, MODEL_LIVE, PLAYOFF_WEIGHTS, SEASON_ONLY_MIN_GP,
     SEASON_PRIOR_GAMES,
 };
-use crate::congestion::{self, active_slots, ESPN_POSITIONS};
-use crate::draft_lineup::{self, Drafted, Lineup, Who};
+use crate::congestion::{self, active_slots};
+use crate::draft_lineup::{self, Drafted, Lineup, Who, ESPN_POSITIONS};
 use crate::fit::{build_fit_model, draftable_tier_size, FitModel, Need, Scores};
 use crate::playoffs::{playoff_schedule, playoff_window, Schedule};
 use crate::scoring::CATEGORY_VALUE_SCALE;
@@ -1411,7 +1412,7 @@ pub fn board(req: &DraftRequest, live: Option<&Live>) -> Result<DraftAnswer, Ref
     let scored: Vec<&Week> = pool.weeks.iter().filter(|w| last_scored.is_none_or(|last| w.number <= last)).collect();
     let roster: Vec<congestion::Player> =
         candidates.iter().filter(|c| mine.contains(&c.id)).map(Candidate::in_lineup).collect();
-    let lineup = congestion::build(&roster, &league.roster_slots, &scored, scored.len() as i64);
+    let lineup = congestion::build(Sport::Nba, &roster, &league.roster_slots, &scored, scored.len() as i64);
 
     // every player this roster could still draft, scored for this room
     let league_size = league.league_size.unwrap_or(0);

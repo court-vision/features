@@ -4,8 +4,9 @@
 //! `lib/availability.ts` (`withVerdicts`).
 
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
+use chrono::NaiveDate;
 use schemars::{json_schema, JsonSchema, Schema, SchemaGenerator};
 use serde::{Deserialize, Serialize};
 use sport::Sport;
@@ -33,6 +34,16 @@ pub struct WeekDay {
     pub kind: DayKind,
 }
 
+impl WeekDay {
+    /// Whether a game on `date` (YYYY-MM-DD) is played by this day's lineup: on the day itself or, where
+    /// a lineup covers a week, on any day of that week.
+    pub fn covers(&self, date: &str, sport: Sport) -> bool {
+        let read = |d: &str| d.parse::<NaiveDate>().ok();
+        let same_period = |(day, on)| sport.periods_between(day, on) == 0;
+        self.date == date || read(&self.date).zip(read(date)).is_some_and(same_period)
+    }
+}
+
 /// Where a game stands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
@@ -42,7 +53,8 @@ pub enum GameStatus {
     Final,
 }
 
-/// One game's box score (final or so far).
+/// One game's box score (final or so far). The columns are basketball's: in any other sport they are 0
+/// and the score is in `stats`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[schemars(rename = "BoxScore")]
 pub struct StatLine {
@@ -58,6 +70,9 @@ pub struct StatLine {
     pub ftm: f64,
     pub fta: f64,
     pub fg3m: f64,
+    /// By the sport's stat keys: "pass_yds", "rush_td".
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub stats: BTreeMap<String, f64>,
 }
 
 /// Our verdict on a player's game, with what decided it.
@@ -78,6 +93,9 @@ pub struct DayGame {
     pub opp: Option<String>,
     /// "19:30" ET, when known.
     pub time: Option<String>,
+    /// YYYY-MM-DD: the date it is on, where a lineup day covers more than one. None: the day's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub date: Option<String>,
     pub status: GameStatus,
     /// Final or in-progress fantasy points; None before tip.
     pub fpts: Option<f64>,
@@ -94,10 +112,17 @@ pub struct DayGame {
 }
 
 impl DayGame {
-    fn scheduled(opp: Option<String>, time: Option<String>, out: bool) -> Self {
+    /// Nothing was recorded of him: once the day is over, he didn't play in it.
+    pub fn no_line(&self) -> bool {
+        self.fpts.is_none() && self.line.is_none()
+    }
+
+    /// A game to come: whom it is against, its tip and its own date, when known.
+    fn scheduled(opp: Option<String>, time: Option<String>, date: Option<String>, out: bool) -> Self {
         DayGame {
             opp,
             time,
+            date,
             status: GameStatus::Scheduled,
             fpts: None,
             clock: None,
@@ -316,6 +341,24 @@ fn wider_slots(sport: Sport, position: &str) -> &'static [&'static str] {
     }
 }
 
+/// Whether a lineup slot, by name, takes a player listed at a position: his own slot, the wider ones that
+/// take him and the ones named for two of those (basketball's SG/SF, F/C).
+pub(crate) fn admits(sport: Sport, slot: &str, position: &str) -> bool {
+    let slots = sport.slots();
+    if !slots.is_position(position) {
+        return false;
+    }
+    let his = slots_from_positions(sport, &[position]);
+    let takes = |name: &str| slots.starting(name).is_some_and(|id| his.contains(&id));
+    takes(slot) || (slots.starting(slot).is_some() && slot.split('/').any(takes))
+}
+
+/// How many starting spots a team has when no board says.
+fn usual_spots(sport: Sport) -> i64 {
+    let slots = sport.slots();
+    sport.usual_lineup().iter().filter(|(id, _)| slots.is_active(*id)).map(|(_, count)| count).sum()
+}
+
 /// The active slot ids of the positions and slots a player is listed at: ["PG", "SG"] is PG, SG, G and
 /// UT. In basketball UT is always among them (anyone can play it); in football a kicker has no slot but
 /// his own.
@@ -384,11 +427,14 @@ fn js_number(s: &str) -> f64 {
     s.parse::<f64>().unwrap_or(f64::NAN)
 }
 
-/// "PT04M12.00S" / "4:12" with the period -> ("Q3 4:12", the share of the game left).
-pub fn live_clock(period: Option<i64>, clock: Option<&str>) -> (String, f64) {
+/// "PT04M12.00S" / "4:12" with the period -> ("Q3 4:12", the share of the game left). A quarter with no
+/// clock is taken as half over.
+pub fn live_clock(sport: Sport, period: Option<i64>, clock: Option<&str>) -> (String, f64) {
+    let quarter_minutes = sport.quarter_minutes();
+    let game_minutes = 4.0 * quarter_minutes;
     let q = period.unwrap_or(1);
     let clock = clock.unwrap_or("");
-    let mut minutes = 6.0;
+    let mut minutes = quarter_minutes / 2.0;
     let mut label = String::new();
     if let Some((m, s)) = iso_clock(clock) {
         minutes = js_number(m) + js_number(s) / 60.0;
@@ -402,7 +448,8 @@ pub fn live_clock(period: Option<i64>, clock: Option<&str>) -> (String, f64) {
     } else {
         format!("Q{q}")
     };
-    let left = if q > 4 { minutes / 48.0 } else { ((4 - q).max(0) as f64 * 12.0 + minutes) / 48.0 };
+    let quarters_left = (4 - q).max(0) as f64;
+    let left = (quarters_left * quarter_minutes + minutes) / game_minutes;
     let label = if label.is_empty() { quarter } else { format!("{quarter} {label}") };
     (label, left.clamp(0.0, 1.0))
 }
@@ -461,9 +508,8 @@ fn stood_lineup(day: &DailyMatchup, side: Which, sport: Sport) -> Option<Stood> 
 }
 
 fn past_line(p: &DayEntry) -> Option<StatLine> {
-    p.fpts?;
     let z = |v: Option<f64>| v.unwrap_or(0.0);
-    Some(StatLine {
+    p.has_line().then(|| StatLine {
         min: p.min,
         pts: z(p.pts),
         reb: z(p.reb),
@@ -476,11 +522,12 @@ fn past_line(p: &DayEntry) -> Option<StatLine> {
         ftm: z(p.ftm),
         fta: z(p.fta),
         fg3m: z(p.fg3m),
+        stats: p.stats.clone(),
     })
 }
 
-/// Tonight's game from live's row, when it has one.
-fn live_game(p: Option<&MatchupPlayer>, opp: Option<String>, time: Option<String>, out: bool) -> Option<DayGame> {
+/// Today's game as live's row has it, when it has one. `game` is the game as the schedule has it.
+fn live_game(p: Option<&MatchupPlayer>, game: DayGame, sport: Sport) -> Option<DayGame> {
     let live = p?.live.as_ref()?;
     let status = if live.game_status >= 3 {
         GameStatus::Final
@@ -489,11 +536,9 @@ fn live_game(p: Option<&MatchupPlayer>, opp: Option<String>, time: Option<String
     } else {
         GameStatus::Scheduled
     };
-    let clock = (status == GameStatus::Live).then(|| live_clock(live.period, live.game_clock.as_deref()));
+    let clock = (status == GameStatus::Live).then(|| live_clock(sport, live.period, live.game_clock.as_deref()));
     let scheduled = status == GameStatus::Scheduled;
     Some(DayGame {
-        opp,
-        time,
         status,
         fpts: (!scheduled).then_some(live.live_fpts),
         clock: clock.as_ref().map(|c| c.0.clone()),
@@ -502,8 +547,8 @@ fn live_game(p: Option<&MatchupPlayer>, opp: Option<String>, time: Option<String
             GameStatus::Live => clock.as_ref().map_or(1.0, |c| c.1),
             GameStatus::Scheduled => 1.0,
         },
-        out: scheduled && out,
-        line: (!scheduled).then_some(StatLine {
+        out: scheduled && game.out,
+        line: (!scheduled).then(|| StatLine {
             min: Some(live.live_min),
             pts: live.live_pts,
             reb: live.live_reb,
@@ -516,15 +561,17 @@ fn live_game(p: Option<&MatchupPlayer>, opp: Option<String>, time: Option<String
             ftm: live.live_ftm,
             fta: live.live_fta,
             fg3m: live.live_fg3m,
+            stats: live.stats.clone(),
         }),
-        ruling: None,
+        ..game
     })
 }
 
 /// A day's game as that day's board lists it.
 fn board_game(p: Option<&LineupPlayer>) -> Option<DayGame> {
     let p = p.filter(|p| p.has_game_today)?;
-    Some(DayGame::scheduled(p.opponent.clone(), p.game_time_et.clone(), is_out_status(p.injury_status.as_deref())))
+    let out = is_out_status(p.injury_status.as_deref());
+    Some(DayGame::scheduled(p.opponent.clone(), p.game_time_et.clone(), p.game_date.clone(), out))
 }
 
 /// Ids in first-seen order.
@@ -577,8 +624,8 @@ pub fn source_from_facts(
         _ => true,
     };
     // Live's box scores are one day's: from the rollover until post-game that is still last night.
-    let live_on_today = match (live.and_then(|l| l.game_date.as_deref()), today_date) {
-        (Some(on), Some(t)) => on == t,
+    let live_on_today = match (live.and_then(|l| l.game_date.as_deref()), today) {
+        (Some(on), Some(t)) => days[t].covers(on, sport),
         _ => true,
     };
 
@@ -593,9 +640,10 @@ pub fn source_from_facts(
         // Your board says whom he plays; for the opponent's players only the week's own entry does.
         let opp = b.and_then(|b| b.opponent.clone()).or_else(|| entry.and_then(|e| e.opponent.clone()));
         let time = b.and_then(|b| b.game_time_et.clone()).or_else(|| entry.and_then(|e| e.game_time_et.clone()));
-        let out = is_out_status(injury);
+        let date = b.and_then(|b| b.game_date.clone()).or_else(|| entry.and_then(|e| e.game_date.clone()));
+        let game = DayGame::scheduled(opp, time, date, is_out_status(injury));
         if live_on_today {
-            if let Some(g) = live_game(live_row, opp.clone(), time.clone(), out) {
+            if let Some(g) = live_game(live_row, game.clone(), sport) {
                 return Some(g);
             }
         }
@@ -607,22 +655,17 @@ pub fn source_from_facts(
         if !has_game {
             return None;
         }
-        let fpts = entry.filter(|e| e.is_past()).and_then(|e| e.fpts);
-        if let Some(fpts) = fpts {
-            let line = entry.and_then(past_line);
+        if let Some(played) = entry.filter(|e| e.is_past() && e.has_line()) {
             return Some(DayGame {
-                opp,
-                time,
                 status: GameStatus::Final,
-                fpts: Some(fpts),
-                clock: None,
+                fpts: played.fpts,
                 remaining: 0.0,
                 out: false,
-                line,
-                ruling: None,
+                line: past_line(played),
+                ..game
             });
         }
-        Some(DayGame::scheduled(opp, time, out))
+        Some(game)
     };
 
     let games_for =
@@ -643,6 +686,7 @@ pub fn source_from_facts(
                         return Some(DayGame {
                             opp: None,
                             time: None,
+                            date: e.game_date.clone(),
                             status: GameStatus::Final,
                             fpts: e.fpts,
                             clock: None,
@@ -658,6 +702,7 @@ pub fn source_from_facts(
                     Some(DayGame::scheduled(
                         e.opponent.clone(),
                         e.game_time_et.clone(),
+                        e.game_date.clone(),
                         is_out_status(e.injury_status.as_deref()),
                     ))
                 })
@@ -882,7 +927,7 @@ pub fn source_from_facts(
     };
     let active_slot_count = match board {
         Some(b) => b.slots.iter().filter(|s| table.is_active(s.slot_id)).map(|s| s.count).sum(),
-        None => 10,
+        None => usual_spots(sport),
     };
     let team_name = |side: Which| -> String {
         if let Some(e) = ended {
@@ -938,7 +983,7 @@ pub fn source_from_facts(
         },
         arriving,
         on_roster: boards.map(|_| on_roster),
-        active_slot_count: if n > 0 { active_slot_count } else { 10 },
+        active_slot_count: if n > 0 { active_slot_count } else { usual_spots(sport) },
         format: if format.as_deref() == Some("categories") { "categories".into() } else { "points".into() },
         categories: comparison
             .map(|c| {
@@ -989,6 +1034,18 @@ fn status_of(verdict: &str, espn: Option<&str>) -> Option<String> {
     )
 }
 
+/// The verdict on a player's game: the one for the game's own date where it has one, else for its lineup
+/// day's.
+fn verdict_on<'a>(
+    verdicts: &HashMap<(i64, &'a str), &'a Verdict>,
+    nba: i64,
+    game: Option<&DayGame>,
+    day: &WeekDay,
+) -> Option<&'a Verdict> {
+    let own = game.and_then(|g| g.date.as_deref()).and_then(|date| verdicts.get(&(nba, date)));
+    own.or_else(|| verdicts.get(&(nba, day.date.as_str()))).copied()
+}
+
 /// Our verdicts laid over the unplayed games of both rosters: a game not yet tipped is out
 /// exactly when our verdict says so, every game we hold one on carries it, and today's becomes the
 /// player's status word.
@@ -998,8 +1055,8 @@ pub fn with_verdicts(mut source: WeekSource, verdicts: &[Verdict]) -> WeekSource
     }
     let by_key: HashMap<(i64, &str), &Verdict> =
         verdicts.iter().map(|v| ((v.nba_player_id, v.game_date.as_str()), v)).collect();
-    let today = source.today_index.and_then(|t| source.days.get(t)).map(|d| d.date.clone());
     let days = source.days.clone();
+    let today = source.today_index.and_then(|t| Some((t, days.get(t)?)));
     let overlay = |nba_id: Option<i64>, injury: &mut Option<String>, games: &mut [Option<DayGame>]| {
         let Some(nba) = nba_id else { return };
         for (i, g) in games.iter_mut().enumerate() {
@@ -1007,12 +1064,13 @@ pub fn with_verdicts(mut source: WeekSource, verdicts: &[Verdict]) -> WeekSource
             if d.kind == DayKind::Past {
                 continue;
             }
-            if let Some(v) = by_key.get(&(nba, d.date.as_str())) {
+            if let Some(v) = verdict_on(&by_key, nba, Some(g), d) {
                 g.out = g.status == GameStatus::Scheduled && v.verdict == "out";
                 g.ruling = Some(ruling_of(v));
             }
         }
-        if let Some(now) = today.as_deref().and_then(|t| by_key.get(&(nba, t))) {
+        let todays = |(t, day)| verdict_on(&by_key, nba, games.get(t).and_then(Option::as_ref), day);
+        if let Some(now) = today.and_then(todays) {
             *injury = status_of(&now.verdict, injury.as_deref());
         }
     };
@@ -1034,14 +1092,51 @@ mod tests {
 
     #[test]
     fn clocks_read_as_the_desk_reads_them() {
-        assert_eq!(
-            live_clock(Some(3), Some("PT04M12.00S")),
-            ("Q3 4:12".to_string(), (12.0 + 4.0 + 12.0 / 60.0) / 48.0)
-        );
-        assert_eq!(live_clock(Some(2), Some("7:05")).0, "Q2 7:05");
-        assert_eq!(live_clock(Some(6), Some("PT00M30.00S")).0, "OT2 0:30");
-        assert_eq!(live_clock(Some(5), None), ("OT".to_string(), 6.0 / 48.0));
-        assert_eq!(live_clock(None, Some("")).0, "Q1");
+        let clock = |period, clock| live_clock(Sport::Nba, period, clock);
+        assert_eq!(clock(Some(3), Some("PT04M12.00S")), ("Q3 4:12".to_string(), (12.0 + 4.0 + 12.0 / 60.0) / 48.0));
+        assert_eq!(clock(Some(2), Some("7:05")).0, "Q2 7:05");
+        assert_eq!(clock(Some(6), Some("PT00M30.00S")).0, "OT2 0:30");
+        assert_eq!(clock(Some(5), None), ("OT".to_string(), 6.0 / 48.0));
+        assert_eq!(clock(None, Some("")).0, "Q1");
+    }
+
+    #[test]
+    fn a_football_quarter_is_fifteen_minutes() {
+        let clock = |period, clock| live_clock(Sport::Nfl, period, clock);
+        assert_eq!(clock(Some(1), Some("15:00")), ("Q1 15:00".to_string(), 1.0));
+        assert_eq!(clock(Some(3), Some("3:00")), ("Q3 3:00".to_string(), 0.3));
+        assert_eq!(clock(Some(2), None), ("Q2".to_string(), 37.5 / 60.0));
+    }
+
+    #[test]
+    fn a_week_long_lineup_day_covers_its_monday_night() {
+        let tuesday = |date: &str| WeekDay { index: 0, date: date.into(), dow: "Tue".into(), kind: DayKind::Today };
+        let week = tuesday("2026-09-15");
+        assert!(week.covers("2026-09-15", Sport::Nfl) && week.covers("2026-09-21", Sport::Nfl));
+        assert!(!week.covers("2026-09-22", Sport::Nfl) && !week.covers("2026-09-14", Sport::Nfl));
+        assert!(week.covers("2026-09-15", Sport::Nba) && !week.covers("2026-09-16", Sport::Nba));
+    }
+
+    #[test]
+    fn a_slot_takes_the_positions_in_its_name() {
+        let takes = |sport: Sport, slot: &str| -> Vec<&str> {
+            sport.slots().positions().iter().map(String::as_str).filter(|p| admits(sport, slot, p)).collect()
+        };
+        let basketball = |slot| takes(Sport::Nba, slot);
+        assert_eq!(basketball("PF"), ["PF"]);
+        assert_eq!(basketball("G"), ["PG", "SG"]);
+        assert_eq!(basketball("SG/SF"), ["SG", "SF"]);
+        assert_eq!(basketball("G/F"), ["PG", "SG", "SF", "PF"]);
+        assert_eq!(basketball("F/C"), ["SF", "PF", "C"]);
+        assert_eq!(basketball("PF/C"), ["PF", "C"]);
+        assert_eq!(basketball("UT"), ["PG", "SG", "SF", "PF", "C"]);
+        assert_eq!(basketball("BE"), Vec::<&str>::new());
+        let football = |slot| takes(Sport::Nfl, slot);
+        assert_eq!(football("FLEX"), ["RB", "WR", "TE"]);
+        assert_eq!(football("RB/WR"), ["RB", "WR"]);
+        assert_eq!(football("OP"), ["QB", "RB", "WR", "TE"]);
+        assert_eq!(football("D/ST"), ["D/ST"]);
+        assert!(!admits(Sport::Nba, "UT", "QB"));
     }
 
     #[test]

@@ -89,7 +89,7 @@ impl FreeAgent {
             if !self.game_days.contains(&d.index) || d.kind == DayKind::Past || first_day.is_some_and(|f| d.index < f) {
                 return None;
             }
-            let game = schedule.iter().rev().find(|g| g.date.get(..10) == Some(&d.date));
+            let game = schedule.iter().rev().find(|g| g.is_on(d, sport));
             // Today's game only counts if it hasn't tipped.
             if d.kind == DayKind::Today && game.is_some_and(|g| g.status != "scheduled") {
                 return None;
@@ -97,6 +97,7 @@ impl FreeAgent {
             Some(DayGame {
                 opp: game.map(|g| format!("{} {}", if g.home { "vs" } else { "@" }, g.opponent)),
                 time: None,
+                date: game.and_then(TeamGame::day).filter(|on| *on != d.date).map(str::to_string),
                 status: GameStatus::Scheduled,
                 fpts: None,
                 clock: None,
@@ -130,6 +131,18 @@ pub struct TeamGame {
     pub home: bool,
     pub opponent: String,
     pub status: String,
+}
+
+impl TeamGame {
+    /// Its date, without the time.
+    fn day(&self) -> Option<&str> {
+        self.date.get(..10)
+    }
+
+    /// Whether it is one of the games a day's lineup plays.
+    pub(crate) fn is_on(&self, day: &WeekDay, sport: Sport) -> bool {
+        self.day().is_some_and(|date| day.covers(date, sport))
+    }
 }
 
 /// What a free agent is worth a game, and by whose figure.

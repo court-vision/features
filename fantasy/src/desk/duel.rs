@@ -8,10 +8,11 @@
 //! over approximate spots.
 
 use std::cmp::Ordering;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 use schemars::JsonSchema;
 use serde::Serialize;
+use sport::Sport;
 
 use crate::week::grid::{round1, Seat, SeatGroup, WeekGrid};
 use crate::week::source::{
@@ -110,9 +111,14 @@ const NO_LINE: StatLine = StatLine {
     ftm: 0.0,
     fta: 0.0,
     fg3m: 0.0,
+    stats: BTreeMap::new(),
 };
 
 fn add_lines(a: &StatLine, b: &StatLine) -> StatLine {
+    let mut stats = a.stats.clone();
+    for (key, more) in &b.stats {
+        *stats.entry(key.clone()).or_insert(0.0) += more;
+    }
     StatLine {
         min: Some(a.min.unwrap_or(0.0) + b.min.unwrap_or(0.0)),
         pts: a.pts + b.pts,
@@ -126,6 +132,7 @@ fn add_lines(a: &StatLine, b: &StatLine) -> StatLine {
         ftm: a.ftm + b.ftm,
         fta: a.fta + b.fta,
         fg3m: a.fg3m + b.fg3m,
+        stats,
     }
 }
 
@@ -152,9 +159,10 @@ fn scored(game: Option<&DayGame>) -> Option<f64> {
     game.filter(|g| g.status != GameStatus::Scheduled).and_then(|g| g.fpts)
 }
 
-/// His points that day: scored, else what he is expected to make when he has a game he isn't out of.
+/// His points that day: scored, else what he is expected to make when he has a game he isn't out of and
+/// has no box score from.
 fn points(game: Option<&DayGame>, avg: f64) -> Option<f64> {
-    scored(game).or_else(|| game.filter(|g| !g.out).map(|_| avg))
+    scored(game).or_else(|| game.filter(|g| !g.out && g.line.is_none()).map(|_| avg))
 }
 
 fn game_on(games: &[Option<DayGame>], day: usize) -> Option<&DayGame> {
@@ -328,7 +336,8 @@ pub struct StatBar {
     pub projected: bool,
 }
 
-/// A stat off summed box scores; none for a key a box score can't answer.
+/// A stat off summed box scores; none for a key they don't have. One that isn't among basketball's
+/// columns is the sport's own.
 fn stat_of(line: &StatLine, key: &str) -> Option<f64> {
     let rate = |made: f64, tried: f64| if tried > 0.0 { made / tried } else { 0.0 };
     Some(match key {
@@ -343,31 +352,43 @@ fn stat_of(line: &StatLine, key: &str) -> Option<f64> {
         "ftm" => line.ftm,
         "fg_pct" => rate(line.fgm, line.fga),
         "ft_pct" => rate(line.ftm, line.fta),
-        _ => return None,
+        _ => return line.stats.get(key).copied(),
     })
 }
 
 /// What a points league's days are compared on, after the points themselves.
-fn points_stats() -> Vec<MatchupCategory> {
-    let stat = |(key, label): (&str, &str)| MatchupCategory {
+fn points_stats(sport: Sport) -> Vec<MatchupCategory> {
+    let stat = |&(key, label): &(&str, &str)| MatchupCategory {
         key: key.to_string(),
         label: label.to_string(),
-        higher_is_better: key != "tov",
+        higher_is_better: !["tov", "pass_int", "fum_lost"].contains(&key),
         is_rate: key.ends_with("_pct"),
     };
-    [
-        ("pts", "PTS"),
-        ("reb", "REB"),
-        ("ast", "AST"),
-        ("stl", "STL"),
-        ("blk", "BLK"),
-        ("fg3m", "3PM"),
-        ("tov", "TO"),
-        ("fg_pct", "FG%"),
-        ("ft_pct", "FT%"),
-    ]
-    .map(stat)
-    .to_vec()
+    let stats: &[(&str, &str)] = match sport {
+        Sport::Nba => &[
+            ("pts", "PTS"),
+            ("reb", "REB"),
+            ("ast", "AST"),
+            ("stl", "STL"),
+            ("blk", "BLK"),
+            ("fg3m", "3PM"),
+            ("tov", "TO"),
+            ("fg_pct", "FG%"),
+            ("ft_pct", "FT%"),
+        ],
+        Sport::Nfl => &[
+            ("pass_yds", "PASS YDS"),
+            ("pass_td", "PASS TD"),
+            ("rush_yds", "RUSH YDS"),
+            ("rush_td", "RUSH TD"),
+            ("rec", "REC"),
+            ("rec_yds", "REC YDS"),
+            ("rec_td", "REC TD"),
+            ("pass_int", "INT"),
+            ("fum_lost", "FUM"),
+        ],
+    };
+    stats.iter().map(stat).collect()
 }
 
 fn bar(c: &MatchupCategory, you: f64, opp: f64) -> StatBar {
@@ -397,8 +418,14 @@ fn points_bar(you: f64, opp: f64, projected: bool) -> StatBar {
     StatBar { headline: true, projected, ..bar(&fpts, you, opp) }
 }
 
+/// A stat's bar off both sides' summed box scores; none when neither has it. A side without it has 0.
+fn stat_bar(c: &MatchupCategory, you: &StatLine, opp: &StatLine) -> Option<StatBar> {
+    let (you, opp) = (stat_of(you, &c.key), stat_of(opp, &c.key));
+    (you.is_some() || opp.is_some()).then(|| bar(c, you.unwrap_or(0.0), opp.unwrap_or(0.0)))
+}
+
 fn stat_bars(stats: &[MatchupCategory], you: &StatLine, opp: &StatLine) -> Vec<StatBar> {
-    stats.iter().filter_map(|c| Some(bar(c, stat_of(you, &c.key)?, stat_of(opp, &c.key)?))).collect()
+    stats.iter().filter_map(|c| stat_bar(c, you, opp)).collect()
 }
 
 fn scores_categories(source: &WeekSource) -> bool {
@@ -415,7 +442,7 @@ fn day_bars(source: &WeekSource, kind: DayKind, you: &SideDay, opp: &SideDay) ->
         out.push(points_bar(points(you), points(opp), ahead));
     }
     if you.has_line || opp.has_line {
-        let stats = if categories { source.categories.clone() } else { points_stats() };
+        let stats = if categories { source.categories.clone() } else { points_stats(source.sport) };
         out.extend(stat_bars(&stats, &you.line, &opp.line));
     }
     out
@@ -431,13 +458,13 @@ pub fn week_bars(source: &WeekSource, grid: &WeekGrid, days: &[DuelDay]) -> Vec<
         let official = |key: &str| source.week_categories.iter().flatten().rev().find(|c| c.key == key);
         let of = |c: &MatchupCategory| match official(&c.key) {
             Some(espn) => Some(bar(c, espn.you, espn.opp)),
-            None => Some(bar(c, stat_of(&you, &c.key)?, stat_of(&opp, &c.key)?)),
+            None => stat_bar(c, &you, &opp),
         };
         return source.categories.iter().filter_map(of).collect();
     }
     let score =
         points_bar(source.you.current.unwrap_or(grid.now.you), source.opp.current.unwrap_or(grid.now.opp), false);
-    std::iter::once(score).chain(stat_bars(&points_stats(), &you, &opp)).collect()
+    std::iter::once(score).chain(stat_bars(&points_stats(source.sport), &you, &opp)).collect()
 }
 
 /// What one player has scored for his side this week.

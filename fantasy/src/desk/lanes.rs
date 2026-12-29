@@ -247,6 +247,7 @@ pub fn projected_player(p: &LanePlayer, projection: &LaneProjection, sport: Spor
         value(&d.date).filter(|v| v.value > 0.0).map(|_| DayGame {
             opp: None,
             time: None,
+            date: None,
             status: GameStatus::Scheduled,
             fpts: None,
             clock: None,

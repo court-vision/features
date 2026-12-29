@@ -40,6 +40,7 @@ fn game(status: GameStatus, fpts: Option<f64>) -> DayGame {
     DayGame {
         opp: Some("vs LAL".into()),
         time: Some("19:30".into()),
+        date: None,
         status,
         fpts,
         clock: None,
@@ -877,6 +878,7 @@ mod the_matchup {
             ftm: 0.0,
             fta: 0.0,
             fg3m: 0.0,
+            stats: BTreeMap::new(),
         };
         StatLine { min: Some(30.0), ..none }
     }

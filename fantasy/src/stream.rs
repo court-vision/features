@@ -76,7 +76,8 @@ pub struct FreeAgent {
     pub espn_id: i64,
     #[serde(default)]
     pub nba_id: Option<i64>,
-    /// His team's game days left in the matchup, as day indexes from the matchup's first day.
+    /// His team's game days left in the matchup, as day indexes from the matchup's first day (in football
+    /// a day is a lineup week).
     pub game_days: Vec<i64>,
     /// Our stored average under the league's scoring; None when we have none.
     #[serde(default)]
@@ -265,7 +266,7 @@ pub fn check(req: &StreamRequest) -> Result<(), Refused> {
         return bad("every weight is a number".into());
     }
     check_categories(req.categories.as_deref().unwrap_or_default(), BAD)?;
-    let span = (req.on_day - req.start).num_days();
+    let span = req.sport.periods_between(req.start, req.on_day);
     if !(0..=MAX_DAYS).contains(&span) {
         return bad(format!("the list's day is 0 to {MAX_DAYS} days into the matchup"));
     }
@@ -308,7 +309,7 @@ pub fn check(req: &StreamRequest) -> Result<(), Refused> {
 
 /// His expected points on each of his game days, or None when the engine doesn't price every one.
 fn nights(p: &FreeAgent, req: &StreamRequest, prices: &Prices) -> Option<Vec<f64>> {
-    game_day_prices(p.nba_id, &p.game_days, req.start, req.today, prices)
+    game_day_prices(req.sport, p.nba_id, &p.game_days, req.start, req.today, prices)
 }
 
 /// A player's expected points on each of his game days (indexes from the matchup's `start`): his
@@ -316,6 +317,7 @@ fn nights(p: &FreeAgent, req: &StreamRequest, prices: &Prices) -> Option<Vec<f64
 /// every one: each a night of his team's, from `today` to `REACH_DAYS` on (the backend's
 /// `live_prices` rule). The matchup's what-if prices its players the same way.
 pub(crate) fn game_day_prices(
+    sport: Sport,
     nba_id: Option<i64>,
     game_days: &[i64],
     start: NaiveDate,
@@ -331,7 +333,7 @@ pub(crate) fn game_day_prices(
     let reach = today.checked_add_signed(Duration::days(REACH_DAYS))?;
     let mut out = Vec::with_capacity(game_days.len());
     for &d in game_days {
-        let day = start.checked_add_signed(Duration::days(d))?;
+        let day = sport.period_after(start, d)?;
         if day < today || day > reach || nights.binary_search(&day).is_err() {
             return None;
         }
@@ -378,7 +380,7 @@ struct Priced<'a> {
 
 fn priced<'a>(p: &'a FreeAgent, req: &StreamRequest, prices: Option<&Prices>) -> Priced<'a> {
     let values = prices.and_then(|s| nights(p, req, s));
-    let on_day = (req.on_day - req.start).num_days();
+    let on_day = req.sport.periods_between(req.start, req.on_day);
     let (live_week, live_day) = match &values {
         Some(v) => {
             let by_day: BTreeMap<i64, f64> = p.game_days.iter().copied().zip(v.iter().copied()).collect();

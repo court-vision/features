@@ -109,7 +109,7 @@ pub struct GridCell {
     pub opp: Option<String>,
     /// Tip time ("19:30" ET) or the game clock.
     pub note: Option<String>,
-    /// The day's NBA date, which the tip is on.
+    /// The day the tip is on: the game's own date where it says one, else the lineup day's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub date: Option<String>,
     pub counts: bool,
@@ -461,8 +461,8 @@ fn build(input: &GridInput, part: Part) -> WeekGrid {
     } else {
         Vec::new()
     };
-    let slots =
-        if recorded.is_empty() { active_slots(board, source.sport, source.active_slot_count) } else { recorded };
+    let on_record = !recorded.is_empty();
+    let slots = if on_record { recorded } else { active_slots(board, source.sport, source.active_slot_count) };
     let board_by_id: HashMap<i64, &LineupPlayer> =
         board.map(|b| b.players.iter().map(|p| (p.player_id, p)).collect()).unwrap_or_default();
     let no_staging = Staged::new();
@@ -752,7 +752,7 @@ fn build(input: &GridInput, part: Part) -> WeekGrid {
                 line: g.line.clone(),
                 opp: g.opp.clone(),
                 note: g.time.clone(),
-                date: Some(d.date.clone()),
+                date: Some(g.date.as_ref().unwrap_or(&d.date).clone()),
                 ruling: g.ruling.clone(),
                 ..seen
             }
@@ -772,9 +772,10 @@ fn build(input: &GridInput, part: Part) -> WeekGrid {
             } else {
                 Some(CellTag::Bench)
             };
-            return match g.fpts {
-                Some(f) => base(CellState::Final, Some(f), active, tag),
-                None => base(CellState::Dnp, None, false, tag),
+            return if g.no_line() {
+                base(CellState::Dnp, None, false, tag)
+            } else {
+                base(CellState::Final, g.fpts, active, tag)
             };
         }
         if left_on(p.id, d.index) {
@@ -1189,7 +1190,12 @@ fn build(input: &GridInput, part: Part) -> WeekGrid {
             slot_defs.push(def(s.slot_id, k, table.name(s.slot_id), SeatGroup::Active, format!("{}-{k}", s.slot_id)));
         }
     }
-    let capacity_of = |id: i64| board.and_then(|b| b.slots.iter().find(|s| s.slot_id == id)).map_or(0, |s| s.count);
+    // With no board, a record says nothing of the bench; the sport's usual lineup does.
+    let usual = if board.is_none() && !on_record { source.sport.usual_lineup() } else { Vec::new() };
+    let capacity_of = |id: i64| match board {
+        Some(b) => b.slots.iter().find(|s| s.slot_id == id).map_or(0, |s| s.count),
+        None => usual.iter().find(|(slot, _)| *slot == id).map_or(0, |(_, count)| *count),
+    };
     for k in 0..spot_count(bench, capacity_of(bench)) {
         slot_defs.push(def(bench, k, "BE".into(), SeatGroup::Bench, format!("{bench}-{k}")));
     }

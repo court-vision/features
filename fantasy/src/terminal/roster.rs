@@ -200,7 +200,7 @@ fn theirs(read: &Read) -> Vec<Row> {
         let cell = |(d, g): (usize, &Option<DayGame>)| {
             let g = g.as_ref()?;
             let state = match g.status {
-                _ if past(d) && g.fpts.is_none() => CellState::Dnp,
+                _ if past(d) && g.no_line() => CellState::Dnp,
                 GameStatus::Final => CellState::Final,
                 GameStatus::Live => CellState::Live,
                 GameStatus::Scheduled if g.out => CellState::Out,

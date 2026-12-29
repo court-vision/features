@@ -14,11 +14,20 @@ use chrono::{NaiveDate, NaiveDateTime, NaiveTime};
 
 use crate::week::board::LineupState;
 
-/// When a day's first NBA game tips, off that day's board: the slate's first tip, not only the two
-/// rosters'. None for another day's board, or a day without games.
+/// When a day's first game tips, off that day's board: the slate's first tip, not only the two
+/// rosters'. None for another day's board, or a day without games. Where a lineup covers a week, the
+/// board has to say which date its first game is on: without it, nobody knows when that is.
 pub fn first_tip(board: &LineupState, day: NaiveDate) -> Option<NaiveDateTime> {
     let tip = NaiveTime::parse_from_str(board.first_game_time_et.as_deref()?, "%H:%M").ok()?;
-    (board.nba_date.as_deref()?.parse() == Ok(day)).then(|| day.and_time(tip))
+    if board.nba_date.as_deref()?.parse() != Ok(day) {
+        return None;
+    }
+    let date = match board.first_game_date.as_deref() {
+        Some(date) => date.parse().ok()?,
+        None if board.sport.days_per_period() > 1 => return None,
+        None => day,
+    };
+    Some(date.and_time(tip))
 }
 
 /// The first day (index) an add made at `now` counts when that is no longer today: past the slate's
@@ -111,6 +120,18 @@ mod tests {
     #[test]
     fn only_the_days_own_board_says_when_it_tips() {
         assert_eq!(first_tip(&slate(Some("16:00")), day().succ_opt().unwrap()), None);
+    }
+
+    #[test]
+    fn a_weeks_first_kickoff_is_on_its_own_date() {
+        let thursday = day() + chrono::Duration::days(2);
+        let week = |first: Option<NaiveDate>| LineupState {
+            sport: sport::Sport::Nfl,
+            first_game_date: first.map(|d| d.to_string()),
+            ..slate(Some("20:15"))
+        };
+        assert_eq!(first_tip(&week(Some(thursday)), day()), thursday.and_hms_opt(20, 15, 0));
+        assert_eq!(first_tip(&week(None), day()), None);
     }
 
     #[test]

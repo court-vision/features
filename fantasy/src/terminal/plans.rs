@@ -636,12 +636,13 @@ fn dropped_already(desk: &Desk, d: usize, id: i64) -> Option<String> {
     ))
 }
 
-/// ESPN's number for a day of the week: today's board's, counted on by the days between them.
+/// ESPN's number for a day of the week: today's board's, counted on by the lineups between them (a day
+/// each in basketball, a week in football).
 fn period_of(desk: &Desk, day: usize) -> Option<i64> {
     let anchor = anchor(desk.raw, desk.today)?;
     let (period, from) = (anchor.scoring_period_id?, anchor.nba_date.as_deref()?.parse::<NaiveDate>().ok()?);
     let to = desk.source.days.get(day)?.date.parse::<NaiveDate>().ok()?;
-    Some(period + (to - from).num_days())
+    Some(period + anchor.sport.periods_between(from, to))
 }
 
 // ---------------------------------------------------------------------------

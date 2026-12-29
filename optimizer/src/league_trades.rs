@@ -29,6 +29,7 @@ use fantasy::values::{final_matchup, window_days, window_range, WindowIn};
 use fantasy::{r1, Refused};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use sport::Sport;
 
 use crate::trade_find::{self, py_sum, Pickup, TradePlayer, TradeRequest, TradeResult, TradeRoster};
 
@@ -194,7 +195,7 @@ fn inputs<'a>(
     let everyone = priced.rosters.iter().flat_map(|r| r.players.iter()).chain(priced.free_agents.iter());
     let value = worth(everyone, &season);
     let span = match (window.first(), window.last()) {
-        (Some(a), Some(b)) => (b.0 - a.0).num_days() + 1,
+        (Some(a), Some(b)) => (b.0 - a.0).num_days() + req.sport.days_per_period(),
         _ => 0,
     };
     let per_week = if span > 0 { 7.0 / span as f64 } else { 0.0 };
@@ -353,10 +354,10 @@ fn build(priced: &Priced, inp: &Inputs, mine: i64, search: &SearchIn) -> Built {
 }
 
 /// A player in a found trade, with his worth over the window (every game he plays counted).
-fn player_row(p: &Player, key: i64, inp: &Inputs, raw: &HashMap<i64, f64>) -> MovePlayer {
+fn player_row(sport: Sport, p: &Player, key: i64, inp: &Inputs, raw: &HashMap<i64, f64>) -> MovePlayer {
     MovePlayer {
         window_value: Some(r1(raw.get(&key).copied().unwrap_or(0.0))),
-        ..fantasy::moves::player_row(p, &inp.value)
+        ..fantasy::moves::player_row(sport, p, &inp.value)
     }
 }
 
@@ -364,7 +365,7 @@ fn player_row(p: &Player, key: i64, inp: &Inputs, raw: &HashMap<i64, f64>) -> Mo
 fn rows(req: &LeagueRequest, inp: &Inputs, built: &Built, found: &TradeResult) -> FoundTrades {
     let names: HashMap<i64, &str> = req.rosters.iter().map(|r| (r.league_team_id, r.team_name.as_str())).collect();
     let name = |team: i64| names.get(&team).copied().unwrap_or("").to_string();
-    let row = |n: usize| player_row(&built.players[n], built.request.players[n].key, inp, &built.raw);
+    let row = |n: usize| player_row(req.sport, &built.players[n], built.request.players[n].key, inp, &built.raw);
     let many = |ns: &[usize]| ns.iter().map(|&n| row(n)).collect::<Vec<_>>();
     let pickup = |m: &Pickup| FreeAgentMove {
         add: row(m.add),

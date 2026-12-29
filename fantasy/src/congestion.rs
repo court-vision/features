@@ -5,12 +5,12 @@
 //! A player's season value counts his games as if every one started. This term charges back the
 //! ones that would not.
 //!
-//! 1. **The calendar**: the fantasy weeks the league scores, each day the NBA teams that play.
+//! 1. **The calendar**: the fantasy weeks the league scores, each lineup day the teams that play.
 //! 2. **The lineup, per day**: the roster players whose team plays are matched against the league's
-//!    starting seats (bench and IR left out, UT open to everyone), eligibility from ESPN's own
-//!    lineup slots. Players are seated best first, each whenever a chain of re-seatings still makes
-//!    room: with the weights on one side the seatable sets are a transversal matroid, where that
-//!    greedy is exact. Whoever is left over rides the bench.
+//!    starting seats (bench and IR left out), eligibility from ESPN's own lineup slots. Players are
+//!    seated best first, each whenever a chain of re-seatings still makes room: with the weights on
+//!    one side the seatable sets are a transversal matroid, where that greedy is exact. Whoever is
+//!    left over rides the bench.
 //! 3. **The term**: follow the re-seatings a candidate's arrival could set off. If a chain reaches an
 //!    empty seat he starts and nobody sits. Otherwise the players along it are those whose absence
 //!    would seat him, and the worst of them and him sits. The term is minus what that benched
@@ -24,41 +24,22 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use engine::pyfloat;
+use sport::Sport;
 
 use crate::boards::Week;
 use crate::round;
 use crate::seat::{is_starting, seat};
+use crate::week::source::admits;
 
-/// The five ESPN positions a player can be primary at.
-pub const ESPN_POSITIONS: [&str; 5] = ["PG", "SG", "SF", "PF", "C"];
 const VALUE_DECIMALS: usize = 1;
 /// What a sample is scaled to when the calendar can't say how long the season is.
 pub const DEFAULT_SEASON_WEEKS: i64 = 24;
-/// Roster players on one NBA team before it is called a stack.
+/// Roster players on one team before it is called a stack.
 const STACK_MIN: usize = 2;
 
 pub const NO_SLOTS: &str = "no lineup slots known";
 pub const NO_SCHEDULE: &str = "no schedule sampled";
 pub const NO_TEAM: &str = "no team on file";
-
-/// Which ESPN positions can fill a lineup slot.
-pub(crate) fn slot_members(slot: &str) -> &'static [&'static str] {
-    match slot {
-        "PG" => &["PG"],
-        "SG" => &["SG"],
-        "SF" => &["SF"],
-        "PF" => &["PF"],
-        "C" => &["C"],
-        "G" => &["PG", "SG"],
-        "F" => &["SF", "PF"],
-        "SG/SF" => &["SG", "SF"],
-        "G/F" => &["PG", "SG", "SF", "PF"],
-        "PF/C" => &["PF", "C"],
-        "F/C" => &["SF", "PF", "C"],
-        "UT" => &ESPN_POSITIONS,
-        _ => &[],
-    }
-}
 
 /// What the matching knows about one player.
 #[derive(Clone, Debug, PartialEq)]
@@ -120,6 +101,8 @@ struct Night {
 /// One roster's lineup pressure over the calendar it was measured on.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Model {
+    /// Whose slots and positions the seats and the players are named by.
+    pub sport: Sport,
     /// The starting seats, one per instance: three UT seats are three entries.
     pub slots: Vec<String>,
     /// The roster players in the matching (a team on file).
@@ -159,30 +142,30 @@ pub fn active_slots(roster_slots: &[(String, i64)]) -> Vec<String> {
 /// Which of the seats' slot names this player can start in. ESPN's lineup slots decide when known
 /// (none in common: he starts nowhere in this league); else his primary position picks the slots
 /// that admit it; else every slot.
-fn eligible_slots(player: &Player, active: &[String]) -> BTreeSet<String> {
+fn eligible_slots(sport: Sport, player: &Player, active: &[String]) -> BTreeSet<String> {
     let names: BTreeSet<&String> = active.iter().collect();
     match (&player.slots, player.position.as_deref().filter(|p| !p.is_empty())) {
         (Some(slots), _) => names.into_iter().filter(|n| slots.contains(*n)).cloned().collect(),
-        (None, Some(position)) => names.into_iter().filter(|n| slot_members(n).contains(&position)).cloned().collect(),
+        (None, Some(position)) => names.into_iter().filter(|n| admits(sport, n, position)).cloned().collect(),
         (None, None) => names.into_iter().cloned().collect(),
     }
 }
 
 /// The seats (indices into `slots`) a player can fill, by slot name.
-fn seat_indices(player: &Player, slots: &[String]) -> Vec<usize> {
+fn seat_indices(sport: Sport, player: &Player, slots: &[String]) -> Vec<usize> {
     let mut by_name: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
     for (index, name) in slots.iter().enumerate() {
         by_name.entry(name.as_str()).or_default().push(index);
     }
-    eligible_slots(player, slots)
+    eligible_slots(sport, player, slots)
         .iter()
         .flat_map(|name| by_name.get(name.as_str()).cloned().unwrap_or_default())
         .collect()
 }
 
 /// The lineup that starts the most value: each player's seats, and who holds each seat.
-fn lineup(players: &[&Player], slots: &[String]) -> (Vec<Vec<usize>>, Vec<Option<usize>>) {
-    let seats: Vec<Vec<usize>> = players.iter().map(|p| seat_indices(p, slots)).collect();
+fn lineup(sport: Sport, players: &[&Player], slots: &[String]) -> (Vec<Vec<usize>>, Vec<Option<usize>>) {
+    let seats: Vec<Vec<usize>> = players.iter().map(|p| seat_indices(sport, p, slots)).collect();
     let mut owner: Vec<Option<usize>> = vec![None; slots.len()];
     let mut order: Vec<usize> = (0..players.len()).collect();
     order.sort_by(|a, b| before(players[*a], players[*b]));
@@ -214,7 +197,7 @@ fn blockers(owner: &[Option<usize>], seats: &[Vec<usize>], from: &[usize]) -> Op
     Some(found)
 }
 
-fn night_of(teams: &[String], roster: &[Player], slots: &[String]) -> Night {
+fn night_of(sport: Sport, teams: &[String], roster: &[Player], slots: &[String]) -> Night {
     let players: Vec<usize> = roster
         .iter()
         .enumerate()
@@ -222,7 +205,7 @@ fn night_of(teams: &[String], roster: &[Player], slots: &[String]) -> Night {
         .map(|(i, _)| i)
         .collect();
     let on: Vec<&Player> = players.iter().map(|i| &roster[*i]).collect();
-    let (seats, owner) = lineup(&on, slots);
+    let (seats, owner) = lineup(sport, &on, slots);
     let mut benched = 0.0;
     for (i, player) in on.iter().enumerate() {
         if owner.contains(&Some(i)) {
@@ -238,7 +221,13 @@ fn night_of(teams: &[String], roster: &[Player], slots: &[String]) -> Night {
 
 /// Measure one roster once; `penalty` then answers for any candidate. `weeks` are the weeks the
 /// league scores, each day's teams sorted.
-pub(crate) fn build(roster: &[Player], roster_slots: &[(String, i64)], weeks: &[&Week], season_weeks: i64) -> Model {
+pub(crate) fn build(
+    sport: Sport,
+    roster: &[Player],
+    roster_slots: &[(String, i64)],
+    weeks: &[&Week],
+    season_weeks: i64,
+) -> Model {
     let slots = active_slots(roster_slots);
     let with_team: Vec<Player> =
         roster.iter().filter(|p| p.team.as_ref().is_some_and(|t| !t.is_empty())).cloned().collect();
@@ -247,7 +236,7 @@ pub(crate) fn build(roster: &[Player], roster_slots: &[(String, i64)], weeks: &[
     let nights: Vec<Night> = if slots.is_empty() {
         Vec::new()
     } else {
-        weeks.iter().flat_map(|w| w.days.iter()).map(|teams| night_of(teams, &with_team, &slots)).collect()
+        weeks.iter().flat_map(|w| w.days.iter()).map(|teams| night_of(sport, teams, &with_team, &slots)).collect()
     };
     let benched_sample = pyfloat::sum(nights.iter().map(|n| n.benched));
 
@@ -266,6 +255,7 @@ pub(crate) fn build(roster: &[Player], roster_slots: &[(String, i64)], weeks: &[
         })
         .collect();
     Model {
+        sport,
         slots,
         roster: with_team,
         no_team,
@@ -352,7 +342,7 @@ impl Model {
             return unmeasured(0, None, weeks, NO_TEAM);
         };
         // only the nights his team plays can change: on every other the lineup is the roster's own
-        let seats = seat_indices(candidate, &self.slots);
+        let seats = seat_indices(self.sport, candidate, &self.slots);
         let mut games = 0;
         let mut delta = 0.0;
         for night in &self.nights {
@@ -413,7 +403,7 @@ mod tests {
     fn a_second_centre_sits_when_there_is_one_seat() {
         let roster = [player(1, 40.0, "AAA", &["C"])];
         let w = week(1, &[&["AAA", "BBB"], &["BBB"], &["AAA"]]);
-        let model = build(&roster, &slots(&[("C", 1)]), &[&w], 10);
+        let model = build(Sport::Nba, &roster, &slots(&[("C", 1)]), &[&w], 10);
         assert!(model.active());
         assert_eq!(model.benched_sample, 0.0);
         // a worse centre on the same team sits both nights: 2 x 30, scaled 10 weeks over 1
@@ -431,7 +421,7 @@ mod tests {
     fn a_chain_of_reseatings_finds_the_empty_seat() {
         let roster = [player(1, 40.0, "AAA", &["C", "UT"]), player(2, 35.0, "AAA", &["PG", "UT"])];
         let w = week(1, &[&["AAA"]]);
-        let model = build(&roster, &slots(&[("PG", 1), ("C", 1), ("UT", 1)]), &[&w], 1);
+        let model = build(Sport::Nba, &roster, &slots(&[("PG", 1), ("C", 1), ("UT", 1)]), &[&w], 1);
         // a UT-only player fits: whoever holds UT moves to his own position's seat
         assert_eq!(model.penalty(&player(3, 10.0, "AAA", &["UT"])).value, 0.0);
         // a second centre fits too (C or UT), a third player at both spots would not
@@ -439,16 +429,32 @@ mod tests {
     }
 
     #[test]
+    fn a_player_with_no_slots_on_file_starts_where_his_position_does() {
+        let at = |id, position: &str| Player { position: Some(position.into()), ..player(id, 10.0, "AAA", &[]) };
+        let w = week(1, &[&["AAA"]]);
+        let seats = |sport, slots: &[&str], position| {
+            let names: Vec<String> = slots.iter().map(|s| s.to_string()).collect();
+            seat_indices(sport, &at(1, position), &names)
+        };
+        assert_eq!(seats(Sport::Nba, &["PG", "SG/SF", "F", "UT"], "SF"), [2, 1, 3]);
+        assert_eq!(seats(Sport::Nfl, &["QB", "RB", "FLEX", "D/ST"], "RB"), [2, 1]);
+        // A second kicker sits, a second back takes the FLEX.
+        let roster = [at(1, "K"), at(2, "RB")];
+        let model = build(Sport::Nfl, &roster, &slots(&[("RB", 1), ("FLEX", 1), ("K", 1)]), &[&w], 1);
+        assert_eq!((model.penalty(&at(3, "K")).value, model.penalty(&at(4, "RB")).value), (-10.0, 0.0));
+    }
+
+    #[test]
     fn missing_data_reads_a_reason() {
         let w = week(1, &[&["AAA"]]);
         let roster = [player(1, 40.0, "AAA", &["C"]), player(2, 30.0, "", &["C"])];
-        let no_slots = build(&roster, &[], &[&w], 24);
+        let no_slots = build(Sport::Nba, &roster, &[], &[&w], 24);
         assert_eq!(no_slots.penalty(&player(3, 1.0, "AAA", &[])).reason, Some(NO_SLOTS));
         assert_eq!(no_slots.no_team, vec![2]);
-        let no_weeks = build(&roster, &slots(&[("C", 1)]), &[], 0);
+        let no_weeks = build(Sport::Nba, &roster, &slots(&[("C", 1)]), &[], 0);
         assert_eq!(no_weeks.penalty(&player(3, 1.0, "AAA", &[])).reason, Some(NO_SCHEDULE));
         assert_eq!(no_weeks.season_weeks, DEFAULT_SEASON_WEEKS);
-        let model = build(&roster, &slots(&[("C", 1)]), &[&w], 24);
+        let model = build(Sport::Nba, &roster, &slots(&[("C", 1)]), &[&w], 24);
         assert_eq!(model.penalty(&player(3, 1.0, "", &[])).reason, Some(NO_TEAM));
     }
 
@@ -457,7 +463,7 @@ mod tests {
         let roster =
             [player(1, 10.0, "AAA", &["UT"]), player(2, 30.0, "AAA", &["UT"]), player(3, 20.0, "BBB", &["UT"])];
         let w = week(1, &[&["AAA"]]);
-        let model = build(&roster, &slots(&[("UT", 3)]), &[&w], 1);
+        let model = build(Sport::Nba, &roster, &slots(&[("UT", 3)]), &[&w], 1);
         assert_eq!(model.stacks, vec![Stack { team: "AAA".into(), count: 2, player_ids: vec![2, 1] }]);
     }
 }

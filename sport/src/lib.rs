@@ -8,7 +8,9 @@
 //! **A day is a lineup.** Everything is filed under the day a lineup is set for. In basketball that is
 //! a calendar day. In football a lineup covers a week, so a week is one lineup day, filed under the
 //! Tuesday it opens on, however many days its games are spread over. A football matchup is then a
-//! calendar week with one lineup in it, and nothing downstream has to know.
+//! calendar week with one lineup in it, and little downstream has to know. What counts lineup days
+//! between two dates asks the sport ([`Sport::periods_between`]), and what says when a game is reads
+//! the game's own date where it has one.
 //!
 //! **A board's slots are ESPN's ids**, and each sport has its own ([`slots`]).
 //!
@@ -17,7 +19,7 @@
 
 use std::collections::BTreeMap;
 
-use chrono::NaiveDate;
+use chrono::{Duration, NaiveDate};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -46,6 +48,25 @@ impl Sport {
     /// The sport of a message that names none, which an answer leaves out.
     pub fn is_default(&self) -> bool {
         *self == Sport::default()
+    }
+
+    /// How many lineup days `day` comes after `from`.
+    pub fn periods_between(self, from: NaiveDate, day: NaiveDate) -> i64 {
+        (day - from).num_days().div_euclid(self.days_per_period())
+    }
+
+    /// The date of the lineup day `n` after `from`; none past the last date there is.
+    pub fn period_after(self, from: NaiveDate, n: i64) -> Option<NaiveDate> {
+        let days = Duration::try_days(n.checked_mul(self.days_per_period())?)?;
+        from.checked_add_signed(days)
+    }
+
+    /// How many minutes each of a game's four quarters lasts.
+    pub fn quarter_minutes(self) -> f64 {
+        match self {
+            Sport::Nba => 12.0,
+            Sport::Nfl => 15.0,
+        }
     }
 
     /// How far its scores stray from what they are projected at. Neither is calibrated yet:
@@ -181,6 +202,22 @@ mod tests {
         assert_eq!(scoring.weight("rec", Some("WR")), 1.0);
         assert_eq!(scoring.weight("rec", None), 1.0);
         assert_eq!(scoring.weight("sack", Some("WR")), 0.0);
+    }
+
+    #[test]
+    fn a_lineup_day_is_a_day_in_basketball_and_a_week_in_football() {
+        let on = |day: &str| day.parse::<NaiveDate>().unwrap();
+        let (first, next) = (on("2026-12-22"), on("2026-12-29"));
+        assert_eq!(Sport::Nba.periods_between(first, next), 7);
+        assert_eq!(Sport::Nfl.periods_between(first, next), 1);
+        // Monday night's game is still in the week that opened on Tuesday.
+        assert_eq!(Sport::Nfl.periods_between(first, on("2026-12-28")), 0);
+        assert_eq!(Sport::Nfl.periods_between(first, on("2026-12-21")), -1);
+        for sport in [Sport::Nba, Sport::Nfl] {
+            let n = sport.periods_between(first, next);
+            assert_eq!(sport.period_after(first, n), Some(next));
+        }
+        assert_eq!(Sport::Nfl.period_after(first, i64::MAX), None);
     }
 
     #[test]

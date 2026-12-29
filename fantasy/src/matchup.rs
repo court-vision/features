@@ -77,7 +77,7 @@ pub struct SidePlayer {
     pub name: String,
     /// Our stored average per game under the league's scoring.
     pub value: f64,
-    /// The matchup days (0-based from `start`), today on, that his team plays.
+    /// The matchup days (0-based from `start`, each a week in football), today on, that his team plays.
     pub game_days: Vec<i64>,
     /// Off IR and not injured: counts toward the projection.
     #[serde(default = "yes")]
@@ -215,12 +215,13 @@ pub fn check(req: &MatchupRequest) -> Result<(), Refused> {
     if !(0..=MAX_DAYS).contains(&req.last_day) {
         return bad(format!("the matchup's last day is 0 to {MAX_DAYS}"));
     }
-    let today = (req.today - req.start).num_days();
+    let today = req.sport.periods_between(req.start, req.today);
     if !(0..=MAX_DAYS).contains(&today) {
         return bad(format!("today is 0 to {MAX_DAYS} days into the matchup"));
     }
     // every date the what-if reaches (a game day, the engine's reach from today) is a date
-    if req.start.checked_add_signed(Duration::days(MAX_DAYS + REACH_DAYS)).is_none() {
+    let last = req.sport.period_after(req.start, MAX_DAYS);
+    if last.and_then(|day| day.checked_add_signed(Duration::days(REACH_DAYS))).is_none() {
         return bad("the matchup's dates are past the last date there is".into());
     }
     if req.weights.values().any(|w| !w.is_finite()) || req.current.iter().any(|c| !c.is_finite()) {
@@ -366,7 +367,7 @@ fn game_day_lines(p: &SidePlayer, req: &MatchupRequest, source: &dyn Source) -> 
     p.game_days
         .iter()
         .map(|&d| {
-            let night = source.line_on(id, req.start.checked_add_signed(Duration::days(d))?)?;
+            let night = source.line_on(id, req.sport.period_after(req.start, d)?)?;
             let mut out: BTreeMap<String, f64> =
                 night.line.iter().map(|(k, v)| (k.to_string(), v * night.chance)).collect();
             for (k, v) in p.line.iter().flatten() {
@@ -378,12 +379,12 @@ fn game_day_lines(p: &SidePlayer, req: &MatchupRequest, source: &dyn Source) -> 
 }
 
 fn price<'a>(p: &'a SidePlayer, req: &MatchupRequest, prices: Option<&Prices>) -> Priced<'a> {
-    let nights = prices.and_then(|s| game_day_prices(p.player_id, &p.game_days, req.start, req.today, s));
+    let nights = prices.and_then(|s| game_day_prices(req.sport, p.player_id, &p.game_days, req.start, req.today, s));
     let lines = match (prices, &nights, &req.categories) {
         (Some(s), Some(_), Some(_)) => game_day_lines(p, req, s.source),
         _ => None,
     };
-    let today = (req.today - req.start).num_days();
+    let today = req.sport.periods_between(req.start, req.today);
     let share = p.game_days.iter().map(|&d| if d == today { p.tonight_left.unwrap_or(1.0) } else { 1.0 }).collect();
     Priced { player: p, nights, lines, share }
 }

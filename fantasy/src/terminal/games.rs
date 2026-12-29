@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use super::read::{health, who, DayTag, Read};
 use crate::desk::duel::{duel_days, Fighter};
 use crate::week::source::live_clock;
-use crate::week::terminal::{date_label, tip, Who};
+use crate::week::terminal::{date_label, tip_on, Who};
 
 /// One NBA game as the backend reads it (`GameInfo`).
 #[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
@@ -24,6 +24,8 @@ pub struct NbaGame {
     pub game_clock: Option<String>,
     /// "19:30"
     pub start_time_et: Option<String>,
+    /// YYYY-MM-DD: the date it is on, where the asked one stands for a week of games.
+    pub game_date: Option<String>,
 }
 
 /// A night's games.
@@ -82,7 +84,7 @@ pub struct Man {
 
 pub(super) fn night(read: &Read, date: &str, games: &[NbaGame]) -> Night {
     let source = read.source();
-    let day = source.days.iter().find(|d| d.date == date).map(|d| d.index);
+    let day = source.days.iter().find(|d| d.covers(date, source.sport)).map(|d| d.index);
     let rows = day
         .and_then(|d| duel_days(source, &read.desk.unstaged(), &[]).into_iter().nth(d))
         .map(|d| d.rows)
@@ -104,8 +106,8 @@ pub(super) fn night(read: &Read, date: &str, games: &[NbaGame]) -> Night {
     let game = |g: &NbaGame| {
         let (state, when) = match g.status.as_str() {
             "final" => (State::Final, "final".to_string()),
-            "in_progress" => (State::Live, live_clock(g.period, g.game_clock.as_deref()).0),
-            _ => (State::Pre, tip(g.start_time_et.as_deref(), date, read.tz)),
+            "in_progress" => (State::Live, live_clock(source.sport, g.period, g.game_clock.as_deref()).0),
+            _ => (State::Pre, tip_on(g.start_time_et.as_deref(), g.game_date.as_deref(), date, read.tz)),
         };
         let score = |s: Option<i64>| s.filter(|_| state != State::Pre);
         Game {
