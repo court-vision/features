@@ -31,9 +31,9 @@
 //!   roster's day, where the backend's Python price reader answered before.
 //!
 //! A category league sends its categories in place of weights (step 7b): a night is priced at the
-//! category value of the engine's line (`scoring::category_weights`), the scale of the backend's
+//! category value of the engine's line (`scoring::category_scoring`), the scale of the backend's
 //! stored category value, so a player the engine doesn't price keeps that value beside the rest. A
-//! points league that scores double-doubles prices them as the line's chance of one (`scoring::tens`).
+//! points league that scores double-doubles prices them as the line's chance of one (`basketball::spread::tens`).
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
@@ -41,9 +41,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use chrono::{Duration, NaiveDate};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use sport::{PositionWeights, Sport};
 
-use crate::price::{Source, Weights};
-use crate::scoring::{check_categories, weights_for};
+use crate::price::{Prices, Source};
+use crate::scoring::{check_categories, scoring_for};
 use crate::valuation::Category;
 use crate::{round, Refused};
 
@@ -145,8 +146,14 @@ pub struct StreamRequest {
     /// A day's list: its day index (the next one counts on a back-to-back).
     #[serde(default)]
     pub target_day: Option<i64>,
+    /// The sport the league plays; basketball when it isn't said.
+    #[serde(default)]
+    pub sport: Sport,
     /// A points league's weights (empty for a category league).
     pub weights: BTreeMap<String, f64>,
+    /// Points per stat for one position only, in place of `weights`' own; empty in most leagues.
+    #[serde(default)]
+    pub position_weights: PositionWeights,
     /// A category league's categories.
     #[serde(default)]
     pub categories: Option<Vec<Category>>,
@@ -208,8 +215,14 @@ pub struct StreamAnswer {
 pub struct SeasonRequest {
     /// The fantasy day: the season runs from it.
     pub today: NaiveDate,
+    /// The sport the league plays; basketball when it isn't said.
+    #[serde(default)]
+    pub sport: Sport,
     /// A points league's weights (empty for a category league).
     pub weights: BTreeMap<String, f64>,
+    /// Points per stat for one position only, in place of `weights`' own; empty in most leagues.
+    #[serde(default)]
+    pub position_weights: PositionWeights,
     /// A category league's categories.
     #[serde(default)]
     pub categories: Option<Vec<Category>>,
@@ -294,8 +307,8 @@ pub fn check(req: &StreamRequest) -> Result<(), Refused> {
 // ------------------------------------------------------------------ prices
 
 /// His expected points on each of his game days, or None when the engine doesn't price every one.
-fn nights(p: &FreeAgent, req: &StreamRequest, source: &dyn Source, w: &Weights) -> Option<Vec<f64>> {
-    game_day_prices(p.nba_id, &p.game_days, req.start, req.today, source, w)
+fn nights(p: &FreeAgent, req: &StreamRequest, prices: &Prices) -> Option<Vec<f64>> {
+    game_day_prices(p.nba_id, &p.game_days, req.start, req.today, prices)
 }
 
 /// A player's expected points on each of his game days (indexes from the matchup's `start`): his
@@ -307,14 +320,13 @@ pub(crate) fn game_day_prices(
     game_days: &[i64],
     start: NaiveDate,
     today: NaiveDate,
-    source: &dyn Source,
-    w: &Weights,
+    prices: &Prices,
 ) -> Option<Vec<f64>> {
     if game_days.is_empty() {
         return None;
     }
-    let x = source.projected(nba_id?, w)?;
-    let nights = source.team_nights(x.team.as_deref()?);
+    let x = prices.player(nba_id)?;
+    let nights = prices.source.team_nights(x.team.as_deref()?);
     // checked: a date past the calendar's end prices nothing rather than panic
     let reach = today.checked_add_signed(Duration::days(REACH_DAYS))?;
     let mut out = Vec::with_capacity(game_days.len());
@@ -335,9 +347,10 @@ pub(crate) fn game_day_prices(
 
 /// His rest-of-season price: expected points per game over every night his team has left from the
 /// fantasy day (the backend's `LivePrice.season.per_game`); None when the engine doesn't price him.
-fn season(nba_id: Option<i64>, today: NaiveDate, source: &dyn Source, w: &Weights) -> Option<f64> {
-    let x = source.projected(nba_id?, w)?;
-    let left: Vec<NaiveDate> = source.team_nights(x.team.as_deref()?).iter().copied().filter(|&d| d >= today).collect();
+fn season(nba_id: Option<i64>, today: NaiveDate, prices: &Prices) -> Option<f64> {
+    let x = prices.player(nba_id)?;
+    let left: Vec<NaiveDate> =
+        prices.source.team_nights(x.team.as_deref()?).iter().copied().filter(|&d| d >= today).collect();
     if left.is_empty() {
         return None;
     }
@@ -363,8 +376,8 @@ struct Priced<'a> {
     key: f64,
 }
 
-fn priced<'a>(p: &'a FreeAgent, req: &StreamRequest, source: Option<&dyn Source>, w: &Weights) -> Priced<'a> {
-    let values = source.and_then(|s| nights(p, req, s, w));
+fn priced<'a>(p: &'a FreeAgent, req: &StreamRequest, prices: Option<&Prices>) -> Priced<'a> {
+    let values = prices.and_then(|s| nights(p, req, s));
     let on_day = (req.on_day - req.start).num_days();
     let (live_week, live_day) = match &values {
         Some(v) => {
@@ -439,14 +452,14 @@ fn weigh_drop(d: &DropIn, season: Option<f64>, ask: &SwapAsk) -> Option<(f64, Ba
     Some((prior, Basis::Projection))
 }
 
-fn swap(list: &[Priced], req: &StreamRequest, ask: &SwapAsk, source: Option<&dyn Source>, w: &Weights) -> Option<Swap> {
+fn swap(list: &[Priced], req: &StreamRequest, ask: &SwapAsk, prices: Option<&Prices>) -> Option<Swap> {
     let mut drop: Option<(&DropIn, f64, Basis)> = None;
     if !ask.open_seat {
         let mut valued: Vec<(&DropIn, f64, Basis)> = ask
             .drops
             .iter()
             .filter_map(|d| {
-                let s = source.and_then(|s| season(d.nba_id, req.today, s, w));
+                let s = prices.and_then(|s| season(d.nba_id, req.today, s));
                 weigh_drop(d, s, ask).map(|(v, b)| (d, v, b))
             })
             .collect();
@@ -498,11 +511,13 @@ fn swap(list: &[Priced], req: &StreamRequest, ask: &SwapAsk, source: Option<&dyn
 /// the engine (`source` None) every player keeps his stored average.
 pub fn answer(req: &StreamRequest, source: Option<&dyn Source>) -> Result<StreamAnswer, Refused> {
     check(req)?;
-    let w = weights_for(&req.weights, req.categories.as_deref(), source, BAD)?;
-    let mut list: Vec<Priced> = req.players.iter().map(|p| priced(p, req, source, &w)).collect();
+    let w = scoring_for(&req.weights, &req.position_weights, req.categories.as_deref(), source, BAD)?;
+    let prices = source.map(|s| Prices::under(s, &w));
+    let prices = prices.as_ref();
+    let mut list: Vec<Priced> = req.players.iter().map(|p| priced(p, req, prices)).collect();
     // stable: equal figures keep the backend's order
     list.sort_by(|a, b| high_first(a.key, b.key));
-    let swap = req.swap.as_ref().and_then(|ask| swap(&list, req, ask, source, &w));
+    let swap = req.swap.as_ref().and_then(|ask| swap(&list, req, ask, prices));
     let priced = list.iter().filter(|p| p.out.projected).count();
     Ok(StreamAnswer { players: list.into_iter().map(|p| p.out).collect(), priced, swap })
 }
@@ -511,15 +526,9 @@ pub fn answer(req: &StreamRequest, source: Option<&dyn Source>) -> Result<Stream
 /// under the weights times the chance he plays, to 2 decimals, as `game_day_prices` prices a game.
 /// A day is None when his team doesn't play it, or it is before `today` or past `REACH_DAYS` from it.
 /// None when the engine doesn't price him.
-fn nights_on(
-    nba_id: i64,
-    days: &[NaiveDate],
-    today: NaiveDate,
-    source: &dyn Source,
-    w: &Weights,
-) -> Option<Vec<Option<f64>>> {
-    let x = source.projected(nba_id, w)?;
-    let nights = source.team_nights(x.team.as_deref()?);
+fn nights_on(nba_id: i64, days: &[NaiveDate], today: NaiveDate, prices: &Prices) -> Option<Vec<Option<f64>>> {
+    let x = prices.player(Some(nba_id))?;
+    let nights = prices.source.team_nights(x.team.as_deref()?);
     // checked: a date past the calendar's end prices nothing rather than panic
     let reach = today.checked_add_signed(Duration::days(REACH_DAYS));
     Some(
@@ -553,18 +562,20 @@ pub fn season_prices(req: &SeasonRequest, source: Option<&dyn Source>) -> Result
     if req.days.len() > MAX_SEASON_DAYS || req.days.windows(2).any(|d| d[0] >= d[1]) {
         return bad(format!("at most {MAX_SEASON_DAYS} days, in order, each once"));
     }
-    let w = weights_for(&req.weights, req.categories.as_deref(), source, BAD)?;
+    let w = scoring_for(&req.weights, &req.position_weights, req.categories.as_deref(), source, BAD)?;
+    let prices = source.map(|s| Prices::under(s, &w));
+    let prices = prices.as_ref();
     let players: Vec<SeasonPrice> = req
         .players
         .iter()
         .map(|&id| {
-            let per_game = source.and_then(|s| season(Some(id), req.today, s, &w));
+            let per_game = prices.and_then(|s| season(Some(id), req.today, s));
             SeasonPrice {
                 nba_id: id,
                 per_game,
                 // only a priced player's: one with no night left this season is unpriced, nights too
-                nights: match source {
-                    Some(s) if per_game.is_some() && !req.days.is_empty() => nights_on(id, &req.days, req.today, s, &w),
+                nights: match prices {
+                    Some(s) if per_game.is_some() && !req.days.is_empty() => nights_on(id, &req.days, req.today, s),
                     _ => None,
                 },
             }

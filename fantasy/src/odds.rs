@@ -1,22 +1,20 @@
 //! The rest of the season played many times: playoff, title and seed odds, projected wins, and a
 //! matchup's win chance.
 //!
-//! Each roster's projection carries a season-long error (`TEAM_SD`) and each matchup its own noise,
-//! whose spread grows with the points still to score (`WEEK_SD` of a typical week for a typical
-//! week). The final records seed the playoff field, ties broken by points for, and the bracket is
+//! Each roster's projection carries a season-long error (`Noise::team`) and each matchup its own noise,
+//! whose spread grows with the points still to score (`Noise::week` of a typical week for a
+//! typical week). The final records seed the playoff field, ties broken by points for, and the bracket is
 //! played over the league's playoff matchups with the same noise, re-paired by seed each round when
-//! the league reseeds. Divisions aren't modeled: the league is one table. The constants are the
-//! prototype's, not yet calibrated against this season's results.
+//! the league reseeds. Divisions aren't modeled: the league is one table. How far a score
+//! strays is the sport's own (`Sport::noise`).
 //!
 //! The runs draw a fixed number of numbers in a fixed order whatever the means are, so a move tested
 //! with the same seed changes the odds by what it changes, not by moving the dice.
 
 use std::collections::HashMap;
 
-/// A full week's score varies by this share of a typical week (sd), the matchup's noise.
-pub const WEEK_SD: f64 = 0.08;
-/// A roster's projection is off by this share for the whole season (sd), shared by all its weeks.
-pub const TEAM_SD: f64 = 0.03;
+use sport::normal::erf;
+use sport::Noise;
 
 /// xoshiro256** seeded through splitmix64, with normals by Marsaglia's polar method.
 pub struct Rng {
@@ -72,35 +70,29 @@ impl Rng {
     }
 }
 
-/// The error function (Abramowitz and Stegun 7.1.26, within 1.5e-7: odds are shown to 3 places).
-pub fn erf(x: f64) -> f64 {
-    let t = 1.0 / (1.0 + 0.327_591_1 * x.abs());
-    let poly =
-        t * (0.254_829_592 + t * (-0.284_496_736 + t * (1.421_413_741 + t * (-1.453_152_027 + t * 1.061_405_429))));
-    let y = 1.0 - poly * (-x * x).exp();
-    if x >= 0.0 {
-        y
-    } else {
-        -y
-    }
-}
-
-/// The spread of a score still to come: `WEEK_SD` of a typical week for a typical week's points,
+/// The spread of a score still to come: `noise.week` of a typical week for a typical week's points,
 /// growing with the square root of the points left.
-pub fn score_sd(mean: f64, typical_week: f64) -> f64 {
+pub fn score_sd(mean: f64, typical_week: f64, noise: Noise) -> f64 {
     if mean <= 0.0 || typical_week <= 0.0 {
         return 0.0;
     }
-    WEEK_SD * (mean * typical_week).sqrt()
+    noise.week * (mean * typical_week).sqrt()
 }
 
 /// The chance one side outscores the other: normal over both sides' noise and season-long errors.
-pub fn win_chance(my_base: f64, my_mean: f64, their_base: f64, their_mean: f64, typical_week: f64) -> f64 {
+pub fn win_chance(
+    my_base: f64,
+    my_mean: f64,
+    their_base: f64,
+    their_mean: f64,
+    typical_week: f64,
+    noise: Noise,
+) -> f64 {
     let diff = (my_base + my_mean) - (their_base + their_mean);
-    let var = score_sd(my_mean, typical_week).powi(2)
-        + score_sd(their_mean, typical_week).powi(2)
-        + (TEAM_SD * my_mean).powi(2)
-        + (TEAM_SD * their_mean).powi(2);
+    let var = score_sd(my_mean, typical_week, noise).powi(2)
+        + score_sd(their_mean, typical_week, noise).powi(2)
+        + (noise.team * my_mean).powi(2)
+        + (noise.team * their_mean).powi(2);
     if var <= 0.0 {
         return if diff > 0.0 {
             1.0
@@ -162,6 +154,7 @@ pub struct Season<'a> {
     pub playoff_teams: i64,
     pub typical_week: f64,
     pub reseed: bool,
+    pub noise: Noise,
 }
 
 /// One side of a game left: its team's index, the points it has, the points to come and their spread.
@@ -199,13 +192,13 @@ pub fn simulate(season: &Season, runs: usize, seed: u64) -> Odds {
                     team: idx[&h],
                     base: season.base.get(&(h, m)).copied().unwrap_or(0.0),
                     mean: mh,
-                    sd: score_sd(mh, season.typical_week),
+                    sd: score_sd(mh, season.typical_week, season.noise),
                 },
                 away: Side {
                     team: idx[&a],
                     base: season.base.get(&(a, m)).copied().unwrap_or(0.0),
                     mean: ma,
-                    sd: score_sd(ma, season.typical_week),
+                    sd: score_sd(ma, season.typical_week, season.noise),
                 },
             }
         })
@@ -237,7 +230,7 @@ pub fn simulate(season: &Season, runs: usize, seed: u64) -> Odds {
     let mut seed_of = vec![0usize; n];
     for _ in 0..runs {
         for (i, f) in factor.iter_mut().enumerate() {
-            *f = 1.0 + TEAM_SD * rng.normal();
+            *f = 1.0 + season.noise.team * rng.normal();
             wins[i] = start[i].wins;
             pf[i] = start[i].points_for;
         }
@@ -289,7 +282,7 @@ pub fn simulate(season: &Season, runs: usize, seed: u64) -> Odds {
                 let score = |s: Option<usize>, z: f64| match s {
                     Some(i) => {
                         let x = mu[i] * factor[i];
-                        x + z * WEEK_SD * (x.max(0.0) * season.typical_week).sqrt()
+                        x + z * season.noise.week * (x.max(0.0) * season.typical_week).sqrt()
                     }
                     None => -1.0,
                 };

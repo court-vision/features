@@ -1,0 +1,19 @@
+[package]
+name = "sport"
+version = "0.1.0"
+edition = "2021"
+description = "What a sport gives the league math: who plays when, and what he is worth under a league's scoring."
+publish = false
+
+[dependencies]
+chrono = { version = "0.4", default-features = false, features = ["std", "serde"] }
+# Reads a type's shape off its serde attributes, for the service's contract (optimizer/src/contract.rs).
+schemars = { version = "1.2", features = ["chrono04"] }
+serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+serde_json = "1"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

@@ -32,35 +32,13 @@
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
+use basketball::spread::{DEFAULT_PHI_COUNTING, DEFAULT_PHI_RATE, PHI};
 use engine::pyfloat;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::stats::category_value;
 use crate::Refused;
-
-/// Per-game variance over mean on 2025-26 game logs (counting), and variance per attempt of makes
-/// beyond a cohort-average shooter (shooting).
-const PHI: [(&str, f64); 10] = [
-    ("pts", 3.20),
-    ("reb", 1.40),
-    ("ast", 1.28),
-    ("stl", 1.06),
-    ("blk", 1.09),
-    ("tov", 1.03),
-    ("fg3m", 1.18),
-    ("fg_pct", 0.227),
-    ("ft_pct", 0.176),
-    ("fg3_pct", 0.230),
-];
-const DEFAULT_PHI_COUNTING: f64 = 1.0;
-const DEFAULT_PHI_RATE: f64 = 0.23;
-
-/// A counting stat's per-game variance over its mean (`PHI`; 1 for one it doesn't measure): how far a
-/// game strays from the line (`scoring::tens`).
-pub(crate) fn counting_phi(key: &str) -> f64 {
-    PHI.iter().find(|(k, _)| *k == key).map_or(DEFAULT_PHI_COUNTING, |(_, v)| *v)
-}
 
 const COHORT_ITERATIONS: usize = 3;
 pub const DEFAULT_LEAGUE_SIZE: i64 = 12;

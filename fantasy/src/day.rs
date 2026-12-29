@@ -25,7 +25,7 @@
 //! line under the league's weights, times the chance he plays it) when his team plays that day, and
 //! what it expects per game of his team ahead when it doesn't; IR's choices read the second, since a
 //! roster spot is about the weeks ahead, not tonight. A category league's night is worth the category
-//! value of the engine's line (`scoring::category_weights`, step 7b), the scale of the backend's
+//! value of the engine's line (`scoring::category_scoring`, step 7b), the scale of the backend's
 //! stored category value; a points league that scores double-doubles prices the line's chance of
 //! one. A player the engine doesn't price (no NBA id, none it carries, or no engine state) keeps the
 //! value the backend sends, the stored average, so with no engine every answer is the Python's own.
@@ -40,9 +40,10 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use chrono::NaiveDate;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use sport::{PositionWeights, Sport};
 
-use crate::price::{Source, Weights};
-use crate::scoring::{check_categories, weights_for};
+use crate::price::{Prices, Source};
+use crate::scoring::{check_categories, scoring_for};
 use crate::valuation::Category;
 use crate::Refused;
 
@@ -157,10 +158,15 @@ pub struct ReactionAsk {
 pub struct DayRequest {
     /// The board's fantasy day.
     pub day: NaiveDate,
-    /// A points league's weights on the engine's stat keys (and `min`, `dd`, `td`); none for a
-    /// category league.
+    /// The sport the league plays; basketball when it isn't said.
+    #[serde(default)]
+    pub sport: Sport,
+    /// A points league's weights, by the sport's stat keys; none for a category league.
     #[serde(default)]
     pub weights: Option<BTreeMap<String, f64>>,
+    /// Points per stat for one position only, in place of `weights`' own; empty in most leagues.
+    #[serde(default)]
+    pub position_weights: PositionWeights,
     /// A category league's categories. With neither, every player keeps the backend's value.
     #[serde(default)]
     pub categories: Option<Vec<Category>>,
@@ -792,10 +798,11 @@ fn steer(players: &[P], pinned: &BTreeSet<i64>, sitting: &BTreeSet<i64>, v: &Voc
 
 // ------------------------------------------------------------------ prices
 
-/// What the engine says a player is worth on `day` and per game ahead, under `weights`; None when it
-/// doesn't price him.
-fn priced(nba_id: Option<i64>, source: &dyn Source, weights: &Weights, day: NaiveDate) -> Option<(f64, f64)> {
-    let x = source.projected(nba_id?, weights)?;
+/// What the engine says a player is worth on `day` and per game ahead, None when it doesn't price
+/// him.
+fn priced(nba_id: Option<i64>, prices: &Prices, day: NaiveDate) -> Option<(f64, f64)> {
+    let source = prices.source;
+    let x = prices.player(nba_id)?;
     let from = day.max(source.known_from());
     let nights: Vec<NaiveDate> = match x.team.as_deref() {
         Some(team) => source.team_nights(team).iter().copied().filter(|&d| d >= from).collect(),
@@ -887,17 +894,17 @@ pub fn answer(req: &DayRequest, source: Option<&dyn Source>) -> Result<DayAnswer
     let v = Vocab::of(&req.rules);
     let b = Board::new(&v, &req.slot_counts);
 
-    let weights: Option<Weights> = match (&req.weights, req.categories.as_deref()) {
+    let scoring = match (&req.weights, req.categories.as_deref()) {
         (None, None) => None,
-        (w, cats) => Some(weights_for(w.as_ref().unwrap_or(&BTreeMap::new()), cats, source, BAD)?),
+        (w, cats) => {
+            Some(scoring_for(w.as_ref().unwrap_or(&BTreeMap::new()), &req.position_weights, cats, source, BAD)?)
+        }
     };
+    let prices = source.zip(scoring.as_ref()).map(|(s, scoring)| Prices::under(s, scoring));
     let mut priced_by: BTreeMap<i64, (f64, f64)> = BTreeMap::new();
     let mut values = Vec::with_capacity(req.players.len());
     for p in &req.players {
-        let found = match (source, &weights) {
-            (Some(s), Some(w)) => priced(p.nba_id, s, w, req.day),
-            _ => None,
-        };
+        let found = prices.as_ref().and_then(|prices| priced(p.nba_id, prices, req.day));
         let (day, ahead) = found.unwrap_or((p.value, p.value));
         priced_by.insert(p.player_id, (day, ahead));
         values.push(Value {
@@ -962,7 +969,9 @@ mod tests {
     fn request(players: Vec<DayPlayer>, counts: &[(i64, i64)]) -> DayRequest {
         DayRequest {
             day: NaiveDate::from_ymd_opt(2026, 12, 14).unwrap(),
+            sport: Sport::default(),
             weights: None,
+            position_weights: PositionWeights::new(),
             categories: None,
             rules: rules(),
             slot_counts: counts.iter().copied().collect(),

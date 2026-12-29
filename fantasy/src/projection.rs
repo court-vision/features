@@ -386,6 +386,7 @@ pub fn project(req: &LeagueRequest, priced: &Priced, moved: Option<&Moved>) -> L
                 playoff_teams: req.playoff_teams,
                 typical_week: typical,
                 reseed: req.reseed,
+                noise: req.sport.noise(),
             },
             req.runs,
             req.seed,
@@ -455,6 +456,7 @@ pub fn project(req: &LeagueRequest, priced: &Priced, moved: Option<&Moved>) -> L
                     base.get(&(opp, m)).copied().unwrap_or(0.0),
                     mean.get(&(opp, m)).copied().unwrap_or(0.0),
                     typical,
+                    req.sport.noise(),
                 );
                 row.win_chance = Some(round(chance, 3));
             }

@@ -28,9 +28,8 @@ use axum::extract::rejection::JsonRejection;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::Json;
-use engine::contract;
 use fantasy::moves::{move_test, MoveIn, MoveTest};
-use fantasy::price::{price, EngineSource, Priced};
+use fantasy::price::{price, Priced};
 use fantasy::projection::{project, LeagueProjection};
 use fantasy::request::LeagueRequest;
 use fantasy::values::{price_league, LeagueValues, WindowIn};
@@ -38,10 +37,11 @@ use fantasy::Refused;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::answer::{Answer, EngineState, Refusal, WithEngine};
+use crate::answer::{Answer, Refusal, WithEngine};
 use crate::league_line::{line_request, LineIn, ShownPlayer};
 use crate::league_trades::{find_trades, FoundTrades, SearchIn};
 use crate::server::{solve_line, Config, WindowLines};
+use crate::sources::{Asked, Model};
 use crate::stream_line::{self, MatchupLine};
 
 /// Every player in a league priced over a window.
@@ -118,16 +118,9 @@ impl Ask for TradesRequest {
 
 const BAD: &str = "LEAGUE_BAD_REQUEST";
 
-/// The newest state the engine built; a 503 that says why when there is none.
-fn current(config: &Config) -> Result<Arc<contract::State>, Refusal> {
-    let refused = |why: &str| Refusal::coded(StatusCode::SERVICE_UNAVAILABLE, why, None);
-    let Some(engine) = config.engine.as_ref() else {
-        return Err(refused("the engine is off: no DATABASE_URL on this service"));
-    };
-    engine.current().ok_or_else(|| {
-        let why = engine.problem().unwrap_or_else(|| "no state built yet".into());
-        refused(&format!("the engine has no state: {why}"))
-    })
+/// The newest state of the league's sport; a 503 that says why when there is none.
+fn current(config: &Config, league: &LeagueRequest) -> Result<Model, Refusal> {
+    Model::newest(config, league.sport()).map_err(|why| Refusal::coded(StatusCode::SERVICE_UNAVAILABLE, &why, None))
 }
 
 /// The answer to one ask, worked out on a CPU of its own as a solve is.
@@ -137,7 +130,7 @@ where
     A: Send + 'static,
     F: FnOnce(&Q, &Priced) -> Result<A, Refused> + Send + 'static,
 {
-    let state = current(&config)?;
+    let model = current(&config, ask.league())?;
     let queued = Instant::now();
     let Ok(permit) = config.permits.clone().acquire_owned().await else {
         return Err(Refusal::coded(StatusCode::SERVICE_UNAVAILABLE, "shutting down", None));
@@ -145,10 +138,10 @@ where
     let waited_ms = queued.elapsed().as_secs_f64() * 1000.0;
     let started = Instant::now();
     let ask = Arc::new(ask);
-    let job = (ask.clone(), state.clone());
+    let job = (ask.clone(), model.clone());
     let result = tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        let priced = price(job.0.league(), &EngineSource { state: &job.1 })?;
+        let priced = price(job.0.league(), &*job.1.source())?;
         work(&job.0, &priced)
     })
     .await;
@@ -156,6 +149,7 @@ where
     let league = ask.league();
     match result {
         Ok(Ok(answer)) => {
+            let state = model.state();
             tracing::info!(
                 event,
                 ms,
@@ -166,7 +160,7 @@ where
                 state = state.version,
                 as_of = %state.as_of
             );
-            Ok(Json(WithEngine { answer, engine: EngineState::from(&*state), ms }))
+            Ok(Json(WithEngine { answer, engine: state, ms }))
         }
         Ok(Err(refused)) => Err(refusal(event, refused)),
         Err(e) => {
@@ -227,18 +221,18 @@ pub async fn line(
     const EVENT: &str = "league_line";
     let Json(ask) = req.map_err(Refusal::unreadable(BAD))?;
     let ask = Arc::new(ask);
-    let state = current(&config)?;
+    let model = current(&config, &ask.league)?;
     let queued = Instant::now();
     let Ok(permit) = config.permits.clone().acquire_owned().await else {
         return Err(Refusal::coded(StatusCode::SERVICE_UNAVAILABLE, "shutting down", None));
     };
     let waited_ms = queued.elapsed().as_secs_f64() * 1000.0;
     let started = Instant::now();
-    let job = (ask.clone(), state.clone());
+    let job = (ask.clone(), model.clone());
     let built = tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        let (ask, state) = job;
-        let priced = price(&ask.league, &EngineSource { state: &state })?;
+        let (ask, model) = job;
+        let priced = price(&ask.league, &*model.source())?;
         let (request, shown) = line_request(&ask.league, &priced, &ask.line)?;
         stream_line::check(&request).map_err(|e| Refused::new(BAD, e.0))?;
         Ok::<_, Refused>((request, shown))
@@ -256,6 +250,7 @@ pub async fn line(
     let WindowLines { matchups, solves, shared } =
         solve_line(&config, &request).await.map_err(|failure| failure.refusal(EVENT))?;
     let ms = started.elapsed().as_secs_f64() * 1000.0;
+    let state = model.state();
     tracing::info!(
         event = EVENT,
         ms,
@@ -271,5 +266,5 @@ pub async fn line(
         as_of = %state.as_of
     );
     let answer = LeagueLine { matchups, solves, players: shown };
-    Ok(Json(WithEngine { answer, engine: EngineState::from(&*state), ms }))
+    Ok(Json(WithEngine { answer, engine: state, ms }))
 }

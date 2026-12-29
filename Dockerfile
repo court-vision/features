@@ -1,6 +1,6 @@
 # The features service: Court Vision's optimizers in Rust (optimizer/), on HiGHS 1.15 built from
-# source, with the pricing engine (engine/) and the league math over it (fantasy/) linked in as
-# libraries. The Go lineup generator (lineup-generation/) stays in the repo as a relic and is not
+# source, with the pricing engine (engine/), the league math (fantasy/) and what stands between them
+# (sport/, basketball/) linked in as libraries. The Go lineup generator (lineup-generation/) stays in the repo as a relic and is not
 # built.
 FROM rust:1.97-slim-trixie AS builder
 
@@ -12,21 +12,26 @@ RUN apt-get update \
 WORKDIR /app/optimizer
 
 # Dependencies first (HiGHS takes a couple of minutes), so a change to the source alone reuses them.
-# The engine and the fantasy crate are path dependencies (../engine, ../fantasy), so their manifests
-# come in with stub libraries too.
+# The other crates are path dependencies (../engine, ../sport and so on), so their manifests come in
+# with stub libraries too.
 COPY optimizer/Cargo.toml optimizer/Cargo.lock ./
 COPY engine/Cargo.toml ../engine/
+COPY sport/Cargo.toml ../sport/
+COPY basketball/Cargo.toml ../basketball/
 COPY fantasy/Cargo.toml ../fantasy/
-RUN mkdir src ../engine/src ../fantasy/src && echo 'fn main() {}' > src/main.rs \
-    && touch src/lib.rs ../engine/src/lib.rs ../fantasy/src/lib.rs \
-    && cargo build --release --locked && rm -rf src ../engine/src ../fantasy/src
+RUN mkdir src ../engine/src ../sport/src ../basketball/src ../fantasy/src && echo 'fn main() {}' > src/main.rs \
+    && touch src/lib.rs ../engine/src/lib.rs ../sport/src/lib.rs ../basketball/src/lib.rs ../fantasy/src/lib.rs \
+    && cargo build --release --locked && rm -rf src ../engine/src ../sport/src ../basketball/src ../fantasy/src
 
 COPY engine/src ../engine/src
 COPY engine/coefficients ../engine/coefficients
 COPY engine/experiments ../engine/experiments
+COPY sport/src ../sport/src
+COPY basketball/src ../basketball/src
 COPY fantasy/src ../fantasy/src
 COPY optimizer/src ./src
-RUN touch src/main.rs src/lib.rs ../engine/src/lib.rs ../fantasy/src/lib.rs && cargo build --release --locked
+RUN touch src/main.rs src/lib.rs ../engine/src/lib.rs ../sport/src/lib.rs ../basketball/src/lib.rs ../fantasy/src/lib.rs \
+    && cargo build --release --locked
 
 FROM debian:trixie-slim
 

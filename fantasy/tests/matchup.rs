@@ -134,7 +134,7 @@ fn the_engine_prices_each_game_its_expected_points() {
         (m.add, m.add_games, m.add_points, m.drop, m.drop_games, m.drop_points),
         (Some(21), 3, 36.0, Some(3), 2, 20.0)
     );
-    assert_eq!(got.win_chance.before, points_chance(210.5, 190.0, 320.5, 309.0));
+    assert_eq!(got.win_chance.before, points_chance(210.5, 190.0, 320.5, 309.0, sport::Sport::Nba.noise()));
     assert!(got.win_chance.after.unwrap() > got.win_chance.before.unwrap());
 }
 
@@ -203,8 +203,8 @@ fn a_game_past_the_reach_is_priced_at_the_average() {
 
 #[test]
 fn nothing_scored_or_projected_has_no_win_chance() {
-    assert_eq!(points_chance(0.0, 0.0, 0.0, 0.0), None);
-    assert_eq!(points_chance(10.0, 0.0, 10.0, 0.0), Some(1.0));
+    assert_eq!(points_chance(0.0, 0.0, 0.0, 0.0, sport::Sport::Nba.noise()), None);
+    assert_eq!(points_chance(10.0, 0.0, 10.0, 0.0, sport::Sport::Nba.noise()), Some(1.0));
 }
 
 #[test]

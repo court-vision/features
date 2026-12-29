@@ -55,6 +55,7 @@ pub mod milp;
 pub mod preseason_routes;
 pub mod server;
 pub mod shared_lines;
+pub mod sources;
 pub mod stats_routes;
 pub mod stream_line;
 pub mod stream_plan;

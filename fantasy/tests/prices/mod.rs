@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use chrono::NaiveDate;
-use fantasy::price::{Night, Projected, Source, Weights};
+use fantasy::price::{Night, Pricer, Projected, Scoring, Source};
 use serde::Deserialize;
 
 #[derive(Deserialize)]
@@ -34,8 +34,21 @@ impl Source for FixtureSource {
         self.nights.keys().map(String::as_str).collect()
     }
 
-    fn projected(&self, player_id: i64, _weights: &Weights) -> Option<Projected<'_>> {
-        let p = self.players.get(&player_id)?;
+    fn stats(&self) -> Vec<&'static str> {
+        basketball::stats()
+    }
+
+    fn pricer(&self, _scoring: &Scoring) -> Box<dyn Pricer + '_> {
+        Box::new(Recorded(self))
+    }
+}
+
+/// The fixture's players, at the values it recorded under its league's weights.
+struct Recorded<'a>(&'a FixtureSource);
+
+impl Pricer for Recorded<'_> {
+    fn player(&self, player_id: i64) -> Option<Projected<'_>> {
+        let p = self.0.players.get(&player_id)?;
         let (value, chance) = (p.value, p.chance.clone());
         Some(Projected {
             team: Some(p.team.clone()),

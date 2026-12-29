@@ -81,6 +81,7 @@ fn season_odds(seed: u64, strong: f64) -> fantasy::odds::Odds {
         playoff_teams: 4,
         typical_week: 1000.0,
         reseed: false,
+        noise: sport::Sport::Nba.noise(),
     };
     simulate(&season, 4000, seed)
 }
@@ -116,6 +117,7 @@ fn check_refuses_what_the_backend_never_sends() {
         "roster_slots": {"UT": 1}, "standings": [], "schedule": [], "rosters": [], "free_agents": [],
         "seed": 1
     });
+    let stats = basketball::stats();
     let req = |patch: serde_json::Value| {
         let mut v = base.clone();
         for (k, x) in patch.as_object().unwrap() {
@@ -123,8 +125,8 @@ fn check_refuses_what_the_backend_never_sends() {
         }
         serde_json::from_value::<LeagueRequest>(v).unwrap()
     };
-    assert!(check(&req(serde_json::json!({}))).is_ok());
-    let code = |r: LeagueRequest| check(&r).unwrap_err().code;
+    assert!(check(&req(serde_json::json!({})), &stats).is_ok());
+    let code = |r: LeagueRequest| check(&r, &stats).unwrap_err().code;
     assert_eq!(code(req(serde_json::json!({"weights": {"fpts": 1.0}}))), "LEAGUE_BAD_REQUEST");
     assert_eq!(code(req(serde_json::json!({"weeks": []}))), "LEAGUE_BAD_REQUEST");
     assert_eq!(code(req(serde_json::json!({"runs": 1_000_000}))), "LEAGUE_BAD_REQUEST");
@@ -141,7 +143,7 @@ fn check_refuses_what_the_backend_never_sends() {
     let wraps = serde_json::json!({"UT": i64::MAX, "C": i64::MAX});
     assert_eq!(code(req(serde_json::json!({"roster_slots": wraps}))), "LEAGUE_BAD_REQUEST");
     let league_size = serde_json::json!({"PG": 1, "SG": 1, "G": 1, "F": 1, "C": 1, "UT": 3, "BE": 3, "IR": 3});
-    assert!(check(&req(serde_json::json!({"roster_slots": league_size}))).is_ok());
+    assert!(check(&req(serde_json::json!({"roster_slots": league_size})), &stats).is_ok());
     assert_eq!(code(req(serde_json::json!({"regular_season_matchups": 1_000_000_000}))), "LEAGUE_BAD_REQUEST");
     let late = serde_json::json!([{"number": 1, "start": "+262142-12-31", "days": 2}]);
     assert_eq!(code(req(serde_json::json!({"weeks": late}))), "LEAGUE_BAD_REQUEST");
@@ -154,5 +156,5 @@ fn check_refuses_what_the_backend_never_sends() {
         {"matchup": 1, "home": 1, "away": 2},
         {"matchup": 2, "home": 2, "away": 1}
     ]);
-    assert!(check(&req(serde_json::json!({"schedule": rematch, "regular_season_matchups": 2}))).is_ok());
+    assert!(check(&req(serde_json::json!({"schedule": rematch, "regular_season_matchups": 2})), &stats).is_ok());
 }
