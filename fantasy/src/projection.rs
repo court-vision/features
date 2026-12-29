@@ -333,11 +333,6 @@ pub fn project(req: &LeagueRequest, priced: &Priced, moved: Option<&Moved>) -> L
     let regular_list: Vec<i64> = all_matchups.iter().copied().filter(|&m| current <= m && m <= regular).collect();
     let regular_avg = per_week(&regular_list);
     let playoff_avg = per_week(&playoff_matchups);
-    let typical = match (&regular_avg, &playoff_avg) {
-        (Some(r), _) => median(&r.iter().map(|x| x.1).collect::<Vec<_>>()),
-        (None, Some(p)) => median(&p.iter().map(|x| x.1).collect::<Vec<_>>()),
-        _ => 0.0,
-    };
 
     // the schedule as played and to come
     let mut pairings: HashMap<(i64, i64), &Pairing> = HashMap::new();
@@ -361,6 +356,16 @@ pub fn project(req: &LeagueRequest, priced: &Priced, moved: Option<&Moved>) -> L
             }
         }
     }
+    let typical = match (&regular_avg, &playoff_avg) {
+        (Some(r), _) => median(&r.iter().map(|x| x.1).collect::<Vec<_>>()),
+        (None, Some(p)) => median(&p.iter().map(|x| x.1).collect::<Vec<_>>()),
+        // The season's last matchup has no whole week after it, so its own weeks are the typical ones
+        (None, None) => {
+            let weeks = matchup_weeks(&req.periods, current).len().max(1) as f64;
+            let total = |t: &i64| base.get(&(*t, current)).unwrap_or(&0.0) + mean.get(&(*t, current)).unwrap_or(&0.0);
+            median(&team_ids.iter().map(|t| total(t) / weeks).collect::<Vec<_>>())
+        }
+    };
     let games: Vec<(i64, i64, i64)> = req
         .schedule
         .iter()

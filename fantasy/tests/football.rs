@@ -296,6 +296,13 @@ mod the_week {
     }
 
     #[test]
+    fn a_player_without_a_box_score_can_say_so_with_a_null() {
+        let entry: DayEntry = serde_json::from_value(serde_json::json!({"player_id": 1, "stats": null})).unwrap();
+        let live: LiveStats = serde_json::from_value(serde_json::json!({"game_status": 2, "stats": null})).unwrap();
+        assert!(entry.stats.is_empty() && live.stats.is_empty());
+    }
+
+    #[test]
     fn a_finished_weeks_box_scores_are_footballs() {
         let on_record = |roster| DailyTeam { roster, roster_source: Some("snapshot".into()), ..Default::default() };
         let yours = vec![

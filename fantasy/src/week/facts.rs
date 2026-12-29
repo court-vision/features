@@ -10,8 +10,13 @@
 use std::collections::BTreeMap;
 
 use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use sport::Sport;
+
+/// The backend's answers write every field they have, so a player without a box score comes with a null.
+fn null_is_none<'de, D: Deserializer<'de>>(from: D) -> Result<BTreeMap<String, f64>, D::Error> {
+    Ok(Option::deserialize(from)?.unwrap_or_default())
+}
 
 /// Everything the week reads: the matchup's days, tonight's live overlay (or the plain matchup
 /// when live could not answer), ESPN's board for today and for each later day, and our verdicts.
@@ -118,7 +123,7 @@ pub struct DayEntry {
     pub ftm: Option<f64>,
     pub fta: Option<f64>,
     /// His box score in a sport other than basketball: "pass_yds", "rush_td".
-    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "null_is_none")]
     pub stats: BTreeMap<String, f64>,
     /// Set on a later day's entry only.
     pub has_game: Option<bool>,
@@ -196,7 +201,7 @@ pub struct LiveStats {
     pub live_ftm: f64,
     pub live_fta: f64,
     /// His box score in a sport other than basketball, as `DayEntry` has it.
-    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "null_is_none")]
     pub stats: BTreeMap<String, f64>,
     /// 1 scheduled, 2 in progress, 3 final.
     pub game_status: i64,
