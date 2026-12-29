@@ -10,7 +10,7 @@ chrono = { version = "0.4", default-features = false, features = ["std", "serde"
 chrono-tz = "0.10"
 indexmap = { version = "2", features = ["serde"] }
 # What the service measures, sent to the metrics proxy (court-vision/moxie). optimizer/ has it at the same commit.
-metrics_client = { git = "https://github.com/court-vision/moxie", rev = "5088f60dad8269cd6ea9399d9fa51024648fe7e2" }
+metrics_client = { git = "https://github.com/court-vision/moxie", rev = "5c9439a5c02d95356c00a1ef3294f82ea95c6d35" }
 # Reads a type's shape off its serde attributes, for the service's contract (optimizer/src/contract.rs).
 schemars = { version = "1.2", features = ["chrono04", "indexmap2"] }
 serde = { version = "1", features = ["derive"] }
