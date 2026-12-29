@@ -15,6 +15,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use sport::{PositionWeights, Sport};
 
+use crate::scoring::check_positions;
 use crate::Refused;
 
 /// The season's runs, as the backend plays them.
@@ -207,6 +208,7 @@ pub fn check(req: &LeagueRequest, stats: &[&str]) -> Result<(), Refused> {
     if players > MAX_PLAYERS {
         return bad(format!("at most {MAX_PLAYERS} players"));
     }
+    check_positions(req.sport, &req.position_weights, "LEAGUE_BAD_REQUEST")?;
     for (stat, w) in req.weights.iter().chain(req.position_weights.values().flatten()) {
         if !stats.contains(&stat.as_str()) {
             return bad(format!("no stat named {stat}: weights take {}", stats.join(", ")));

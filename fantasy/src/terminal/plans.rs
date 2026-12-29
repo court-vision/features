@@ -36,7 +36,7 @@ use crate::pickup_timing::{pickup_timing, Leaving};
 use crate::roster_rules::{add_refusal, gone_after, write_blocked, Add, Named};
 use crate::week::board::{normalize, LineupPlayer, LineupState, Staged};
 use crate::week::facts::Facts;
-use crate::week::grid::{week_roster, Leave};
+use crate::week::grid::week_roster;
 use crate::week::source::{DayKind, SourcePlayer};
 use crate::week::terminal::{date_label, shell_players, Who};
 use crate::week::BAD;
@@ -547,7 +547,7 @@ impl<'d, 'a> Planner<'d, 'a> {
         if let Some(why) = desk.drop_refusal(leaving.id) {
             return Err(why);
         }
-        let gone = |from: usize| desk.week_with(&[Leave { id: leaving.id, from }], &BTreeMap::new(), &[]) - self.now;
+        let gone = |from: usize| desk.week_with(&[desk.leave(leaving.id, from)], &BTreeMap::new(), &[]) - self.now;
         let leaves =
             desk.adds_from.map(|d| desk.source.days.get(d).map_or_else(|| "next week".into(), |x| x.dow.clone()));
         let plan = Plan {

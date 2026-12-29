@@ -415,7 +415,7 @@ pub fn points_chance(
 /// The what-if (see the module docstring).
 pub fn answer(req: &MatchupRequest, source: Option<&dyn Source>) -> Result<MatchupAnswer, Refused> {
     check(req)?;
-    let w = scoring_for(&req.weights, &req.position_weights, req.categories.as_deref(), source, BAD)?;
+    let w = scoring_for(req.sport, &req.weights, &req.position_weights, req.categories.as_deref(), source, BAD)?;
     let prices = source.map(|s| Prices::under(s, &w));
     let prices = prices.as_ref();
     let yours: Vec<Priced> = req.you.iter().map(|p| price(p, req, prices)).collect();

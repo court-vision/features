@@ -554,6 +554,63 @@ mod two_weeks {
     }
 
     #[test]
+    fn a_kickoff_locks_the_players_in_it_and_not_the_week() {
+        // The back starting at RB 2 played on Thursday; a back on the wire plays on Sunday.
+        let mut players = roster();
+        players[1].game_started = true;
+        let wire = FreeAgent {
+            player_id: 90,
+            name: "RB 90".into(),
+            team: "DAL".into(),
+            avg_points_season: 12.0,
+            valid_positions: vec!["RB".into(), "FLEX".into()],
+            game_days: vec![0],
+            games_remaining: 1,
+            ..Default::default()
+        };
+        let adding = |drop: i64| {
+            let op = PlanOp::Add { fa: 90, drop: Some(drop) };
+            let ask = PlanAsk { team: "Niners".into(), day: None, op, tz: None, today: None };
+            let req = PlanRequest {
+                week: this_week(players.clone()),
+                desk: Default::default(),
+                pool: vec![wire.clone()],
+                ask,
+            };
+            plans::answer(&req).expect("an answer")
+        };
+        let got = adding(13);
+        let plan = got.plan.expect("a plan");
+        assert_eq!((plan.games, plan.leaves, plan.scheduled), (Some(1), None, false), "{:?}", got.error);
+        assert!(matches!(got.write, Some(Write::Transact { add: Some(90), drop: Some(13), .. })));
+    }
+
+    #[test]
+    fn a_game_later_in_the_week_under_way_is_still_priced() {
+        let req: StreamRequest = serde_json::from_value(json!({
+            "mode": "week", "start": TUESDAY, "today": SUNDAY, "on_day": SUNDAY, "sport": "nfl", "weights": {},
+            "players": [{"espn_id": 90, "nba_id": 90, "name": "RB 90", "game_days": [0, 1]}],
+        }))
+        .unwrap();
+        let got = stream::answer(&req, Some(&engine())).expect("an answer");
+        assert_eq!(serde_json::to_value(&got.players[0]).unwrap()["live_values"], json!([10.8, 10.8]));
+    }
+
+    #[test]
+    fn a_position_is_paid_its_own_in_football_alone() {
+        let ask = |sport: &str| -> StreamRequest {
+            serde_json::from_value(json!({
+                "mode": "week", "start": TUESDAY, "today": TUESDAY, "on_day": TUESDAY, "sport": sport, "weights": {},
+                "position_weights": {"D/ST": {"def_sack": 1.0}}, "players": [],
+            }))
+            .unwrap()
+        };
+        assert!(stream::answer(&ask("nfl"), None).is_ok());
+        let refused = stream::answer(&ask("nba"), None).unwrap_err();
+        assert!(refused.message.starts_with("basketball pays every position alike"), "{}", refused.message);
+    }
+
+    #[test]
     fn a_free_agents_second_game_is_a_week_after_his_first() {
         let list = |on_day: &str| -> Value {
             let req: StreamRequest = serde_json::from_value(json!({

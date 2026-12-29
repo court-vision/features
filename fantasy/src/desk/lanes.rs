@@ -237,8 +237,8 @@ pub fn lane_stretches(
 }
 
 /// A grid player for a projected free agent the pool doesn't list: a game on each day the projection
-/// has him adding something, at that value. Seated in the sport's widest slot only, which the preview
-/// treats as "fits somewhere".
+/// has him adding something, at that value. A projection doesn't say what he plays, so he is seated in the
+/// slot that takes anyone, which the preview treats as "fits somewhere"; in a sport without one, nowhere.
 pub fn projected_player(p: &LanePlayer, projection: &LaneProjection, sport: Sport, days: &[WeekDay]) -> SourcePlayer {
     let value =
         |date: &str| projection.days.iter().rev().find(|d| d.player.player_id == p.player_id && d.nba_date == date);
@@ -266,7 +266,7 @@ pub fn projected_player(p: &LanePlayer, projection: &LaneProjection, sport: Spor
         day_avg: None,
         season: None,
         injury: None,
-        eligible: vec![sport.slots().flex()],
+        eligible: sport.anyones_slot().into_iter().collect(),
         games: days.iter().map(game).collect(),
     }
 }

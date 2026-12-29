@@ -120,7 +120,10 @@ impl<'a> Desk<'a> {
         let joins = today_of(raw, today).map(|b| tomorrow_of(raw, today, adds_from).unwrap_or(b));
         let paired = paired_drop(&choices, joins);
         let paired_from = choices.add.and_then(|a| a.from).or(drops_from);
-        let leave = |&id: &i64| Some(Leave { id, from: if Some(id) == paired { paired_from } else { drops_from }? });
+        let leave = |&id: &i64| {
+            let from = if Some(id) == paired { paired_from } else { drops_from }?;
+            Some(Leave { id, from: gone_from(raw, today, id, from) })
+        };
         let leaves: Vec<Leave> = choices.drops.iter().filter_map(leave).collect();
         let boards = without_dropped(raw, &leaves);
         let staging = staging_on(&boards, &choices.staged);
@@ -295,6 +298,11 @@ impl<'a> Desk<'a> {
         self.ask(v, week_finish)
     }
 
+    /// A drop of his made at `from`.
+    pub fn leave(&self, id: i64, from: usize) -> Leave {
+        Leave { id, from: gone_from(self.raw, self.today, id, from) }
+    }
+
     /// The projected week with these drops, staging and pickup.
     pub fn week_with(&self, leaves: &[Leave], staged: &BTreeMap<usize, Staged>, coming: &[Incoming]) -> f64 {
         let boards = without_dropped(self.raw, leaves);
@@ -418,8 +426,13 @@ fn tomorrow_of(boards: &[Option<LineupState>], today: Option<usize>, from: Optio
 }
 
 /// The first day an add made now counts, once today's first tip has passed or a game of either roster
-/// has started. None while today still counts.
+/// has started. None while today still counts. Where a lineup covers a week the week always counts: ESPN
+/// locks its players one by one, each at his own game, and one whose game has begun has none left in it
+/// (`FreeAgent::on_grid`).
 fn adds_from(source: &WeekSource, board: Option<&LineupState>, now: Option<NaiveDateTime>) -> Option<usize> {
+    if source.sport.days_per_period() > 1 {
+        return None;
+    }
     let today = source.today_index?;
     let underway =
         |g: Option<&Option<DayGame>>| g.and_then(Option::as_ref).is_some_and(|g| g.status != GameStatus::Scheduled);
@@ -429,6 +442,13 @@ fn adds_from(source: &WeekSource, board: Option<&LineupState>, now: Option<Naive
     let date = source.days.get(today).and_then(|d| d.date.parse().ok());
     let tip = board.zip(date).and_then(|(b, day)| first_tip(b, day));
     adds_count_from(today, tip, now.unwrap_or(NaiveDateTime::MIN), started)
+}
+
+/// From when a player dropped at `from` is gone: one whose game of that day has begun is his team's to the end
+/// of it, as ESPN locks him.
+fn gone_from(boards: &[Option<LineupState>], today: Option<usize>, id: i64, from: usize) -> usize {
+    let begun = |b: &LineupState| b.players.iter().any(|p| p.player_id == id && p.game_started);
+    from + usize::from(today == Some(from) && today_of(boards, today).is_some_and(begun))
 }
 
 /// The staged drop an add into an open spot needs, with the roster it joins full: the first of someone on
