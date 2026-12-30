@@ -41,7 +41,7 @@ use crate::experiments::bundled_ideas;
 use crate::fit::trial::{trial, Trial, TrialRequest};
 use crate::fit::{refit, Refit, RefitRequest};
 use crate::load::{
-    adopted_table, eastern, last_tips_of, load_inputs, minutes_before, newest_stored, nights_told, stored_rows,
+    adopted_table, db, eastern, last_tips_of, load_inputs, minutes_before, newest_stored, nights_told, stored_rows,
     LoadError, Stored, Weights,
 };
 use crate::morning::{stands, StandingAnswer, StandingRequest};
@@ -215,8 +215,10 @@ async fn open(settings: &Settings) -> Result<Client, String> {
             Ok(client)
         }
         Err(e) => {
-            tracing::warn!(event = "engine_db_unreachable", error = %e);
-            Err(format!("database unreachable: {e}"))
+            // Postgres' own words too: a role that is refused is not a database that is down
+            let why = format!("database unreachable: {}", db(e));
+            tracing::warn!(event = "engine_db_unreachable", error = %why);
+            Err(why)
         }
     }
 }
