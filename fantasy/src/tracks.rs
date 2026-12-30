@@ -4,9 +4,10 @@
 //! Every roster's window is split the same way, from its players' prices (`values::price_league`):
 //!
 //! - `lineup`: what its lineup scores, every seat filled best first each day;
-//! - `guards`, `forwards`, `centers`: the lineup's points by position group, a player eligible at
-//!   two groups counting half to each;
-//! - `bench`: points its players score on days every seat is already full (fewer is better);
+//! - the lineup's points by the groups the sport's positions fall in ([`Sport::position_groups`]):
+//!   `guards`, `forwards` and `centers` in basketball, and a `position` track for each position
+//!   anywhere else. A player eligible at two groups counts half to each;
+//! - `bench`: points its players score that its lineup has no seat for (fewer is better);
 //! - `depth`: what the three best players past the starters are worth;
 //! - `missed`: each player's points per game times the games he's expected to miss (fewer is
 //!   better).
@@ -15,47 +16,61 @@ use std::collections::BTreeSet;
 
 use schemars::JsonSchema;
 use serde::Serialize;
+use sport::slots::Group;
+use sport::Sport;
 
 use crate::price::Player;
 use crate::projection::median;
 use crate::values::{Price, Tier};
 use crate::{r1, round};
 
-/// The tracks in the order they are drawn, and whether more is better.
-pub const TRACKS: [(&str, bool); 7] = [
-    ("lineup", true),
-    ("guards", true),
-    ("forwards", true),
-    ("centers", true),
-    ("bench", false),
-    ("depth", true),
-    ("missed", false),
-];
+/// What a track measures of a roster.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Measure {
+    pub id: &'static str,
+    /// The position whose points it adds up, on a `position` track.
+    pub position: Option<&'static str>,
+    /// More is better.
+    pub higher: bool,
+}
+
+/// A sport's tracks in the order they are drawn.
+pub fn measures(sport: Sport) -> Vec<Measure> {
+    let of = |id, higher| Measure { id, position: None, higher };
+    let mut out = vec![of("lineup", true)];
+    out.extend(sport.position_groups().iter().map(|group| match group.name {
+        Some(id) => of(id, true),
+        None => Measure { position: group.positions.first().copied(), ..of("position", true) },
+    }));
+    out.extend([of("bench", false), of("depth", true), of("missed", false)]);
+    out
+}
 
 /// How many players past the starters count as a roster's depth.
 const DEPTH: usize = 3;
 
-/// The seats a league fills when its slots aren't known: ESPN's standard ten.
-const STANDARD_SEATS: usize = 10;
-
 /// Two sums this close are the same (they are added up in different orders).
 const SAME: f64 = 1e-9;
 
-/// How many starters a league seats.
-pub fn starters(seats: &[String]) -> usize {
-    if seats.is_empty() {
-        STANDARD_SEATS
-    } else {
-        seats.len()
+/// How many starters a league seats: the sport's usual lineup when its slots aren't known.
+pub fn starters(sport: Sport, seats: &[String]) -> usize {
+    if !seats.is_empty() {
+        return seats.len();
     }
+    let slots = sport.slots();
+    let usual = sport.usual_lineup().into_iter().filter(|&(slot, _)| slots.is_active(slot));
+    usual.map(|(_, count)| count as usize).sum()
 }
 
 /// One place a team's points come from: your team's number among every roster's.
 #[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
 #[schemars(rename = "PointsTrack")]
 pub struct Track {
-    /// `lineup`, `guards`, `forwards`, `centers`, `bench`, `depth` or `missed`.
+    /// `lineup`, `guards`, `forwards`, `centers`, `position`, `bench`, `depth` or `missed`.
     pub id: &'static str,
+    /// The position a `position` track is about ("QB"), left out of every other one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub position: Option<&'static str>,
     /// More is better; false for the bench and missed games, where fewer is.
     pub higher: bool,
     pub you: f64,
@@ -70,7 +85,8 @@ pub struct Track {
 }
 
 /// Your number among every roster's (yours included).
-pub fn spread(id: &'static str, higher: bool, you: f64, all: &[f64], playoff_teams: usize) -> Track {
+pub fn spread(measure: Measure, you: f64, all: &[f64], playoff_teams: usize) -> Track {
+    let Measure { id, position, higher } = measure;
     let mut order = all.to_vec();
     order.sort_by(|a, b| {
         let best_first = if higher { b.partial_cmp(a) } else { a.partial_cmp(b) };
@@ -82,6 +98,7 @@ pub fn spread(id: &'static str, higher: bool, you: f64, all: &[f64], playoff_tea
     let better = |v: f64| if higher { v > you + SAME } else { v < you - SAME };
     Track {
         id,
+        position,
         higher,
         you: round(you, 2),
         median: round(median(all), 2),
@@ -93,43 +110,45 @@ pub fn spread(id: &'static str, higher: bool, you: f64, all: &[f64], playoff_tea
     }
 }
 
-/// His share of the guards, forwards and centers: split evenly over the groups he can start at.
-pub fn group_shares(slots: &BTreeSet<String>) -> [f64; 3] {
-    let plays = |positions: &[&str]| positions.iter().any(|p| slots.contains(*p));
-    let groups = [plays(&["PG", "SG"]), plays(&["SF", "PF"]), plays(&["C"])];
-    let n = groups.iter().filter(|&&g| g).count();
-    groups.map(|g| if g { 1.0 / n as f64 } else { 0.0 })
+/// His share of each group: split evenly over the ones he can start at.
+pub fn group_shares(slots: &BTreeSet<String>, groups: &[Group]) -> Vec<f64> {
+    let plays: Vec<bool> = groups.iter().map(|g| g.positions.iter().any(|p| slots.contains(*p))).collect();
+    let n = plays.iter().filter(|&&at| at).count();
+    plays.into_iter().map(|at| if at { 1.0 / n as f64 } else { 0.0 }).collect()
 }
 
-/// One roster's number on each of `TRACKS`, in their order.
-pub fn sums(players: &[Player], prices: &[Price], starters: usize) -> [f64; TRACKS.len()] {
-    let [mut lineup, mut guards, mut forwards, mut centers, mut bench, mut missed] = [0.0; 6];
+/// One roster's number on each of its sport's `measures`, in their order.
+pub fn sums(sport: Sport, players: &[Player], prices: &[Price], starters: usize) -> Vec<f64> {
+    let groups = sport.position_groups();
+    let (mut lineup, mut bench, mut missed) = (0.0, 0.0, 0.0);
+    let mut by_group = vec![0.0; groups.len()];
     for (p, price) in players.iter().zip(prices) {
         let started = price.started.unwrap_or(0.0);
-        let [g, f, c] = group_shares(&p.slots);
         lineup += started;
-        guards += started * g;
-        forwards += started * f;
-        centers += started * c;
+        for (sum, share) in by_group.iter_mut().zip(group_shares(&p.slots, &groups)) {
+            *sum += started * share;
+        }
         bench += (price.value - started).max(0.0);
         missed += price.per_game * (price.team_games as f64 - price.games).max(0.0);
     }
     let mut values: Vec<f64> = prices.iter().map(|p| p.value).collect();
     values.sort_by(|a, b| b.partial_cmp(a).unwrap_or(std::cmp::Ordering::Equal));
     let depth = crate::sum(values.into_iter().skip(starters).take(DEPTH));
-    [lineup, guards, forwards, centers, bench, depth, missed]
+    let mut out = vec![lineup];
+    out.extend(by_group);
+    out.extend([bench, depth, missed]);
+    out
 }
 
-/// Your team on each track, from every roster's sums (`mine` is yours among them).
-pub fn tracks(all: &[[f64; TRACKS.len()]], mine: usize, playoff_teams: usize) -> Vec<Track> {
-    TRACKS
-        .iter()
-        .enumerate()
-        .map(|(i, &(id, higher))| {
-            let league: Vec<f64> = all.iter().map(|s| s[i]).collect();
-            spread(id, higher, league[mine], &league, playoff_teams)
-        })
-        .collect()
+/// Your team on each track, from every roster's sums (`mine` is yours among them). A position no
+/// lineup scores from has no track: a league that starts no kicker has nothing to say of one.
+pub fn tracks(sport: Sport, all: &[Vec<f64>], mine: usize, playoff_teams: usize) -> Vec<Track> {
+    let on = |(i, measure): (usize, Measure)| {
+        let league: Vec<f64> = all.iter().map(|s| s[i]).collect();
+        let played = measure.position.is_none() || league.iter().any(|&v| v > 0.0);
+        played.then(|| spread(measure, league[mine], &league, playoff_teams))
+    };
+    measures(sport).into_iter().enumerate().filter_map(on).collect()
 }
 
 /// Your starters' tiers against the league's average, added up.

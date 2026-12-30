@@ -319,9 +319,12 @@ impl<'a> Desk<'a> {
         self.finish(Version { staging: &staging, ..self.version(held) }).week
     }
 
-    /// A free agent as the grid seats him: made now, he counts from the day an add made now does.
+    /// A free agent as the grid seats him: made now, he counts from the day an add made now does, and never
+    /// before the player he replaces can leave.
     pub fn coming(&self, fa: &FreeAgent, drop: Option<i64>, from: Option<usize>) -> Incoming {
-        let from = from.or(self.adds_from);
+        let stays = drop.is_some_and(|id| self.locked_in().contains(&id));
+        let free = self.today.filter(|_| stays).map(|today| today + 1);
+        let from = from.or(self.adds_from).max(free);
         let games = self.facts.schedules.get(&fa.team).map(Vec::as_slice).unwrap_or_default();
         incoming(fa.on_grid(self.source.sport, &self.source.days, games, from), drop, from)
     }
@@ -389,6 +392,13 @@ impl<'a> Desk<'a> {
     pub fn held_players(&self) -> BTreeSet<i64> {
         let holds = self.holds();
         holds.lane_holders.iter().copied().chain(holds.pending.iter().filter_map(|p| p.drop)).collect()
+    }
+
+    /// The players whose games have begun, where one lineup covers a week: ESPN lets none of them go before the
+    /// week is over. A day's lineup is over by morning, and whoever played in it leaves then.
+    pub fn locked_in(&self) -> Vec<i64> {
+        let board = self.espn_today().filter(|b| b.sport.days_per_period() > 1);
+        board.map(|b| b.players.iter().filter(|p| p.locked).map(|p| p.player_id).collect()).unwrap_or_default()
     }
 
     /// Open roster spots once every staged drop is made.

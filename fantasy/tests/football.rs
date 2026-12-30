@@ -718,3 +718,40 @@ fn a_weeks_games_say_the_day_each_is_on() {
     assert_eq!(read(SUNDAY, vec![game("SF", Some(SUNDAY))]), (Some(0), vec![("1:00P".into(), 12)]));
     assert_eq!(read(NEXT_TUESDAY, vec![game("SF", None)]), (None, vec![("1:00P".into(), 0)]));
 }
+
+#[test]
+fn nobody_whose_game_has_begun_is_given_up_for_a_free_agent() {
+    use fantasy::desk::choices::AddPick;
+    use fantasy::desk::pool::{self, PoolAsk, PoolRequest};
+    // Sunday evening: the kicker and the defense, the two that score least, have played.
+    let mut players = roster();
+    players.iter_mut().filter(|p| [8, 9].contains(&p.player_id)).for_each(|p| {
+        (p.game_date, p.game_started, p.locked) = (Some(SUNDAY.into()), true, true);
+    });
+    let back = FreeAgent {
+        player_id: 90,
+        valid_positions: vec!["RB".into()],
+        game_days: vec![0],
+        live_values: Some(vec![16.0]),
+        ..Default::default()
+    };
+    let ask = PoolAsk::Drops { player: 90, day: None, from: None };
+    let mut req = PoolRequest { week: this_week(players), pool: vec![back], ask, ..Default::default() };
+    let answer = pool::answer(&req).expect("an answer");
+    let offered: Vec<i64> = answer.drops.iter().filter_map(|gain| gain.drop).collect();
+    assert!(!offered.is_empty() && !offered.contains(&8) && !offered.contains(&9), "{offered:?}");
+
+    // Nor does it gain anything where he is named: by the list of who could replace him, or by a pickup staged
+    // before his game began.
+    let week = |answer: &pool::PoolAnswer| answer.rows[0].best.as_ref().map(|gain| gain.week);
+    for (player, stays) in [(8, true), (9, true), (offered[0], false)] {
+        req.ask = PoolAsk::Replace { player, from: None };
+        let gain = week(&pool::answer(&req).expect("an answer")).expect("a gain");
+        assert_eq!(gain == 0.0, stays, "{player}: {gain}");
+    }
+    req.ask = PoolAsk::Drops { player: 90, day: None, from: None };
+    req.choices.add = Some(AddPick { player: 90, drop: Some(8), from: None, took: None });
+    let drops = pool::answer(&req).expect("an answer").drops;
+    let staged = drops.iter().find(|gain| gain.drop == Some(8)).expect("the one picked");
+    assert_eq!(staged.week, 0.0);
+}

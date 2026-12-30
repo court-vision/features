@@ -85,7 +85,7 @@ fn league() -> Value {
         "sport": "nfl", "today": "2026-10-06",
         "weights": {"rush_yds": 0.1, "rec_yds": 0.1, "rec": 1.0},
         "position_weights": {"TE": {"rec": 1.5}},
-        "weeks": [{"number": 1, "start": "2026-10-06", "days": 7}, {"number": 2, "start": "2026-10-13", "days": 7}],
+        "weeks": [{"number": 1, "start": "2026-10-06", "days": 1}, {"number": 2, "start": "2026-10-13", "days": 1}],
         "periods": {"1": [1], "2": [2]},
         "current_matchup": 1, "regular_season_matchups": 2, "playoff_teams": 0, "mine": 1,
         "roster_slots": {"RB": 1, "FLEX": 1, "BE": 1},
@@ -144,4 +144,12 @@ async fn without_a_state_it_says_why_and_a_rerun_says_the_tables_cant_be_read() 
     let off = router(Config::new(Some("t".into()), 2, None));
     let (status, answer) = call(off, "/v1/rerun", json!({"sport": "nfl"})).await;
     assert_eq!((status, answer["skipped"].clone()), (StatusCode::OK, json!("engine off")));
+}
+
+#[tokio::test]
+async fn a_week_long_lineup_has_no_streaming_line() {
+    let line = json!({"matchups": [], "slot_counts": [[2, 1]], "rehold_after": 2, "players": [], "free_agents": []});
+    let body = json!({"league": league(), "line": line});
+    let (status, answer) = call(app(Some(built())), "/v1/league/line", body).await;
+    assert_eq!((status, answer["code"].clone()), (StatusCode::BAD_REQUEST, json!("LEAGUE_BAD_REQUEST")), "{answer}");
 }

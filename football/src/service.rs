@@ -91,10 +91,13 @@ impl Pricing {
     }
 
     async fn rebuild(&self, link: &mut Option<Client>) -> Result<Refreshed, String> {
-        if link.as_ref().is_none_or(Client::is_closed) {
-            *link = Some(connect(&self.database_url).await?);
-        }
-        let facts = load(link.as_ref().expect("connected above")).await.map_err(|e| e.to_string())?;
+        // Taken out while it reads: a caller that hangs up halfway drops it, and its transaction with it.
+        let client = match link.take().filter(|client| !client.is_closed()) {
+            Some(client) => client,
+            None => connect(&self.database_url).await?,
+        };
+        let facts = load(&client).await.map_err(|e| e.to_string())?;
+        *link = Some(client);
         let coefficients = self.coefficients.clone();
         let built = tokio::task::spawn_blocking(move || build(&facts, Utc::now(), &coefficients))
             .await

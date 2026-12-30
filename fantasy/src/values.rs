@@ -318,10 +318,10 @@ pub fn price_league(req: &LeagueRequest, priced: &Priced, window: &WindowIn) -> 
         .map(|(r, ps)| (r.league_team_id, ps.iter().map(|p| p.value).collect()))
         .collect();
     let tiers = tiers(&by_team, req.mine);
-    let starters = tracks::starters(&slots);
+    let starters = tracks::starters(req.sport, &slots);
     // a roster with nobody on it is not one to be measured against
     let measured: Vec<_> = priced.rosters.iter().zip(&rostered).filter(|(r, _)| !r.players.is_empty()).collect();
-    let sums: Vec<_> = measured.iter().map(|(r, ps)| tracks::sums(&r.players, ps, starters)).collect();
+    let sums: Vec<_> = measured.iter().map(|(r, ps)| tracks::sums(req.sport, &r.players, ps, starters)).collect();
     let mine = measured.iter().position(|(r, _)| Some(r.league_team_id) == req.mine);
     let playoff_teams = req.playoff_teams.max(0) as usize;
     let incomplete_in: Vec<i64> = window_weeks.iter().copied().filter(|w| incomplete.contains(w)).collect();
@@ -343,7 +343,7 @@ pub fn price_league(req: &LeagueRequest, priced: &Priced, window: &WindowIn) -> 
         rostered,
         free_agents: prices[at..].to_vec(),
         starters,
-        tracks: mine.map(|m| tracks::tracks(&sums, m, playoff_teams)).unwrap_or_default(),
+        tracks: mine.map(|m| tracks::tracks(req.sport, &sums, m, playoff_teams)).unwrap_or_default(),
         edge: tracks::edge(&tiers, starters),
         tiers,
     })

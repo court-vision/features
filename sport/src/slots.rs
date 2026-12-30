@@ -67,6 +67,23 @@ impl Sport {
             .collect()
     }
 
+    /// The groups a lineup's points are told apart by. Basketball's are its guards, forwards and
+    /// centers; in any other sport each position is one of its own.
+    pub fn position_groups(self) -> Vec<Group> {
+        let group = |name, positions| Group { name, positions };
+        match self {
+            Sport::Nba => vec![
+                group(Some("guards"), vec!["PG", "SG"]),
+                group(Some("forwards"), vec!["SF", "PF"]),
+                group(Some("centers"), vec!["C"]),
+            ],
+            Sport::Nfl => {
+                let own = self.slots().positions().iter();
+                own.map(|p| group(None, vec![p.as_str()])).collect()
+            }
+        }
+    }
+
     fn table(self) -> &'static Table {
         static TABLES: OnceLock<Tables> = OnceLock::new();
         let read = || serde_json::from_str(include_str!("../sports.json"));
@@ -168,6 +185,14 @@ impl Slots {
     fn get(&self, id: i64) -> Option<&Slot> {
         self.by_id.get(usize::try_from(id).ok()?)?.as_ref()
     }
+}
+
+/// Positions whose points are added up together.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Group {
+    /// What it is called ("guards"); None for a position on its own.
+    pub name: Option<&'static str>,
+    pub positions: Vec<&'static str>,
 }
 
 /// What a slot is for.
@@ -299,6 +324,26 @@ mod tests {
         assert_eq!(starters.map(|(_, count)| count).sum::<i64>(), 9);
         assert_eq!(usual.len(), 9, "every name is one of its slots");
         assert!(usual.contains(&(slots.bench(), 7)) && usual.contains(&(slots.ir(), 1)));
+    }
+
+    #[test]
+    fn every_position_is_in_one_group() {
+        for sport in [Sport::Nba, Sport::Nfl] {
+            let grouped: Vec<&str> = sport
+                .position_groups()
+                .into_iter()
+                .flat_map(|g| g.positions)
+                .collect();
+            assert_eq!(grouped, sport.slots().positions(), "{sport:?}");
+        }
+        let football = Sport::Nfl.position_groups();
+        assert_eq!(
+            football[0],
+            Group {
+                name: None,
+                positions: vec!["QB"]
+            }
+        );
     }
 
     #[test]
