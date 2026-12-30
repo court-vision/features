@@ -32,8 +32,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::valuation::{
-    check_categories, check_weights, value_pool, Category, Format, LeagueModel, ProjectedPlayer, StatLine, TeamWeeks,
-    Valued, Weights, DEFAULT_GAMES, DEFAULT_PLAYOFF_WEIGHT,
+    check_categories, check_weights, not_plain, value_pool, Category, Format, LeagueModel, ProjectedPlayer, StatLine,
+    TeamWeeks, Valued, Weights, DEFAULT_GAMES, DEFAULT_PLAYOFF_WEIGHT,
 };
 use crate::{round, Refused};
 
@@ -668,6 +668,9 @@ fn check_scoring(scoring: &Scoring) -> Result<(), Refused> {
     }
     check_weights(&scoring.weights)?;
     check_categories(&scoring.categories)?;
+    if let Some(why) = scoring.categories.iter().find_map(not_plain) {
+        return Err(Refused::new(BAD, why));
+    }
     if scoring.categories.is_empty() {
         return Err(Refused::new(BAD, "the category board needs its categories"));
     }
@@ -1108,6 +1111,21 @@ mod tests {
         let err = standard(&standard_of(cal, MAX_CATEGORIES + 1, &[(20.0, 5.0), (10.0, 5.0)])).unwrap_err();
         assert_eq!(err.code, BAD);
         assert!(err.message.contains("categories"), "{}", err.message);
+    }
+
+    #[test]
+    fn a_rate_a_board_would_read_half_of_is_refused() {
+        let mut req = standard_of(week_at("2026-12-07"), 1, &[(20.0, 5.0), (10.0, 5.0)]);
+        let fg = Category::rate("fg_pct", true, "fgm", "fga", 1.0);
+        req.scoring.categories = vec![fg.clone()];
+        assert!(standard(&req).is_ok());
+        let ft = crate::valuation::Ratio { numerator: "ftm".into(), denominator: "fta".into(), per: 1.0 };
+        for rate in [Category { plus: Some(ft), ..fg.clone() }, Category { per: 100.0, ..fg }] {
+            req.scoring.categories = vec![rate];
+            let err = standard(&req).unwrap_err();
+            assert_eq!(err.code, BAD);
+            assert!(err.message.contains("makes over attempts"), "{}", err.message);
+        }
     }
 
     #[test]

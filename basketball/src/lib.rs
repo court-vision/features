@@ -45,7 +45,7 @@ impl Weights {
             minutes: get(MINUTES),
             dd: get("dd"),
             td: get("td"),
-            offset: scoring.offset,
+            offset: scoring.offset(0),
         }
     }
 
@@ -124,14 +124,10 @@ impl Source for Basketball<'_> {
         })
     }
 
-    fn pool(&self) -> Vec<StatLine> {
+    fn pools(&self) -> Vec<Vec<StatLine>> {
         // one who plays no minutes when he plays is no one's measure
-        self.state
-            .projections
-            .values()
-            .filter(|p| p.minutes > 0.0)
-            .map(|p| stat_line(&p.per_game))
-            .collect()
+        let played = self.state.projections.values().filter(|p| p.minutes > 0.0);
+        vec![played.map(|p| stat_line(&p.per_game)).collect()]
     }
 
     fn line_on(&self, player_id: i64, day: NaiveDate) -> Option<NightLine> {

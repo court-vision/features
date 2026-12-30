@@ -153,6 +153,70 @@ fn a_category_what_if_needs_the_totals_so_far() {
     assert_eq!(answer(&req, None).unwrap_err().code, BAD);
 }
 
+/// A baseball week (days 0 to 6, today day 4): a hitter with three games left and a pitcher with one
+/// start, against a side whose only player hits.
+fn baseball() -> Value {
+    json!({
+        "start": "2026-06-01", "today": "2026-06-05", "last_day": 6, "sport": "mlb", "weights": {},
+        "categories": [
+            {"key": "hr"},
+            {"key": "k"},
+            {"key": "era", "higher_is_better": false, "numerator": "er", "denominator": "outs", "per": 27.0},
+            {"key": "ops", "numerator": "on_base", "denominator": "on_base_pa",
+             "plus": {"numerator": "tb", "denominator": "ab"}}
+        ],
+        "base": [
+            {"totals": {"hr": 6.0, "k": 41.0, "era": 3.6, "ops": 0.75},
+             "raw": {"er": 16.0, "outs": 120.0, "on_base": 48.0, "on_base_pa": 150.0, "tb": 58.0, "ab": 134.0}},
+            {"totals": {"hr": 9.0, "k": 0.0, "ops": 0.8},
+             "raw": {"on_base": 50.0, "on_base_pa": 150.0, "tb": 62.0, "ab": 133.0}}
+        ],
+        "current": [0.0, 0.0],
+        "you": [
+            {"name": "A hitter", "value": 30.0, "game_days": [4, 5, 6],
+             "line": {"hr": 0.25, "on_base": 1.6, "on_base_pa": 4.4, "tb": 2.0, "ab": 3.8}},
+            {"name": "A pitcher", "value": 30.0, "game_days": [5], "line": {"k": 7.0, "er": 2.0, "outs": 18.0}}
+        ],
+        "opponent": [
+            {"name": "Their hitter", "value": 25.0, "game_days": [4, 6],
+             "line": {"hr": 0.1, "on_base": 1.3, "on_base_pa": 4.2, "tb": 1.5, "ab": 3.8}}
+        ]
+    })
+}
+
+#[test]
+fn a_baseball_leagues_rates_are_its_own() {
+    let req: MatchupRequest = serde_json::from_value(baseball()).unwrap();
+    let a = serde_json::to_value(answer(&req, None).unwrap()).unwrap();
+    let got = rows(&a);
+    assert!((got["hr"].0 - 6.75).abs() < 1e-9 && (got["k"].0 - 48.0).abs() < 1e-9, "{got:?}");
+    let ops = (48.0 + 4.8) / (150.0 + 13.2) + (58.0 + 6.0) / (134.0 + 11.4);
+    assert_eq!(got["ops"].0, fantasy::round(ops, 4));
+    // nobody of theirs pitches: they have no ERA, so nobody leads it, where 0 would have won it for them
+    assert!(!got.contains_key("era"), "{got:?}");
+    assert_eq!(a["categories"]["before"], json!({"wins": 1, "losses": 2, "ties": 1}));
+
+    // with innings of their own it is 27 times the earned runs over the outs, and the lower one leads
+    let mut body = baseball();
+    body["base"][1]["totals"]["era"] = json!(4.5);
+    body["base"][1]["raw"]["er"] = json!(15.0);
+    body["base"][1]["raw"]["outs"] = json!(90.0);
+    let req: MatchupRequest = serde_json::from_value(body).unwrap();
+    let a = serde_json::to_value(answer(&req, None).unwrap()).unwrap();
+    assert_eq!(rows(&a)["era"], (fantasy::round(27.0 * 18.0 / 138.0, 4), fantasy::round(27.0 * 18.0 / 138.0, 4), 4.5));
+    assert_eq!(a["categories"]["before"], json!({"wins": 2, "losses": 2, "ties": 0}));
+}
+
+#[test]
+fn a_rate_is_counted_per_a_number_above_nothing() {
+    for (field, bad) in [("per", json!(0.0)), ("per", json!(-27.0)), ("numerator", Value::Null)] {
+        let mut body = baseball();
+        body["categories"][2][field] = bad;
+        let req: MatchupRequest = serde_json::from_value(body).unwrap();
+        assert_eq!(answer(&req, None).unwrap_err().code, BAD);
+    }
+}
+
 // ------------------------------------------------------------------ with an engine
 
 struct Engine {
@@ -190,8 +254,8 @@ impl Source for Engine {
         Box::new(Weighed { engine: self, weights: Weights::of(scoring) })
     }
 
-    fn pool(&self) -> Vec<StatLine> {
-        self.players.values().map(|p| stat_line(&p.1)).collect()
+    fn pools(&self) -> Vec<Vec<StatLine>> {
+        vec![self.players.values().map(|p| stat_line(&p.1)).collect()]
     }
 
     fn line_on(&self, player_id: i64, _day: NaiveDate) -> Option<NightLine> {

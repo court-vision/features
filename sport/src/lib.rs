@@ -3,7 +3,8 @@
 //! The fantasy crate seats lineups, plans pickups, finds trades and plays a season out for any sport:
 //! it asks what a player is worth on a day under a league's scoring and how likely he is to play it,
 //! never what the stats behind that are. A sport answers by implementing [`Source`]. Basketball's is
-//! `basketball/`, over the pricing engine; football's is `football/`.
+//! `basketball/`, over the pricing engine; football's is `football/`. Baseball has none yet: its leagues
+//! read, and nobody in them is priced.
 //!
 //! **A day is a lineup.** Everything is filed under the day a lineup is set for. In basketball that is
 //! a calendar day. In football a lineup covers a week, so a week is one lineup day, filed under the
@@ -25,6 +26,7 @@ use serde::{Deserialize, Serialize};
 
 pub mod normal;
 pub mod slots;
+pub mod spread;
 
 /// The sports a league can play. A request that names none is basketball's, as every request was
 /// before there was a second one.
@@ -34,6 +36,9 @@ pub enum Sport {
     #[default]
     Nba,
     Nfl,
+    /// An answer names it only to a caller that asked about baseball, so nobody meets the word first.
+    #[schemars(extend("x-readers-first" = true))]
+    Mlb,
 }
 
 impl Sport {
@@ -42,6 +47,7 @@ impl Sport {
         match self {
             Sport::Nba => "nba",
             Sport::Nfl => "nfl",
+            Sport::Mlb => "mlb",
         }
     }
 
@@ -61,17 +67,21 @@ impl Sport {
         from.checked_add_signed(days)
     }
 
-    /// How many minutes each of a game's four quarters lasts.
-    pub fn quarter_minutes(self) -> f64 {
+    /// How many periods a game has, and how many minutes each lasts. An inning has no clock: it counts
+    /// as one, and nobody says how much of it is left.
+    pub fn periods(self) -> (i64, f64) {
         match self {
-            Sport::Nba => 12.0,
-            Sport::Nfl => 15.0,
+            Sport::Nba => (4, 12.0),
+            Sport::Nfl => (4, 15.0),
+            Sport::Mlb => (9, 1.0),
         }
     }
 
     /// How far its scores stray from what they are projected at. Basketball's are the prototype's, not
     /// calibrated yet. Football's are what 2019 to 2026 came to, on lineups shared out by projection
     /// and kept for six weeks (`football::fit`): a week projected at 115 lands within about 20 points of it.
+    /// Baseball's week is what `spread` was measured on, in the points of ESPN's default league; how far
+    /// off a roster is for a season is a guess, until there are projections of ours to hold it against.
     pub fn noise(self) -> Noise {
         match self {
             Sport::Nba => Noise {
@@ -81,6 +91,10 @@ impl Sport {
             Sport::Nfl => Noise {
                 week: 0.17,
                 team: 0.09,
+            },
+            Sport::Mlb => Noise {
+                week: 0.17,
+                team: 0.04,
             },
         }
     }
@@ -96,8 +110,9 @@ pub struct Scoring {
     /// Weights that hold for one position in place of `weights`' own (a league that pays tight ends
     /// more for a catch, or only defenses for a sack), by the sport's position name.
     pub position_weights: PositionWeights,
-    /// Added to every player's value: where a category league's value starts (0 in a points league).
-    pub offset: f64,
+    /// Added to a player's value: where a category league's starts, for each kind of player the sport has
+    /// (`Source::pools`). Empty in a points league, whose value starts at nothing.
+    pub offsets: Vec<f64>,
 }
 
 impl Scoring {
@@ -117,6 +132,11 @@ impl Scoring {
             .or_else(|| self.weights.get(stat))
             .copied()
             .unwrap_or(0.0)
+    }
+
+    /// Where the value of a player of a kind starts, by its place in `Source::pools`.
+    pub fn offset(&self, kind: usize) -> f64 {
+        self.offsets.get(kind).copied().unwrap_or(0.0)
     }
 }
 
@@ -168,9 +188,12 @@ pub trait Source {
     /// Its players priced under one league's scoring. A weight on a stat it doesn't know counts for
     /// nothing: whoever has to refuse one asks `stats` first.
     fn pricer(&self, scoring: &Scoring) -> Box<dyn Pricer + '_>;
-    /// Every player it projects, at his line per game played: the pool a category league's value is
-    /// z-scored over. Empty where the sport has no category leagues.
-    fn pool(&self) -> Vec<StatLine> {
+    /// Every player it projects, at his line per game played: the pools a category league's value is
+    /// z-scored over, one for each kind of player that is only measured against his own: baseball's
+    /// hitters and pitchers. Their stats have no name in common, and a line holds those of its kind, so
+    /// one who does both is in both with half of what he does. Empty where the sport has no category
+    /// leagues.
+    fn pools(&self) -> Vec<Vec<StatLine>> {
         Vec::new()
     }
     /// What he is expected to record on a day (one of his team's); None when it doesn't project him.
@@ -213,7 +236,7 @@ mod tests {
         // Monday night's game is still in the week that opened on Tuesday.
         assert_eq!(Sport::Nfl.periods_between(first, on("2026-12-28")), 0);
         assert_eq!(Sport::Nfl.periods_between(first, on("2026-12-21")), -1);
-        for sport in [Sport::Nba, Sport::Nfl] {
+        for sport in [Sport::Nba, Sport::Nfl, Sport::Mlb] {
             let n = sport.periods_between(first, next);
             assert_eq!(sport.period_after(first, n), Some(next));
         }
@@ -230,6 +253,10 @@ mod tests {
         assert_eq!(
             serde_json::to_string(&Sport::Nba).unwrap(),
             format!("\"{}\"", Sport::Nba.key())
+        );
+        assert_eq!(
+            serde_json::to_string(&Sport::Mlb).unwrap(),
+            format!("\"{}\"", Sport::Mlb.key())
         );
     }
 }

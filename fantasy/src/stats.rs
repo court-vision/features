@@ -34,7 +34,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::scoring::{CATEGORY_VALUE_OFFSET, CATEGORY_VALUE_SCALE, DEGENERATE_SD};
-use crate::valuation::{clean, fmean, pvariance, Category, StatLine, LINE_FIELDS};
+use crate::valuation::{clean, fmean, not_plain, pvariance, Category, StatLine, LINE_FIELDS};
 use crate::{round, Refused};
 
 const BAD: &str = "STATS_BAD_REQUEST";
@@ -163,6 +163,9 @@ fn check(req: &StatsRequest) -> Result<(), Refused> {
             (None, None) => vec![&c.key],
             _ => return Err(bad(format!("{:?} needs both makes and attempts", c.key))),
         };
+        if let Some(why) = not_plain(c) {
+            return Err(bad(why));
+        }
         if let Some(part) = parts.iter().find(|k| !LINE_FIELDS.contains(*k)) {
             return Err(bad(format!("no stat line carries {part:?} ({:?})", c.key)));
         }

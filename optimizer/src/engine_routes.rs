@@ -197,13 +197,12 @@ pub async fn rerun(State(config): State<Config>, OrNone(req): OrNone<RerunReques
     let mut kinds: Vec<&str> = req.events.iter().filter_map(|e| e.kind.as_deref()).collect();
     kinds.sort_unstable();
     kinds.dedup();
-    if req.sport == Sport::Nfl {
-        return rerun_football(&config, events, &kinds).await;
+    match req.sport {
+        Sport::Nba => {}
+        Sport::Nfl => return rerun_football(&config, events, &kinds).await,
+        Sport::Mlb => return Ok(Json(nothing("baseball has no prices yet", events))),
     }
-    let Some(engine) = config.engine.as_ref() else {
-        let skipped = Some("engine off");
-        return Ok(Json(RerunAnswer { new_prices: false, skipped, refreshed: None, state: None, events, ms: None }));
-    };
+    let Some(engine) = config.engine.as_ref() else { return Ok(Json(nothing("engine off", events))) };
     let started = Instant::now();
     let done = engine.refresh().await;
     // a rebuild reads every table again, and frees most of what it read
@@ -223,17 +222,14 @@ pub async fn rerun(State(config): State<Config>, OrNone(req): OrNone<RerunReques
     Ok(Json(RerunAnswer { new_prices, skipped: None, refreshed: Some(done), state, events, ms: Some(ms) }))
 }
 
+/// The answer of a rerun that had nothing to build, and why.
+fn nothing(skipped: &'static str, events: usize) -> RerunAnswer {
+    RerunAnswer { new_prices: false, skipped: Some(skipped), refreshed: None, state: None, events, ms: None }
+}
+
 /// The same for football, whose build has no stored morning to be held against.
 async fn rerun_football(config: &Config, events: usize, kinds: &[&str]) -> Answer<RerunAnswer> {
-    let nothing = |skipped| RerunAnswer {
-        new_prices: false,
-        skipped: Some(skipped),
-        refreshed: None,
-        state: None,
-        events,
-        ms: None,
-    };
-    let Some(football) = config.football.as_ref() else { return Ok(Json(nothing("engine off"))) };
+    let Some(football) = config.football.as_ref() else { return Ok(Json(nothing("engine off", events))) };
     let started = Instant::now();
     let done: Result<_, String> = football.refresh().await;
     give_back();
@@ -241,7 +237,7 @@ async fn rerun_football(config: &Config, events: usize, kinds: &[&str]) -> Answe
     let ms = started.elapsed().as_secs_f64() * 1000.0;
     tracing::info!(event = "football_rerun_request", events, kinds = ?kinds, refreshed = ?done, ms);
     if done == football::service::Refreshed::NoSeason {
-        return Ok(Json(nothing("no season in the tables yet")));
+        return Ok(Json(nothing("no season in the tables yet", events)));
     }
     let state = football.current().map(|s| StateRef {
         version: s.version,

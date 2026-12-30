@@ -359,11 +359,11 @@ fn a_league_reads_it_as_it_reads_any_sport() {
     let football = Football { state: &state };
     assert_eq!(football.known_from(), day("2026-10-06"));
     assert_eq!(football.teams(), vec!["BUF", "DET", "KC", "SF"]);
-    assert!(football.team_nights("nobody").is_empty() && football.pool().is_empty());
+    assert!(football.team_nights("nobody").is_empty() && football.pools().is_empty());
     let scoring = |rec: f64, te: f64| Scoring {
         weights: [("rec".to_string(), rec), ("rec_yds".to_string(), 0.1), ("rush_yds".to_string(), 0.1)].into(),
         position_weights: [("TE".to_string(), [("rec".to_string(), te)].into())].into(),
-        offset: 0.0,
+        offsets: Vec::new(),
     };
     let value = |scoring: &Scoring, player: i64| {
         let pricer = football.pricer(scoring);

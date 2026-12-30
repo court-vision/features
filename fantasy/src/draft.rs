@@ -632,6 +632,7 @@ pub(crate) fn build_pool(
             higher_is_better: c.higher_is_better,
             numerator: c.numerator.clone(),
             denominator: c.denominator.clone(),
+            ..Category::count("", true)
         })
         .collect();
     check_categories(&categories).map_err(|e| bad(e.message))?;
