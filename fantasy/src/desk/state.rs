@@ -319,9 +319,12 @@ impl<'a> Desk<'a> {
         self.finish(Version { staging: &staging, ..self.version(held) }).week
     }
 
-    /// A free agent as the grid seats him: made now, he counts from the day an add made now does.
+    /// A free agent as the grid seats him: made now, he counts from the day an add made now does, and never
+    /// before the player he replaces can leave.
     pub fn coming(&self, fa: &FreeAgent, drop: Option<i64>, from: Option<usize>) -> Incoming {
-        let from = from.or(self.adds_from);
+        let stays = drop.is_some_and(|id| self.locked_in().contains(&id));
+        let free = self.today.filter(|_| stays).map(|today| today + 1);
+        let from = from.or(self.adds_from).max(free);
         let games = self.facts.schedules.get(&fa.team).map(Vec::as_slice).unwrap_or_default();
         incoming(fa.on_grid(self.source.sport, &self.source.days, games, from), drop, from)
     }

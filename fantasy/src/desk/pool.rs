@@ -49,7 +49,7 @@ pub enum PoolAsk {
     Day { day: usize },
     /// Everyone he could replace, from the day his add counts. `day` when the list is one day's.
     Drops { player: i64, day: Option<usize>, from: Option<usize> },
-    /// Everyone who could take a roster player's place from a day on. No row has a `best` while he can't leave.
+    /// Everyone who could take a roster player's place from a day on.
     Replace { player: i64, from: Option<usize> },
 }
 
@@ -131,10 +131,7 @@ pub fn answer(req: &PoolRequest) -> Result<PoolAnswer, Refused> {
         PoolAsk::Replace { player, from } => {
             let pool = req.pool.iter().take(REPLACING);
             let from_day = from.or(desk.adds_from);
-            // Nobody takes the place of a player who is locked in it: there is no week to show.
-            let stays = from.or(desk.today) == desk.today && desk.locked_in().contains(&player);
-            let gain = |fa: &FreeAgent| (!stays).then(|| gain(fa, Some(player), from));
-            out.rows = pool.map(|fa| row(fa, None, from_day, gain(fa))).collect();
+            out.rows = pool.map(|fa| row(fa, None, from_day, Some(gain(fa, Some(player), from)))).collect();
             sort_rows(&mut out.rows, None);
         }
     }

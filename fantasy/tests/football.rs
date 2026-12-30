@@ -721,6 +721,7 @@ fn a_weeks_games_say_the_day_each_is_on() {
 
 #[test]
 fn nobody_whose_game_has_begun_is_given_up_for_a_free_agent() {
+    use fantasy::desk::choices::AddPick;
     use fantasy::desk::pool::{self, PoolAsk, PoolRequest};
     // Sunday evening: the kicker and the defense, the two that score least, have played.
     let mut players = roster();
@@ -740,10 +741,17 @@ fn nobody_whose_game_has_begun_is_given_up_for_a_free_agent() {
     let offered: Vec<i64> = answer.drops.iter().filter_map(|gain| gain.drop).collect();
     assert!(!offered.is_empty() && !offered.contains(&8) && !offered.contains(&9), "{offered:?}");
 
-    // Asked for by name, whoever has played gets no gain shown either; whoever hasn't does.
-    for (player, can_leave) in [(8, false), (9, false), (offered[0], true)] {
+    // Nor does it gain anything where he is named: by the list of who could replace him, or by a pickup staged
+    // before his game began.
+    let week = |answer: &pool::PoolAnswer| answer.rows[0].best.as_ref().map(|gain| gain.week);
+    for (player, stays) in [(8, true), (9, true), (offered[0], false)] {
         req.ask = PoolAsk::Replace { player, from: None };
-        let rows = pool::answer(&req).expect("an answer").rows;
-        assert_eq!(rows.iter().map(|row| row.best.is_some()).collect::<Vec<_>>(), [can_leave], "{player}");
+        let gain = week(&pool::answer(&req).expect("an answer")).expect("a gain");
+        assert_eq!(gain == 0.0, stays, "{player}: {gain}");
     }
+    req.ask = PoolAsk::Drops { player: 90, day: None, from: None };
+    req.choices.add = Some(AddPick { player: 90, drop: Some(8), from: None, took: None });
+    let drops = pool::answer(&req).expect("an answer").drops;
+    let staged = drops.iter().find(|gain| gain.drop == Some(8)).expect("the one picked");
+    assert_eq!(staged.week, 0.0);
 }
