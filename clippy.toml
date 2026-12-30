@@ -1,0 +1,6 @@
+# What no crate here may do, unless the line says why (`#[expect(clippy::disallowed_methods, reason = "...")]`).
+disallowed-methods = [
+    # The login may do everything. A connection takes the role `features`, which reads the facts and nothing else:
+    # parse DATABASE_URL into a `tokio_postgres::Config`, and `.options("-c role=features")` before it connects.
+    { path = "tokio_postgres::connect", reason = "it signs in as the owner of every table: open a Config with `-c role=features` (engine/src/service.rs)" },
+]

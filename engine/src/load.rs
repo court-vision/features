@@ -59,8 +59,12 @@ pub(crate) const FIXED: [(&str, f64); 4] =
 /// A read that failed, or a row that can't be read.
 pub type LoadError = String;
 
+/// What Postgres itself said is the error's source: on its own the error only reads "db error".
 pub(crate) fn db(e: tokio_postgres::Error) -> LoadError {
-    format!("database: {e}")
+    match std::error::Error::source(&e) {
+        Some(said) => format!("database: {e}: {said}"),
+        None => format!("database: {e}"),
+    }
 }
 
 /// The stat columns, none as 0.

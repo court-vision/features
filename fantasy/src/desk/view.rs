@@ -22,7 +22,7 @@ use super::state::{anchor, Desk, DeskFacts};
 use super::today::stage_all;
 use crate::adds::{matchup_adds, MatchupAdds};
 use crate::lineup_rules::{can_occupy, occupants, slot_capacity, stage_moves, validate, Role};
-use crate::pickup_timing::{first_tip, pickup_timing, Leaving};
+use crate::pickup_timing::{first_tip, pickup_timing};
 use crate::roster_rules::{add_refusal, unstage_from, write_blocked, Add, Named};
 use crate::week::board::{slot_of, LineupState, Staged};
 use crate::week::facts::Facts;
@@ -454,12 +454,7 @@ fn staged_add(desk: &Desk) -> Option<TrayAdd> {
 
     let days = &desk.source.days;
     let lands = pick.from.or(desk.adds_from);
-    let timing = pick.from.map(|day| {
-        let dows: Vec<String> = days.iter().map(|d| d.dow.clone()).collect();
-        let plays: Vec<bool> = leaving.map(|p| p.games.iter().map(Option::is_some).collect()).unwrap_or_default();
-        let leaving = leaving.map(|p| Leaving { name: &p.name, plays: &plays });
-        pickup_timing(&dows, day, leaving.as_ref(), desk.source.today_index, desk.adds_from)
-    });
+    let timing = pick.from.map(|day| pickup_timing(days, &desk.boards, day, desk.source.today_index, desk.adds_from));
     let gain = |from: Option<usize>| add_gain(desk, fa, pick.drop, from);
     let mut later: Vec<usize> =
         fa.game_days.iter().copied().filter(|&d| schedulable(desk, d)).chain(pick.from).collect();

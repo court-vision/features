@@ -70,8 +70,12 @@ fn the_desk_matches_the_browsers() {
                     }
                 }
             }
+            let mut want = c.view;
+            for staged in want["tray"].as_array_mut().into_iter().flatten() {
+                answers::goes_at_the_tip(staged.pointer_mut("/add/timing"));
+            }
             let mut out = Vec::new();
-            answers::diff("", &c.view, &got, &mut out);
+            answers::diff("", &want, &got, &mut out);
             out
         }),
     );

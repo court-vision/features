@@ -499,7 +499,7 @@ with no position (so his minutes count as before). The lift is `position_lift` i
 
 | Setting | |
 |---|---|
-| `DATABASE_URL` | Postgres, read only, over the private network. Unset: the engine is off, its reads answer 503 and `/v1/rerun` answers 200 with nothing done |
+| `DATABASE_URL` | Postgres, over the private network. The engine works in the role `features` there, which may read the `nba` schema and nothing else (migration 0102 in the backend). Unset: the engine is off, its reads answer 503 and `/v1/rerun` answers 200 with nothing done |
 | `ENGINE_ANALYST_LIVE` | Whether the analyst's notes are read, as the data platform's `ANALYST_LIVE` (default true) |
 
 | Route (Bearer `FEATURES_TOKEN`) | |
@@ -579,20 +579,17 @@ How each number was fitted the first time is in the `_fit` blocks of the coeffic
 data platform's history: `fits/` and `scripts/fit_live_projection.py` as of commit `8b4fa50`. Now
 `engine/src/fit/` fits them all.
 
-The Postgres reads have their own check, against a local database the data platform fills with one of
-these seasons and stores a morning in. Its script does that the way the morning's run does, by asking an
-engine for it, so a server has to run on the same database. It refuses any database that is not on
-localhost:
+The Postgres reads have their own check, on the tables that the backend's migrations make. The data platform's script fills
+them with one of these seasons and stores a morning in them, the way the morning's run does, by asking an engine for it. One
+script does it all, on an empty database on localhost, with the Python of the data platform's `.venv`:
 
 ```bash
-createdb cv_engine                      # then the backend's migrations, on it
-export DATABASE_URL=postgresql://postgres@localhost:5432/cv_engine FEATURES_TOKEN=local
-PORT=8080 cargo run --release --manifest-path optimizer/Cargo.toml     # leave it running
-cd ../data-platform && FEATURES_SERVER_ENDPOINT=http://localhost:8080 \
-  python scripts/engine_db_check.py ../features/engine/tests/corpus
-cd ../features/engine && ENGINE_TEST_DATABASE_URL=$DATABASE_URL \
-  cargo test --release --test postgres -- --ignored --nocapture
+createdb cv_engine
+DATABASE_URL=postgresql://postgres@localhost:5432/cv_engine engine/tests/on_the_real_tables.sh ../backend ../data-platform
 ```
+
+CI runs it when the engine changes (`.github/workflows/engine-tables.yml`), and the backend runs that workflow when a migration
+does.
 
 ### A game's win chance (`engine/src/game_chance.rs`)
 
