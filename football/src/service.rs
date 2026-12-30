@@ -127,9 +127,13 @@ impl Pricing {
     }
 }
 
+/// A connection that may read the facts and nothing else: Postgres refuses the rest (the backend's migrations 0102, which
+/// makes the role, and 0115).
 async fn connect(database_url: &str) -> Result<Client, String> {
-    let (client, connection) =
-        tokio_postgres::connect(database_url, NoTls).await.map_err(|e| format!("database unreachable: {e}"))?;
+    let mut config: tokio_postgres::Config =
+        database_url.parse().map_err(|e| format!("DATABASE_URL can't be read: {e}"))?;
+    let connecting = config.options("-c role=features").connect(NoTls).await;
+    let (client, connection) = connecting.map_err(|e| format!("database unreachable: {e}"))?;
     tokio::spawn(async move {
         if let Err(e) = connection.await {
             tracing::warn!(event = "football_db_connection_lost", error = %e);
