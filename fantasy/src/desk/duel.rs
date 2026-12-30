@@ -361,7 +361,7 @@ fn points_stats(sport: Sport) -> Vec<MatchupCategory> {
     let stat = |&(key, label): &(&str, &str)| MatchupCategory {
         key: key.to_string(),
         label: label.to_string(),
-        higher_is_better: !["tov", "pass_int", "fum_lost"].contains(&key),
+        higher_is_better: !["tov", "pass_int", "fum_lost", "er", "p_h"].contains(&key),
         is_rate: key.ends_with("_pct"),
     };
     let stats: &[(&str, &str)] = match sport {
@@ -386,6 +386,17 @@ fn points_stats(sport: Sport) -> Vec<MatchupCategory> {
             ("rec_td", "REC TD"),
             ("pass_int", "INT"),
             ("fum_lost", "FUM"),
+        ],
+        Sport::Mlb => &[
+            ("r", "R"),
+            ("tb", "TB"),
+            ("rbi", "RBI"),
+            ("bb", "BB"),
+            ("sb", "SB"),
+            ("outs", "OUTS"),
+            ("k", "K"),
+            ("er", "ER"),
+            ("p_h", "HA"),
         ],
     };
     stats.iter().map(stat).collect()

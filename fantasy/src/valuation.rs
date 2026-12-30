@@ -123,29 +123,91 @@ pub struct Category {
     pub numerator: Option<String>,
     #[serde(default)]
     pub denominator: Option<String>,
+    /// What a rate is counted per: 27 for an ERA, which is the earned runs of 27 outs. 1 when it isn't
+    /// said.
+    #[serde(default = "one", skip_serializing_if = "is_one")]
+    pub per: f64,
+    /// A second rate that is added to it: slugging, where the first is on-base and the category OPS.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plus: Option<Ratio>,
+}
+
+/// One stat over another, `per` times.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Ratio {
+    pub numerator: String,
+    pub denominator: String,
+    #[serde(default = "one", skip_serializing_if = "is_one")]
+    pub per: f64,
+}
+
+/// One of the ratios a rate is the sum of.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Part<'a> {
+    pub numerator: &'a str,
+    pub denominator: &'a str,
+    pub per: f64,
 }
 
 fn yes() -> bool {
     true
 }
 
+pub(crate) fn one() -> f64 {
+    1.0
+}
+
+pub(crate) fn is_one(per: &f64) -> bool {
+    *per == 1.0
+}
+
 impl Category {
+    /// A counting category.
+    pub fn count(key: &str, higher_is_better: bool) -> Category {
+        Category { key: key.into(), higher_is_better, numerator: None, denominator: None, per: 1.0, plus: None }
+    }
+
+    /// A rate: `per` times one stat over another.
+    pub fn rate(key: &str, higher_is_better: bool, numerator: &str, denominator: &str, per: f64) -> Category {
+        let (numerator, denominator) = (Some(numerator.into()), Some(denominator.into()));
+        Category { numerator, denominator, per, ..Category::count(key, higher_is_better) }
+    }
+
     pub fn is_rate(&self) -> bool {
         self.numerator.is_some() && self.denominator.is_some()
     }
 
+    /// The ratios a rate is the sum of: one for most, two for OPS. None for a counting category.
+    pub fn parts(&self) -> impl Iterator<Item = Part<'_>> {
+        let own = match (&self.numerator, &self.denominator) {
+            (Some(numerator), Some(denominator)) => Some(Part { numerator, denominator, per: self.per }),
+            _ => None,
+        };
+        let plus = self.plus.as_ref().filter(|_| own.is_some());
+        let plus = plus.map(|r| Part { numerator: &r.numerator, denominator: &r.denominator, per: r.per });
+        own.into_iter().chain(plus)
+    }
+
+    /// A rate off the counts `of` gives by key; None while one of its ratios has nothing to divide by.
+    pub fn rate_of(&self, of: impl Fn(&str) -> f64) -> Option<f64> {
+        let mut sum = None;
+        for part in self.parts() {
+            let den = of(part.denominator);
+            if den == 0.0 {
+                return None;
+            }
+            let ratio = part.per * of(part.numerator) / den;
+            sum = Some(sum.map_or(ratio, |s: f64| s + ratio));
+        }
+        sum
+    }
+
     /// The category's value on a line: the stat, or makes over attempts (0 with no attempts).
     pub fn on(&self, line: &StatLine) -> f64 {
-        match (&self.numerator, &self.denominator) {
-            (Some(n), Some(d)) => {
-                let den = line.get(d);
-                if den != 0.0 {
-                    line.get(n) / den
-                } else {
-                    0.0
-                }
-            }
-            _ => line.get(&self.key),
+        if self.is_rate() {
+            self.rate_of(|key| line.get(key)).unwrap_or(0.0)
+        } else {
+            line.get(&self.key)
         }
     }
 
@@ -168,14 +230,27 @@ pub fn check_weights(weights: &Weights) -> Result<(), Refused> {
     Ok(())
 }
 
+/// What is wrong with a category however a league scores: a rate needs both its makes and its attempts,
+/// and what it is counted per is a number above 0.
+pub(crate) fn malformed(c: &Category) -> Option<String> {
+    if c.numerator.is_some() != c.denominator.is_some() || (c.plus.is_some() && !c.is_rate()) {
+        return Some(format!("{:?} needs both makes and attempts", c.key));
+    }
+    let per = [Some(c.per), c.plus.as_ref().map(|r| r.per)];
+    if per.into_iter().flatten().any(|per| !per.is_finite() || per <= 0.0) {
+        return Some(format!("{:?} is counted per a number above 0", c.key));
+    }
+    None
+}
+
 /// Refuse a category a line can't make.
 pub fn check_categories(categories: &[Category]) -> Result<(), Refused> {
     for c in categories {
-        let parts: Vec<&str> = match (&c.numerator, &c.denominator) {
-            (Some(n), Some(d)) => vec![n, d],
-            (None, None) => vec![&c.key],
-            _ => return Err(Refused::new("BOARD_BAD_REQUEST", format!("{:?} needs both makes and attempts", c.key))),
-        };
+        if let Some(why) = malformed(c) {
+            return Err(Refused::new("BOARD_BAD_REQUEST", why));
+        }
+        let parts: Vec<&str> =
+            if c.is_rate() { c.parts().flat_map(|p| [p.numerator, p.denominator]).collect() } else { vec![&c.key] };
         if let Some(bad) = parts.iter().find(|k| field(k).is_none()) {
             return Err(Refused::new("BOARD_BAD_REQUEST", format!("no stat line carries {bad:?} ({:?})", c.key)));
         }

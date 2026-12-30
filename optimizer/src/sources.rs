@@ -43,6 +43,7 @@ impl Model {
                     format!("football has no prices: {why}")
                 })
             }
+            Sport::Mlb => Err("baseball has no prices yet".into()),
         }
     }
 

@@ -25,10 +25,11 @@ impl Sport {
     }
 
     /// The starting slot any player can fill: basketball's UT. Football has none: no kicker plays FLEX.
+    /// Nor has baseball: no pitcher plays UTIL.
     pub fn anyones_slot(self) -> Option<i64> {
         match self {
             Sport::Nba => Some(self.slots().flex()),
-            Sport::Nfl => None,
+            Sport::Nfl | Sport::Mlb => None,
         }
     }
 
@@ -42,8 +43,8 @@ impl Sport {
     }
 
     /// The lineup a league is taken to have when nobody has read its own: each slot's id and how many
-    /// of it. Basketball's is ten spots anyone can fill, with nothing said of the bench. Football's is
-    /// ESPN's usual one.
+    /// of it. Basketball's is ten spots anyone can fill, with nothing said of the bench. Football's and
+    /// baseball's are ESPN's usual ones.
     pub fn usual_lineup(self) -> Vec<(i64, i64)> {
         let usual: &[(&str, i64)] = match self {
             Sport::Nba => &[("UT", 10)],
@@ -57,6 +58,18 @@ impl Sport {
                 ("K", 1),
                 ("BE", 7),
                 ("IR", 1),
+            ],
+            Sport::Mlb => &[
+                ("C", 1),
+                ("1B", 1),
+                ("2B", 1),
+                ("3B", 1),
+                ("SS", 1),
+                ("OF", 3),
+                ("UTIL", 1),
+                ("P", 7),
+                ("BE", 3),
+                ("IR", 3),
             ],
         };
         let slots = self.slots();
@@ -77,11 +90,23 @@ impl Sport {
                 group(Some("forwards"), vec!["SF", "PF"]),
                 group(Some("centers"), vec!["C"]),
             ],
-            Sport::Nfl => {
+            Sport::Nfl | Sport::Mlb => {
                 let own = self.slots().positions().iter();
                 own.map(|p| group(None, vec![p.as_str()])).collect()
             }
         }
+    }
+
+    /// Whether one of its stats is a rate; None for one it doesn't have.
+    pub fn is_rate(self, stat: &str) -> Option<bool> {
+        let own = self.table().stats.iter().find(|s| s.key == stat);
+        own.map(|s| s.is_rate)
+    }
+
+    /// Its stats that are rates.
+    pub fn rates(self) -> impl Iterator<Item = &'static str> {
+        let stats = self.table().stats.iter();
+        stats.filter(|s| s.is_rate).map(|s| s.key.as_str())
     }
 
     fn table(self) -> &'static Table {
@@ -91,6 +116,7 @@ impl Sport {
         match self {
             Sport::Nba => &tables.nba,
             Sport::Nfl => &tables.nfl,
+            Sport::Mlb => &tables.mlb,
         }
     }
 }
@@ -100,14 +126,22 @@ impl Sport {
 struct Tables {
     nba: Table,
     nfl: Table,
+    mlb: Table,
 }
 
 /// What `sports.json` says of a sport, the parts read here.
 #[derive(Deserialize)]
 struct Table {
     lineup_period: LineupPeriod,
+    stats: Vec<Stat>,
     #[serde(flatten)]
     slots: Slots,
+}
+
+#[derive(Deserialize)]
+struct Stat {
+    key: String,
+    is_rate: bool,
 }
 
 /// How long one lineup stands.
@@ -303,6 +337,24 @@ mod tests {
     }
 
     #[test]
+    fn baseballs_slots_go_from_a_position_to_the_wider_ones_that_take_it() {
+        let slots = Sport::Mlb.slots();
+        assert_eq!((slots.flex(), slots.bench(), slots.ir()), (12, 16, 17));
+        let names: Vec<String> = slots.order().iter().map(|&id| slots.name(id)).collect();
+        let espns = [
+            "C", "1B", "2B", "3B", "SS", "2B/SS", "1B/3B", "IF", "OF", "LF", "CF", "RF", "DH",
+            "UTIL", "SP", "RP", "P", "BE", "IR",
+        ];
+        assert_eq!(names, espns);
+        assert!(slots.is_position("SP") && !slots.is_position("P"));
+        assert_eq!(Sport::Mlb.anyones_slot(), None);
+        let usual = Sport::Mlb.usual_lineup();
+        let starters = usual.iter().filter(|(id, _)| slots.is_active(*id));
+        assert_eq!(starters.map(|(_, count)| count).sum::<i64>(), 16);
+        assert_eq!(usual.len(), 10, "every name is one of its slots");
+    }
+
+    #[test]
     fn a_slot_nobody_is_moved_in_or_out_of_has_no_name_and_no_place() {
         for (sport, ids) in [(Sport::Nba, vec![14, 15]), (Sport::Nfl, vec![22, 24, 25])] {
             let slots = sport.slots();
@@ -328,7 +380,7 @@ mod tests {
 
     #[test]
     fn every_position_is_in_one_group() {
-        for sport in [Sport::Nba, Sport::Nfl] {
+        for sport in [Sport::Nba, Sport::Nfl, Sport::Mlb] {
             let grouped: Vec<&str> = sport
                 .position_groups()
                 .into_iter()

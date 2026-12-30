@@ -337,6 +337,11 @@ fn wider_slots(sport: Sport, position: &str) -> &'static [&'static str] {
         (Sport::Nfl, "DT" | "DE") => &["DL", "DP"],
         (Sport::Nfl, "CB" | "S") => &["DB", "DP"],
         (Sport::Nfl, "LB") => &["DP"],
+        (Sport::Mlb, "1B" | "3B") => &["1B/3B", "IF", "UTIL"],
+        (Sport::Mlb, "2B" | "SS") => &["2B/SS", "IF", "UTIL"],
+        (Sport::Mlb, "LF" | "CF" | "RF") => &["OF", "UTIL"],
+        (Sport::Mlb, "C" | "DH" | "OF") => &["UTIL"],
+        (Sport::Mlb, "SP" | "RP") => &["P"],
         _ => &[],
     }
 }
@@ -444,13 +449,13 @@ fn js_number(s: &str) -> f64 {
 }
 
 /// "PT04M12.00S" / "4:12" with the period -> ("Q3 4:12", the share of the game left). A quarter with no
-/// clock is taken as half over.
+/// clock is taken as half over, and so is an inning, which never has one.
 pub fn live_clock(sport: Sport, period: Option<i64>, clock: Option<&str>) -> (String, f64) {
-    let quarter_minutes = sport.quarter_minutes();
-    let game_minutes = 4.0 * quarter_minutes;
+    let (periods, period_minutes) = sport.periods();
+    let game_minutes = periods as f64 * period_minutes;
     let q = period.unwrap_or(1);
     let clock = clock.unwrap_or("");
-    let mut minutes = quarter_minutes / 2.0;
+    let mut minutes = period_minutes / 2.0;
     let mut label = String::new();
     if let Some((m, s)) = iso_clock(clock) {
         minutes = js_number(m) + js_number(s) / 60.0;
@@ -459,14 +464,16 @@ pub fn live_clock(sport: Sport, period: Option<i64>, clock: Option<&str>) -> (St
         minutes = js_number(m) + js_number(s) / 60.0;
         label = format!("{}:{}", js_number(m), s);
     }
-    let quarter = if q > 4 {
-        format!("OT{}", if q - 4 > 1 { (q - 4).to_string() } else { String::new() })
+    let named = if sport == Sport::Mlb {
+        format!("INN {q}")
+    } else if q > periods {
+        format!("OT{}", if q - periods > 1 { (q - periods).to_string() } else { String::new() })
     } else {
         format!("Q{q}")
     };
-    let quarters_left = (4 - q).max(0) as f64;
-    let left = (quarters_left * quarter_minutes + minutes) / game_minutes;
-    let label = if label.is_empty() { quarter } else { format!("{quarter} {label}") };
+    let periods_left = (periods - q).max(0) as f64;
+    let left = (periods_left * period_minutes + minutes) / game_minutes;
+    let label = if label.is_empty() { named } else { format!("{named} {label}") };
     (label, left.clamp(0.0, 1.0))
 }
 
@@ -1117,6 +1124,15 @@ mod tests {
     }
 
     #[test]
+    fn an_inning_has_no_clock() {
+        let clock = |period| live_clock(Sport::Mlb, period, None);
+        assert_eq!(clock(Some(1)), ("INN 1".to_string(), 8.5 / 9.0));
+        assert_eq!(clock(Some(9)), ("INN 9".to_string(), 0.5 / 9.0));
+        // extra innings are always about to end
+        assert_eq!(clock(Some(11)), ("INN 11".to_string(), 0.5 / 9.0));
+    }
+
+    #[test]
     fn a_football_quarter_is_fifteen_minutes() {
         let clock = |period, clock| live_clock(Sport::Nfl, period, clock);
         assert_eq!(clock(Some(1), Some("15:00")), ("Q1 15:00".to_string(), 1.0));
@@ -1174,6 +1190,22 @@ mod tests {
         assert_eq!(slots(&["K"]), vec![17]);
         assert_eq!(slots(&listed_positions(Sport::Nfl, "D/ST")), vec![16]);
         assert_eq!(slots(&listed_positions(Sport::Nfl, "RB, WR")), vec![2, 3, 4, 5, 7, 23]);
+    }
+
+    #[test]
+    fn baseballs_positions_name_the_slots_espn_gives_them() {
+        let slots = |names: &[&str]| slots_from_positions(Sport::Mlb, names);
+        assert_eq!(slots(&["C"]), vec![0, 12]);
+        assert_eq!(slots(&["1B"]), vec![1, 7, 12, 19]);
+        assert_eq!(slots(&["SS"]), vec![4, 6, 12, 19]);
+        assert_eq!(slots(&["CF"]), vec![5, 9, 12]);
+        assert_eq!(slots(&["DH"]), vec![11, 12]);
+        assert_eq!(slots(&["SP"]), vec![13, 14]);
+        assert_eq!(slots(&["RP"]), vec![13, 15]);
+        // the one who does both starts wherever either would
+        assert_eq!(slots(&["SP", "DH"]), vec![11, 12, 13, 14]);
+        assert!(admits(Sport::Mlb, "2B/SS", "2B") && admits(Sport::Mlb, "OF", "LF"));
+        assert!(!admits(Sport::Mlb, "UTIL", "SP") && !admits(Sport::Mlb, "P", "C"));
     }
 
     #[test]

@@ -420,14 +420,9 @@ mod tests {
     #[test]
     fn a_rate_ties_inside_its_band() {
         let cats = vec![
-            Category {
-                key: "fg_pct".into(),
-                higher_is_better: true,
-                numerator: Some("fgm".into()),
-                denominator: Some("fga".into()),
-            },
-            Category { key: "tov".into(), higher_is_better: false, numerator: None, denominator: None },
-            Category { key: "pts".into(), higher_is_better: true, numerator: None, denominator: None },
+            Category::rate("fg_pct", true, "fgm", "fga", 1.0),
+            Category::count("tov", false),
+            Category::count("pts", true),
         ];
         let add = BTreeMap::from([("fg_pct".into(), 0.5), ("tov".into(), 3.0), ("pts".into(), 10.0)]);
         let drop = BTreeMap::from([("fg_pct".into(), 0.5000005), ("tov".into(), 2.0), ("pts".into(), 10.0)]);

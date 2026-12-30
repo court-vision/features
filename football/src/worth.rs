@@ -102,7 +102,7 @@ impl Weights {
             position,
             line: KEYS.map(get),
             beside: stats().into_iter().skip(N).map(|key| (key, get(key))).filter(|(_, w)| *w != 0.0).collect(),
-            offset: scoring.offset,
+            offset: scoring.offset(0),
         }
     }
 
@@ -171,7 +171,7 @@ mod tests {
         let scoring = Scoring {
             weights: [("rec".to_string(), 1.0), ("pass_int".to_string(), -2.0)].into(),
             position_weights: [("TE".to_string(), [("rec".to_string(), 1.5)].into())].into(),
-            offset: 0.0,
+            offsets: Vec::new(),
         };
         let mut line = [0.0; N];
         line[REC] = 4.0;

@@ -176,7 +176,8 @@ fn open_day(read: &Read, asked: usize, target: Option<usize>) -> Result<usize, R
     }
 }
 
-/// The base positions a filter names: in basketball "G" is PG and SG, "F" SF and PF. Empty: anyone.
+/// The base positions a filter names: in basketball "G" is PG and SG, "F" SF and PF; in baseball "OF" and
+/// "P" are the outfield and the pitchers. Empty: anyone.
 fn positions(sport: Sport, asked: Option<&str>) -> Result<Vec<&'static str>, Refused> {
     let known = sport.slots().positions();
     let mut out: Vec<&'static str> = Vec::new();
@@ -185,10 +186,16 @@ fn positions(sport: Sport, asked: Option<&str>) -> Result<Vec<&'static str>, Ref
         match (sport, word.to_uppercase().as_str()) {
             (Sport::Nba, "G") => out.extend(["PG", "SG"]),
             (Sport::Nba, "F") => out.extend(["SF", "PF"]),
+            (Sport::Mlb, "OF") => out.extend(["LF", "CF", "RF"]),
+            (Sport::Mlb, "P") => out.extend(["SP", "RP"]),
             (_, one) => match known.iter().find(|p| *p == one) {
                 Some(p) => out.push(p),
                 None => {
-                    let shorthands = if sport == Sport::Nba { ", G or F" } else { "" };
+                    let shorthands = match sport {
+                        Sport::Nba => ", G or F",
+                        Sport::Nfl => "",
+                        Sport::Mlb => ", OF or P",
+                    };
                     return Err(refuse(format!("no position {word}: {}{shorthands}", known.join(", "))));
                 }
             },
@@ -222,6 +229,9 @@ mod tests {
 
     #[test]
     fn a_football_filter_takes_footballs_positions() {
+        let baseball = |asked| super::positions(Sport::Mlb, Some(asked));
+        assert_eq!(baseball("OF, c").unwrap(), ["LF", "CF", "RF", "C"]);
+        assert!(baseball("G").unwrap_err().message.ends_with(", OF or P"));
         let positions = |asked| positions(Sport::Nfl, asked);
         assert_eq!(positions(Some("rb/wr")).unwrap(), ["RB", "WR"]);
         assert_eq!(positions(Some("te d/st")).unwrap(), ["TE", "D/ST"]);

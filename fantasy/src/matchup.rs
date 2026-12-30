@@ -498,10 +498,16 @@ pub fn answer(req: &MatchupRequest, source: Option<&dyn Source>) -> Result<Match
     let opponent = projection(req.current[1], &opponent);
     let (win_chance, categories) = match (&figures, &req.categories, &req.base) {
         (Some((before, after, theirs)), Some(cats), Some(base)) => {
-            let chance =
-                |yours: &BTreeMap<String, f64>| categories::chance(&categories::races(cats, base, [yours, theirs]));
+            let chance = |yours: &BTreeMap<String, f64>| {
+                categories::chance(req.sport, &categories::races(cats, base, [yours, theirs]))
+            };
+            // a side that will have no innings has no ERA to show, and nobody leads it
+            let shown = |c: &&Category| {
+                !c.is_rate() || c.higher_is_better || [before, after, theirs].iter().all(|m| m.contains_key(&c.key))
+            };
             let rows = cats
                 .iter()
+                .filter(shown)
                 .map(|c| {
                     let at = |m: &BTreeMap<String, f64>| round(m.get(&c.key).copied().unwrap_or(0.0), 4);
                     CategoryRow {

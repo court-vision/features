@@ -5,19 +5,23 @@
 //!
 //! - `overlay`: a side's totals so far plus what is still to come. A counting category adds; a rate
 //!   is made again from the makes and attempts so far plus those to come, when the read carries them
-//!   (left as it stands otherwise, never guessed), to 4 decimals.
-//! - `compare`: who leads each category (a rate within 1e-6 is level), and the record.
-//! - `chance`: each category is its own race. A counting total still to come spreads by
-//!   `DISPERSION` per unit plus `PROJECTION_SD` of itself; a shooting rate by binomial noise on the
-//!   attempts still to come, diluted by those already taken. Each race is won, lost or level (two
-//!   whole-number totals can tie), and the week is won by winning more categories than are lost, a
-//!   level week counting half. The races are counted as independent. Not calibrated against results.
+//!   (left as it stands otherwise, never guessed), to 4 decimals. With nothing to divide by it is 0
+//!   where more is better, and there is no total where less is: a side that hasn't pitched has no ERA,
+//!   not the best one.
+//! - `compare`: who leads each category (a rate within 1e-6 is level, and so is a category one side has
+//!   no total in), and the record.
+//! - `chance`: each category is its own race. A counting total still to come spreads by so much per
+//!   unit plus `PROJECTION_SD` of itself; a rate by what makes it stray, on the attempts still to come
+//!   and diluted by those already taken (both are the sport's: `sport::spread`). Each race is won, lost
+//!   or level (two whole-number totals can tie), and the week is won by winning more categories than are
+//!   lost, a level week counting half. The races are counted as independent.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use sport::normal::phi;
+use sport::Sport;
 
 use crate::valuation::Category;
 
@@ -49,31 +53,26 @@ pub fn overlay(categories: &[Category], base: &Base, future: &BTreeMap<String, f
     let mut totals = base.totals.clone();
     let get = |m: &BTreeMap<String, f64>, k: &str| m.get(k).copied().unwrap_or(0.0);
     // each make and attempt behind a rate is laid over once, however many rates share it
-    let parts: BTreeSet<&String> = categories
-        .iter()
-        .filter(|c| c.is_rate())
-        .flat_map(|c| c.numerator.iter().chain(c.denominator.iter()))
-        .collect();
+    let parts: BTreeSet<&str> =
+        categories.iter().flat_map(Category::parts).flat_map(|p| [p.numerator, p.denominator]).collect();
     let raw: Option<BTreeMap<String, f64>> = base.raw.as_ref().map(|raw| {
         let mut raw = raw.clone();
         for k in parts {
             let v = get(&raw, k) + get(future, k);
-            raw.insert(k.clone(), v);
+            raw.insert(k.to_string(), v);
         }
         raw
     });
     for c in categories {
-        match (&c.numerator, &c.denominator) {
-            (Some(n), Some(d)) => {
-                if let Some(raw) = &raw {
-                    let (num, den) = (get(raw, n), get(raw, d));
-                    totals.insert(c.key.clone(), if den != 0.0 { crate::round(num / den, RATE_DECIMALS) } else { 0.0 });
-                }
-            }
-            _ => {
-                let v = get(&totals, &c.key) + get(future, &c.key);
-                totals.insert(c.key.clone(), v);
-            }
+        if !c.is_rate() {
+            let v = get(&totals, &c.key) + get(future, &c.key);
+            totals.insert(c.key.clone(), v);
+        } else if let Some(raw) = &raw {
+            match c.rate_of(|k| get(raw, k)) {
+                Some(rate) => totals.insert(c.key.clone(), crate::round(rate, RATE_DECIMALS)),
+                None if c.higher_is_better => totals.insert(c.key.clone(), 0.0),
+                None => totals.remove(&c.key),
+            };
         }
     }
     totals
@@ -107,34 +106,8 @@ pub fn compare(categories: &[Category], you: &BTreeMap<String, f64>, opp: &BTree
 
 // ------------------------------------------------------------------ the chance
 
-/// Variance per unit of a counting category still to come (`matchup_odds.DISPERSION`).
-const DISPERSION: [(&str, f64); 16] = [
-    ("pts", 4.5),
-    ("reb", 2.0),
-    ("oreb", 1.6),
-    ("dreb", 1.8),
-    ("ast", 1.8),
-    ("stl", 1.1),
-    ("blk", 1.3),
-    ("tov", 1.0),
-    ("fg3m", 1.3),
-    ("fgm", 2.0),
-    ("ftm", 2.0),
-    ("fga", 1.5),
-    ("fta", 2.0),
-    ("fg3a", 1.5),
-    ("pf", 0.8),
-    ("min", 3.0),
-];
-const DEFAULT_DISPERSION: f64 = 1.5;
 /// The projection's own error on what's left, as a share of it.
 const PROJECTION_SD: f64 = 0.10;
-/// A roster's attempts in a typical week, for a rate whose attempts so far aren't known.
-const TYPICAL_ATTEMPTS: [(&str, f64); 3] = [("fg_pct", 420.0), ("ft_pct", 110.0), ("fg3_pct", 150.0)];
-/// A roster shoots at many rates, not one: wider than a single binomial.
-const RATE_SPREAD: f64 = 1.25;
-/// A rate that isn't a proportion of attempts (assists per turnover): its spread over a week.
-const OTHER_RATE_SD: f64 = 0.12;
 
 /// One category of a matchup: where both sides stand and where they are projected to end.
 #[derive(Clone, Debug, PartialEq)]
@@ -151,11 +124,15 @@ pub struct Race {
 }
 
 /// The races of a matchup, as the backend's `category_races` reads them: a category without a total
-/// so far on both sides is no race.
+/// so far on both sides is no race. A rate nobody has any of yet stands where it is projected to end.
 pub fn races(categories: &[Category], base: &[Base; 2], fin: [&BTreeMap<String, f64>; 2]) -> Vec<Race> {
     let mut out = Vec::new();
     for c in categories {
-        let (Some(now_y), Some(now_o)) = (base[0].totals.get(&c.key), base[1].totals.get(&c.key)) else { continue };
+        let now = |side: usize| {
+            let projected = fin[side].get(&c.key).filter(|_| c.is_rate());
+            base[side].totals.get(&c.key).or(projected).copied()
+        };
+        let (Some(now_y), Some(now_o)) = (now(0), now(1)) else { continue };
         let attempts = |side: usize| match (&c.denominator, &base[side].raw) {
             (Some(d), Some(raw)) if c.is_rate() => raw.get(d).copied(),
             _ => None,
@@ -164,7 +141,7 @@ pub fn races(categories: &[Category], base: &[Base; 2], fin: [&BTreeMap<String, 
             key: c.key.clone(),
             higher_is_better: c.higher_is_better,
             is_rate: c.is_rate(),
-            now: (*now_y, *now_o),
+            now: (now_y, now_o),
             fin: (fin[0].get(&c.key).copied().unwrap_or(0.0), fin[1].get(&c.key).copied().unwrap_or(0.0)),
             attempts: (attempts(0), attempts(1)),
         });
@@ -218,35 +195,21 @@ fn share_left(races: &[Race], side: usize) -> f64 {
     }
 }
 
-fn race_outcome(r: &Race, left: (f64, f64)) -> Outcome {
+fn race_outcome(sport: Sport, r: &Race, left: (f64, f64)) -> Outcome {
     if !r.is_rate {
         let mut finals = [0.0; 2];
         let mut var = 0.0;
-        let dispersion = DISPERSION.iter().find(|(k, _)| *k == r.key).map_or(DEFAULT_DISPERSION, |(_, v)| *v);
+        let spread = sport.count_spread(&r.key);
         for (side, (now, fin)) in [(r.now.0, r.fin.0), (r.now.1, r.fin.1)].into_iter().enumerate() {
             let fin = fin.max(now);
             let to_come = fin - now;
             finals[side] = fin;
-            var += dispersion * to_come + (PROJECTION_SD * to_come).powi(2);
+            var += spread * to_come + (PROJECTION_SD * to_come).powi(2);
         }
         return outcome(finals[0] - finals[1], var, r.higher_is_better, true);
     }
-    let mut var = 0.0;
-    let typical = TYPICAL_ATTEMPTS.iter().find(|(k, _)| *k == r.key).map(|(_, v)| *v);
-    for (fin, share, taken) in [(r.fin.0, left.0, r.attempts.0), (r.fin.1, left.1, r.attempts.1)] {
-        let share = share.clamp(0.0, 1.0);
-        let Some(typical) = typical else {
-            var += (OTHER_RATE_SD * fin.abs()).powi(2) * share;
-            continue;
-        };
-        let rate = fin.clamp(0.0, 1.0);
-        // the week's attempts: those taken scaled up by the share left, once enough has been played
-        let total = match taken {
-            Some(t) if t != 0.0 && share < 0.85 => t / (1.0 - share),
-            _ => typical,
-        };
-        var += RATE_SPREAD * rate * (1.0 - rate) * (total * share) / (total * total);
-    }
+    let spread = sport.rate_spread(&r.key);
+    let var = spread.variance(r.fin.0, left.0, r.attempts.0) + spread.variance(r.fin.1, left.1, r.attempts.1);
     let diff = r.fin.0 - r.fin.1;
     if var <= 0.0 && diff.abs() < RATE_EPS {
         return (0.0, 1.0); // settled within the rate tie band: level, as `compare` names it
@@ -279,26 +242,22 @@ fn week_chance(outcomes: &[Outcome]) -> Option<f64> {
 }
 
 /// A category matchup's chance from its races (`matchup_odds.categories_chance`); None without one.
-pub fn chance(races: &[Race]) -> Option<f64> {
+pub fn chance(sport: Sport, races: &[Race]) -> Option<f64> {
     let left = (share_left(races, 0), share_left(races, 1));
-    week_chance(&races.iter().map(|r| race_outcome(r, left)).collect::<Vec<_>>())
+    week_chance(&races.iter().map(|r| race_outcome(sport, r, left)).collect::<Vec<_>>())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::valuation::Ratio;
 
     fn cat(key: &str) -> Category {
-        Category { key: key.into(), higher_is_better: key != "tov", numerator: None, denominator: None }
+        Category::count(key, key != "tov")
     }
 
     fn fg() -> Category {
-        Category {
-            key: "fg_pct".into(),
-            higher_is_better: true,
-            numerator: Some("fgm".into()),
-            denominator: Some("fga".into()),
-        }
+        Category::rate("fg_pct", true, "fgm", "fga", 1.0)
     }
 
     fn map(pairs: &[(&str, f64)]) -> BTreeMap<String, f64> {
@@ -334,14 +293,14 @@ mod tests {
             Base { totals: map(&[("pts", 300.0), ("reb", 120.0), ("ast", 60.0)]), raw: None },
         ];
         // the week is over and you lead everything
-        let done = chance(&races(&cats, &base, [&base[0].totals, &base[1].totals])).unwrap();
+        let done = chance(Sport::Nba, &races(&cats, &base, [&base[0].totals, &base[1].totals])).unwrap();
         assert_eq!(done, 1.0);
         // level now with the same still to come: a coin flip
         let even = [base[0].clone(), base[0].clone()];
         let fin = map(&[("pts", 700.0), ("reb", 280.0), ("ast", 170.0)]);
-        let c = chance(&races(&cats, &even, [&fin, &fin])).unwrap();
+        let c = chance(Sport::Nba, &races(&cats, &even, [&fin, &fin])).unwrap();
         assert!((c - 0.5).abs() < 1e-9, "{c}");
-        assert_eq!(chance(&[]), None);
+        assert_eq!(chance(Sport::Nba, &[]), None);
     }
 
     #[test]
@@ -352,7 +311,59 @@ mod tests {
             Base { totals: map(&[("pts", 300.0), ("fg_pct", 0.5000001)]), raw: None },
             Base { totals: map(&[("pts", 300.0), ("fg_pct", 0.5)]), raw: None },
         ];
-        let c = chance(&races(&cats, &base, [&base[0].totals, &base[1].totals])).unwrap();
+        let c = chance(Sport::Nba, &races(&cats, &base, [&base[0].totals, &base[1].totals])).unwrap();
         assert!((c - 0.5).abs() < 1e-9, "{c}");
+    }
+
+    fn era() -> Category {
+        Category::rate("era", false, "er", "outs", 27.0)
+    }
+
+    fn ops() -> Category {
+        let slg = Ratio { numerator: "tb".into(), denominator: "ab".into(), per: 1.0 };
+        Category { plus: Some(slg), ..Category::rate("ops", true, "on_base", "on_base_pa", 1.0) }
+    }
+
+    #[test]
+    fn a_rate_is_counted_per_what_it_says_and_may_be_two_added_up() {
+        let raw =
+            map(&[("er", 40.0), ("outs", 233.0), ("on_base", 8.0), ("on_base_pa", 25.0), ("tb", 9.0), ("ab", 20.0)]);
+        let base = Base { totals: map(&[("era", 4.6352), ("ops", 0.77)]), raw: Some(raw) };
+        let stands = overlay(&[era(), ops()], &base, &BTreeMap::new());
+        assert_eq!((stands["era"], stands["ops"]), (4.6352, 0.77));
+        // two earned runs in six innings more, and a homer
+        let more = map(&[("er", 2.0), ("outs", 18.0), ("on_base", 1.0), ("on_base_pa", 1.0), ("tb", 4.0), ("ab", 1.0)]);
+        let out = overlay(&[era(), ops()], &base, &more);
+        assert_eq!(out["era"], crate::round(27.0 * 42.0 / 251.0, 4));
+        assert_eq!(out["ops"], crate::round(9.0 / 26.0 + 13.0 / 21.0, 4));
+    }
+
+    #[test]
+    fn a_side_that_has_not_pitched_has_no_era_and_not_the_best_one() {
+        let cats = [era(), Category::rate("avg", true, "h", "ab", 1.0)];
+        let none = Base { totals: map(&[("avg", 0.0)]), raw: Some(BTreeMap::new()) };
+        let theirs = overlay(&cats, &none, &BTreeMap::new());
+        assert_eq!(theirs, map(&[("avg", 0.0)]));
+        let ours = map(&[("era", 5.0), ("avg", 0.25)]);
+        assert_eq!(compare(&cats, &ours, &theirs), Record { wins: 1, losses: 0, ties: 1 });
+        // on a Monday nobody has one yet, and it is a race all the same: by where it is projected to end
+        let fin = [map(&[("era", 3.5), ("avg", 0.25)]), map(&[("era", 4.5), ("avg", 0.25)])];
+        let on = races(&cats, &[none.clone(), none], [&fin[0], &fin[1]]);
+        assert_eq!((on.len(), on[0].now), (2, (3.5, 4.5)));
+    }
+
+    #[test]
+    fn an_era_a_run_better_wins_about_three_weeks_in_four() {
+        let race = Race {
+            key: "era".into(),
+            higher_is_better: false,
+            is_rate: true,
+            now: (3.5, 4.5),
+            fin: (3.5, 4.5),
+            attempts: (None, None),
+        };
+        let left = |share: f64| race_outcome(Sport::Mlb, &race, (share, share)).0;
+        assert!((0.72..0.80).contains(&left(1.0)), "{}", left(1.0));
+        assert!(left(0.2) > left(1.0));
     }
 }

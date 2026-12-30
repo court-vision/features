@@ -1010,8 +1010,7 @@ mod tests {
             vec![player(1, 0, &[0, 12, 13], false, 30.0), player(2, 12, &[0, 12, 13], true, 10.0)],
             &[(0, 1), (12, 3), (13, 1)],
         );
-        req.categories =
-            Some(vec![Category { key: "pts".into(), higher_is_better: true, numerator: None, denominator: None }]);
+        req.categories = Some(vec![Category::count("pts", true)]);
         let a = answer(&req, None).unwrap();
         assert_eq!(
             a.values.iter().map(|v| (v.day, v.projected)).collect::<Vec<_>>(),

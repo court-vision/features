@@ -166,7 +166,8 @@ fn player(p: &PlayerIn, prices: &Prices, first: NaiveDate, last: NaiveDate) -> P
 /// The league priced from `source` (see the module docstring).
 pub fn price(req: &LeagueRequest, source: &dyn Source) -> Result<Priced, Refused> {
     crate::request::check(req, &source.stats())?;
-    let scoring = Scoring { weights: req.weights.clone(), position_weights: req.position_weights.clone(), offset: 0.0 };
+    let scoring =
+        Scoring { weights: req.weights.clone(), position_weights: req.position_weights.clone(), offsets: Vec::new() };
     let prices = Prices::under(source, &scoring);
     let first = req.today;
     let last = last_day(&req.weeks);
