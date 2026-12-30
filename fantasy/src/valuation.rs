@@ -258,6 +258,13 @@ pub fn check_categories(categories: &[Category]) -> Result<(), Refused> {
     Ok(())
 }
 
+/// What is wrong with a rate for a reader that knows only makes over attempts: a board's values and a
+/// pool's z-scores, which are basketball's and leave what it is counted per, or a second ratio, out.
+pub(crate) fn not_plain(c: &Category) -> Option<String> {
+    let plain = c.plus.is_none() && is_one(&c.per);
+    (!plain).then(|| format!("{:?} is more than makes over attempts, which is all this can value", c.key))
+}
+
 /// How one NBA team's games fall across a league's fantasy calendar.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct TeamWeeks {

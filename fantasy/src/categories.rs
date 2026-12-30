@@ -129,7 +129,8 @@ pub struct Race {
 }
 
 /// The races of a matchup, as the backend's `category_races` reads them: a category without a total
-/// so far on both sides is no race. A rate nobody has any of yet stands where it is projected to end.
+/// so far on both sides is no race. A rate nobody has any of yet stands where it is projected to end, and
+/// one that a side is projected to end without (no innings, so no ERA) is no race: nobody leads it.
 pub fn races(categories: &[Category], base: &[Base; 2], fin: [&BTreeMap<String, f64>; 2]) -> Vec<Race> {
     let mut out = Vec::new();
     for c in categories {
@@ -138,6 +139,12 @@ pub fn races(categories: &[Category], base: &[Base; 2], fin: [&BTreeMap<String, 
             base[side].totals.get(&c.key).or(projected).copied()
         };
         let (Some(now_y), Some(now_o)) = (now(0), now(1)) else { continue };
+        let ends = |side: usize| fin[side].get(&c.key).copied();
+        let fin = match (ends(0), ends(1)) {
+            (Some(yours), Some(theirs)) => (yours, theirs),
+            _ if c.is_rate() => continue,
+            (yours, theirs) => (yours.unwrap_or(0.0), theirs.unwrap_or(0.0)),
+        };
         let attempts = |side: usize| match (&c.denominator, &base[side].raw) {
             (Some(d), Some(raw)) if c.is_rate() => raw.get(d).copied(),
             _ => None,
@@ -147,7 +154,7 @@ pub fn races(categories: &[Category], base: &[Base; 2], fin: [&BTreeMap<String, 
             higher_is_better: c.higher_is_better,
             is_rate: c.is_rate(),
             now: (now_y, now_o),
-            fin: (fin[0].get(&c.key).copied().unwrap_or(0.0), fin[1].get(&c.key).copied().unwrap_or(0.0)),
+            fin,
             attempts: (attempts(0), attempts(1)),
         });
     }
@@ -359,6 +366,22 @@ mod tests {
         let fin = [map(&[("era", 3.5), ("avg", 0.25)]), map(&[("era", 4.5), ("avg", 0.25)])];
         let on = races(&cats, &[none.clone(), none], [&fin[0], &fin[1]]);
         assert_eq!((on.len(), on[0].now), (2, (3.5, 4.5)));
+    }
+
+    #[test]
+    fn a_side_that_will_not_pitch_is_no_race_whatever_its_read_calls_its_era() {
+        // no outs so far and none to come, but a stored ERA of 0: not a perfect one
+        let cats = [cat("k"), era()];
+        let side = |era: f64, er: f64, outs: f64| Base {
+            totals: map(&[("k", 5.0), ("era", era)]),
+            raw: Some(map(&[("er", er), ("outs", outs)])),
+        };
+        let base = [side(0.0, 0.0, 0.0), side(4.5, 3.0, 18.0)];
+        let fin = [0, 1].map(|i| overlay(&cats, &base[i], &BTreeMap::new()));
+        let on = races(&cats, &base, [&fin[0], &fin[1]]);
+        assert_eq!(on.iter().map(|r| r.key.as_str()).collect::<Vec<_>>(), ["k"]);
+        assert_eq!(chance(Sport::Mlb, &on), Some(0.5)); // level, as `compare` has it
+        assert_eq!(compare(&cats, &fin[0], &fin[1]), Record { wins: 0, losses: 0, ties: 2 });
     }
 
     #[test]

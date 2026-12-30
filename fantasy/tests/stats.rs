@@ -130,6 +130,12 @@ fn a_request_the_backend_never_sends_is_refused() {
     refused(json!({"categories": [{"key": "fg_pct"}], "rows": rows()}));
     refused(json!({"categories": [{"key": "fg_pct", "numerator": "fgm"}], "rows": rows()}));
     refused(json!({"categories": [{"key": "pts"}, {"key": "pts"}], "rows": rows()}));
+    // a rate that is more than makes over attempts: the rest of it would be left out
+    let two = json!({"key": "both", "numerator": "fgm", "denominator": "fga",
+                     "plus": {"numerator": "ftm", "denominator": "fta"}});
+    refused(json!({"categories": [two], "rows": rows()}));
+    let scaled = json!({"key": "fg_pct", "numerator": "fgm", "denominator": "fga", "per": 100.0});
+    refused(json!({"categories": [scaled], "rows": rows()}));
     // a player twice
     refused(json!({"categories": [{"key": "pts"}],
                    "rows": [{"id": 1, "line": {"pts": 1.0}}, {"id": 1, "line": {"pts": 2.0}}]}));
