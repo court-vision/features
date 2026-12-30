@@ -69,9 +69,9 @@ impl Sport {
         }
     }
 
-    /// How far its scores stray from what they are projected at. Neither is calibrated yet:
-    /// basketball's are the prototype's, football's a starting week that lands within about 22 points
-    /// of its projection of 115.
+    /// How far its scores stray from what they are projected at. Basketball's are the prototype's, not
+    /// calibrated yet. Football's are what 2019 to 2026 came to, on lineups shared out by projection
+    /// and kept for six weeks (`football::fit`): a week projected at 115 lands within about 20 points of it.
     pub fn noise(self) -> Noise {
         match self {
             Sport::Nba => Noise {
@@ -79,8 +79,8 @@ impl Sport {
                 team: 0.03,
             },
             Sport::Nfl => Noise {
-                week: 0.19,
-                team: 0.06,
+                week: 0.17,
+                team: 0.09,
             },
         }
     }

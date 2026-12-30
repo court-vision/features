@@ -62,6 +62,8 @@ pub struct Config {
     pub lines: SharedLines,
     /// The pricing engine, when the service has a database to read (`DATABASE_URL`).
     pub engine: Option<Arc<Engine>>,
+    /// Football's prices, from the same database.
+    pub football: Option<Arc<football::service::Pricing>>,
 }
 
 impl Config {
@@ -79,6 +81,7 @@ impl Config {
             plans: Plans::new(plans),
             lines: SharedLines::default(),
             engine,
+            football: None,
         }
     }
 }

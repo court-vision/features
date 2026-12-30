@@ -1,6 +1,6 @@
 # The features service: Court Vision's optimizers in Rust (optimizer/), on HiGHS 1.15 built from
 # source, with the pricing engine (engine/), the league math (fantasy/) and what stands between them
-# (sport/, basketball/) linked in as libraries. The Go lineup generator (lineup-generation/) stays in the repo as a relic and is not
+# (sport/, basketball/, football/) linked in as libraries. The Go lineup generator (lineup-generation/) stays in the repo as a relic and is not
 # built.
 FROM rust:1.97-slim-trixie AS builder
 
@@ -18,10 +18,11 @@ COPY optimizer/Cargo.toml optimizer/Cargo.lock ./
 COPY engine/Cargo.toml ../engine/
 COPY sport/Cargo.toml ../sport/
 COPY basketball/Cargo.toml ../basketball/
+COPY football/Cargo.toml ../football/
 COPY fantasy/Cargo.toml ../fantasy/
-RUN mkdir src ../engine/src ../sport/src ../basketball/src ../fantasy/src && echo 'fn main() {}' > src/main.rs \
-    && touch src/lib.rs ../engine/src/lib.rs ../sport/src/lib.rs ../basketball/src/lib.rs ../fantasy/src/lib.rs \
-    && cargo build --release --locked && rm -rf src ../engine/src ../sport/src ../basketball/src ../fantasy/src
+RUN mkdir src ../engine/src ../sport/src ../basketball/src ../football/src ../fantasy/src && echo 'fn main() {}' > src/main.rs \
+    && touch src/lib.rs ../engine/src/lib.rs ../sport/src/lib.rs ../basketball/src/lib.rs ../football/src/lib.rs ../fantasy/src/lib.rs \
+    && cargo build --release --locked && rm -rf src ../engine/src ../sport/src ../basketball/src ../football/src ../fantasy/src
 
 COPY engine/src ../engine/src
 COPY engine/coefficients ../engine/coefficients
@@ -29,9 +30,11 @@ COPY engine/experiments ../engine/experiments
 COPY sport/src ../sport/src
 COPY sport/sports.json ../sport/
 COPY basketball/src ../basketball/src
+COPY football/src ../football/src
+COPY football/coefficients ../football/coefficients
 COPY fantasy/src ../fantasy/src
 COPY optimizer/src ./src
-RUN touch src/main.rs src/lib.rs ../engine/src/lib.rs ../sport/src/lib.rs ../basketball/src/lib.rs ../fantasy/src/lib.rs \
+RUN touch src/main.rs src/lib.rs ../engine/src/lib.rs ../sport/src/lib.rs ../basketball/src/lib.rs ../football/src/lib.rs ../fantasy/src/lib.rs \
     && cargo build --release --locked
 
 FROM debian:trixie-slim

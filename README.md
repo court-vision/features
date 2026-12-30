@@ -19,6 +19,9 @@ inside the same binary: it prices every player from what Postgres holds now (a g
 the moment it is final), rebuilds whenever gofer tells it something changed or the day turned,
 checks each morning the data platform stores against its own build, and serves the backend's prices.
 
+**`football/`** is the same for the NFL: what every player will do in each week ahead, priced under a league's scoring
+through the same trait (`sport/`) as basketball, so the league math doesn't know which sport it is on.
+
 **`terminal/`** is not part of the service: Court Vision's terminal views in Rust (ratatui), compiled to
 Wasm for the web app's terminal pane and built natively as the `cv` command line. Nothing in it deploys
 here; see `terminal/README.md`.
@@ -51,9 +54,9 @@ The pricing engine's and the league math's routes are in their own sections belo
 Every `/v1` route needs the shared token `FEATURES_TOKEN`, set on this service and on the api. Without
 it on this service, `/v1` answers 503: it never runs open. The api sends nothing without it either.
 
-Each request is measured, by route, as `api.request`, and each rebuild of the prices as `engine.build`: how long it took and
+Each request is measured, by route, as `api.request`, and each rebuild of the prices as `engine.build` (`football.build` for football's): how long it took and
 what came of it. They go to the metrics proxy ([moxie](https://github.com/court-vision/moxie)) that `METRICS_URL` and
-`METRICS_TOKEN` name. Without both, nothing is measured. engine/ and optimizer/ take its client at one commit: move both.
+`METRICS_TOKEN` name. Without both, nothing is measured. engine/, football/ and optimizer/ take its client at one commit: move all three.
 
 Mappings a plan is asked with (`slot_counts`, `position_room`) travel as lists of pairs in the backend's
 dicts' own order, because that order sets the order of the model's rows, and with it the solver's path
@@ -616,6 +619,62 @@ A negative score, or a record past 100 points a game either way (any margin over
 A formula per snapshot, so it runs on the request's own thread with no permit. A body the backend never
 sends is a 400 `GAME_CHANCE_BAD_REQUEST`, and the sheet shows no chance (the backend never works one out
 itself). Log: `game_chance` (`ms`, moments, unread, expected_margin).
+
+---
+
+## Football's model (`football/`)
+
+What every NFL player will do in each week ahead, and the chance he plays: football's answer to `sport::Source`, as
+`basketball/` is over the engine. The league math asks both the same questions, so a football league goes through
+the same routes with `"sport": "nfl"`.
+
+- **Facts**: the four `nfl` tables, which data-platform's `nfl-week` (ESPN: teams, injury words, the schedule, ESPN's own
+  projections) and `nfl-stats` (nflverse: what was done, depth charts, practice reports, betting lines) fill. ESPN's
+  id is the player's id, a defense's too.
+- **A build** (`state.rs`) walks the last five seasons week by week, then prices every game to come, in a third of a
+  second. `POST /v1/rerun` with `{"sport": "nfl"}` builds again; nothing here watches a clock.
+- **A week is one lineup day**, filed under the Tuesday it opens on. A team whose game is over has no night left in it.
+
+The model (`model.rs`), each step a straight line through a few numbers:
+
+1. the team's day: throws, carries, yards and touchdowns, from its last games, the opponent's and the betting line
+2. his share of the throws, carries and targets: his recent weeks and longer record, snaps, depth chart, and what
+   missing teammates leave
+3. what he makes of each: his own rate, held hard to his position's, sized by the team's day
+4. ESPN's projection taken for a part of each stat, where there is one. Kickers and defenses do better without it
+
+`chance.rs` says how likely he is to play: this week by the injury report and how he practiced, or by the games he has
+been missing, and the weeks after by what became of others who stood as he does. One on a practice squad hardly
+ever plays, unless ESPN projects him. Who starts at quarterback is ESPN's word first: nflverse's names come late. `worth.rs` turns a line into a
+league's points, with the chance of what a line can't hold: a 100-yard game, the points a defense allows.
+
+**How good it is.** PPR points a game, 2023 to 2026, each season projected by a fit on the seasons before it alone, for
+everybody who played, had a projection from ESPN too, and was expected 5 points of by either. The typical miss (and the
+root of the mean square):
+
+| | games | ESPN's own | this model alone | what is served |
+|---|---|---|---|---|
+| Quarterbacks | 2,099 | 6.17 (7.69) | 6.06 (7.60) | 6.04 (7.57) |
+| Running backs | 3,828 | 5.30 (6.82) | 5.36 (6.99) | 5.25 (6.79) |
+| Receivers | 6,096 | 5.41 (6.94) | 5.36 (7.03) | 5.33 (6.90) |
+| Tight ends | 2,256 | 4.78 (6.14) | 4.76 (6.20) | 4.73 (6.13) |
+| Kickers | 2,079 | 3.71 (4.67) | 3.65 (4.61) | 3.65 (4.61) |
+| All | 16,358 | 5.18 (6.66) | 5.15 (6.73) | 5.11 (6.62) |
+
+What is served misses by 0.07 points a game less than ESPN (give or take 0.01), and by less in 59 of the 70 weeks. That is
+a small edge on a noisy thing, 1.4% of the typical miss and 0.7% of the root of the mean square: most of a week's miss is
+luck that nobody projects. This model alone has the smaller
+typical miss but the bigger misses, and is no better than ESPN. Trees over the same numbers did no better, and neither did
+expected touchdowns from where the ball was thrown and carried.
+
+```bash
+cd football && cargo test --release
+# fit again on the past seasons (5 s): writes coefficients/football.json and prints the table above.
+# The folder is what data-platform's scripts/nfl_history.py writes
+cargo run --release --bin fit -- <folder> <version>
+```
+
+nflverse's data is under CC BY 4.0: a page that shows these numbers credits it.
 
 ---
 
