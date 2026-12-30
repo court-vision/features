@@ -176,6 +176,7 @@ fn ideas(model: &Weights, sets: &[String]) -> Result<Vec<(String, Coefficients)>
     std::iter::once(Ok(unchanged)).chain(changed).collect()
 }
 
+#[expect(clippy::disallowed_methods, reason = "a tool run by hand, on a copy of the database")]
 async fn connect() -> Result<Client, String> {
     let url = std::env::var("DATABASE_URL").map_err(|_| format!("DATABASE_URL is not set\n\n{USAGE}"))?;
     let (client, connection) = tokio_postgres::connect(&url, NoTls).await.map_err(|e| format!("database: {e}"))?;

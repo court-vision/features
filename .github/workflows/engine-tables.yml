@@ -1,0 +1,91 @@
+name: The engine on the real tables
+
+# The engine's queries on the tables that the backend's migrations make, in the role it has in production: a morning is seeded,
+# built by an engine and stored, and read again (engine/tests/on_the_real_tables.sh). The backend runs this too, for a pull
+# request of its own that changes a migration.
+on:
+  pull_request:
+    paths: ["engine/**", ".github/workflows/engine-tables.yml"]
+  push:
+    branches: [main]
+    paths: ["engine/**", ".github/workflows/engine-tables.yml"]
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  queries:
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: cv_engine
+          POSTGRES_USER: cv
+          POSTGRES_PASSWORD: cv
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U cv -d cv_engine" --health-interval 2s --health-timeout 5s --health-retries 15
+
+    steps:
+      # Each by its name: called by the backend, "this repo" is the backend
+      - uses: actions/checkout@v4
+        with:
+          repository: court-vision/features
+          path: features
+
+      # A change to more than one has a branch of the same name in each, which counts while its pull request is open. Called by the
+      # backend, the migrations are that pull request's own, and the rest is what runs in production.
+      - name: Which migrations and which script
+        id: at
+        env:
+          BRANCH: ${{ github.head_ref || github.ref_name }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          of() {
+            if [ "$GITHUB_REPOSITORY" = "court-vision/$1" ]; then return; fi
+            open=0
+            if [ "$GITHUB_REPOSITORY" = court-vision/features ] && [ "$BRANCH" != main ]; then
+              open=$(gh api -X GET "repos/court-vision/$1/pulls" -f state=open -f head="court-vision:$BRANCH" --jq length) || exit 1
+            fi
+            if [ "$open" -gt 0 ]; then echo "$BRANCH"; else echo main; fi
+          }
+          backend=$(of backend)
+          data_platform=$(of data-platform)
+          echo "The backend's ${backend:-own pull request}, the data platform's $data_platform"
+          printf 'backend=%s\ndata_platform=%s\n' "$backend" "$data_platform" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v4
+        with:
+          repository: court-vision/backend
+          ref: ${{ steps.at.outputs.backend }}
+          path: backend
+          sparse-checkout: migrations
+
+      - uses: actions/checkout@v4
+        with:
+          repository: court-vision/data-platform
+          ref: ${{ steps.at.outputs.data_platform }}
+          path: data-platform
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: data-platform/requirements.txt
+
+      - run: pip install -q -r data-platform/requirements.txt
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            features/optimizer
+            features/engine
+          save-if: ${{ github.repository == 'court-vision/features' }}
+
+      - name: The queries
+        env:
+          DATABASE_URL: postgresql://cv:cv@localhost:5432/cv_engine
+        run: features/engine/tests/on_the_real_tables.sh backend data-platform

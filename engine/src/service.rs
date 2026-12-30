@@ -41,7 +41,7 @@ use crate::experiments::bundled_ideas;
 use crate::fit::trial::{trial, Trial, TrialRequest};
 use crate::fit::{refit, Refit, RefitRequest};
 use crate::load::{
-    adopted_table, eastern, last_tips_of, load_inputs, minutes_before, newest_stored, nights_told, stored_rows,
+    adopted_table, db, eastern, last_tips_of, load_inputs, minutes_before, newest_stored, nights_told, stored_rows,
     LoadError, Stored, Weights,
 };
 use crate::morning::{stands, StandingAnswer, StandingRequest};
@@ -199,9 +199,13 @@ async fn connect(link: &mut Link, settings: &Settings) -> Result<(), String> {
     Ok(())
 }
 
-/// A connection of its own.
+/// A connection of its own, which may read the `nba` schema and nothing else: Postgres refuses the rest
+/// (migration 0102 in the backend makes the role).
 async fn open(settings: &Settings) -> Result<Client, String> {
-    match tokio_postgres::connect(&settings.database_url, NoTls).await {
+    let mut config: tokio_postgres::Config =
+        settings.database_url.parse().map_err(|e| format!("DATABASE_URL can't be read: {e}"))?;
+    config.options("-c role=features");
+    match config.connect(NoTls).await {
         Ok((client, connection)) => {
             tokio::spawn(async move {
                 if let Err(e) = connection.await {
@@ -211,8 +215,10 @@ async fn open(settings: &Settings) -> Result<Client, String> {
             Ok(client)
         }
         Err(e) => {
-            tracing::warn!(event = "engine_db_unreachable", error = %e);
-            Err(format!("database unreachable: {e}"))
+            // Postgres' own words too: a role that is refused is not a database that is down
+            let why = format!("database unreachable: {}", db(e));
+            tracing::warn!(event = "engine_db_unreachable", error = %why);
+            Err(why)
         }
     }
 }
