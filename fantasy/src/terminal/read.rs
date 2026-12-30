@@ -166,21 +166,15 @@ impl Read<'_> {
     pub fn game(&self, game: Option<&DayGame>, day: usize) -> Option<Game> {
         let (g, day) = game.zip(self.source().days.get(day))?;
         let state = match g.status {
-            _ if day.kind == DayKind::Past && g.fpts.is_none() => CellState::Dnp,
+            _ if day.kind == DayKind::Past && g.no_line() => CellState::Dnp,
             GameStatus::Final => CellState::Final,
             GameStatus::Live => CellState::Live,
             GameStatus::Scheduled if g.out => CellState::Out,
             GameStatus::Scheduled => CellState::Upcoming,
         };
         let note = if state == CellState::Live { &g.clock } else { &g.time };
-        let cell = GridCell {
-            state,
-            opp: g.opp.clone(),
-            note: note.clone(),
-            date: Some(day.date.clone()),
-            ..GridCell::none()
-        };
-        let worded = game_of(&cell, self.tz);
+        let cell = GridCell { state, opp: g.opp.clone(), note: note.clone(), date: g.date.clone(), ..GridCell::none() };
+        let worded = game_of(&cell, &day.date, self.tz);
         Some(Game { text: worded.text.trim().to_string(), ..worded })
     }
 }

@@ -6,8 +6,11 @@ description = "Court Vision's fantasy rules over the pricing engine: a league's 
 publish = false
 
 [dependencies]
-# Every player's nights come from the engine in process. The engine never depends on this crate.
+# The engine's rounding, and its rows for the draft board. The engine never depends on this crate.
 engine = { path = "../engine" }
+# What a sport answers the league math with, and basketball's own numbers, which the draft board reads.
+sport = { path = "../sport" }
+basketball = { path = "../basketball" }
 chrono = { version = "0.4", default-features = false, features = ["std", "serde"] }
 # The terminal's layout prints tip times in the reader's zone.
 chrono-tz = "0.10"

@@ -1,0 +1,15 @@
+[package]
+name = "basketball"
+version = "0.1.0"
+edition = "2021"
+description = "Basketball as the league math reads it: the pricing engine's players under a league's scoring."
+publish = false
+
+[dependencies]
+engine = { path = "../engine" }
+sport = { path = "../sport" }
+chrono = { version = "0.4", default-features = false, features = ["std", "serde"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

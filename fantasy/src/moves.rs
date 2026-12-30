@@ -14,8 +14,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use chrono::{Duration, NaiveDate};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use sport::Sport;
 
-use crate::congestion::ESPN_POSITIONS;
 use crate::price::{Player, Priced, Roster};
 use crate::projection::{project, MatchupProjection, MatchupStatus, Moved, TeamProjection};
 use crate::request::LeagueRequest;
@@ -361,18 +361,18 @@ pub fn apply_move(
 }
 
 /// The positions a player is listed at, off the lineup slots he can fill.
-pub fn positions(slots: &BTreeSet<String>) -> Vec<&'static str> {
-    ESPN_POSITIONS.iter().copied().filter(|p| slots.contains(*p)).collect()
+pub fn positions(sport: Sport, slots: &BTreeSet<String>) -> Vec<&'static str> {
+    sport.slots().positions().iter().map(String::as_str).filter(|p| slots.contains(*p)).collect()
 }
 
 /// A player in a move: his points per game and his worth over the rest of the season.
-pub fn player_row(p: &Player, value: &HashMap<i64, f64>) -> MovePlayer {
+pub fn player_row(sport: Sport, p: &Player, value: &HashMap<i64, f64>) -> MovePlayer {
     MovePlayer {
         name: p.name.clone(),
         espn_id: p.espn_id,
         player_id: p.player_id,
         nba_team: p.team.clone(),
-        positions: positions(&p.slots),
+        positions: positions(sport, &p.slots),
         slot: p.slot.clone(),
         per_game: r1(p.per_game),
         season_value: p.espn_id.map(|id| r1(value.get(&id).copied().unwrap_or(0.0))),
@@ -467,7 +467,7 @@ pub fn move_test(req: &LeagueRequest, priced: &Priced, mv: &MoveIn) -> Result<Mo
             after: matchup_view(a),
         })
         .collect();
-    let rows = |ps: &[Player]| ps.iter().map(|p| player_row(p, &value)).collect::<Vec<_>>();
+    let rows = |ps: &[Player]| ps.iter().map(|p| player_row(req.sport, p, &value)).collect::<Vec<_>>();
     Ok(MoveTest {
         from_day,
         mv: AppliedMove {

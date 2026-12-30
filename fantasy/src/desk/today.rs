@@ -12,7 +12,7 @@ use serde::Deserialize;
 
 use super::choices::AddPick;
 use crate::lineup_rules::{stage_moves, unstage_moves, validate, MoveError};
-use crate::week::board::{LineupState, Staged, IR_SLOT_ID};
+use crate::week::board::{LineupState, Staged};
 
 /// One of today's moves as the backend gives it (`DailyAction`), the fields staging reads.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, JsonSchema)]
@@ -88,14 +88,19 @@ impl Row {
 
     /// Whether its subject sits where it puts him. A scratch is there to take a ruled-out starter out, so
     /// everyone else it moves has to have landed too, or sit on IR.
-    pub fn is_staged(&self, staged: &Staged) -> bool {
-        let gone = |m: &RowMove| landed(m, staged) || staged.get(&m.player_id) == Some(&IR_SLOT_ID);
+    pub fn is_staged(&self, board: &LineupState, staged: &Staged) -> bool {
+        let gone = |m: &RowMove| landed(m, staged) || to_ir(board, m, staged);
         self.stages() && self.subject_staged(staged) && (self.kind != "scratch" || self.moves[1..].iter().all(gone))
     }
 }
 
 fn landed(m: &RowMove, staged: &Staged) -> bool {
     staged.get(&m.player_id) == Some(&m.to_slot_id)
+}
+
+/// Whether the player it moves is staged on IR.
+fn to_ir(board: &LineupState, m: &RowMove, staged: &Staged) -> bool {
+    staged.get(&m.player_id) == Some(&board.sport.slots().ir())
 }
 
 fn pairs<'a>(moves: impl Iterator<Item = &'a RowMove>) -> Vec<(i64, i64)> {
@@ -106,7 +111,7 @@ fn pairs<'a>(moves: impl Iterator<Item = &'a RowMove>) -> Vec<(i64, i64)> {
 /// he is staged on IR, out of the slot either way.
 pub fn stage_row(board: &LineupState, staged: &Staged, row: &Row) -> Staged {
     let moved = row.moves.iter().enumerate();
-    let moved = moved.filter(|(i, m)| *i == 0 || staged.get(&m.player_id) != Some(&IR_SLOT_ID)).map(|(_, m)| m);
+    let moved = moved.filter(|(i, m)| *i == 0 || !to_ir(board, m, staged)).map(|(_, m)| m);
     stage_moves(board, staged, &pairs(moved))
 }
 
@@ -139,7 +144,7 @@ fn problems(board: &LineupState, staged: &Staged) -> HashSet<(Option<i64>, &'sta
 /// judges each row against the board alone, so two can claim one open slot: a row that would add a problem
 /// is left out.
 pub fn stage_all<'a>(board: &LineupState, staged: &Staged, rows: &'a [Row]) -> (Staged, Vec<&'a Row>) {
-    let mut left: Vec<&Row> = rows.iter().filter(|r| r.stages() && !r.is_staged(staged)).collect();
+    let mut left: Vec<&Row> = rows.iter().filter(|r| r.stages() && !r.is_staged(board, staged)).collect();
     left.sort_by_key(|r| r.order());
     let mut next = staged.clone();
     let mut known = problems(board, &next);

@@ -8,13 +8,14 @@
 
 use std::collections::{BTreeMap, HashMap};
 
+use basketball::{spread::tens, stat_line, Weights};
 use chrono::NaiveDate;
 use engine::model::Line;
 use fantasy::matchup::{answer, MatchupRequest, BAD};
-use fantasy::price::{Night, NightLine, Projected, Source, Weights};
-use fantasy::scoring::tens;
+use fantasy::price::{Night, NightLine, Pricer, Projected, Scoring, Source};
 use fantasy::stream::{self, StreamRequest};
 use serde_json::{json, Value};
+use sport::StatLine;
 
 const START: &str = "2026-12-14";
 
@@ -181,23 +182,34 @@ impl Source for Engine {
         self.nights.keys().map(String::as_str).collect()
     }
 
-    fn projected(&self, player_id: i64, w: &Weights) -> Option<Projected<'_>> {
-        let (team, line, chance) = self.players.get(&player_id)?.clone();
-        let w = *w;
-        Some(Projected {
-            team: Some(team),
-            on: Box::new(move |_| Night { value: w.value(&line, 30.0), chance }),
-            per_game: w.value(&line, 30.0),
-        })
+    fn stats(&self) -> Vec<&'static str> {
+        basketball::stats()
     }
 
-    fn pool(&self) -> Vec<Line> {
-        self.players.values().map(|p| p.1).collect()
+    fn pricer(&self, scoring: &Scoring) -> Box<dyn Pricer + '_> {
+        Box::new(Weighed { engine: self, weights: Weights::of(scoring) })
+    }
+
+    fn pool(&self) -> Vec<StatLine> {
+        self.players.values().map(|p| stat_line(&p.1)).collect()
     }
 
     fn line_on(&self, player_id: i64, _day: NaiveDate) -> Option<NightLine> {
         let (_, line, chance) = self.players.get(&player_id)?;
-        Some(NightLine { line: *line, chance: *chance })
+        Some(NightLine { line: stat_line(line), chance: *chance })
+    }
+}
+
+struct Weighed<'a> {
+    engine: &'a Engine,
+    weights: Weights,
+}
+
+impl Pricer for Weighed<'_> {
+    fn player(&self, player_id: i64) -> Option<Projected<'_>> {
+        let (team, line, chance) = self.engine.players.get(&player_id)?.clone();
+        let value = self.weights.value(&line, 30.0);
+        Some(Projected { team: Some(team), on: Box::new(move |_| Night { value, chance }), per_game: value })
     }
 }
 

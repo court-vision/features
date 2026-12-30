@@ -10,6 +10,10 @@ engine/target/
 
 # the fantasy crate's build output
 fantasy/target/
+
+# the sport and basketball crates' build output
+sport/target/
+basketball/target/
 __pycache__/
 
 # the terminal crate's build output

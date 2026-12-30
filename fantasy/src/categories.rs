@@ -17,8 +17,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use sport::normal::phi;
 
-use crate::scoring::phi_normal;
 use crate::valuation::Category;
 
 /// A side's totals so far, as the matchup read holds them.
@@ -188,10 +188,10 @@ fn outcome(diff: f64, var: f64, higher_is_better: bool, whole: bool) -> Outcome 
     }
     let sd = var.sqrt();
     if !whole {
-        return (phi_normal(diff / sd), 0.0);
+        return (phi(diff / sd), 0.0);
     }
-    let win = phi_normal((diff - 0.5) / sd);
-    (win, (phi_normal((diff + 0.5) / sd) - win).max(0.0))
+    let win = phi((diff - 0.5) / sd);
+    (win, (phi((diff + 0.5) / sd) - win).max(0.0))
 }
 
 /// How much of a side's week is still to come: the middle of its counting categories' shares still

@@ -31,11 +31,11 @@
 //! **A category league** (step 7b) sends its categories, each side's totals so far (`base`) and each
 //! player's stored line per game. Every counting player's games add to his side's totals: each game
 //! day the engine prices is his line that night times the chance he plays it (a double-double and a
-//! triple-double as the line's chance of one, `scoring::tens`); a player it doesn't price on every
+//! triple-double as the line's chance of one, `basketball::spread::tens`); a player it doesn't price on every
 //! game day adds his stored line for each game, and one without a line adds nothing, as the
 //! backend's `category_projection`. The answer's `categories` holds each side's projected totals,
 //! yours before and after the moves, and the records; the win chance is the categories' races
-//! (`categories::chance`). The points figures are then category value (`scoring::category_weights`),
+//! (`categories::chance`). The points figures are then category value (`scoring::category_scoring`),
 //! the scale the streamer list orders by.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -44,11 +44,12 @@ use chrono::{Duration, NaiveDate};
 use engine::pyfloat;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use sport::{Noise, PositionWeights, Sport};
 
 use crate::categories::{self, Base, Record};
 use crate::odds::win_chance;
-use crate::price::{Source, Weights};
-use crate::scoring::{check_categories, tens, weights_for};
+use crate::price::{Prices, Source};
+use crate::scoring::{check_categories, scoring_for};
 use crate::stream::{game_day_prices, REACH_DAYS};
 use crate::valuation::Category;
 use crate::{round, Refused};
@@ -76,7 +77,7 @@ pub struct SidePlayer {
     pub name: String,
     /// Our stored average per game under the league's scoring.
     pub value: f64,
-    /// The matchup days (0-based from `start`), today on, that his team plays.
+    /// The matchup days (0-based from `start`, each a week in football), today on, that his team plays.
     pub game_days: Vec<i64>,
     /// Off IR and not injured: counts toward the projection.
     #[serde(default = "yes")]
@@ -113,8 +114,14 @@ pub struct MatchupRequest {
     pub today: NaiveDate,
     /// The matchup's last day, as a day index.
     pub last_day: i64,
+    /// The sport the league plays; basketball when it isn't said.
+    #[serde(default)]
+    pub sport: Sport,
     /// A points league's weights (empty for a category league).
     pub weights: BTreeMap<String, f64>,
+    /// Points per stat for one position only, in place of `weights`' own; empty in most leagues.
+    #[serde(default)]
+    pub position_weights: PositionWeights,
     /// A category league's categories.
     #[serde(default)]
     pub categories: Option<Vec<Category>>,
@@ -208,12 +215,13 @@ pub fn check(req: &MatchupRequest) -> Result<(), Refused> {
     if !(0..=MAX_DAYS).contains(&req.last_day) {
         return bad(format!("the matchup's last day is 0 to {MAX_DAYS}"));
     }
-    let today = (req.today - req.start).num_days();
+    let today = req.sport.periods_between(req.start, req.today);
     if !(0..=MAX_DAYS).contains(&today) {
         return bad(format!("today is 0 to {MAX_DAYS} days into the matchup"));
     }
     // every date the what-if reaches (a game day, the engine's reach from today) is a date
-    if req.start.checked_add_signed(Duration::days(MAX_DAYS + REACH_DAYS)).is_none() {
+    let last = req.sport.period_after(req.start, MAX_DAYS);
+    if last.and_then(|day| day.checked_add_signed(Duration::days(REACH_DAYS))).is_none() {
         return bad("the matchup's dates are past the last date there is".into());
     }
     if req.weights.values().any(|w| !w.is_finite()) || req.current.iter().any(|c| !c.is_finite()) {
@@ -359,15 +367,9 @@ fn game_day_lines(p: &SidePlayer, req: &MatchupRequest, source: &dyn Source) -> 
     p.game_days
         .iter()
         .map(|&d| {
-            let night = source.line_on(id, req.start.checked_add_signed(Duration::days(d))?)?;
-            let (dd, td) = tens(&night.line);
-            let mut out: BTreeMap<String, f64> = engine::model::LINE_KEYS
-                .iter()
-                .zip(night.line.iter())
-                .map(|(k, v)| (k.to_string(), v * night.chance))
-                .collect();
-            out.insert("dd".into(), dd * night.chance);
-            out.insert("td".into(), td * night.chance);
+            let night = source.line_on(id, req.sport.period_after(req.start, d)?)?;
+            let mut out: BTreeMap<String, f64> =
+                night.line.iter().map(|(k, v)| (k.to_string(), v * night.chance)).collect();
             for (k, v) in p.line.iter().flatten() {
                 out.entry(k.clone()).or_insert(v * night.chance);
             }
@@ -376,13 +378,13 @@ fn game_day_lines(p: &SidePlayer, req: &MatchupRequest, source: &dyn Source) -> 
         .collect()
 }
 
-fn price<'a>(p: &'a SidePlayer, req: &MatchupRequest, source: Option<&dyn Source>, w: &Weights) -> Priced<'a> {
-    let nights = source.and_then(|s| game_day_prices(p.player_id, &p.game_days, req.start, req.today, s, w));
-    let lines = match (source, &nights, &req.categories) {
-        (Some(s), Some(_), Some(_)) => game_day_lines(p, req, s),
+fn price<'a>(p: &'a SidePlayer, req: &MatchupRequest, prices: Option<&Prices>) -> Priced<'a> {
+    let nights = prices.and_then(|s| game_day_prices(req.sport, p.player_id, &p.game_days, req.start, req.today, s));
+    let lines = match (prices, &nights, &req.categories) {
+        (Some(s), Some(_), Some(_)) => game_day_lines(p, req, s.source),
         _ => None,
     };
-    let today = (req.today - req.start).num_days();
+    let today = req.sport.periods_between(req.start, req.today);
     let share = p.game_days.iter().map(|&d| if d == today { p.tonight_left.unwrap_or(1.0) } else { 1.0 }).collect();
     Priced { player: p, nights, lines, share }
 }
@@ -400,22 +402,25 @@ pub fn points_chance(
     opponent_score: f64,
     your_projected: f64,
     opponent_projected: f64,
+    noise: Noise,
 ) -> Option<f64> {
     let finals = (pyfloat::max(your_projected, your_score), pyfloat::max(opponent_projected, opponent_score));
     let typical = pyfloat::sum([finals.0, finals.1]) / 2.0;
     if typical <= 0.0 {
         return None;
     }
-    Some(win_chance(your_score, finals.0 - your_score, opponent_score, finals.1 - opponent_score, typical))
+    Some(win_chance(your_score, finals.0 - your_score, opponent_score, finals.1 - opponent_score, typical, noise))
 }
 
 /// The what-if (see the module docstring).
 pub fn answer(req: &MatchupRequest, source: Option<&dyn Source>) -> Result<MatchupAnswer, Refused> {
     check(req)?;
-    let w = weights_for(&req.weights, req.categories.as_deref(), source, BAD)?;
-    let yours: Vec<Priced> = req.you.iter().map(|p| price(p, req, source, &w)).collect();
-    let theirs: Vec<Priced> = req.opponent.iter().map(|p| price(p, req, source, &w)).collect();
-    let adds: Vec<Priced> = req.adds.iter().map(|p| price(p, req, source, &w)).collect();
+    let w = scoring_for(req.sport, &req.weights, &req.position_weights, req.categories.as_deref(), source, BAD)?;
+    let prices = source.map(|s| Prices::under(s, &w));
+    let prices = prices.as_ref();
+    let yours: Vec<Priced> = req.you.iter().map(|p| price(p, req, prices)).collect();
+    let theirs: Vec<Priced> = req.opponent.iter().map(|p| price(p, req, prices)).collect();
+    let adds: Vec<Priced> = req.adds.iter().map(|p| price(p, req, prices)).collect();
     let end = Some(req.last_day + 1);
     let of = |who: Who| match who {
         Who::Roster(i) => &yours[i],
@@ -515,7 +520,7 @@ pub fn answer(req: &MatchupRequest, source: Option<&dyn Source>) -> Result<Match
             (Chance { before: chance(before), after: chance(after) }, Some(figures))
         }
         _ => {
-            let chance = |yours: f64| points_chance(req.current[0], req.current[1], yours, opponent);
+            let chance = |yours: f64| points_chance(req.current[0], req.current[1], yours, opponent, req.sport.noise());
             (Chance { before: chance(you.before), after: chance(you.after) }, None)
         }
     };

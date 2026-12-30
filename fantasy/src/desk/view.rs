@@ -24,7 +24,7 @@ use crate::adds::{matchup_adds, MatchupAdds};
 use crate::lineup_rules::{can_occupy, occupants, slot_capacity, stage_moves, validate, Role};
 use crate::pickup_timing::{first_tip, pickup_timing};
 use crate::roster_rules::{add_refusal, unstage_from, write_blocked, Add, Named};
-use crate::week::board::{slot_of, LineupState, Staged, IR_SLOT_ID, SLOT_ORDER};
+use crate::week::board::{slot_of, LineupState, Staged};
 use crate::week::facts::Facts;
 use crate::week::grid::{round1, week_roster, Incoming, Leave, Mode, WeekGrid};
 use crate::week::source::{DayKind, PerSide, SourcePlayer, WeekSource};
@@ -280,10 +280,10 @@ fn previewed(desk: &Desk, look: &Look, lanes: &[LaneDays]) -> Vec<Incoming> {
         return Vec::new();
     };
     let Some(projection) = &lane.projection else { return Vec::new() };
-    let days = &desk.source.days;
+    let (days, sport) = (&desk.source.days, desk.source.sport);
     lane_stretches(lane, &shown.cells, days, |p, from| match desk.free_agent(p.player_id) {
-        Some(fa) => fa.on_grid(days, &[], Some(from)),
-        None => projected_player(p, projection, days),
+        Some(fa) => fa.on_grid(sport, days, &[], Some(from)),
+        None => projected_player(p, projection, sport, days),
     })
 }
 
@@ -317,17 +317,18 @@ fn moves_left(desk: &Desk, base: &WeekGrid) -> BTreeMap<usize, BTreeMap<i64, Vec
 fn places(board: &LineupState, staged: &Staged, id: i64) -> Vec<Target> {
     let Some(mover) = board.players.iter().find(|p| p.player_id == id) else { return Vec::new() };
     let own = slot_of(mover, staged);
+    let slots = board.sport.slots();
     let mut out = Vec::new();
-    if !SLOT_ORDER.contains(&own) {
+    if !slots.touches(own) {
         return out;
     }
-    for slot in SLOT_ORDER.into_iter().filter(|&s| s != own && can_occupy(mover, s)) {
+    for &slot in slots.order().iter().filter(|&&s| s != own && can_occupy(board, mover, s)) {
         let capacity = slot_capacity(board, slot);
         let holders = occupants(board, staged, slot);
         if capacity > holders.len() as i64 {
             out.push(Target { slot, with: None, moves: vec![(id, slot)], gain: 0.0 });
         } else if capacity > 0 {
-            let trades = holders.iter().filter(|h| !h.locked && can_occupy(h, own)).map(|h| h.player_id);
+            let trades = holders.iter().filter(|h| !h.locked && can_occupy(board, h, own)).map(|h| h.player_id);
             let trade = |with| Target { slot, with: Some(with), moves: vec![(id, slot), (with, own)], gain: 0.0 };
             out.extend(trades.map(trade));
         }
@@ -340,7 +341,7 @@ fn places(board: &LineupState, staged: &Staged, id: i64) -> Vec<Target> {
 fn roster_moves(desk: &Desk, now: f64) -> Vec<RosterMove> {
     let gain = |id: i64| {
         let from = desk.drops_from?;
-        let leaves: Vec<Leave> = desk.leaves.iter().copied().chain([Leave { id, from }]).collect();
+        let leaves: Vec<Leave> = desk.leaves.iter().copied().chain([desk.leave(id, from)]).collect();
         let staged = unstage_from(&desk.boards, &desk.choices.staged, id, from);
         Some(round1(desk.week_with(&leaves, &staged, &[]) - now))
     };
@@ -365,7 +366,10 @@ fn stream_refusal(desk: &Desk, id: i64) -> Option<String> {
     if desk.facts.protected.contains(&id) {
         return say("He's protected, and a lane would drop him: unprotect him to stream his spot.");
     }
-    let on_ir = |b: &LineupState| b.players.iter().any(|p| p.player_id == id && p.lineup_slot_id == IR_SLOT_ID);
+    let on_ir = |b: &LineupState| {
+        let ir = b.sport.slots().ir();
+        b.players.iter().any(|p| p.player_id == id && p.lineup_slot_id == ir)
+    };
     room_refusal(&desk.facts.lanes, id).or_else(|| {
         anchor(desk.raw, desk.today).filter(|b| on_ir(b)).and_then(|_| say("A player on IR holds no spot to stream."))
     })
@@ -388,7 +392,7 @@ fn tray(desk: &Desk, now: f64) -> Vec<TrayDay> {
                 .map_or_else(|| desk.named(m.player_id), |p| Named { id: p.player_id, name: p.name.clone() }),
             from: m.from_slot_id,
             to: m.to_slot_id,
-            role: m.role(),
+            role: m.role(board.sport),
         });
         let others: HashSet<usize> = desk.held().into_iter().filter(|&d| d != day).collect();
         let column = TrayDay {
@@ -488,7 +492,7 @@ fn add_gain(desk: &Desk, fa: &FreeAgent, drop: Option<i64>, from: Option<usize>)
     };
     let staged = &desk.choices.staged;
     let without: Vec<Leave> = desk.leaves.iter().copied().filter(|l| l.id != paired).collect();
-    let gone = Leave { id: paired, from: from.or(desk.adds_from).unwrap_or(today) };
+    let gone = desk.leave(paired, from.or(desk.adds_from).unwrap_or(today));
     let with: Vec<Leave> = without.iter().copied().chain([gone]).collect();
     round1(desk.week_with(&with, staged, &coming) - desk.week_with(&without, staged, &[]))
 }
@@ -504,7 +508,7 @@ fn rows(desk: &Desk) -> Rows {
     let staged = desk.staging(day);
     let kept = desk.choices.add.map(|a| AddPick { took: None, ..a });
     let moves = &desk.facts.moves;
-    let on = moves.iter().filter(|r| r.is_staged(staged) || (kept.is_some() && r.add() == kept));
+    let on = moves.iter().filter(|r| r.is_staged(board, staged) || (kept.is_some() && r.add() == kept));
     Rows {
         staged: on.map(|r| r.id.clone()).collect(),
         together: stage_all(board, staged, moves).1.into_iter().map(|r| r.id.clone()).collect(),

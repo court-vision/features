@@ -19,11 +19,11 @@ use crate::desk::choices::Choices;
 use crate::desk::market::{drop_price, FreeAgent};
 use crate::desk::state::{Desk, DeskFacts};
 use crate::desk::view::schedulable;
-use crate::week::board::{is_active_slot, slot_name, LineupPlayer, BENCH_SLOT_ID};
+use crate::week::board::LineupPlayer;
 use crate::week::facts::Facts;
 use crate::week::grid::week_roster;
 use crate::week::source::SourcePlayer;
-use crate::week::terminal::{market_player, shell_players, tip, ShellPlayer};
+use crate::week::terminal::{market_player, shell_players, tip_on, ShellPlayer};
 use crate::week::{BAD, MAX_BOARD_SEATS};
 use crate::Refused;
 
@@ -227,6 +227,7 @@ impl<'d, 'a> Macros<'d, 'a> {
         let Some(board) = self.desk.raw.get(d).and_then(Option::as_ref) else {
             return error(format!("{}'s lineup can't be read", self.label));
         };
+        let slots = board.sport.slots();
         let mine = week_roster(&self.desk.source);
         let date = self.desk.source.days.get(d).map_or("", |x| x.date.as_str());
         let out =
@@ -238,12 +239,12 @@ impl<'d, 'a> Macros<'d, 'a> {
                 let player = self.shell(p.player_id, "roster")?;
                 let slot = p.lineup_slot_id;
                 let named = if idle {
-                    is_active_slot(slot) && !p.has_game_today
+                    slots.is_active(slot) && !p.has_game_today
                 } else {
-                    slot == BENCH_SLOT_ID && p.has_game_today && !out(p.player_id)
+                    slot == slots.bench() && p.has_game_today && !out(p.player_id)
                 };
                 let note = if idle {
-                    format!("{} · no game", slot_name(slot))
+                    format!("{} · no game", slots.name(slot))
                 } else {
                     format!("BE · {}", game_label(p, date, self.tz))
                 };
@@ -301,7 +302,7 @@ impl<'d, 'a> Macros<'d, 'a> {
                 let waivers = if fa.acquisition_status.as_deref() == Some("waivers") { " · waivers" } else { "" };
                 let plural = if games == 1 { "" } else { "s" };
                 let note = format!("{} · {games} game{plural} · {}{waivers}", signed(gain), fa.team);
-                MacroPick { player: market_player(fa), note }
+                MacroPick { player: market_player(desk.source.sport, fa), note }
             })
             .collect();
         let since = if from.is_some() { format!(" from {}", self.label) } else { String::new() };
@@ -322,12 +323,12 @@ pub(crate) fn day_label(desk: &Desk, d: usize) -> String {
     }
 }
 
-/// A board player's game, as the phone's lineup words it: "@LAL 7:30P".
+/// A board player's game, as the phone's lineup words it: "@LAL 7:30P". `date` is the lineup's.
 pub(crate) fn game_label(p: &LineupPlayer, date: &str, tz: Tz) -> String {
     if !p.has_game_today {
         return "No game".into();
     }
-    let time = tip(p.game_time_et.as_deref(), date, tz);
+    let time = tip_on(p.game_time_et.as_deref(), p.game_date.as_deref(), date, tz);
     let parts: Vec<&str> =
         [p.opponent.as_deref().unwrap_or(""), time.as_str()].into_iter().filter(|s| !s.is_empty()).collect();
     if parts.is_empty() {

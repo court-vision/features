@@ -3,14 +3,14 @@
 //! the web pane's page reader made in the browser (`components/week/terminal-week.ts`), so the
 //! shell reads it unchanged. Tip times print in the reader's zone.
 
-use chrono::{Datelike, NaiveDate, NaiveTime, TimeZone, Timelike};
+use chrono::{Datelike, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Timelike};
 use chrono_tz::Tz;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use sport::Sport;
 
 use super::grid::{CellState, GridCell, Incoming, SeatGroup, WeekGrid};
 use super::source::{DayKind, StatLine, WeekSource};
-use crate::congestion::ESPN_POSITIONS;
 use crate::desk::market::FreeAgent;
 
 /// Who the layout is for: the team as our app names it, and the reader's time zone.
@@ -161,22 +161,39 @@ fn read_clock(hhmm: &str) -> Option<(u32, u32)> {
     (h <= 23 && m <= 59).then_some((h, m))
 }
 
-/// An ET tip ("19:30") on its NBA date as the reader's clock, compact ("6:30P"); "+1" when the
+/// An ET tip on a date as the reader's calendar and clock have it.
+fn wall_clock(hhmm: &str, day: NaiveDate, tz: Tz) -> Option<NaiveDateTime> {
+    let (h, m) = read_clock(hhmm)?;
+    let tip = day.and_time(NaiveTime::from_hms_opt(h, m, 0)?);
+    Some(chrono_tz::America::New_York.from_local_datetime(&tip).earliest()?.with_timezone(&tz).naive_local())
+}
+
+/// An ET tip ("19:30") on its date as the reader's clock, compact ("6:30P"); "+1" when the
 /// reader's calendar has already moved to the next day. The clock as written when it can't be read.
 pub fn tip(hhmm: Option<&str>, date: &str, tz: Tz) -> String {
     let Some(hhmm) = hhmm.filter(|s| !s.is_empty()) else { return String::new() };
-    let (Some(day), Some((h, m))) = (read_date(date), read_clock(hhmm)) else { return hhmm.to_string() };
-    let Some(time) = NaiveTime::from_hms_opt(h, m, 0) else { return hhmm.to_string() };
-    let Some(at) = chrono_tz::America::New_York.from_local_datetime(&day.and_time(time)).earliest() else {
+    let Some((day, wall)) = read_date(date).and_then(|day| Some((day, wall_clock(hhmm, day, tz)?))) else {
         return hhmm.to_string();
     };
-    let wall = at.with_timezone(&tz);
     let mut text = clock(wall.time());
-    let shift = (wall.date_naive() - day).num_days();
+    let shift = (wall.date() - day).num_days();
     if shift != 0 {
         text.push_str(&format!("{}{}", if shift > 0 { "+" } else { "\u{2212}" }, shift.abs()));
     }
     text
+}
+
+/// A game's tip as the reader's clock. A game on another date than the lineup day it is shown under says
+/// its weekday too: football's Sunday games, in the week that opens on a Tuesday ("Sun 1:00P").
+pub(crate) fn tip_on(hhmm: Option<&str>, own: Option<&str>, day: &str, tz: Tz) -> String {
+    let Some(date) = own.filter(|own| *own != day).and_then(read_date) else { return tip(hhmm, day, tz) };
+    match hhmm.filter(|s| !s.is_empty()) {
+        None => date.weekday().to_string(),
+        Some(hhmm) => match wall_clock(hhmm, date, tz) {
+            Some(wall) => format!("{} {}", wall.weekday(), clock(wall.time())),
+            None => format!("{} {hhmm}", date.weekday()),
+        },
+    }
 }
 
 /// "7:30P"
@@ -211,8 +228,8 @@ pub fn period_range(first: &str, last: &str) -> Option<String> {
     Some(format!("{} {} \u{2013} {tail}", month(f), f.day()))
 }
 
-/// A game in the lineup as the Week desk words it.
-pub(crate) fn game_of(cell: &GridCell, tz: Tz) -> Game {
+/// A game in a day's lineup as the Week desk words it. `day` is the lineup's date.
+pub(crate) fn game_of(cell: &GridCell, day: &str, tz: Tz) -> Game {
     let opp = opp_short(cell.opp.as_deref());
     let (state, text) = match cell.state {
         CellState::None => ("none", "no game".to_string()),
@@ -221,7 +238,7 @@ pub(crate) fn game_of(cell: &GridCell, tz: Tz) -> Game {
         CellState::Live => ("live", format!("{opp} {}", cell.note.as_deref().unwrap_or("live"))),
         CellState::Final => ("final", format!("{opp} final")),
         CellState::Upcoming => {
-            ("pre", format!("{opp} {}", tip(cell.note.as_deref(), cell.date.as_deref().unwrap_or(""), tz)))
+            ("pre", format!("{opp} {}", tip_on(cell.note.as_deref(), cell.date.as_deref(), day, tz)))
         }
     };
     Game { state: state.into(), text }
@@ -243,9 +260,11 @@ pub(crate) fn day_keys(source: &WeekSource) -> Vec<(String, String)> {
         .collect()
 }
 
-pub(crate) fn positions_of(eligible: &[i64]) -> Option<String> {
-    let names: Vec<&str> =
-        ESPN_POSITIONS.iter().enumerate().filter(|(i, _)| eligible.contains(&(*i as i64))).map(|(_, p)| *p).collect();
+/// A player's positions ("PG/SG"), off the slots he may start in: each position has a slot of its own.
+pub(crate) fn positions_of(sport: Sport, eligible: &[i64]) -> Option<String> {
+    let slots = sport.slots();
+    let starts = |p: &&String| slots.starting(p).is_some_and(|slot| eligible.contains(&slot));
+    let names: Vec<&str> = slots.positions().iter().filter(starts).map(String::as_str).collect();
     (!names.is_empty()).then(|| names.join("/"))
 }
 
@@ -255,7 +274,7 @@ pub fn shell_players(source: &WeekSource) -> Vec<ShellPlayer> {
     let mine = source.mine.iter().chain(&source.arriving).map(|p| ShellPlayer {
         name: p.name.clone(),
         team: Some(p.team.clone()),
-        pos: positions_of(&p.eligible),
+        pos: positions_of(source.sport, &p.eligible),
         nba_id: p.nba_id,
         espn_id: Some(p.id),
         r#where: "roster".into(),
@@ -272,8 +291,9 @@ pub fn shell_players(source: &WeekSource) -> Vec<ShellPlayer> {
 }
 
 /// A free agent as the shell names him: "PG/SG" from the positions he may play.
-pub fn market_player(fa: &FreeAgent) -> ShellPlayer {
-    let pos: Vec<&str> = fa.valid_positions.iter().map(String::as_str).filter(|p| ESPN_POSITIONS.contains(p)).collect();
+pub fn market_player(sport: Sport, fa: &FreeAgent) -> ShellPlayer {
+    let slots = sport.slots();
+    let pos: Vec<&str> = fa.valid_positions.iter().map(String::as_str).filter(|p| slots.is_position(p)).collect();
     ShellPlayer {
         name: fa.name.clone(),
         team: Some(fa.team.clone()),
@@ -342,7 +362,7 @@ pub fn team_week(source: &WeekSource, grid: &WeekGrid, incoming: &[Incoming], as
                         slot: slot.slot.clone(),
                         active,
                         player: Some(player(seat.player_id)),
-                        game: Some(game_of(cell, tz)),
+                        game: Some(game_of(cell, &day.date, tz)),
                         value: cell.value,
                         played: matches!(cell.state, CellState::Final | CellState::Live),
                         notes,
@@ -386,7 +406,7 @@ pub fn team_week(source: &WeekSource, grid: &WeekGrid, incoming: &[Incoming], as
                     let when = match g.status {
                         super::source::GameStatus::Live => g.clock.clone().unwrap_or_else(|| "live".into()),
                         super::source::GameStatus::Final => "final".into(),
-                        super::source::GameStatus::Scheduled => tip(g.time.as_deref(), date, tz),
+                        super::source::GameStatus::Scheduled => tip_on(g.time.as_deref(), g.date.as_deref(), date, tz),
                     };
                     Some(Tonight {
                         espn_id: id,
@@ -435,6 +455,18 @@ mod tests {
         assert_eq!(tip(Some("12:00"), "2026-12-15", chrono_tz::America::New_York), "12:00P");
         assert_eq!(tip(Some("TBD"), "2026-12-15", chicago), "TBD");
         assert_eq!(tip(None, "2026-12-15", chicago), "");
+    }
+
+    #[test]
+    fn a_game_on_another_date_than_its_lineups_says_its_weekday() {
+        let (new_york, sydney) = (chrono_tz::America::New_York, chrono_tz::Australia::Sydney);
+        let sunday = |hhmm, tz| tip_on(hhmm, Some("2026-09-20"), "2026-09-15", tz);
+        assert_eq!(sunday(Some("13:00"), new_york), "Sun 1:00P");
+        assert_eq!(sunday(Some("20:20"), sydney), "Mon 10:20A");
+        assert_eq!(sunday(Some("TBD"), new_york), "Sun TBD");
+        assert_eq!(sunday(None, new_york), "Sun");
+        assert_eq!(tip_on(Some("19:30"), Some("2026-12-15"), "2026-12-15", new_york), "7:30P");
+        assert_eq!(tip_on(Some("19:30"), None, "2026-12-15", new_york), "7:30P");
     }
 
     #[test]

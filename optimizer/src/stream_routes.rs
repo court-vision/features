@@ -17,20 +17,19 @@
 //! A request the backend never sends answers 400 `STREAM_BAD_REQUEST`, which the backend shows as an
 //! error (it has no Python answer since step 7c).
 
-use std::sync::Arc;
 use std::time::Instant;
 
 use axum::extract::rejection::JsonRejection;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::Json;
-use engine::contract;
-use fantasy::price::{EngineSource, Source};
+use fantasy::price::Source;
 use fantasy::stream::{answer, season_prices, SeasonAnswer, SeasonRequest, StreamAnswer, StreamRequest, BAD};
 use fantasy::Refused;
 
 use crate::answer::{Answer, EngineState, Refusal, WithEngine};
 use crate::server::Config;
+use crate::sources::{Asked, Model};
 
 const EVENT: &str = "streamers_rank";
 
@@ -43,28 +42,28 @@ pub(crate) struct Run<A> {
 /// One question priced on the engine's current state (or on none) off the async threads.
 pub(crate) async fn run<R, A, F>(config: &Config, req: R, event: &str, what: &str, f: F) -> Result<Run<A>, Refusal>
 where
-    R: Send + 'static,
+    R: Asked + Send + 'static,
     A: Send + 'static,
     F: FnOnce(&R, Option<&dyn Source>) -> Result<A, Refused> + Send + 'static,
 {
-    let state: Option<Arc<contract::State>> = config.engine.as_ref().and_then(|e| e.current());
+    let model = Model::newest(config, req.sport()).ok();
     let queued = Instant::now();
     let Ok(permit) = config.permits.clone().acquire_owned().await else {
         return Err(Refusal::coded(StatusCode::SERVICE_UNAVAILABLE, "shutting down", None));
     };
     let waited_ms = queued.elapsed().as_secs_f64() * 1000.0;
     let started = Instant::now();
-    let job = state.clone();
+    let job = model.clone();
     let result = tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        let source = job.as_deref().map(|state| EngineSource { state });
-        f(&req, source.as_ref().map(|s| s as &dyn Source))
+        let source = job.as_ref().map(Model::source);
+        f(&req, source.as_deref())
     })
     .await;
     let ms = started.elapsed().as_secs_f64() * 1000.0;
     match result {
         Ok(Ok(answer)) => {
-            let engine = state.as_deref().map(EngineState::from);
+            let engine = model.as_ref().map(Model::state);
             Ok(Run { body: WithEngine { answer, engine, ms }, waited_ms })
         }
         Ok(Err(refused)) => {

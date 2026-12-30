@@ -9,8 +9,8 @@ use std::collections::BTreeMap;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use sport::Sport;
 
-use crate::week::board::UTIL_SLOT_ID;
 use crate::week::grid::Incoming;
 use crate::week::source::{DayGame, DayKind, GameStatus, SourcePlayer, WeekDay};
 
@@ -237,9 +237,9 @@ pub fn lane_stretches(
 }
 
 /// A grid player for a projected free agent the pool doesn't list: a game on each day the projection
-/// has him adding something, at that value. Seated as UT only, which the preview treats as "fits
-/// somewhere".
-pub fn projected_player(p: &LanePlayer, projection: &LaneProjection, days: &[WeekDay]) -> SourcePlayer {
+/// has him adding something, at that value. A projection doesn't say what he plays, so he is seated in the
+/// slot that takes anyone, which the preview treats as "fits somewhere"; in a sport without one, nowhere.
+pub fn projected_player(p: &LanePlayer, projection: &LaneProjection, sport: Sport, days: &[WeekDay]) -> SourcePlayer {
     let value =
         |date: &str| projection.days.iter().rev().find(|d| d.player.player_id == p.player_id && d.nba_date == date);
     let best = projection.days.iter().filter(|d| d.player.player_id == p.player_id).map(|d| d.value);
@@ -247,6 +247,7 @@ pub fn projected_player(p: &LanePlayer, projection: &LaneProjection, days: &[Wee
         value(&d.date).filter(|v| v.value > 0.0).map(|_| DayGame {
             opp: None,
             time: None,
+            date: None,
             status: GameStatus::Scheduled,
             fpts: None,
             clock: None,
@@ -265,7 +266,7 @@ pub fn projected_player(p: &LanePlayer, projection: &LaneProjection, days: &[Wee
         day_avg: None,
         season: None,
         injury: None,
-        eligible: vec![UTIL_SLOT_ID],
+        eligible: sport.anyones_slot().into_iter().collect(),
         games: days.iter().map(game).collect(),
     }
 }

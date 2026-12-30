@@ -15,6 +15,9 @@ contract = ["schemars/preserve_order"]
 engine = { path = "../engine" }
 # The league math over the engine ("Facts in Python, processing in Rust", step 2).
 fantasy = { path = "../fantasy" }
+# What a sport answers the league math with, and basketball's answer (src/sources.rs).
+sport = { path = "../sport" }
+basketball = { path = "../basketball" }
 # Dates on the league routes' line and trades (the fantasy crate's own).
 chrono = { version = "0.4", default-features = false, features = ["std", "serde"] }
 axum = "0.8"

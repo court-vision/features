@@ -19,9 +19,7 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crate::lineup_rules::{moves, unstage, Move};
-use crate::week::board::{
-    is_active_slot, normalize, slot_of, LineupPlayer, LineupState, Staged, BENCH_SLOT_ID, IR_SLOT_ID,
-};
+use crate::week::board::{normalize, slot_of, LineupPlayer, LineupState, Staged};
 use crate::week::grid::{week_roster, Leave};
 use crate::week::plan::{plan_day, PlanCandidate, PlanSlot};
 use crate::week::source::{avg_on, is_out_status, WeekSource};
@@ -157,8 +155,9 @@ pub fn plan_days(
 /// free spot he fits is used first); the healthy go in before the out, then the higher average. Locked
 /// players and IR never move.
 pub fn fill_open_spots(board: &LineupState, staged: &Staged, idle: impl Fn(&LineupPlayer) -> bool) -> Staged {
+    let slots = board.sport.slots();
     let mut room: Vec<(i64, i64)> = Vec::new();
-    for s in board.slots.iter().filter(|s| is_active_slot(s.slot_id) && s.count > 0) {
+    for s in board.slots.iter().filter(|s| slots.is_active(s.slot_id) && s.count > 0) {
         room.push((s.slot_id, s.count));
     }
     let mut starters: Vec<(i64, i64)> = Vec::new();
@@ -179,7 +178,7 @@ pub fn fill_open_spots(board: &LineupState, staged: &Staged, idle: impl Fn(&Line
             p.eligible_slot_ids.iter().copied().filter(|x| room.iter().any(|(slot, _)| slot == x)).collect();
         if seat.is_some() {
             starters.push((p.player_id, at));
-        } else if at == BENCH_SLOT_ID && !takes.is_empty() && idle(p) {
+        } else if at == slots.bench() && !takes.is_empty() && idle(p) {
             fillers.push(p);
         }
         fits.insert(p.player_id, takes);
@@ -252,7 +251,8 @@ pub fn idle_today(p: &LineupPlayer) -> bool {
 pub fn best_day_staging(board: &LineupState, source: &WeekSource, day: usize) -> Staged {
     let everyone = week_roster(source);
     let of = |id: i64| everyone.iter().copied().find(|p| p.id == id);
-    let on_ir = |p: &LineupPlayer| p.lineup_slot_id == IR_SLOT_ID;
+    let table = board.sport.slots();
+    let on_ir = |p: &LineupPlayer| p.lineup_slot_id == table.ir();
     let plays = |p: &LineupPlayer| {
         let game = of(p.player_id).and_then(|m| m.games.get(day)).and_then(Option::as_ref);
         let out_now = is_out_status(p.injury_status.as_deref());
@@ -261,7 +261,7 @@ pub fn best_day_staging(board: &LineupState, source: &WeekSource, day: usize) ->
     let slots: Vec<PlanSlot> = board
         .slots
         .iter()
-        .filter(|x| is_active_slot(x.slot_id) && x.count > 0)
+        .filter(|x| table.is_active(x.slot_id) && x.count > 0)
         .map(|x| PlanSlot { slot_id: x.slot_id, count: x.count })
         .collect();
     let playing: Vec<PlanCandidate> = board
@@ -271,10 +271,10 @@ pub fn best_day_staging(board: &LineupState, source: &WeekSource, day: usize) ->
         .map(|p| PlanCandidate {
             id: p.player_id,
             avg: of(p.player_id).map_or(p.avg_points, |m| avg_on(m, day)),
-            eligible: p.eligible_slot_ids.iter().copied().filter(|&s| is_active_slot(s)).collect(),
+            eligible: p.eligible_slot_ids.iter().copied().filter(|&s| table.is_active(s)).collect(),
         })
         .collect();
-    let plan = plan_day(&playing, &slots);
+    let plan = plan_day(&playing, &slots, board.sport);
     let mut used: HashMap<i64, i64> = HashMap::new();
     for &slot in plan.values() {
         *used.entry(slot).or_insert(0) += 1;
@@ -284,8 +284,8 @@ pub fn best_day_staging(board: &LineupState, source: &WeekSource, day: usize) ->
     // Players who don't play stay where they sit while it's free.
     for p in board.players.iter().filter(|p| !plan.contains_key(&p.player_id) && !on_ir(p)) {
         let at = p.lineup_slot_id;
-        let keeps = is_active_slot(at) && count(at) > used.get(&at).copied().unwrap_or(0);
-        let slot = if keeps { at } else { BENCH_SLOT_ID };
+        let keeps = table.is_active(at) && count(at) > used.get(&at).copied().unwrap_or(0);
+        let slot = if keeps { at } else { table.bench() };
         target.insert(p.player_id, slot);
         *used.entry(slot).or_insert(0) += 1;
     }

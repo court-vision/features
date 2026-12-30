@@ -9,7 +9,6 @@ use serde::Serialize;
 use super::macros::day_label;
 use super::read::{health, DayTag, Read, WeekTag};
 use crate::desk::duel::{duel_days, group_of, slot_word};
-use crate::week::board::{slot_name, SLOT_ORDER};
 use crate::week::grid::{round1, CellState, GridCell, GridRow, SeatGroup};
 use crate::week::source::{avg_on, DayGame, DayKind, GameStatus, SourceOpponent, SourcePlayer};
 use crate::week::terminal::{opp_short, positions_of, ShellPlayer};
@@ -103,7 +102,7 @@ fn yours(read: &Read) -> Vec<Row> {
             player: Some(ShellPlayer {
                 name: p.name.clone(),
                 team: Some(p.team.clone()),
-                pos: positions_of(&p.eligible),
+                pos: positions_of(source.sport, &p.eligible),
                 nba_id: p.nba_id,
                 espn_id: Some(p.id),
                 r#where: "roster".into(),
@@ -178,7 +177,8 @@ fn notes(read: &Read, id: i64, later: bool) -> Vec<String> {
 /// The opponent's players in lineup order, by the spots they hold today.
 fn theirs(read: &Read) -> Vec<Row> {
     let source = read.source();
-    let order: Vec<String> = SLOT_ORDER.iter().map(|&s| slot_word(&slot_name(s))).collect();
+    let slots = source.sport.slots();
+    let order: Vec<String> = slots.order().iter().map(|&s| slot_word(&slots.name(s))).collect();
     let mut players: Vec<(String, &SourceOpponent)> =
         source.opponents.iter().map(|o| (slot_word(&o.slot), o)).collect();
     players.sort_by_key(|(slot, _)| {
@@ -200,7 +200,7 @@ fn theirs(read: &Read) -> Vec<Row> {
         let cell = |(d, g): (usize, &Option<DayGame>)| {
             let g = g.as_ref()?;
             let state = match g.status {
-                _ if past(d) && g.fpts.is_none() => CellState::Dnp,
+                _ if past(d) && g.no_line() => CellState::Dnp,
                 GameStatus::Final => CellState::Final,
                 GameStatus::Live => CellState::Live,
                 GameStatus::Scheduled if g.out => CellState::Out,

@@ -1,46 +1,15 @@
-//! ESPN's lineup for a day: its slot ids, and where every player sits once staged moves are
-//! applied. Ported from the Week desk's `lib/lineup-editor.ts` (the pieces the week needs); the
-//! lineup rules (who may sit where, a move's result) build on these.
+//! ESPN's lineup for a day: where every player sits once staged moves are applied. Ported from the
+//! Week desk's `lib/lineup-editor.ts` (the pieces the week needs); the lineup rules (who may sit
+//! where, a move's result) build on these.
+//!
+//! What a slot id means is the sport's to say, so whatever reads one asks the board's
+//! (`board.sport.slots()`).
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
 pub use super::facts::{LineupPlayer, LineupSlotDef, LineupState};
-
-pub const UTIL_SLOT_ID: i64 = 11;
-pub const BENCH_SLOT_ID: i64 = 12;
-pub const IR_SLOT_ID: i64 = 13;
-
-/// Render order; also every slot the editor may touch (ESPN's 14 and 15 never are).
-pub const SLOT_ORDER: [i64; 14] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13];
-
-/// ESPN's slot names by id.
-pub fn slot_name(id: i64) -> String {
-    let name = match id {
-        0 => "PG",
-        1 => "SG",
-        2 => "SF",
-        3 => "PF",
-        4 => "C",
-        5 => "G",
-        6 => "F",
-        7 => "SG/SF",
-        8 => "G/F",
-        9 => "PF/C",
-        10 => "F/C",
-        11 => "UT",
-        12 => "BE",
-        13 => "IR",
-        _ => return format!("Slot {id}"),
-    };
-    name.to_string()
-}
-
-/// A slot that scores: PG through UT.
-pub fn is_active_slot(id: i64) -> bool {
-    (0..=11).contains(&id)
-}
 
 /// Player id -> slot id, only for players whose slot differs from the board.
 pub type Staged = BTreeMap<i64, i64>;
@@ -77,7 +46,7 @@ pub struct SlotRow {
 
 /// One row per slot instance, in the board's slot order. A player keeps the ordinal he held on
 /// the board; a player staged into the slot takes the first vacated one; open ordinals sink to the
-/// bottom of their slot. A player whose slot has no definition (ESPN's 14/15) still gets a row.
+/// bottom of their slot. A player whose slot has no definition (one of ESPN's own) still gets a row.
 pub fn slot_rows(state: &LineupState, staged: &Staged) -> Vec<SlotRow> {
     let assign = assignment(state, staged);
     let mut placed: HashSet<i64> = HashSet::new();
@@ -115,7 +84,8 @@ pub fn slot_rows(state: &LineupState, staged: &Staged) -> Vec<SlotRow> {
             continue;
         }
         let slot = assign.get(&p.player_id).copied().unwrap_or(p.lineup_slot_id);
-        rows.push(SlotRow { slot_id: slot, slot: slot_name(slot), ordinal: stray, player: Some(p.player_id) });
+        let name = state.sport.slots().name(slot);
+        rows.push(SlotRow { slot_id: slot, slot: name, ordinal: stray, player: Some(p.player_id) });
         stray += 1;
     }
     rows

@@ -13,7 +13,9 @@ use std::collections::BTreeMap;
 use chrono::NaiveDate;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use sport::{PositionWeights, Sport};
 
+use crate::scoring::check_positions;
 use crate::Refused;
 
 /// The season's runs, as the backend plays them.
@@ -28,9 +30,6 @@ pub const MAX_TEAMS: usize = 40;
 pub const MAX_SLOTS: i64 = 64;
 /// The highest matchup number a league may name, playoff rounds included (a season has about 25).
 pub const MAX_MATCHUPS: i64 = 60;
-/// The stats a league's weights may name: the engine's line, minutes, and the double-double and
-/// triple-double (`scoring::GAME_ONLY`).
-pub const MINUTES: &str = "min";
 
 fn default_runs() -> usize {
     SIMULATIONS
@@ -122,10 +121,17 @@ pub struct RosterIn {
 /// One league, as the backend read it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct LeagueRequest {
+    /// The sport the league plays; basketball when it isn't said.
+    #[serde(default)]
+    pub sport: Sport,
     /// The fantasy day (ESPN's, from 3 AM Eastern): the first day projected.
     pub today: NaiveDate,
-    /// The league's points per stat, by the engine's stat keys (and `min`, `dd`, `td`).
+    /// The league's points per stat, by the sport's stat keys (basketball's are the engine's, and
+    /// `min`, `dd` and `td`).
     pub weights: BTreeMap<String, f64>,
+    /// Points per stat for one position only, in place of `weights`' own; empty in most leagues.
+    #[serde(default)]
+    pub position_weights: PositionWeights,
     /// Every week of the season calendar.
     pub weeks: Vec<WeekSpan>,
     /// Matchup period -> the calendar weeks it is played over (a two-week playoff round is two).
@@ -176,8 +182,9 @@ fn finite(x: f64, what: &str) -> Result<(), Refused> {
     }
 }
 
-/// Refuses what the backend never sends, before any work.
-pub fn check(req: &LeagueRequest) -> Result<(), Refused> {
+/// Refuses what the backend never sends, before any work. `stats` are the ones the league's sport lets
+/// a weight be on (`sport::Source::stats`).
+pub fn check(req: &LeagueRequest, stats: &[&str]) -> Result<(), Refused> {
     let bad = |m: String| Err(Refused::new("LEAGUE_BAD_REQUEST", m));
     if req.weeks.is_empty() {
         return bad("no calendar weeks".into());
@@ -201,16 +208,10 @@ pub fn check(req: &LeagueRequest) -> Result<(), Refused> {
     if players > MAX_PLAYERS {
         return bad(format!("at most {MAX_PLAYERS} players"));
     }
-    for (stat, w) in &req.weights {
-        if stat != MINUTES
-            && !engine::model::LINE_KEYS.contains(&stat.as_str())
-            && !crate::scoring::GAME_ONLY.contains(&stat.as_str())
-        {
-            return bad(format!(
-                "no stat named {stat}: weights take {}, {MINUTES} and {}",
-                engine::model::LINE_KEYS.join(", "),
-                crate::scoring::GAME_ONLY.join(", ")
-            ));
+    check_positions(req.sport, &req.position_weights, "LEAGUE_BAD_REQUEST")?;
+    for (stat, w) in req.weights.iter().chain(req.position_weights.values().flatten()) {
+        if !stats.contains(&stat.as_str()) {
+            return bad(format!("no stat named {stat}: weights take {}", stats.join(", ")));
         }
         finite(*w, &format!("the weight on {stat}"))?;
     }

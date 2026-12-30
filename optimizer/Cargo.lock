@@ -108,6 +108,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ac07cdecf99051d9a5238b80f35af32cdeba5b336e55d957b318b50137e18da5"
 
 [[package]]
+name = "basketball"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "engine",
+ "sport",
+]
+
+[[package]]
 name = "bindgen"
 version = "0.72.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -358,12 +367,14 @@ checksum = "4443176a9f2c162692bd3d352d745ef9413eec5782a80d8fd6f8a1ac692a07f7"
 name = "fantasy"
 version = "0.1.0"
 dependencies = [
+ "basketball",
  "chrono",
  "chrono-tz",
  "engine",
  "schemars",
  "serde",
  "serde_json",
+ "sport",
 ]
 
 [[package]]
@@ -815,6 +826,7 @@ name = "optimizer"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "basketball",
  "chrono",
  "engine",
  "fantasy",
@@ -828,6 +840,7 @@ dependencies = [
  "serde",
  "serde_json",
  "socket2",
+ "sport",
  "tokio",
  "tower",
  "tracing",
@@ -1257,6 +1270,16 @@ checksum = "c3d1e2c7f27f8d4cb10542a02c49005dbd6e93095799d6f3be745fae9f8fedd4"
 dependencies = [
  "libc",
  "windows-sys",
+]
+
+[[package]]
+name = "sport"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "schemars",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

@@ -10,11 +10,9 @@ use std::collections::{HashMap, HashSet};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use sport::slots::Slots;
 
-use super::board::{
-    assignment, is_active_slot, normalize, slot_name, slot_rows, LineupPlayer, LineupState, Staged, BENCH_SLOT_ID,
-    IR_SLOT_ID, UTIL_SLOT_ID,
-};
+use super::board::{assignment, normalize, slot_rows, LineupPlayer, LineupState, Staged};
 use super::plan::{active_slots, assign_min, plan_day, recorded_slots, PlanCandidate, PlanSlot};
 use super::source::{
     avg_on, DayGame, DayKind, GameStatus, PerSide, Ruling, SourcePlayer, StatLine, WeekDay, WeekSource,
@@ -111,7 +109,7 @@ pub struct GridCell {
     pub opp: Option<String>,
     /// Tip time ("19:30" ET) or the game clock.
     pub note: Option<String>,
-    /// The day's NBA date, which the tip is on.
+    /// The day the tip is on: the game's own date where it says one, else the lineup day's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub date: Option<String>,
     pub counts: bool,
@@ -270,11 +268,11 @@ fn same_assignment(a: &Assign, b: &Assign) -> bool {
     a.len() == b.len() && a.iter().all(|(k, v)| b.get(k) == Some(v))
 }
 
-fn open_row(slot_id: i64, ordinal: usize, day_count: usize) -> GridRow {
+fn open_row(table: &Slots, slot_id: i64, ordinal: usize, day_count: usize) -> GridRow {
     GridRow {
         key: format!("open-{slot_id}-{ordinal}"),
         kind: RowKind::Open,
-        slot: slot_name(slot_id),
+        slot: table.name(slot_id),
         slot_id: Some(slot_id),
         player_id: None,
         cells: (0..day_count).map(|_| GridCell::none()).collect(),
@@ -302,11 +300,11 @@ fn by_game_then_avg(day: usize) -> impl Fn(&&SourcePlayer, &&SourcePlayer) -> Or
 }
 
 // Tie-breaks, far below any real projection: keep a player where he sits, keep a free agent who
-// wouldn't score off an active spot, and seat a free agent at a position before UT. Each is worth
-// less than the one before, so none of them ever costs an extra move.
+// wouldn't score off an active spot, and seat a free agent at a position before the sport's widest slot
+// (UT, FLEX). Each is worth less than the one before, so none of them ever costs an extra move.
 const STAY: f64 = 0.01;
 const BENCH_IF_IDLE: f64 = 0.005;
-const FLEX: f64 = 0.002;
+const WIDE: f64 = 0.002;
 const FORBID: f64 = 1e9;
 
 struct SeatInput<'a, 'b> {
@@ -316,6 +314,8 @@ struct SeatInput<'a, 'b> {
     roster: &'b [&'a SourcePlayer],
     day: usize,
     eligible_of: &'b dyn Fn(&SourcePlayer) -> Vec<i64>,
+    /// What each slot id is in this sport, and the league's starting ones.
+    table: &'static Slots,
     slots: &'b [PlanSlot],
     ir_ids: &'b HashSet<i64>,
     /// Players whose games have started: they stay where they are.
@@ -327,7 +327,8 @@ struct SeatInput<'a, 'b> {
 /// only makes room for him: starters may change spots, one may drop to the bench where he takes the
 /// spot, but nobody comes off the bench. Returns the players it moved.
 fn seat_incoming_best(input: SeatInput) -> HashSet<i64> {
-    let SeatInput { assign, incoming, roster, day, eligible_of, slots, ir_ids, locked } = input;
+    let SeatInput { assign, incoming, roster, day, eligible_of, table, slots, ir_ids, locked } = input;
+    let (bench, ir, flex) = (table.bench(), table.ir(), table.flex());
     let before = assign.clone();
     assign.remove(&incoming.replaces);
     let fa = &incoming.player;
@@ -338,7 +339,7 @@ fn seat_incoming_best(input: SeatInput) -> HashSet<i64> {
 
     // In IR on this day (one the day's lineup doesn't place: in IR today).
     let in_ir = |id: i64| match assign.get(&id) {
-        Some(slot) => *slot == IR_SLOT_ID,
+        Some(slot) => *slot == ir,
         None => ir_ids.contains(&id),
     };
     let movers: Vec<&SourcePlayer> = roster
@@ -349,7 +350,7 @@ fn seat_incoming_best(input: SeatInput) -> HashSet<i64> {
         .collect();
     let mut held: HashMap<i64, i64> = HashMap::new();
     for (id, slot) in assign.iter() {
-        if locked.contains(id) && *slot != IR_SLOT_ID {
+        if locked.contains(id) && *slot != ir {
             *held.entry(*slot).or_insert(0) += 1;
         }
     }
@@ -359,27 +360,27 @@ fn seat_incoming_best(input: SeatInput) -> HashSet<i64> {
             instances.push(sl.slot_id);
         }
     }
-    instances.extend(std::iter::repeat_n(BENCH_SLOT_ID, movers.len()));
+    instances.extend(std::iter::repeat_n(bench, movers.len()));
 
     let cost: Vec<Vec<f64>> = movers
         .iter()
         .map(|p| {
             let was = assign.get(&p.id).copied();
-            let benched = p.id != fa.id && (was == Some(BENCH_SLOT_ID) || was.is_none());
+            let benched = p.id != fa.id && (was == Some(bench) || was.is_none());
             let v = value(p);
             let eligible = eligible_of(p);
             instances
                 .iter()
                 .map(|&slot| {
-                    if slot != BENCH_SLOT_ID {
+                    if slot != bench {
                         if benched || !eligible.contains(&slot) {
                             return FORBID;
                         }
                         let stay = if was == Some(slot) { STAY } else { 0.0 };
-                        let flex = if p.id == fa.id && slot == UTIL_SLOT_ID { FLEX } else { 0.0 };
-                        return -(v + stay) + flex;
+                        let wide = if p.id == fa.id && slot == flex { WIDE } else { 0.0 };
+                        return -(v + stay) + wide;
                     }
-                    let stay = if was == Some(BENCH_SLOT_ID) { STAY } else { 0.0 };
+                    let stay = if was == Some(bench) { STAY } else { 0.0 };
                     let idle = if p.id == fa.id && v == 0.0 { BENCH_IF_IDLE } else { 0.0 };
                     -(stay + idle)
                 })
@@ -392,7 +393,7 @@ fn seat_incoming_best(input: SeatInput) -> HashSet<i64> {
         let slot = pick.get(i).and_then(|&j| instances.get(j).map(|s| (j, *s)));
         match slot {
             Some((j, slot)) if cost[i][j] < FORBID => assign.insert(p.id, slot),
-            _ => assign.insert(p.id, BENCH_SLOT_ID),
+            _ => assign.insert(p.id, bench),
         };
     }
     movers.iter().filter(|p| p.id != fa.id && before.get(&p.id) != assign.get(&p.id)).map(|p| p.id).collect()
@@ -433,6 +434,8 @@ enum Part {
 fn build(input: &GridInput, part: Part) -> WeekGrid {
     let GridInput { source, board, staged, day_boards: day_boards_in, incoming, dropping, view_day, mode, held } =
         *input;
+    let table = source.sport.slots();
+    let (bench, ir) = (table.bench(), table.ir());
     let days = &source.days;
     let n = days.len();
     let today_index = source.today_index;
@@ -454,11 +457,12 @@ fn build(input: &GridInput, part: Part) -> WeekGrid {
         let lineups: Vec<Option<Vec<(i64, i64)>>> =
             (0..n).map(|d| stood_on(d).map(|m| m.iter().map(|(k, v)| (*k, *v)).collect())).collect();
         let refs: Vec<Option<&[(i64, i64)]>> = lineups.iter().map(|l| l.as_deref()).collect();
-        recorded_slots(&refs, source.active_slot_count)
+        recorded_slots(&refs, source.sport, source.active_slot_count)
     } else {
         Vec::new()
     };
-    let slots = if recorded.is_empty() { active_slots(board, source.active_slot_count) } else { recorded };
+    let on_record = !recorded.is_empty();
+    let slots = if on_record { recorded } else { active_slots(board, source.sport, source.active_slot_count) };
     let board_by_id: HashMap<i64, &LineupPlayer> =
         board.map(|b| b.players.iter().map(|p| (p.player_id, p)).collect()).unwrap_or_default();
     let no_staging = Staged::new();
@@ -583,17 +587,17 @@ fn build(input: &GridInput, part: Part) -> WeekGrid {
     // The roster column follows an ESPN lineup on every day it applies to.
     let board_rows = view_board.is_some() && (as_set || Some(view_day) == today_index);
     let ir_ids: HashSet<i64> = board
-        .map(|b| b.players.iter().filter(|p| p.lineup_slot_id == IR_SLOT_ID).map(|p| p.player_id).collect())
+        .map(|b| b.players.iter().filter(|p| p.lineup_slot_id == ir).map(|p| p.player_id).collect())
         .unwrap_or_default();
     // In IR on a day: as ESPN has that day set (its own board, or carried), else as today's board has it.
     let ir_on = |id: i64, day: usize| match as_set_by_day.get(day).and_then(Option::as_ref).and_then(|m| m.get(&id)) {
-        Some(slot) => *slot == IR_SLOT_ID,
+        Some(slot) => *slot == ir,
         None => ir_ids.contains(&id),
     };
 
     let eligible_of = |p: &SourcePlayer| -> Vec<i64> {
         match board_by_id.get(&p.id) {
-            Some(b) => b.eligible_slot_ids.iter().copied().filter(|s| is_active_slot(*s)).collect(),
+            Some(b) => b.eligible_slot_ids.iter().copied().filter(|s| table.is_active(*s)).collect(),
             None => p.eligible.clone(),
         }
     };
@@ -680,6 +684,7 @@ fn build(input: &GridInput, part: Part) -> WeekGrid {
                     roster: &roster_today,
                     day: d.index,
                     eligible_of: &eligible_of,
+                    table,
                     slots: &slots,
                     ir_ids: &ir_ids,
                     locked: if d.kind == DayKind::Today { &locked_today } else { &no_lock },
@@ -696,7 +701,7 @@ fn build(input: &GridInput, part: Part) -> WeekGrid {
             .filter(|p| game_on(p, d.index).is_some_and(|g| !g.out && g.status != GameStatus::Final))
             .map(|p| PlanCandidate { id: p.id, avg: avg_on(p, d.index), eligible: eligible_of(p) })
             .collect();
-        let mut plan = plan_day(&cands, &slots);
+        let mut plan = plan_day(&cands, &slots, source.sport);
         // Players who don't play keep their own spot (as set on ESPN for the day) while nobody who
         // plays needs it, as autoslot leaves them; the rest sit.
         let home = as_set_by_day[d.index].as_ref().or(today_assign.as_ref());
@@ -710,18 +715,18 @@ fn build(input: &GridInput, part: Part) -> WeekGrid {
                 continue;
             }
             if ir_on(p.id, d.index) {
-                plan.insert(p.id, IR_SLOT_ID);
+                plan.insert(p.id, ir);
                 continue;
             }
             let own = if Some(p.id) != out { home.and_then(|h| h.get(&p.id).copied()) } else { None };
             let idle = game_on(p, d.index).is_none_or(|g| g.out || g.status == GameStatus::Final);
             match own {
-                Some(own) if idle && is_active_slot(own) && used.get(&own).copied().unwrap_or(0) < capacity(own) => {
+                Some(own) if idle && table.is_active(own) && used.get(&own).copied().unwrap_or(0) < capacity(own) => {
                     plan.insert(p.id, own);
                     *used.entry(own).or_insert(0) += 1;
                 }
                 _ => {
-                    plan.insert(p.id, BENCH_SLOT_ID);
+                    plan.insert(p.id, bench);
                 }
             }
         }
@@ -747,7 +752,7 @@ fn build(input: &GridInput, part: Part) -> WeekGrid {
                 line: g.line.clone(),
                 opp: g.opp.clone(),
                 note: g.time.clone(),
-                date: Some(d.date.clone()),
+                date: Some(g.date.as_ref().unwrap_or(&d.date).clone()),
                 ruling: g.ruling.clone(),
                 ..seen
             }
@@ -759,17 +764,18 @@ fn build(input: &GridInput, part: Part) -> WeekGrid {
             if stood.is_some() && slot.is_none() {
                 return GridCell::none();
             }
-            let active = slot.is_none_or(is_active_slot);
+            let active = slot.is_none_or(|s| table.is_active(s));
             let tag = if active {
                 None
-            } else if slot == Some(IR_SLOT_ID) {
+            } else if slot == Some(ir) {
                 Some(CellTag::Ir)
             } else {
                 Some(CellTag::Bench)
             };
-            return match g.fpts {
-                Some(f) => base(CellState::Final, Some(f), active, tag),
-                None => base(CellState::Dnp, None, false, tag),
+            return if g.no_line() {
+                base(CellState::Dnp, None, false, tag)
+            } else {
+                base(CellState::Final, g.fpts, active, tag)
             };
         }
         if left_on(p.id, d.index) {
@@ -781,10 +787,10 @@ fn build(input: &GridInput, part: Part) -> WeekGrid {
             return base(state, Some(g.fpts.unwrap_or_else(|| avg_on(p, d.index))), false, Some(CellTag::Drop));
         }
         let slot = day_assign[d.index].as_ref().and_then(|m| m.get(&p.id).copied());
-        let active = slot.is_some_and(is_active_slot);
+        let active = slot.is_some_and(|s| table.is_active(s));
         let tag = if active {
             None
-        } else if slot == Some(IR_SLOT_ID) {
+        } else if slot == Some(ir) {
             Some(CellTag::Ir)
         } else if d.kind == DayKind::Today || as_set {
             Some(CellTag::Bench)
@@ -858,8 +864,8 @@ fn build(input: &GridInput, part: Part) -> WeekGrid {
             here.sort_by(|a, b| by_avg_desc(a, b));
             for k in 0..(s.count.max(0) as usize).max(here.len()) {
                 rows.push(match here.get(k) {
-                    Some(p) => row_for(p, RowKind::Player, Some(s.slot_id), slot_name(s.slot_id)),
-                    None => open_row(s.slot_id, k, n),
+                    Some(p) => row_for(p, RowKind::Player, Some(s.slot_id), table.name(s.slot_id)),
+                    None => open_row(table, s.slot_id, k, n),
                 });
             }
         }
@@ -869,11 +875,11 @@ fn build(input: &GridInput, part: Part) -> WeekGrid {
             out.sort_by(by_game_then_avg(view_day));
             out
         };
-        for p in sat(BENCH_SLOT_ID) {
-            rows.push(row_for(p, RowKind::Player, Some(BENCH_SLOT_ID), "BE".into()));
+        for p in sat(bench) {
+            rows.push(row_for(p, RowKind::Player, Some(bench), "BE".into()));
         }
-        for p in sat(IR_SLOT_ID) {
-            rows.push(row_for(p, RowKind::Player, Some(IR_SLOT_ID), "IR".into()));
+        for p in sat(ir) {
+            rows.push(row_for(p, RowKind::Player, Some(ir), "IR".into()));
         }
         for p in current.iter().filter(|p| !view_stood.contains_key(&p.id)) {
             rows.push(later_row(p));
@@ -893,8 +899,8 @@ fn build(input: &GridInput, part: Part) -> WeekGrid {
             match r.player.and_then(|id| by_id.get(&id)) {
                 Some(p) => rows.push(row_for(p, RowKind::Player, Some(r.slot_id), r.slot.clone())),
                 // Empty active slots (and an empty IR spot) stay as rows, so they can be dropped onto.
-                None if r.player.is_none() && (is_active_slot(r.slot_id) || r.slot_id == IR_SLOT_ID) => {
-                    rows.push(open_row(r.slot_id, r.ordinal, n));
+                None if r.player.is_none() && (table.is_active(r.slot_id) || r.slot_id == ir) => {
+                    rows.push(open_row(table, r.slot_id, r.ordinal, n));
                 }
                 None => {}
             }
@@ -905,7 +911,7 @@ fn build(input: &GridInput, part: Part) -> WeekGrid {
                 continue;
             }
             rows.push(if rostered(p.id, view_day) {
-                row_for(p, RowKind::Player, Some(BENCH_SLOT_ID), "BE".into())
+                row_for(p, RowKind::Player, Some(bench), "BE".into())
             } else {
                 later_row(p)
             });
@@ -924,9 +930,9 @@ fn build(input: &GridInput, part: Part) -> WeekGrid {
                 rows.push(match here.get(k) {
                     Some(p) => {
                         let row_kind = if coming(p) { RowKind::Incoming } else { RowKind::Player };
-                        row_for(p, row_kind, Some(s.slot_id), slot_name(s.slot_id))
+                        row_for(p, row_kind, Some(s.slot_id), table.name(s.slot_id))
                     }
-                    None => open_row(s.slot_id, k, n),
+                    None => open_row(table, s.slot_id, k, n),
                 });
             }
         }
@@ -937,10 +943,10 @@ fn build(input: &GridInput, part: Part) -> WeekGrid {
             .collect();
         benched.sort_by(by_game_then_avg(view_day));
         for p in benched {
-            rows.push(row_for(p, RowKind::Player, Some(BENCH_SLOT_ID), "BE".into()));
+            rows.push(row_for(p, RowKind::Player, Some(bench), "BE".into()));
         }
         for p in current.iter().filter(|p| ir_on(p.id, view_day)) {
-            rows.push(row_for(p, RowKind::Player, Some(IR_SLOT_ID), "IR".into()));
+            rows.push(row_for(p, RowKind::Player, Some(ir), "IR".into()));
         }
         for p in current.iter().filter(|p| !ir_on(p.id, view_day) && !rostered(p.id, view_day)) {
             rows.push(later_row(p));
@@ -953,23 +959,20 @@ fn build(input: &GridInput, part: Part) -> WeekGrid {
         if rows.iter().any(|r| r.kind == RowKind::Incoming && r.player_id == Some(fa.id)) {
             continue;
         }
-        let slot_id = day_assign
-            .get(view_day)
-            .and_then(Option::as_ref)
-            .and_then(|m| m.get(&fa.id).copied())
-            .unwrap_or(BENCH_SLOT_ID);
-        let active = is_active_slot(slot_id);
-        let row = row_for(fa, RowKind::Incoming, Some(slot_id), if active { slot_name(slot_id) } else { "BE".into() });
+        let slot_id =
+            day_assign.get(view_day).and_then(Option::as_ref).and_then(|m| m.get(&fa.id).copied()).unwrap_or(bench);
+        let active = table.is_active(slot_id);
+        let row = row_for(fa, RowKind::Incoming, Some(slot_id), if active { table.name(slot_id) } else { "BE".into() });
         let open =
             if active { rows.iter().position(|r| r.kind == RowKind::Open && r.slot_id == Some(slot_id)) } else { None };
         match open {
             Some(at) => rows[at] = row,
             None => {
-                let group = if active { slot_id } else { BENCH_SLOT_ID };
+                let group = if active { slot_id } else { bench };
                 let at = match rows.iter().rposition(|r| r.slot_id == Some(group)) {
                     Some(at) => Some(at + 1),
                     // Above IR, or at the end without an IR row.
-                    None => rows.iter().position(|r| r.slot_id == Some(IR_SLOT_ID)),
+                    None => rows.iter().position(|r| r.slot_id == Some(ir)),
                 };
                 match at {
                     Some(at) => rows.insert(at, row),
@@ -1049,7 +1052,7 @@ fn build(input: &GridInput, part: Part) -> WeekGrid {
                         .iter()
                         .chain(&source.gone.opp)
                         .filter(|o| match stood {
-                            Some(s) => s.iter().any(|(id, slot)| *id == o.id && is_active_slot(*slot)),
+                            Some(s) => s.iter().any(|(id, slot)| *id == o.id && table.is_active(*slot)),
                             None => true,
                         })
                         .map(|o| og(o).and_then(|g| g.fpts).unwrap_or(0.0))
@@ -1159,8 +1162,7 @@ fn build(input: &GridInput, part: Part) -> WeekGrid {
             };
             let mut groups: HashMap<i64, Vec<&SourcePlayer>> = HashMap::new();
             for p in players {
-                let slot =
-                    assign.get(&p.id).copied().unwrap_or(if ir_on(p.id, d.index) { IR_SLOT_ID } else { BENCH_SLOT_ID });
+                let slot = assign.get(&p.id).copied().unwrap_or(if ir_on(p.id, d.index) { ir } else { bench });
                 groups.entry(slot).or_default().push(p);
             }
             for list in groups.values_mut() {
@@ -1185,15 +1187,20 @@ fn build(input: &GridInput, part: Part) -> WeekGrid {
     };
     for s in &slots {
         for k in 0..spot_count(s.slot_id, s.count) {
-            slot_defs.push(def(s.slot_id, k, slot_name(s.slot_id), SeatGroup::Active, format!("{}-{k}", s.slot_id)));
+            slot_defs.push(def(s.slot_id, k, table.name(s.slot_id), SeatGroup::Active, format!("{}-{k}", s.slot_id)));
         }
     }
-    let capacity_of = |id: i64| board.and_then(|b| b.slots.iter().find(|s| s.slot_id == id)).map_or(0, |s| s.count);
-    for k in 0..spot_count(BENCH_SLOT_ID, capacity_of(BENCH_SLOT_ID)) {
-        slot_defs.push(def(BENCH_SLOT_ID, k, "BE".into(), SeatGroup::Bench, format!("{BENCH_SLOT_ID}-{k}")));
+    // With no board, a record says nothing of the bench; the sport's usual lineup does.
+    let usual = if board.is_none() && !on_record { source.sport.usual_lineup() } else { Vec::new() };
+    let capacity_of = |id: i64| match board {
+        Some(b) => b.slots.iter().find(|s| s.slot_id == id).map_or(0, |s| s.count),
+        None => usual.iter().find(|(slot, _)| *slot == id).map_or(0, |(_, count)| *count),
+    };
+    for k in 0..spot_count(bench, capacity_of(bench)) {
+        slot_defs.push(def(bench, k, "BE".into(), SeatGroup::Bench, format!("{bench}-{k}")));
     }
-    for k in 0..spot_count(IR_SLOT_ID, capacity_of(IR_SLOT_ID)) {
-        slot_defs.push(def(IR_SLOT_ID, k, "IR".into(), SeatGroup::Ir, format!("{IR_SLOT_ID}-{k}")));
+    for k in 0..spot_count(ir, capacity_of(ir)) {
+        slot_defs.push(def(ir, k, "IR".into(), SeatGroup::Ir, format!("{ir}-{k}")));
     }
     for k in 0..outgoing.len() {
         slot_defs.push(def(DROP_ROW_ID, k, "DROP".into(), SeatGroup::Drop, format!("drop-{k}")));
