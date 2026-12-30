@@ -36,6 +36,8 @@ pub enum Sport {
     #[default]
     Nba,
     Nfl,
+    /// An answer names it only to a caller that asked about baseball, so nobody meets the word first.
+    #[schemars(extend("x-readers-first" = true))]
     Mlb,
 }
 
