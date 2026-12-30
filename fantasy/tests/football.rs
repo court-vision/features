@@ -735,8 +735,15 @@ fn nobody_whose_game_has_begun_is_given_up_for_a_free_agent() {
         ..Default::default()
     };
     let ask = PoolAsk::Drops { player: 90, day: None, from: None };
-    let req = PoolRequest { week: this_week(players), pool: vec![back], ask, ..Default::default() };
+    let mut req = PoolRequest { week: this_week(players), pool: vec![back], ask, ..Default::default() };
     let answer = pool::answer(&req).expect("an answer");
     let offered: Vec<i64> = answer.drops.iter().filter_map(|gain| gain.drop).collect();
     assert!(!offered.is_empty() && !offered.contains(&8) && !offered.contains(&9), "{offered:?}");
+
+    // Asked for by name, whoever has played gets no gain shown either; whoever hasn't does.
+    for (player, can_leave) in [(8, false), (9, false), (offered[0], true)] {
+        req.ask = PoolAsk::Replace { player, from: None };
+        let rows = pool::answer(&req).expect("an answer").rows;
+        assert_eq!(rows.iter().map(|row| row.best.is_some()).collect::<Vec<_>>(), [can_leave], "{player}");
+    }
 }
