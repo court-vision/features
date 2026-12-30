@@ -48,7 +48,8 @@ pub struct Record {
 const RATE_EPS: f64 = 1e-6;
 const RATE_DECIMALS: usize = 4;
 
-/// The totals at the matchup's end: `base` with `future` (stat key -> count still to come) laid over.
+/// The totals at the matchup's end: `base` with `future` (stat key -> count still to come) laid over. A
+/// rate whose makes and attempts so far `base` doesn't carry stands as it is.
 pub fn overlay(categories: &[Category], base: &Base, future: &BTreeMap<String, f64>) -> BTreeMap<String, f64> {
     let mut totals = base.totals.clone();
     let get = |m: &BTreeMap<String, f64>, k: &str| m.get(k).copied().unwrap_or(0.0);
@@ -63,11 +64,15 @@ pub fn overlay(categories: &[Category], base: &Base, future: &BTreeMap<String, f
         }
         raw
     });
+    let carried = |c: &Category| {
+        let has = |k: &str| base.raw.as_ref().is_some_and(|raw| raw.contains_key(k));
+        c.parts().all(|p| has(p.numerator) && has(p.denominator))
+    };
     for c in categories {
         if !c.is_rate() {
             let v = get(&totals, &c.key) + get(future, &c.key);
             totals.insert(c.key.clone(), v);
-        } else if let Some(raw) = &raw {
+        } else if let (Some(raw), true) = (&raw, carried(c)) {
             match c.rate_of(|k| get(raw, k)) {
                 Some(rate) => totals.insert(c.key.clone(), crate::round(rate, RATE_DECIMALS)),
                 None if c.higher_is_better => totals.insert(c.key.clone(), 0.0),
@@ -275,6 +280,9 @@ mod tests {
                                            // without the makes and attempts so far, a rate stands as it is
         let bare = Base { raw: None, ..base };
         assert_eq!(overlay(&cats, &bare, &map(&[("fgm", 20.0), ("fga", 30.0)]))["fg_pct"], 0.5);
+        // nor with only one of the two
+        let half = Base { raw: Some(map(&[("fgm", 100.0)])), ..bare };
+        assert_eq!(overlay(&cats, &half, &map(&[("fgm", 20.0), ("fga", 30.0)]))["fg_pct"], 0.5);
     }
 
     #[test]
@@ -341,7 +349,8 @@ mod tests {
     #[test]
     fn a_side_that_has_not_pitched_has_no_era_and_not_the_best_one() {
         let cats = [era(), Category::rate("avg", true, "h", "ab", 1.0)];
-        let none = Base { totals: map(&[("avg", 0.0)]), raw: Some(BTreeMap::new()) };
+        let nothing = map(&[("er", 0.0), ("outs", 0.0), ("h", 0.0), ("ab", 0.0)]);
+        let none = Base { totals: map(&[("avg", 0.0)]), raw: Some(nothing) };
         let theirs = overlay(&cats, &none, &BTreeMap::new());
         assert_eq!(theirs, map(&[("avg", 0.0)]));
         let ours = map(&[("era", 5.0), ("avg", 0.25)]);
