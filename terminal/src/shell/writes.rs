@@ -528,6 +528,7 @@ pub(crate) async fn ask_chips(cx: &Cx, chips: &[Proposed]) {
         cx.wait("planning…");
         let op = Op::Chip(OpChip {
             proposal: c.proposal,
+            bench: Some(false), // as Dime proposed it: the plan below says who sits
         });
         let plan = match cx
             .get::<Plan>("plan", json!({ "teamId": team.id, "day": null, "op": op }))

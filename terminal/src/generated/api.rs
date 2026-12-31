@@ -1740,6 +1740,11 @@ pub struct OpCancel {
 /// are.
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct OpChip {
+    /// As an add's: a pickup for a day with a full lineup joins the bench. False: as Dime proposed
+    /// it, and the plan says who sits. A `cv` too old to show who sits leaves it out. Left out, it
+    /// reads as true.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bench: Option<bool>,
     /// The chip's proposal_id.
     pub proposal: i64,
 }

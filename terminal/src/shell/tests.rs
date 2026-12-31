@@ -2836,6 +2836,7 @@ fn dimes_moves_are_asked_in_turn_once_its_answer_ends() {
     t.host.answer("plan", |args| {
         assert_eq!((&args["teamId"], &args["day"]), (&json!(7), &json!(null)));
         assert_eq!(args["op"]["kind"], json!("chip"));
+        assert_eq!(args["op"]["bench"], json!(false), "the plan says who sits");
         match args["op"]["proposal"].as_i64() {
             Some(81) => Ok(chip_plan(5)),
             _ => Err(Failure::new("This chip was dismissed.")),
