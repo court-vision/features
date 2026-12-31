@@ -355,7 +355,8 @@ pub struct GameDetailData {
     /// Away points per period (Q1-Q4, then each OT).
     pub away_periods: Vec<i64>,
     pub game: GameInfo,
-    /// Home points per period (Q1-Q4, then each OT); empty when the league feed could not be read.
+    /// Home points per period (Q1-Q4, then each OT); added up from its plays; empty while they
+    /// don't add up to its score.
     pub home_periods: Vec<i64>,
     /// Every player who took the floor, by fantasy points.
     pub lines: Vec<GameLine>,
@@ -530,7 +531,7 @@ reads! { AiCheckinSummary {
 } }
 
 /// Something that came in about a rostered player that this check-in was told about (the Dime
-/// autopilot plan, step 6; services/ai/events.py).
+/// autopilot plan, step 6).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct AiCheckinEvent {
     /// news: the item's id.
@@ -781,6 +782,9 @@ pub struct AiProposal {
     pub scoring_period_id: i64,
     /// (RFC 3339).
     pub sent_at: Option<String>,
+    /// A scheduled pickup's, when his day's lineup is full and he can start over a starter with no
+    /// game; none: nothing to choose, or it couldn't be worked out.
+    pub start: Option<AiPickupStart>,
     /// proposed (can be staged), sent, dismissed, expired, or shadow (a check-in's: what Dime would
     /// have done, never staged or sent).
     pub state: String,
@@ -791,7 +795,7 @@ pub struct AiProposal {
 }
 reads! { AiProposal {
     add, change, date, day, dow, drop, expires_at, id, kind, lane, moves, pickup, proposal_id,
-    reason, scoring, scoring_period_id, sent_at, state, steer, summary, team_id
+    reason, scoring, scoring_period_id, sent_at, start, state, steer, summary, team_id
 } }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -904,6 +908,17 @@ pub struct AiCancelPickupAction {
     pub pickup_id: i64,
 }
 reads! { AiCancelPickupAction { add, date, drop, lane_id, pickup_id } }
+
+/// A pickup for a later day whose lineup is full, where he can start all the same: the tray's box.
+/// What it says is sent as `SchedulePickupReq.start_over_idle`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AiPickupStart {
+    /// Dime proposed that he joins the bench instead.
+    pub bench: bool,
+    /// The starter with no game who would sit; none: others only shift to make room.
+    pub over: Option<AiProposalPlayer>,
+}
+reads! { AiPickupStart { bench, over } }
 
 /// A steer chip: applied with `POST /teams/{team_id}/holds` and its proposal_id.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -1074,7 +1089,7 @@ pub struct AiTurnSpend {
 }
 reads! { AiTurnSpend { cap_usd, month_usd } }
 
-/// Supported fantasy basketball providers.
+/// Supported fantasy providers.
 #[derive(Debug, Clone, Default, PartialEq, Copy, Eq, Hash, serde::Deserialize)]
 pub enum FantasyProvider {
     #[serde(rename = "espn")]
@@ -1168,9 +1183,9 @@ pub struct TeamResponse {
 }
 reads! { TeamResponse { capabilities, league, league_info, team_id } }
 
-/// What this team's provider can do for it (services.providers.capabilities). The client reads
-/// these instead of branching on the provider name: a feature is offered when its capability is
-/// true and renders the empty state with `write_blocked_reason` otherwise.
+/// What this team's provider can do for it. The client reads these instead of branching on the
+/// provider name: a feature is offered when its capability is true and renders the empty state with
+/// `write_blocked_reason` otherwise.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ProviderCapabilitiesResp {
     pub account_teams: bool,
@@ -1198,6 +1213,8 @@ pub struct LeagueSummary {
     pub id: i64,
     pub name: Option<String>,
     pub point_weights: std::collections::BTreeMap<String, f64>,
+    pub position_weights:
+        std::collections::BTreeMap<String, std::collections::BTreeMap<String, f64>>,
     pub provider: FantasyProvider,
     pub provider_league_id: String,
     pub scoring_preview: Option<String>,
@@ -1205,10 +1222,12 @@ pub struct LeagueSummary {
     pub season: i64,
     pub settings_synced: bool,
     pub settings_synced_at: Option<String>,
+    pub sport: String,
 }
 reads! { LeagueSummary {
-    categories, category_win_mode, id, name, point_weights, provider, provider_league_id,
-    scoring_preview, scoring_type, season, settings_synced, settings_synced_at
+    categories, category_win_mode, id, name, point_weights, position_weights, provider,
+    provider_league_id, scoring_preview, scoring_type, season, settings_synced,
+    settings_synced_at, sport
 } }
 
 /// What a client is allowed to see about a stored team. Deliberately a separate model rather than
@@ -1225,13 +1244,14 @@ pub struct LeagueInfoPublic {
     pub league_name: Option<String>,
     pub provider: FantasyProvider,
     pub scoring_preview: Option<String>,
+    pub sport: String,
     pub team_name: String,
     pub yahoo_team_key: Option<String>,
     pub year: i64,
 }
 reads! { LeagueInfoPublic {
     espn_team_id, has_espn_credentials, has_yahoo_credentials, league_id, league_name, provider,
-    scoring_preview, team_name, yahoo_team_key, year
+    scoring_preview, sport, team_name, yahoo_team_key, year
 } }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -1272,6 +1292,7 @@ pub struct TeamOverview {
     pub scoring_period_id: Option<i64>,
     pub season: Option<OverviewSeason>,
     pub season_state: String,
+    pub sport: String,
     pub state: String,
     pub team_id: i64,
     pub team_name: String,
@@ -1281,8 +1302,8 @@ pub struct TeamOverview {
 }
 reads! { TeamOverview {
     automation, can_write, error, items, league_name, matchup, missing, nba_date, next,
-    provider, roster_version, scoring_format, scoring_period_id, season, season_state, state,
-    team_id, team_name, tonight, week, write_blocked_reason
+    provider, roster_version, scoring_format, scoring_period_id, season, season_state, sport,
+    state, team_id, team_name, tonight, week, write_blocked_reason
 } }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -1319,6 +1340,7 @@ pub struct DailyAction {
     pub blocked_reason: Option<String>,
     pub counterpart: Option<DailyActionPlayer>,
     pub detail: Option<String>,
+    pub game_date: Option<String>,
     pub game_time_et: Option<String>,
     pub id: String,
     pub kind: String,
@@ -1328,8 +1350,8 @@ pub struct DailyAction {
     pub transaction: Option<DailyActionTransaction>,
 }
 reads! { DailyAction {
-    blocked_reason, counterpart, detail, game_time_et, id, kind, moves, player, title,
-    transaction
+    blocked_reason, counterpart, detail, game_date, game_time_et, id, kind, moves, player,
+    title, transaction
 } }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -1442,6 +1464,7 @@ reads! { OverviewTonight {
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct OverviewSeat {
+    pub game_date: Option<String>,
     pub game_time_et: Option<String>,
     pub injury_status: Option<String>,
     pub mark: String,
@@ -1455,8 +1478,8 @@ pub struct OverviewSeat {
     pub team: Option<String>,
 }
 reads! { OverviewSeat {
-    game_time_et, injury_status, mark, name, nba_player_id, opponent, player_id, points, slot,
-    slot_id, team
+    game_date, game_time_et, injury_status, mark, name, nba_player_id, opponent, player_id,
+    points, slot, slot_id, team
 } }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -1678,6 +1701,11 @@ pub struct TerminalPlanReq {
 /// Pick up a free agent, into an open spot or in place of one of your players.
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct OpAdd {
+    /// Scheduled for a day with a full lineup: he joins the bench. False: he starts over a starter
+    /// with no game, which the plan then says. A `cv` too old to show who sits leaves it out. Left
+    /// out, it reads as true.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bench: Option<bool>,
     /// Who leaves for him; null: an open spot.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub drop: Option<i64>,
@@ -1712,6 +1740,11 @@ pub struct OpCancel {
 /// are.
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct OpChip {
+    /// As an add's: a pickup for a day with a full lineup joins the bench. False: as Dime proposed
+    /// it, and the plan says who sits. A `cv` too old to show who sits leaves it out. Left out, it
+    /// reads as true.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bench: Option<bool>,
     /// The chip's proposal_id.
     pub proposal: i64,
 }
@@ -1785,6 +1818,13 @@ pub struct KeptWritePlan {
     pub leaves: Option<String>,
     /// Scheduled for a later day, not made now.
     pub scheduled: bool,
+    /// The lineup is full on a scheduled pickup's day, and he can start all the same; `benched`
+    /// says whether he does.
+    pub choice: bool,
+    /// The starter with no game who sits if he starts; none when others only shift to make room.
+    pub over: Option<features::WritePlanPlayer>,
+    /// He joins the bench on his day, and nobody sits for him.
+    pub benched: bool,
     /// What it does to the week, as projected.
     pub gain: Option<f64>,
     /// Adds left this matchup before this one.
@@ -1795,7 +1835,7 @@ pub struct KeptWritePlan {
 }
 reads! { KeptWritePlan {
     kind, team, day, moves, days, carries, add, games, lands, drop, timing, leaves, scheduled,
-    gain, adds_left = "addsLeft", id
+    choice, over, benched, gain, adds_left = "addsLeft", id
 } }
 
 /// A roster lock's plan, kept for its send.
@@ -2306,7 +2346,8 @@ pub mod features {
         Unknown,
     }
 
-    /// One game's box score (final or so far).
+    /// One game's box score (final or so far). The columns are basketball's: in any other sport they
+    /// are 0 and the score is in `stats`.
     #[derive(Debug, Clone, Default, PartialEq)]
     pub struct BoxScore {
         pub min: Option<f64>,
@@ -2321,8 +2362,11 @@ pub mod features {
         pub ftm: f64,
         pub fta: f64,
         pub fg3m: f64,
+        /// By the sport's stat keys: "pass_yds", "rush_td". Basketball's has only what a category
+        /// league scores that has no column: the threes tried ("fg3a") behind its 3P%.
+        pub stats: Option<std::collections::BTreeMap<String, f64>>,
     }
-    reads! { BoxScore { min, pts, reb, ast, stl, blk, tov, fgm, fga, ftm, fta, fg3m } }
+    reads! { BoxScore { min, pts, reb, ast, stl, blk, tov, fgm, fga, ftm, fta, fg3m, stats } }
 
     /// How a player's day stands.
     #[derive(Debug, Clone, Default, PartialEq, Copy, Eq, Hash, serde::Deserialize)]

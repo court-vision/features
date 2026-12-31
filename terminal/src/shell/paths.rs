@@ -887,6 +887,12 @@ pub const WRITE_FLAGS: [(&str, &str); 3] = [
     ("--yes", "send without asking"),
 ];
 
+/// `add`'s own beside those: the box of the Week desk's tray, unticked.
+pub const ADD_FLAG: (&str, &str) = (
+    "--bench",
+    "scheduled: he joins your bench, nobody sits for him",
+);
+
 /// What `chmod` does to a player: whether he can be let go of. Its first word, before his name.
 pub(crate) const MODES: [(&str, &str); 2] = [
     ("-w", "nothing drops him"),
@@ -1305,6 +1311,9 @@ pub fn complete(c: &CompleteIn) -> Option<Completion> {
                     false => vec![],
                 };
                 candidates.extend(flags(&WRITE_FLAGS, word));
+                if *kind == ArgKind::Add {
+                    candidates.extend(flags(&[ADD_FLAG], word));
+                }
                 return listed(word_start, candidates);
             }
             if word.starts_with('@') {

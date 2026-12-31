@@ -585,7 +585,7 @@ fn an_add_reads_the_free_agents() {
     t.host.answer("plan", |args| {
         assert_eq!(
             args["op"],
-            json!({ "kind": "add", "fa": 4395651, "drop": 4431678 })
+            json!({ "kind": "add", "fa": 4395651, "drop": 4431678, "bench": false })
         );
         Err(Failure::new("you have no adds left this matchup"))
     });
@@ -596,6 +596,52 @@ fn an_add_reads_the_free_agents() {
         all.contains("add: you have no adds left this matchup"),
         "{all}"
     );
+}
+
+#[test]
+fn a_scheduled_add_says_who_sits_and_a_flag_keeps_him_on_the_bench() {
+    let mut t = term();
+    t.host.answer("plan", |args| {
+        let bench = args["op"]["bench"].as_bool().unwrap();
+        // Dropping Maxey leaves a full lineup where nobody without a game can sit for him.
+        let choice = args["op"]["drop"].is_null();
+        let who =
+            |name: &str, id: i64| json!({ "who": { "name": name, "nbaId": null, "espnId": id } });
+        Ok(json!({ "plan": { "id": 9, "kind": "add", "team": "Paint Beasts", "day": "Thu 12/24", "scheduled": true,
+            "add": who("Coby White", 4395651), "games": 2, "gain": 12.5, "choice": choice,
+            "over": if choice { who("Tyrese Maxey", 4431678) } else { json!(null) },
+            "benched": bench || !choice } }))
+    });
+    t.run("add coby --dry");
+    let all = t.all();
+    let starts = "he starts over Tyrese Maxey, who has no game that day";
+    assert!(
+        all.contains(starts) && all.contains("add --bench … puts him on your bench instead"),
+        "{all}"
+    );
+    t.run("clear").run("add coby --bench --dry");
+    let all = t.all();
+    assert!(
+        all.contains("he joins your bench, and nobody sits for him") && !all.contains(starts),
+        "{all}"
+    );
+    t.run("clear").run("add coby drop maxey --dry");
+    let all = t.all();
+    assert!(
+        all.contains("he joins your bench: that day's lineup has no spot for him"),
+        "{all}"
+    );
+    assert!(!all.contains("--bench"), "{all}");
+    // The flag is an add's alone.
+    t.run("clear").run("drop maxey --bench");
+    assert!(t
+        .all()
+        .contains("drop: no flag --bench: the flags are -y, --yes and --dry"));
+    t.run("add coby --now");
+    assert!(t
+        .all()
+        .contains("add: no flag --now: the flags are --bench, -y, --yes and --dry"));
+    assert_eq!(t.host.calls_of("plan").len(), 3);
 }
 
 #[test]
@@ -2790,6 +2836,7 @@ fn dimes_moves_are_asked_in_turn_once_its_answer_ends() {
     t.host.answer("plan", |args| {
         assert_eq!((&args["teamId"], &args["day"]), (&json!(7), &json!(null)));
         assert_eq!(args["op"]["kind"], json!("chip"));
+        assert_eq!(args["op"]["bench"], json!(false), "the plan says who sits");
         match args["op"]["proposal"].as_i64() {
             Some(81) => Ok(chip_plan(5)),
             _ => Err(Failure::new("This chip was dismissed.")),
