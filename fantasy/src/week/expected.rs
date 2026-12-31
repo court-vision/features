@@ -13,7 +13,7 @@ use serde::Serialize;
 use sport::{Source, Sport, KINDS};
 
 use super::grid::{DayTotal, WeekGrid};
-use super::source::{DayGame, DayKind, GameStatus, StatLine, WeekCategory, WeekSource};
+use super::source::{in_columns, DayGame, DayKind, GameStatus, StatLine, WeekCategory, WeekSource};
 use crate::categories::{compare, overlay, Base, Forfeits, Record};
 use crate::round;
 use crate::valuation::Category;
@@ -72,10 +72,15 @@ impl<'a> Expected<'a> {
     }
 
     /// The week's end: each side's totals so far with what is expected of the days left in `grid`. None when the
-    /// week is under way and its totals so far weren't read.
+    /// week is under way and its totals so far weren't read, or a day left can't be projected at all.
     pub fn finish(&self, source: &WeekSource, grid: &WeekGrid) -> Option<CategoryFinish> {
         let none_yet = |key: &&str| (key.to_string(), 0.0);
-        let begun = source.days.iter().any(|d| d.kind == DayKind::Past);
+        let days = || source.days.iter().zip(grid.you.iter().zip(&grid.opp));
+        let played = |d: &DayTotal| d.line != d.left.clone().map(StatLine::rounded);
+        let begun = days().any(|(d, (you, opp))| d.kind == DayKind::Past || played(you) || played(opp));
+        if days().any(|(d, (you, opp))| d.kind != DayKind::Past && (you.left.is_none() || opp.left.is_none())) {
+            return None;
+        }
         let ends = |so_far: Option<&Base>, days: &[DayTotal]| {
             let so_far = match so_far.filter(|b| !b.totals.is_empty()) {
                 Some(base) => base.clone(),
@@ -113,9 +118,9 @@ impl<'a> Expected<'a> {
     /// double-double), only one the league scores.
     fn box_score(&self, line: &sport::StatLine, share: f64) -> StatLine {
         let own = |x: f64| round(x * share, 2);
-        let of = |key: &str| if self.sport == Sport::Nba { line.get(key).copied().map_or(0.0, own) } else { 0.0 };
+        let of = |key: &str| if in_columns(self.sport) { line.get(key).copied().map_or(0.0, own) } else { 0.0 };
         let columns = StatLine {
-            min: line.get("min").copied().map(own).filter(|_| self.sport == Sport::Nba),
+            min: line.get("min").copied().map(own).filter(|_| in_columns(self.sport)),
             pts: of("pts"),
             reb: of("reb"),
             ast: of("ast"),
@@ -129,7 +134,7 @@ impl<'a> Expected<'a> {
             fg3m: of("fg3m"),
             ..StatLine::NONE
         };
-        let more = |key: &str| self.sport != Sport::Nba || (self.scored.contains(key) && columns.stat(key).is_none());
+        let more = |key: &str| !in_columns(self.sport) || (self.scored.contains(key) && columns.stat(key).is_none());
         let stats = line.iter().filter(|(key, _)| more(key)).map(|(key, x)| (key.to_string(), own(*x))).collect();
         StatLine { stats, ..columns }
     }

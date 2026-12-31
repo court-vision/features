@@ -18,6 +18,9 @@ const WING: i64 = 3;
 const NBA: [(i64, i64); 3] = [(WEMBY, 1641705), (GUARD, 102), (WING, 103)];
 const TODAY: usize = 2;
 
+/// What a finished day's entry has that a later day's doesn't.
+const BOX_SCORE: [&str; 8] = ["fpts", "pts", "reb", "fgm", "fga", "fg3m", "fg3a", "min"];
+
 const G: i64 = 5;
 const UT: i64 = 11;
 const BE: i64 = 12;
@@ -84,7 +87,7 @@ fn request() -> Value {
                            "position": "SG", "lineup_slot_id": if id == GUARD { BE } else { G }});
         let more = match (day, id) {
             (0, WEMBY | WING) => json!({"had_game": true, "fpts": 40.0, "pts": 30.0, "reb": 8.0, "fgm": 10.0,
-                                        "fga": 20.0, "fg3m": 1.0, "min": 33.0}),
+                                        "fga": 20.0, "fg3m": 1.0, "fg3a": 4.0, "min": 33.0}),
             (3, _) | (5, WEMBY | WING) => json!({"has_game": true, "opponent": "vs LAL", "game_time_et": "19:30"}),
             (d, _) if d <= TODAY => json!({"had_game": false}),
             _ => json!({"has_game": false}),
@@ -184,8 +187,10 @@ fn a_day_adds_up_who_counts() {
     // The guard sits on Thursday, in ESPN's lineup.
     assert_eq!(five(thursday.line.as_ref().unwrap()), [24.0, 10.0, 9.0, 18.0, 30.0]);
     assert_eq!(five(desk.grid.opp[3].line.as_ref().unwrap()), [18.0, 6.0, 7.0, 14.0, 30.0]);
-    // Points, rebounds and threes to you; both shoot 50%.
-    assert_eq!((thursday.led, desk.grid.opp[3].led), (Some(2), Some(0)));
+    // Points, rebounds and 3P% to you; both shoot 50%.
+    assert_eq!((thursday.led, desk.grid.opp[3].led), (Some(3), Some(0)));
+    // A box score has the threes he tried, in a league that scores them.
+    assert_eq!(monday.line.as_ref().unwrap().stat("fg3_pct"), Some(0.25));
     // Monday's line and the two games ahead.
     let row = desk.grid.rows.iter().find(|r| r.player_id == Some(WEMBY)).unwrap();
     assert_eq!(five(row.line.as_ref().unwrap()), [78.0, 28.0, 28.0, 56.0, 93.0]);
@@ -231,15 +236,45 @@ fn totals_so_far_that_were_not_read_are_never_guessed() {
         for day in req["week"]["week"]["days"].as_array_mut().unwrap() {
             if from == 0 {
                 day["day_type"] = json!("future");
+                for side in ["your_team", "opponent_team"] {
+                    for entry in day[side]["roster"].as_array_mut().unwrap() {
+                        let entry = entry.as_object_mut().unwrap();
+                        if entry.remove("had_game").is_some() {
+                            entry.retain(|key, _| !BOX_SCORE.contains(&key.as_str()));
+                            entry.insert("has_game".into(), json!(false));
+                        }
+                    }
+                }
             }
         }
         drawn(&req, Some(&engine()))
     };
     assert!(without(TODAY).finish.is_none());
+    // Nor on a week's first day, once a game that counts has begun.
+    let mut first = request();
+    first["week"]["today_day"] = Value::Null;
+    for (i, day) in first["week"]["week"]["days"].as_array_mut().unwrap().iter_mut().enumerate() {
+        day["day_type"] = json!(if i == 0 { "today" } else { "future" });
+    }
+    assert!(drawn(&first, Some(&engine())).finish.is_some());
+    for side in ["your_team", "opponent_team"] {
+        first["week"]["matchup"][side]["categories"] = json!({"totals": {}, "raw": null});
+    }
+    assert!(drawn(&first, Some(&engine())).finish.is_none());
     // A week that hasn't begun has none, and is all still to come.
     let ahead = without(0);
     assert_eq!(ends(&ahead)["pts"], (48.0, 36.0));
     assert_eq!(ends(&ahead)["fg_pct"], (0.5, 0.5));
+}
+
+#[test]
+fn a_day_nobody_can_project_leaves_no_finish() {
+    let mut without_the_wing = engine();
+    without_the_wing.0.remove(&nba(WING));
+    let desk = drawn(&request(), Some(&without_the_wing));
+    assert!(desk.finish.is_none());
+    assert!(desk.grid.opp[3].line.is_none() && desk.grid.you[3].line.is_some());
+    assert_eq!((desk.grid.you[3].led, desk.grid.opp[3].led), (None, None));
 }
 
 #[test]

@@ -71,9 +71,15 @@ pub struct StatLine {
     pub ftm: f64,
     pub fta: f64,
     pub fg3m: f64,
-    /// By the sport's stat keys: "pass_yds", "rush_td".
+    /// By the sport's stat keys: "pass_yds", "rush_td". Basketball's has only what a category league scores that
+    /// has no column: the threes tried ("fg3a") behind its 3P%.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub stats: BTreeMap<String, f64>,
+}
+
+/// Whether a sport's box scores are `StatLine`'s columns, not its `stats`.
+pub(crate) fn in_columns(sport: Sport) -> bool {
+    sport == Sport::Nba
 }
 
 impl StatLine {
@@ -145,6 +151,7 @@ impl StatLine {
     pub fn stat(&self, key: &str) -> Option<f64> {
         let rate = |made: f64, tried: f64| if tried > 0.0 { made / tried } else { 0.0 };
         Some(match key {
+            "min" => return self.min,
             "pts" => self.pts,
             "reb" => self.reb,
             "ast" => self.ast,
@@ -158,6 +165,8 @@ impl StatLine {
             "fta" => self.fta,
             "fg_pct" => rate(self.fgm, self.fga),
             "ft_pct" => rate(self.ftm, self.fta),
+            "fg3_pct" => rate(self.fg3m, *self.stats.get("fg3a")?),
+            "ato" => rate(self.ast, self.tov),
             _ => return self.stats.get(key).copied(),
         })
     }
@@ -643,7 +652,14 @@ fn stood_lineup(day: &DailyMatchup, side: Which, sport: Sport) -> Option<Stood> 
     Some(out)
 }
 
-fn past_line(p: &DayEntry) -> Option<StatLine> {
+/// A box score's stats besides its columns. `threes`: the threes he tried, where the league scores them.
+fn with_threes(stats: &BTreeMap<String, f64>, threes: Option<f64>) -> BTreeMap<String, f64> {
+    let threes = threes.map(|tried| ("fg3a".to_string(), tried));
+    stats.clone().into_iter().chain(threes).collect()
+}
+
+/// `threes`: with the threes he tried.
+fn past_line(p: &DayEntry, threes: bool) -> Option<StatLine> {
     let z = |v: Option<f64>| v.unwrap_or(0.0);
     p.has_line().then(|| StatLine {
         min: p.min,
@@ -658,12 +674,13 @@ fn past_line(p: &DayEntry) -> Option<StatLine> {
         ftm: z(p.ftm),
         fta: z(p.fta),
         fg3m: z(p.fg3m),
-        stats: p.stats.clone(),
+        stats: with_threes(&p.stats, p.fg3a.filter(|_| threes)),
     })
 }
 
-/// Today's game as live's row has it, when it has one. `game` is the game as the schedule has it.
-fn live_game(p: Option<&MatchupPlayer>, game: DayGame, sport: Sport) -> Option<DayGame> {
+/// Today's game as live's row has it, when it has one. `game` is the game as the schedule has it; `threes` as
+/// `past_line`'s.
+fn live_game(p: Option<&MatchupPlayer>, game: DayGame, sport: Sport, threes: bool) -> Option<DayGame> {
     let live = p?.live.as_ref()?;
     let status = if live.game_status >= 3 {
         GameStatus::Final
@@ -697,7 +714,7 @@ fn live_game(p: Option<&MatchupPlayer>, game: DayGame, sport: Sport) -> Option<D
             ftm: live.live_ftm,
             fta: live.live_fta,
             fg3m: live.live_fg3m,
-            stats: live.stats.clone(),
+            stats: with_threes(&live.stats, live.live_fg3a.filter(|_| threes)),
         }),
         ..game
     })
@@ -753,6 +770,15 @@ pub fn source_from_facts(
     let match_mine = roster_map(rows, Which::Yours);
     let match_opp = roster_map(rows, Which::Theirs);
 
+    let ended = week.ended.as_ref();
+    let comparison = match ended {
+        Some(e) => e.category_comparison.as_ref().filter(|_| e.scoring_format == "categories"),
+        None => live
+            .and_then(|l| l.category_comparison.as_ref())
+            .or_else(|| matchup.and_then(|m| m.category_comparison.as_ref())),
+    };
+    let threes = comparison.is_some_and(|c| c.items.iter().any(|i| ["fg3_pct", "fg3a"].contains(&i.key.as_str())));
+
     let today_date = today.map(|t| days[t].date.as_str());
     // The board is the lineup for the day it names; a week read across ESPN's 3 AM rollover calls another day today.
     let board_on_today = match (board.and_then(|b| b.nba_date.as_deref()), today_date) {
@@ -779,7 +805,7 @@ pub fn source_from_facts(
         let date = b.and_then(|b| b.game_date.clone()).or_else(|| entry.and_then(|e| e.game_date.clone()));
         let game = DayGame::scheduled(opp, time, date, is_out_status(injury));
         if live_on_today {
-            if let Some(g) = live_game(live_row, game.clone(), sport) {
+            if let Some(g) = live_game(live_row, game.clone(), sport, threes) {
                 return Some(g);
             }
         }
@@ -797,7 +823,7 @@ pub fn source_from_facts(
                 fpts: played.fpts,
                 remaining: 0.0,
                 out: false,
-                line: past_line(played),
+                line: past_line(played, threes),
                 ..game
             });
         }
@@ -828,7 +854,7 @@ pub fn source_from_facts(
                             clock: None,
                             remaining: 0.0,
                             out: false,
-                            line: past_line(e),
+                            line: past_line(e, threes),
                             expected: None,
                             ruling: None,
                         });
@@ -1055,13 +1081,6 @@ pub fn source_from_facts(
         })
         .collect();
 
-    let ended = week.ended.as_ref();
-    let comparison = match ended {
-        Some(e) => e.category_comparison.as_ref().filter(|_| e.scoring_format == "categories"),
-        None => live
-            .and_then(|l| l.category_comparison.as_ref())
-            .or_else(|| matchup.and_then(|m| m.category_comparison.as_ref())),
-    };
     let active_slot_count = match board {
         Some(b) => b.slots.iter().filter(|s| table.is_active(s.slot_id)).map(|s| s.count).sum(),
         None => usual_spots(sport),

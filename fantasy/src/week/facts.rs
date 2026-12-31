@@ -122,6 +122,8 @@ pub struct DayEntry {
     pub fgm: Option<f64>,
     pub fga: Option<f64>,
     pub fg3m: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fg3a: Option<f64>,
     pub ftm: Option<f64>,
     pub fta: Option<f64>,
     /// His box score in a sport other than basketball: "pass_yds", "rush_td".
@@ -203,6 +205,8 @@ pub struct LiveStats {
     pub live_fgm: f64,
     pub live_fga: f64,
     pub live_fg3m: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub live_fg3a: Option<f64>,
     pub live_ftm: f64,
     pub live_fta: f64,
     /// His box score in a sport other than basketball, as `DayEntry` has it.

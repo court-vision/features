@@ -11,12 +11,13 @@ use std::collections::{HashMap, HashSet};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use sport::slots::Slots;
+use sport::Sport;
 
 use super::board::{assignment, normalize, slot_rows, LineupPlayer, LineupState, Staged};
 use super::plan::{active_slots, assign_min, plan_day, recorded_slots, PlanCandidate, PlanSlot};
 use super::source::{
-    avg_on, costs_on, DayGame, DayKind, GameStatus, MatchupCategory, PerSide, Ruling, SourceOpponent, SourcePlayer,
-    StatLine, WeekDay, WeekSource,
+    avg_on, costs_on, in_columns, DayGame, DayKind, GameStatus, MatchupCategory, PerSide, Ruling, SourceOpponent,
+    SourcePlayer, StatLine, WeekDay, WeekSource,
 };
 
 /// How days ahead are lined up: as set on ESPN (carried forward) or the best fit for each day's games.
@@ -467,12 +468,15 @@ enum Part {
 
 /// Games that count in a category league, added up stat by stat: the box scores with what is expected of those
 /// still to finish, and that part by itself. None when something is still to be played and nothing is known of it.
-fn lines_of<'a>(games: impl Iterator<Item = &'a DayGame>) -> Option<(StatLine, StatLine)> {
+/// Someone the model doesn't know adds nothing beside players it does.
+fn lines_of<'a>(games: impl Iterator<Item = &'a DayGame>, sport: Sport) -> Option<(StatLine, StatLine)> {
     let (mut line, mut left) = (StatLine::NONE, StatLine::NONE);
+    let mut box_scores = Vec::new();
     let (mut to_play, mut known) = (false, false);
     for g in games.filter(|g| !g.out || g.line.is_some()) {
         if let Some(played) = &g.line {
             line.add(played, 1.0);
+            box_scores.push(played);
         }
         to_play |= g.status != GameStatus::Final;
         if let Some(expected) = &g.expected {
@@ -480,6 +484,10 @@ fn lines_of<'a>(games: impl Iterator<Item = &'a DayGame>) -> Option<(StatLine, S
             left.add(expected, g.remaining);
             known = true;
         }
+    }
+    // Of a stat the box scores don't have there is only the part still to come, which isn't the day's.
+    if in_columns(sport) {
+        line.stats.retain(|key, _| box_scores.iter().all(|played| played.stats.contains_key(key)));
     }
     (known || !to_play).then(|| (line.rounded(), left))
 }
@@ -902,7 +910,10 @@ fn build(input: &GridInput, part: Part) -> WeekGrid {
             .map(|(d, c)| if c.tag == Some(CellTag::Drop) { c.value.unwrap_or(0.0) } else { expected(c, p, d) })
             .sum();
         let added = days.iter().zip(&cells).filter(|(_, c)| c.counts || c.tag == Some(CellTag::Drop));
-        let line = lines.then(|| lines_of(added.filter_map(|(d, _)| game_on(p, d.index)))).flatten().map(|l| l.0);
+        let line = lines
+            .then(|| lines_of(added.filter_map(|(d, _)| game_on(p, d.index)), source.sport))
+            .flatten()
+            .map(|l| l.0);
         let staged = board_by_id.contains_key(&p.id) && board_rows && pending_on(view_day, p.id);
         let kind_word = match row_kind {
             RowKind::Player => "player",
@@ -1103,11 +1114,11 @@ fn build(input: &GridInput, part: Part) -> WeekGrid {
                 };
                 let total = source.past_totals.you.get(d.index).copied().flatten();
                 let total = total.unwrap_or_else(|| played().map(|(_, c)| c.value.unwrap_or(0.0)).sum());
-                let games = lines.then(|| lines_of(played().filter_map(|(p, _)| game_on(p, d.index))));
+                let games = lines.then(|| lines_of(played().filter_map(|(p, _)| game_on(p, d.index)), source.sport));
                 return DayTotal::points(Some(total), total, 0).with(games.flatten());
             }
             let actual = (d.kind == DayKind::Today).then_some(actual);
-            let games = lines.then(|| lines_of(counted.into_iter()));
+            let games = lines.then(|| lines_of(counted.into_iter(), source.sport));
             DayTotal::points(actual, projected, starts).with(games.flatten())
         })
         .collect();
@@ -1131,7 +1142,8 @@ fn build(input: &GridInput, part: Part) -> WeekGrid {
                 };
                 let total = source.past_totals.opp.get(d.index).copied().flatten();
                 let total = total.unwrap_or_else(|| played().map(|g| g.fpts.unwrap_or(0.0)).sum());
-                let games = lines.then(|| lines_of(played().filter(|g| g.status != GameStatus::Scheduled)));
+                let games =
+                    lines.then(|| lines_of(played().filter(|g| g.status != GameStatus::Scheduled), source.sport));
                 return DayTotal::points(Some(total), total, 0).with(games.flatten());
             }
             if d.kind == DayKind::Today {
@@ -1154,7 +1166,8 @@ fn build(input: &GridInput, part: Part) -> WeekGrid {
                         GameStatus::Scheduled => {}
                     }
                 }
-                let games = lines.then(|| lines_of(source.opponents.iter().filter(|o| o.active).filter_map(og)));
+                let games =
+                    lines.then(|| lines_of(source.opponents.iter().filter(|o| o.active).filter_map(og), source.sport));
                 return DayTotal::points(Some(actual), projected, starts).with(games.flatten());
             }
             // Future: the opponent's lineup as set (carried forward), or their best one,
@@ -1168,7 +1181,7 @@ fn build(input: &GridInput, part: Part) -> WeekGrid {
                 healthy.into_iter().take(active_count.max(0) as usize).collect()
             };
             let projected = playing.iter().map(|o| o.avg).sum();
-            let games = lines.then(|| lines_of(playing.iter().copied().filter_map(og)));
+            let games = lines.then(|| lines_of(playing.iter().copied().filter_map(og), source.sport));
             DayTotal::points(None, projected, playing.len() as u32).with(games.flatten())
         })
         .collect();
@@ -1370,17 +1383,32 @@ mod tests {
     fn a_game_under_way_has_its_box_score_and_its_share_still_to_play() {
         let live = game("live", 0.25, Some(line(20.0, 3.0)), Some(line(24.0, 4.0)));
         let over = game("final", 0.0, Some(line(10.0, 1.0)), None);
-        let (day, left) = lines_of([&live, &over].into_iter()).unwrap();
+        let (day, left) = lines_of([&live, &over].into_iter(), Sport::Nba).unwrap();
         assert_eq!((day, left), (line(36.0, 5.0), line(6.0, 1.0)));
     }
 
     #[test]
     fn a_day_nobody_can_project_has_no_line() {
         let unknown = game("scheduled", 1.0, None, None);
-        assert_eq!(lines_of([&unknown].into_iter()), None);
+        assert_eq!(lines_of([&unknown].into_iter(), Sport::Nba), None);
         // One player the model doesn't know leaves the others' lines.
         let known = game("scheduled", 1.0, None, Some(line(24.0, 4.0)));
-        assert_eq!(lines_of([&unknown, &known].into_iter()).unwrap().0, line(24.0, 4.0));
+        assert_eq!(lines_of([&unknown, &known].into_iter(), Sport::Nba).unwrap().0, line(24.0, 4.0));
+    }
+
+    #[test]
+    fn a_stat_the_box_scores_lack_is_left_out_of_a_day_under_way() {
+        let with = |pts: f64, stats: &[(&str, f64)]| StatLine {
+            stats: stats.iter().map(|(key, x)| (key.to_string(), *x)).collect(),
+            ..line(pts, 0.0)
+        };
+        let ahead = game("scheduled", 1.0, None, Some(with(20.0, &[("oreb", 2.0), ("fg3a", 5.0)])));
+        let over = game("final", 0.0, Some(with(10.0, &[("fg3a", 4.0)])), None);
+        let (day, left) = lines_of([&ahead, &over].into_iter(), Sport::Nba).unwrap();
+        assert_eq!(day, with(30.0, &[("fg3a", 9.0)]));
+        assert_eq!(left.stat("oreb"), Some(2.0));
+        // In a sport whose box scores are all stats, one he has none of is a zero.
+        assert_eq!(lines_of([&ahead, &over].into_iter(), Sport::Mlb).unwrap().0.stat("oreb"), Some(2.0));
     }
 
     #[test]
