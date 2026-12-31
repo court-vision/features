@@ -11,7 +11,7 @@ use super::cmds::{macro_picks_in, many_doc, num, read_team, signed};
 use super::data::{
     LockPlan, MovesPlan, PickupsRead, Plan, PlanMove, PlanPlayer, Sent, ShellPlayer, TeamWeek,
 };
-use super::paths::{fold, match_players, parse_macro, Macro, ShellTeam, Where};
+use super::paths::{fold, match_players, parse_macro, Macro, ShellTeam, Where, ADD_FLAG};
 use super::print::{acc, bold, dim, down, err, mid, note, plain, up, warn, Block, Doc, Seg, Table};
 use super::{team, Cx, Interrupt};
 use crate::generated::api::{
@@ -28,6 +28,8 @@ pub struct Flags {
     pub yes: bool,
     /// `--dry`: say what it would do, send nothing.
     pub dry: bool,
+    /// `add … --bench`: a scheduled pickup joins the bench of a full lineup, and nobody sits for him.
+    pub bench: bool,
 }
 
 /// One thing named on the line: a macro, or a run of words a name (or two) is in.
@@ -49,8 +51,8 @@ pub struct WriteLine {
 }
 
 /// A write command's words (the shell's, quotes already off): flags out, macros apart, a quoted
-/// name kept whole, the rest in runs. `drop_word` splits `add X drop Y`.
-pub fn parse_line(words: &[String], drop_word: bool) -> WriteLine {
+/// name kept whole, the rest in runs. For an `add`, `drop` splits `add X drop Y` and `--bench` is a flag.
+pub fn parse_line(words: &[String], add: bool) -> WriteLine {
     let mut line = WriteLine::default();
     let mut in_drop = false;
     for w in words {
@@ -63,9 +65,11 @@ pub fn parse_line(words: &[String], drop_word: bool) -> WriteLine {
             line.flags.yes = true;
         } else if w == "--dry" {
             line.flags.dry = true;
+        } else if add && w == ADD_FLAG.0 {
+            line.flags.bench = true;
         } else if w.starts_with('-') && w.len() > 1 {
             line.unknown.push(w.clone());
-        } else if drop_word && !in_drop && fold(w) == "drop" {
+        } else if add && !in_drop && fold(w) == "drop" {
             in_drop = true;
             line.drop = Some(vec![]);
         } else if w.starts_with('@') {
@@ -283,7 +287,8 @@ async fn write(cx: &Cx, cmd: &str, words: &[String], spot: Option<&str>) {
         let why = if u.starts_with('@') {
             format!("no macro {u}: macros lists them")
         } else {
-            format!("no flag {u}: the flags are -y, --yes and --dry")
+            let own = if cmd == "add" { "--bench, " } else { "" };
+            format!("no flag {u}: the flags are {own}-y, --yes and --dry")
         };
         return cx.print(vec![err(cmd, why)]);
     }
@@ -392,9 +397,16 @@ async fn write(cx: &Cx, cmd: &str, words: &[String], spot: Option<&str>) {
                     Ok(Op::Add(OpAdd {
                         fa: id(&f[0])?,
                         drop: Some(id(&o[0])?),
+                        bench: Some(line.flags.bench),
                     }))
                 }),
-                (Ok(f), None) => id(&f[0]).map(|fa| Op::Add(OpAdd { fa, drop: None })),
+                (Ok(f), None) => id(&f[0]).map(|fa| {
+                    Op::Add(OpAdd {
+                        fa,
+                        drop: None,
+                        bench: Some(line.flags.bench),
+                    })
+                }),
             }
         }
     };
@@ -410,7 +422,14 @@ async fn write(cx: &Cx, cmd: &str, words: &[String], spot: Option<&str>) {
         Ok(p) => p,
         Err(f) => return cx.land(vec![err(cmd, f.message)]),
     };
-    cx.land(plan_doc(cx, &plan));
+    let mut doc = plan_doc(cx, &plan);
+    if cmd == "add" && matches!(&plan, Plan::Moves(p) if p.choice && !p.benched) {
+        doc.push(note(format!(
+            "add {} … puts him on your bench instead",
+            ADD_FLAG.0
+        )));
+    }
+    cx.land(doc);
     confirm(cx, &team, &plan, &line.flags).await;
 }
 
@@ -748,6 +767,9 @@ fn moves_doc(cx: &Cx, p: &MovesPlan) -> Doc {
     if let Some(timing) = &p.timing {
         doc.push(note(timing.clone()));
     }
+    if let Some(line) = start_line(cx, p) {
+        doc.push(line);
+    }
     doc.push(gain_line(p.gain));
     if let Some(c) = &p.carries {
         doc.push(note(format!(
@@ -758,6 +780,22 @@ fn moves_doc(cx: &Cx, p: &MovesPlan) -> Doc {
         doc.push(note(format!("uses 1 of the {left} adds left this matchup")));
     }
     doc
+}
+
+/// How a scheduled pickup joins a full lineup: over whom he starts, or that he joins the bench.
+fn start_line(cx: &Cx, p: &MovesPlan) -> Option<Block> {
+    let segs = match (&p.over, p.choice, p.benched) {
+        (_, true, true) => vec![dim("he joins your bench, and nobody sits for him")],
+        (_, false, true) => vec![dim("he joins your bench: that day's lineup has no spot for him")],
+        (Some(o), true, false) => vec![
+            dim("he starts over "),
+            cx.name(&o.who, Style::default()),
+            dim(", who has no game that day and stays on your bench until you or auto-lineup move him back"),
+        ],
+        (None, true, false) => vec![dim("he starts: the others shift to make room")],
+        (_, false, false) => return None,
+    };
+    Some(Block::Para { segs, indent: 2 })
 }
 
 fn move_row(cx: &Cx, m: &PlanMove) -> Vec<Vec<Seg>> {
