@@ -8,6 +8,9 @@
 //! two refuse an add differently or only one of them refuses it, the refusal is one of those. And the
 //! pane didn't know a player whom a move made after today's tip drops (on today's board, off tomorrow's):
 //! any write that moves or drops him is refused for it here.
+//!
+//! What a scheduled pickup adds isn't the pane's either: the pane drew his day's best lineup around him, and
+//! the lineup stays as it is set but for the spot he takes. So it is never more than the pane's.
 
 mod answers;
 
@@ -47,7 +50,7 @@ fn desks_own(error: &str, after_tip: bool) -> bool {
 
 #[test]
 fn the_plans_match_the_panes() {
-    let (mut planned, mut own, mut dropped) = (0, 0, 0);
+    let (mut planned, mut own, mut dropped, mut scheduled) = (0, 0, 0, 0);
     answers::check(
         "weeks",
         cases().into_iter().map(|c| {
@@ -60,7 +63,7 @@ fn the_plans_match_the_panes() {
                 let add = matches!(a.ask.op, PlanOp::Add { .. });
                 req.ask = a.ask;
                 let got = answer(&req).expect("an answer");
-                let got = match got.error {
+                let mut got = match got.error {
                     None => json!({ "plan": got.plan }),
                     Some(error) => json!({ "error": error }),
                 };
@@ -76,13 +79,20 @@ fn the_plans_match_the_panes() {
                     continue;
                 }
                 planned += usize::from(got_error.is_none());
+                answers::without_the_choice(got.get_mut("plan"));
+                if add && got["plan"]["scheduled"] == json!(true) {
+                    scheduled += 1;
+                    let gains = [&mut a.answer, &mut got].map(|v| v["plan"]["gain"].take().as_f64());
+                    let [Some(best), Some(his)] = gains else { panic!("{at}: a pickup with no gain") };
+                    assert!(his <= best + 1e-9, "{at}: adds {his}, more than the best lineup's {best}");
+                }
                 answers::diff(&at, &a.answer, &got, &mut out);
             }
             out
         }),
     );
-    eprintln!("{planned} planned, {own} refused by the desk's own add rule, {dropped} for a player dropped already");
-    assert!(planned > 0 && dropped > 0);
+    eprintln!("{planned} planned, {own} refused by the desk's own add rule, {dropped} for a player dropped already, {scheduled} scheduled");
+    assert!(planned > 0 && dropped > 0 && scheduled > 0);
 }
 
 fn week_where(fits: impl Fn(&PlanRequest) -> bool) -> PlanRequest {

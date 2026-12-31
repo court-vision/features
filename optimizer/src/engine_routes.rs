@@ -61,6 +61,7 @@ use engine::status_fit::{StatusFit, StatusFitRequest};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use sport::pricing::{self, Built, Model, Pricing};
 use sport::Sport;
 
 use crate::answer::{Answer, Refusal, WithBuild};
@@ -199,8 +200,8 @@ pub async fn rerun(State(config): State<Config>, OrNone(req): OrNone<RerunReques
     kinds.dedup();
     match req.sport {
         Sport::Nba => {}
-        Sport::Nfl => return rerun_football(&config, events, &kinds).await,
-        Sport::Mlb => return Ok(Json(nothing("baseball has no prices yet", events))),
+        Sport::Nfl => return rerun_of(config.football.as_ref(), events, &kinds).await,
+        Sport::Mlb => return rerun_of(config.baseball.as_ref(), events, &kinds).await,
     }
     let Some(engine) = config.engine.as_ref() else { return Ok(Json(nothing("engine off", events))) };
     let started = Instant::now();
@@ -227,27 +228,27 @@ fn nothing(skipped: &'static str, events: usize) -> RerunAnswer {
     RerunAnswer { new_prices: false, skipped: Some(skipped), refreshed: None, state: None, events, ms: None }
 }
 
-/// The same for football, whose build has no stored morning to be held against.
-async fn rerun_football(config: &Config, events: usize, kinds: &[&str]) -> Answer<RerunAnswer> {
-    let Some(football) = config.football.as_ref() else { return Ok(Json(nothing("engine off", events))) };
+/// The same for a sport whose build has no stored morning to be held against.
+async fn rerun_of<M: Model>(prices: Option<&Arc<Pricing<M>>>, events: usize, kinds: &[&str]) -> Answer<RerunAnswer> {
+    let Some(prices) = prices else { return Ok(Json(nothing("engine off", events))) };
     let started = Instant::now();
-    let done: Result<_, String> = football.refresh().await;
+    let done: Result<_, String> = prices.refresh().await;
     give_back();
     let done = done.map_err(|why| unavailable(&why))?;
     let ms = started.elapsed().as_secs_f64() * 1000.0;
-    tracing::info!(event = "football_rerun_request", events, kinds = ?kinds, refreshed = ?done, ms);
-    if done == football::service::Refreshed::NoSeason {
+    tracing::info!(event = "rerun_request", sport = M::SPORT.key(), events, kinds = ?kinds, refreshed = ?done, ms);
+    if done == pricing::Refreshed::NoSeason {
         return Ok(Json(nothing("no season in the tables yet", events)));
     }
-    let state = football.current().map(|s| StateRef {
+    let state = prices.current().map(|s| StateRef {
         version: s.version,
-        as_of: s.built.as_of,
+        as_of: s.built.as_of(),
         built_at: s.built_at,
         stored_run: None,
         basis: Basis::Rerun,
         morning: None,
     });
-    let new_prices = done == football::service::Refreshed::Published;
+    let new_prices = done == pricing::Refreshed::Published;
     Ok(Json(RerunAnswer { new_prices, skipped: None, refreshed: None, state, events, ms: Some(ms) }))
 }
 

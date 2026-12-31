@@ -158,6 +158,13 @@ pub struct TrayAdd {
     pub games: usize,
     /// When a scheduled one is made, in words.
     pub timing: Option<String>,
+    /// The lineup is full on a scheduled one's day, and he can start all the same: `AddPick::bench` says
+    /// whether he does.
+    pub choice: bool,
+    /// The starter with no game who sits if he starts; none when others only shift to make room.
+    pub over: Option<Named>,
+    /// He joins the bench on his day, and nobody sits for him.
+    pub benched: bool,
     pub gain: f64,
     /// Made now, then on each later day he plays.
     pub timings: Vec<Timing>,
@@ -272,7 +279,7 @@ fn draw(desk: Desk, look: &Look, changed: Vec<usize>) -> DeskView {
 /// The free agents to preview: the one under the pointer, else the one in the tray, else a lane's plan.
 fn previewed(desk: &Desk, look: &Look, lanes: &[LaneDays]) -> Vec<Incoming> {
     if let Some((pick, fa)) = look.add.or(desk.choices.add).and_then(|p| Some((p, desk.free_agent(p.player)?))) {
-        return vec![desk.coming(fa, pick.drop, pick.from)];
+        return vec![desk.picked(fa, pick)];
     }
     let lane = desk.facts.lanes.iter().zip(lanes).find(|(l, _)| Some(l.id) == look.lane && l.status == "active");
     // The lane replaces its holder, who must be on the roster the grid knows.
@@ -455,7 +462,8 @@ fn staged_add(desk: &Desk) -> Option<TrayAdd> {
     let days = &desk.source.days;
     let lands = pick.from.or(desk.adds_from);
     let timing = pick.from.map(|day| pickup_timing(days, &desk.boards, day, desk.source.today_index, desk.adds_from));
-    let gain = |from: Option<usize>| add_gain(desk, fa, pick.drop, from);
+    let gain = |from: Option<usize>| add_gain(desk, fa, AddPick { from, ..pick });
+    let seat = desk.seated(fa, pick);
     let mut later: Vec<usize> =
         fa.game_days.iter().copied().filter(|&d| schedulable(desk, d)).chain(pick.from).collect();
     later.sort_unstable();
@@ -469,6 +477,9 @@ fn staged_add(desk: &Desk) -> Option<TrayAdd> {
         lands,
         games: fa.game_days.iter().filter(|&&d| lands.is_none_or(|l| d >= l)).count(),
         timing,
+        choice: seat.choice,
+        over: seat.over.map(|id| desk.named(id)),
+        benched: seat.benched,
         gain: gain(pick.from),
         timings: timings.map(|day| Timing { day, gain: gain(day) }).collect(),
         refusal,
@@ -477,7 +488,7 @@ fn staged_add(desk: &Desk) -> Option<TrayAdd> {
 
 /// A day a pickup can be scheduled for: one ahead that ESPN numbers, and not the one an add made now
 /// lands on already.
-pub(crate) fn schedulable(desk: &Desk, day: usize) -> bool {
+pub fn schedulable(desk: &Desk, day: usize) -> bool {
     let numbered = desk.raw.iter().flatten().any(|b| b.scoring_period_id.is_some());
     let ahead = desk.source.days.get(day).is_some_and(|d| d.kind == DayKind::Future);
     ahead && numbered && Some(day) != desk.adds_from
@@ -485,14 +496,14 @@ pub(crate) fn schedulable(desk: &Desk, day: usize) -> bool {
 
 /// What an add does to the week, made on a day (none: now). One riding on a staged drop counts that drop
 /// with it, leaving when he joins.
-fn add_gain(desk: &Desk, fa: &FreeAgent, drop: Option<i64>, from: Option<usize>) -> f64 {
-    let coming = [desk.coming(fa, drop, from)];
+fn add_gain(desk: &Desk, fa: &FreeAgent, pick: AddPick) -> f64 {
+    let coming = [desk.picked(fa, pick)];
     let (Some(paired), Some(today)) = (desk.paired, desk.today) else {
         return round1(desk.finish_with(&coming).week - desk.finish_with(&[]).week);
     };
     let staged = &desk.choices.staged;
     let without: Vec<Leave> = desk.leaves.iter().copied().filter(|l| l.id != paired).collect();
-    let gone = desk.leave(paired, from.or(desk.adds_from).unwrap_or(today));
+    let gone = desk.leave(paired, pick.from.or(desk.adds_from).unwrap_or(today));
     let with: Vec<Leave> = without.iter().copied().chain([gone]).collect();
     round1(desk.week_with(&with, staged, &coming) - desk.week_with(&without, staged, &[]))
 }

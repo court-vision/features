@@ -1208,7 +1208,32 @@ async fn the_terminal_s_writes_are_planned_on_the_week_as_espn_holds_it() {
     );
     let (_, later) = ask(json!({"kind": "add", "fa": 77}), Some(1)).await;
     assert_eq!((&later["plan"]["scheduled"], &later["plan"]["games"]), (&json!(true), &json!(1)));
-    assert_eq!(later["write"], json!({"kind": "schedule", "add": 77, "drop": null, "day": 1, "scoring_period_id": 61}));
+    // Everybody starting on Wednesday plays then, so he joins the bench.
+    let who = |plan: &Value| (plan["choice"].clone(), plan["over"]["who"]["name"].clone(), plan["benched"].clone());
+    let scheduled = |start: bool| json!({"kind": "schedule", "add": 77, "drop": null, "day": 1, "scoring_period_id": 61, "start_over_idle": start});
+    assert_eq!(who(&later["plan"]), (json!(false), json!(null), json!(true)));
+    assert_eq!(later["write"], scheduled(false));
+
+    // One worth more than Wemby, on a Wednesday without a game for Kornet: Kornet sits for him, unless the
+    // add keeps to the bench.
+    let mut idle_then = days.clone();
+    idle_then[1]["your_team"]["roster"][1]["has_game"] = json!(false);
+    let mut better = agent.clone();
+    (better["avg_points_last_n"], better["avg_points_season"]) = (json!(60.0), json!(60.0));
+    let add_on = |bench: bool| {
+        let body = json!({
+            "week": {"week": {"matchup_period": 10, "days": idle_then}, "boards": [board, null], "today_day": 0},
+            "desk": {"now": "2026-12-22T12:00:00"},
+            "pool": [better],
+            "ask": {"team": "Paint Beasts", "day": 1, "op": {"kind": "add", "fa": 77, "bench": bench}},
+        });
+        call(app(Some("t")), "POST", "/v1/terminal/plan", Some("t"), body)
+    };
+    for bench in [false, true] {
+        let (_, planned) = add_on(bench).await;
+        assert_eq!(who(&planned["plan"]), (json!(true), json!("Luke Kornet"), json!(bench)));
+        assert_eq!(planned["write"], scheduled(!bench));
+    }
 
     // The best lineup: today's as the lineup editor filled it, and every day's left.
     let mut wednesday = board.clone();

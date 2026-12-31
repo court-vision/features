@@ -17,7 +17,7 @@ use fantasy::week::board::{slot_rows, LineupPlayer, LineupSlotDef, LineupState, 
 use fantasy::week::facts::{
     DailyMatchup, DailyTeam, DayEntry, Facts, LiveStats, Matchup, MatchupPlayer, MatchupTeam, Verdict, WeeklyMatchup,
 };
-use fantasy::week::grid::{CellState, CellTag, GridCell, Incoming, SeatGroup, WeekGrid};
+use fantasy::week::grid::{CellState, CellTag, GridCell, Incoming, SeatGroup, Takes, WeekGrid};
 use fantasy::week::terminal::TerminalAsk;
 use fantasy::week::{answer, WeekAnswer, WeekAsk, WeekRequest};
 use sport::Sport;
@@ -493,7 +493,7 @@ mod the_week {
         // Previewed in the bench kicker's place, each starts where he beats somebody.
         let with = |fa: FreeAgent| {
             let player = fa.on_grid(Sport::Nfl, &days, &[], None);
-            let incoming = vec![Incoming { player, replaces: 13, from: None, until: None }];
+            let incoming = vec![Incoming { player, replaces: 13, from: None, until: None, takes: Takes::Best }];
             let ask = WeekAsk { incoming, ..Default::default() };
             let req = WeekRequest { facts: this_week(roster()), ask, ..Default::default() };
             answer(&req).expect("an answer").grid.projected.you - 106.0
@@ -548,14 +548,14 @@ mod two_weeks {
             games_remaining: 2,
             ..Default::default()
         };
-        let op = PlanOp::Add { fa: 90, drop: Some(13) };
+        let op = PlanOp::Add { fa: 90, drop: Some(13), bench: false };
         let ask = PlanAsk { team: "Niners".into(), day: Some(1), op, tz: None, today: None };
         let req = PlanRequest { week: round(), desk: Default::default(), pool: vec![back], ask };
         let got = plans::answer(&req).expect("an answer");
         // The board's own period is 2.
         assert_eq!(
             got.write,
-            Some(Write::Schedule { add: 90, drop: Some(13), day: 1, scoring_period_id: 3 }),
+            Some(Write::Schedule { add: 90, drop: Some(13), day: 1, scoring_period_id: 3, start_over_idle: true }),
             "{got:?}"
         );
     }
@@ -576,7 +576,7 @@ mod two_weeks {
             ..Default::default()
         };
         let adding = |drop: i64| {
-            let op = PlanOp::Add { fa: 90, drop: Some(drop) };
+            let op = PlanOp::Add { fa: 90, drop: Some(drop), bench: false };
             let ask = PlanAsk { team: "Niners".into(), day: None, op, tz: None, today: None };
             let req = PlanRequest {
                 week: this_week(players.clone()),
@@ -751,7 +751,7 @@ fn nobody_whose_game_has_begun_is_given_up_for_a_free_agent() {
         assert_eq!(gain == 0.0, stays, "{player}: {gain}");
     }
     req.ask = PoolAsk::Drops { player: 90, day: None, from: None };
-    req.choices.add = Some(AddPick { player: 90, drop: Some(8), from: None, took: None });
+    req.choices.add = Some(AddPick { player: 90, drop: Some(8), ..AddPick::default() });
     let drops = pool::answer(&req).expect("an answer").drops;
     let staged = drops.iter().find(|gain| gain.drop == Some(8)).expect("the one picked");
     assert_eq!(staged.week, 0.0);

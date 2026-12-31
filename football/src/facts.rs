@@ -114,28 +114,18 @@ pub fn tuesday(first_kickoff: DateTime<Utc>) -> NaiveDate {
 pub mod files {
     //! The past seasons from files.
 
-    use std::io::{BufRead, BufReader};
     use std::path::Path;
 
-    use serde::de::DeserializeOwned;
+    use sport::tables::file;
 
     use super::Facts;
 
-    fn rows<T: DeserializeOwned>(dir: &Path, table: &str) -> Result<Vec<T>, String> {
-        let path = dir.join(format!("{table}.jsonl.gz"));
-        let file = std::fs::File::open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-        BufReader::new(flate2::read::GzDecoder::new(file))
-            .lines()
-            .map(|line| serde_json::from_str(&line.map_err(|e| e.to_string())?).map_err(|e| format!("{table}: {e}")))
-            .collect()
-    }
-
     pub fn read(dir: &Path) -> Result<Facts, String> {
         Ok(Facts {
-            players: rows(dir, "players")?,
-            games: rows(dir, "games")?,
-            player_weeks: rows(dir, "player_weeks")?,
-            week_reports: rows(dir, "week_reports")?,
+            players: file(dir, "players")?,
+            games: file(dir, "games")?,
+            player_weeks: file(dir, "player_weeks")?,
+            week_reports: file(dir, "week_reports")?,
         })
     }
 }

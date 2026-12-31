@@ -48,6 +48,7 @@ fn the_desk_matches_the_browsers() {
         "desks",
         cases().into_iter().map(|c| {
             let act = None;
+            let joins = c.look.add.or(c.choices.add).and_then(|pick| pick.from);
             let got = view(&DeskRequest { week: c.facts, desk: c.desk, choices: c.choices, act, look: c.look });
             let mut got = serde_json::to_value(got.expect("a desk")).expect("json");
             // What the browser never worked out.
@@ -60,6 +61,13 @@ fn the_desk_matches_the_browsers() {
                 if let Some(cell) = cell.as_object_mut() {
                     cell.retain(|k, _| k != "failed" && k != "detail");
                 }
+            }
+            // Nor had it a choice of what a scheduled pickup does with a full lineup.
+            if let Some(add) = own["choices"]["add"].as_object_mut() {
+                add.remove("bench");
+            }
+            for staged in own["tray"].as_array_mut().into_iter().flatten() {
+                answers::without_the_choice(staged.get_mut("add"));
             }
             // The browser didn't say that a move made already drops him.
             for p in own["roster"].as_array_mut().into_iter().flatten() {
@@ -76,6 +84,21 @@ fn the_desk_matches_the_browsers() {
             }
             let mut out = Vec::new();
             answers::diff("", &want, &got, &mut out);
+            // From a scheduled pickup's day the browser drew the best lineup around him, and here the others
+            // stay where they are set (`tests/scheduled_start.rs`).
+            let seats = |at: &str| -> Option<usize> {
+                if let Some(spot) = at.strip_prefix(".grid.lineups.seats[") {
+                    return spot.split(']').next()?.parse().ok();
+                }
+                let (day, what) = at.strip_prefix(".matchup.days[")?.split_once(']')?;
+                let yours = [".you", ".bars"].iter().any(|k| what.starts_with(k))
+                    || what
+                        .strip_prefix(".rows[")
+                        .and_then(|r| r.split_once(']'))
+                        .is_some_and(|(_, of)| [".you", ".edge"].iter().any(|k| of.starts_with(k)));
+                day.parse().ok().filter(|_| yours)
+            };
+            out.retain(|at| !seats(at).is_some_and(|d| joins.is_some_and(|j| d >= j)));
             out
         }),
     );
@@ -91,7 +114,11 @@ fn a_press_leaves_what_the_browser_left() {
             for p in &c.acts {
                 let got = apply(&desk, &p.act);
                 let at = format!("{:?}", p.act);
-                answers::diff(&at, &p.choices, &serde_json::to_value(got.choices).expect("json"), &mut out);
+                let mut left = serde_json::to_value(got.choices).expect("json");
+                if let Some(add) = left["add"].as_object_mut() {
+                    add.remove("bench"); // a choice the browser didn't have
+                }
+                answers::diff(&at, &p.choices, &left, &mut out);
                 answers::diff(&format!("{at} changed"), &p.changed, &serde_json::json!(got.changed), &mut out);
             }
             out

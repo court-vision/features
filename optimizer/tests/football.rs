@@ -6,7 +6,7 @@ use std::sync::Arc;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use chrono::NaiveDate;
-use football::service::Pricing;
+use football::service::{Model, Pricing};
 use football::state::{Built, Player, Week};
 use football::stats::{Position, N, REC, REC_YDS, RUSH_ATT, RUSH_YDS};
 use http_body_util::BodyExt;
@@ -44,7 +44,7 @@ fn built() -> Built {
 }
 
 fn app(built: Option<Built>) -> axum::Router {
-    let pricing = Pricing::new("postgres://nowhere".into()).unwrap();
+    let pricing = Pricing::new(Model::bundled().unwrap(), "postgres://nowhere".into());
     built.into_iter().for_each(|b| {
         pricing.put(b);
     });

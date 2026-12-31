@@ -8,9 +8,9 @@ name: Optimizer
 on:
   push:
     branches: [main]
-    paths: ["optimizer/**", "engine/**", "fantasy/**", "sport/**", "basketball/**", "football/**", "Dockerfile", ".github/workflows/optimizer.yml"]
+    paths: ["optimizer/**", "engine/**", "fantasy/**", "sport/**", "basketball/**", "football/**", "baseball/**", "Dockerfile", ".github/workflows/optimizer.yml"]
   pull_request:
-    paths: ["optimizer/**", "engine/**", "fantasy/**", "sport/**", "basketball/**", "football/**", "Dockerfile", ".github/workflows/optimizer.yml"]
+    paths: ["optimizer/**", "engine/**", "fantasy/**", "sport/**", "basketball/**", "football/**", "baseball/**", "Dockerfile", ".github/workflows/optimizer.yml"]
   workflow_dispatch:
 
 # One run at a time per branch, so an older commit's contract never lands on a newer one's.

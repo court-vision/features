@@ -11,13 +11,7 @@ chrono = { version = "0.4", default-features = false, features = ["std", "serde"
 chrono-tz = "0.10"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
-# The files of the past seasons, for the fit alone (src/bin/fit.rs).
-flate2 = "1"
-# The tables, over Railway's private network.
-tokio = { version = "1", features = ["rt", "sync", "time"] }
 tokio-postgres = "0.7"
-tracing = "0.1"
-# What the service measures, sent to the metrics proxy (court-vision/moxie). engine/ and optimizer/ have it at the same commit.
 metrics_client = { git = "https://github.com/court-vision/moxie", rev = "5c9439a5c02d95356c00a1ef3294f82ea95c6d35" }
 
 [profile.release]

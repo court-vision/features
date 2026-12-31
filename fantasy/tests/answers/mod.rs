@@ -70,6 +70,14 @@ pub fn goes_at_the_tip(timing: Option<&mut Value>) {
     }
 }
 
+/// The browser had no choice of what a scheduled pickup does with a full lineup: takes those words out of what
+/// an answer says of an add.
+pub fn without_the_choice(added: Option<&mut Value>) {
+    if let Some(added) = added.and_then(Value::as_object_mut) {
+        added.retain(|k, _| !["choice", "benched", "over"].contains(&k.as_str()));
+    }
+}
+
 /// Fails with the first differences of the first cases that have any.
 pub fn check(what: &str, answers: impl IntoIterator<Item = Vec<String>>) {
     let (mut all, mut failed) = (0, 0);

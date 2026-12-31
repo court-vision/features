@@ -11,7 +11,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use sport::Sport;
 
-use crate::week::grid::Incoming;
+use crate::week::grid::{Incoming, Takes};
 use crate::week::source::{DayGame, DayKind, GameStatus, SourcePlayer, WeekDay};
 
 /// A player in a lane.
@@ -230,7 +230,13 @@ pub fn lane_stretches(
         open = next.map(|p| p.player_id);
         if let Some(p) = next {
             let first = out.iter().find(|x| x.player.id == p.player_id).and_then(|x| x.from).unwrap_or(d.index);
-            out.push(Incoming { player: player(p, first), replaces: holder, from: Some(d.index), until: None });
+            out.push(Incoming {
+                player: player(p, first),
+                replaces: holder,
+                from: Some(d.index),
+                until: None,
+                takes: Takes::Best,
+            });
         }
     }
     out
