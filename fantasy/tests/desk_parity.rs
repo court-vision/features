@@ -69,6 +69,13 @@ fn the_desk_matches_the_browsers() {
                     cell.retain(|k, _| k != "failed" && k != "detail");
                 }
             }
+            // It didn't say what a player on the court is heading for.
+            let days = own.get_mut("matchup").and_then(|m| m.get_mut("days")).and_then(Value::as_array_mut);
+            for row in days.into_iter().flatten().filter_map(|d| d["rows"].as_array_mut()).flatten() {
+                for side in ["you", "opp"] {
+                    row[side].as_object_mut().map(|p| p.remove("finishFpts"));
+                }
+            }
             // Nor had it a choice of what a scheduled pickup does with a full lineup.
             if let Some(add) = own["choices"]["add"].as_object_mut() {
                 add.remove("bench");
