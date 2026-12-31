@@ -172,11 +172,11 @@ fn a_game_to_come_has_his_line_times_the_chance_he_plays() {
     // One that is over has its box score, and one he is out of nothing.
     assert!(game(&desk, WEMBY, 0).expected.is_none());
     let mut hurt = request();
-    hurt["week"]["matchup"]["your_team"]["roster"][0]["injury_status"] = json!("OUT");
-    hurt["week"]["boards"][TODAY]["players"][0]["injury_status"] = json!("OUT");
+    hurt["week"]["week"]["days"][3]["your_team"]["roster"][0]["injury_status"] = json!("OUT");
     let hurt = drawn(&hurt, Some(&engine()));
-    let games = hurt.source.mine[0].games.iter().flatten();
-    assert!(games.filter(|g| g.out).all(|g| g.expected.is_none()));
+    let (thursday, saturday) = (game(&hurt, WEMBY, 3), game(&hurt, WEMBY, 5));
+    assert!(thursday.out && thursday.expected.is_none());
+    assert!(!saturday.out && saturday.expected.is_some());
 }
 
 #[test]
@@ -223,6 +223,18 @@ fn a_staged_move_moves_the_finish() {
     assert_eq!((points.key.as_str(), points.you, points.opp, points.projected), ("pts", 10.0, 18.0, true));
     let wemby = matchup.week.you.players.iter().find(|p| p.id == WEMBY).unwrap();
     assert_eq!((wemby.games, five(wemby.line.as_ref().unwrap())), (1, [30.0, 8.0, 10.0, 20.0, 33.0]));
+}
+
+#[test]
+fn a_box_score_with_no_points_on_it_counts_in_the_week() {
+    let mut req = request();
+    let monday = req["week"]["week"]["days"][0]["your_team"]["roster"][0].as_object_mut().unwrap();
+    monday.remove("fpts");
+    monday.insert("stats".into(), json!({"oreb": 3.0}));
+    req["look"] = json!({"matchup": true});
+    let matchup = drawn(&req, Some(&engine())).matchup.unwrap();
+    let wemby = matchup.week.you.players.iter().find(|p| p.id == WEMBY).unwrap();
+    assert_eq!((wemby.counted, five(wemby.line.as_ref().unwrap())), (0.0, [30.0, 8.0, 10.0, 20.0, 33.0]));
 }
 
 #[test]
@@ -306,6 +318,33 @@ fn makes_and_attempts_that_were_not_read_are_the_box_scores() {
     let desk = drawn(&later, Some(&engine()));
     assert_eq!(ends(&desk)["fg_pct"], (0.5, 0.5));
     assert_eq!(ends(&desk)["fg3_pct"], (0.3571, 0.25));
+}
+
+#[test]
+fn a_total_the_read_lacks_is_the_box_scores_never_a_zero() {
+    let lacking = |mut req: Value| {
+        for side in ["your_team", "opponent_team"] {
+            let totals = &mut req["week"]["matchup"][side]["categories"]["totals"];
+            totals.as_object_mut().unwrap().remove("pts");
+        }
+        req
+    };
+    // Monday's 30 to each side, with what the games left are expected to bring.
+    assert_eq!(ends(&drawn(&lacking(request()), Some(&engine())))["pts"], (78.0, 66.0));
+    // Without a box score that says, nobody can tell where the category stands.
+    let mut unsaid = lacking(request());
+    for side in ["your_team", "opponent_team"] {
+        unsaid["week"]["matchup"][side]["categories"]["totals"].as_object_mut().unwrap().remove("reb");
+    }
+    for c in unsaid["desk"]["categories"].as_array_mut().unwrap() {
+        if c["key"] == json!("reb") {
+            c["key"] = json!("dd");
+        }
+    }
+    let desk = drawn(&unsaid, Some(&engine()));
+    assert_eq!(ends(&desk).keys().copied().collect::<Vec<_>>(), ["fg3_pct", "fg_pct", "pts"]);
+    let record = desk.finish.unwrap().record;
+    assert_eq!(record.wins + record.losses + record.ties, 3);
 }
 
 #[test]

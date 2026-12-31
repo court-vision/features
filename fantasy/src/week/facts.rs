@@ -46,6 +46,13 @@ pub struct Facts {
     pub verdicts: Vec<Verdict>,
 }
 
+impl Facts {
+    /// The sport the week is worked out in: its boards' own, else the one it says.
+    pub fn sport(&self) -> Sport {
+        self.boards.iter().flatten().flatten().next().map_or(self.sport, |board| board.sport)
+    }
+}
+
 /// Every day of the matchup period, for both sides.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(default)]

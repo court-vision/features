@@ -517,15 +517,17 @@ fn week_side(
             });
             players.len() - 1
         });
-        let (Some(game), Some(fpts)) = (&f.game, f.fpts.filter(|_| !f.projected)) else { continue };
         // An active spot's game counts, even under a stale "out"; a bench or IR spot's never does.
-        let p = &mut players[at];
-        if row.group == SeatGroup::Active {
+        let (p, counts) = (&mut players[at], row.group == SeatGroup::Active);
+        let Some(game) = &f.game else { continue };
+        // A box score counts with no points on it too: a category league may have none.
+        if let (true, Some(sum), Some(line)) = (counts, &mut p.line, &game.line) {
+            sum.add(line, 1.0);
+        }
+        let Some(fpts) = f.fpts.filter(|_| !f.projected) else { continue };
+        if counts {
             p.counted += fpts;
             p.games += 1;
-            if let (Some(sum), Some(line)) = (&mut p.line, &game.line) {
-                sum.add(line, 1.0);
-            }
             p.live |= game.status == GameStatus::Live;
         } else {
             p.benched += fpts;

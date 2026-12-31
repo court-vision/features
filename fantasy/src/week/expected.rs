@@ -73,42 +73,56 @@ impl<'a> Expected<'a> {
 
     /// The week's end: each side's totals so far with what is expected of the days left in `grid`. None when the
     /// week is under way and its totals so far weren't read, or a day left can't be projected at all. A category
-    /// that can't be carried to the end is in neither the record nor the totals: with games left, one the model has
-    /// no stat for (offensive rebounds), or a rate with nobody's word on what it is made of so far.
+    /// that can't be carried to the end is in neither the record nor the totals: one with nobody's word on where a
+    /// side stands or on what its rate is made of so far, or, with games left, one the model has no stat for
+    /// (offensive rebounds).
     pub fn finish(&self, source: &WeekSource, grid: &WeekGrid) -> Option<CategoryFinish> {
-        let none_yet = |key: &&str| (key.to_string(), 0.0);
+        let none_yet = || -> BTreeMap<String, f64> { self.scored.iter().map(|key| (key.to_string(), 0.0)).collect() };
         let days = || source.days.iter().zip(grid.you.iter().zip(&grid.opp));
-        let begun = days().any(|(d, (you, opp))| d.kind == DayKind::Past || !you.is_ahead() || !opp.is_ahead());
-        if days().any(|(d, (you, opp))| d.kind != DayKind::Past && (you.left.is_none() || opp.left.is_none())) {
+        let begun = days().any(|(d, (you, opp))| d.kind == DayKind::Past || you.has_begun() || opp.has_begun());
+        if days().any(|(d, (you, opp))| d.kind != DayKind::Past && (you.parts.is_none() || opp.parts.is_none())) {
             return None;
         }
         let bases = source.so_far.as_ref();
         let so_far = |base: Option<&Base>, days: &[DayTotal]| match base.filter(|b| !b.totals.is_empty()) {
-            Some(base) => Some(self.with_makes(base, days)),
+            Some(base) => Some(self.filled_in(base, days)),
             None if begun => None,
-            None => Some(Base { totals: BTreeMap::new(), raw: Some(self.scored.iter().map(none_yet).collect()) }),
+            None => Some(Base { totals: none_yet(), raw: Some(none_yet()) }),
         };
         let (you, opp) = (so_far(bases.map(|s| &s.you), &grid.you)?, so_far(bases.map(|s| &s.opp), &grid.opp)?);
 
-        let to_play = |days: &[DayTotal]| days.iter().filter_map(|d| d.left.as_ref()).any(|day| *day != StatLine::NONE);
+        let to_play = |days: &[DayTotal]| days.iter().filter_map(DayTotal::left).any(|day| *day != StatLine::NONE);
         let games_left = to_play(&grid.you) || to_play(&grid.opp);
         let stats = self.model.stats();
-        let carried = |c: &Category| {
-            let makes = |b: &Base, key: &str| b.raw.as_ref().is_some_and(|raw| raw.contains_key(key));
-            let mut parts = c.parts().flat_map(|p| [p.numerator, p.denominator]).peekable();
-            match parts.peek() {
-                None => stats.contains(&c.key.as_str()),
-                Some(_) => parts.all(|key| stats.contains(&key) && makes(&you, key) && makes(&opp, key)),
+        let makes =
+            |c: &Category, all: &dyn Fn(&str) -> bool| c.parts().all(|p| all(p.numerator) && all(p.denominator));
+        // A rate with no games left can also stand as it was read.
+        let known = |c: &Category, b: &Base| {
+            let read = b.totals.contains_key(&c.key);
+            let made = || makes(c, &|key| b.raw.as_ref().is_some_and(|raw| raw.contains_key(key)));
+            if c.is_rate() {
+                made() || (read && !games_left)
+            } else {
+                read
             }
         };
-        let categories: Vec<Category> = self.categories.iter().filter(|c| !games_left || carried(c)).cloned().collect();
+        let projected = |c: &Category| {
+            let has = |key: &str| stats.contains(&key);
+            if c.is_rate() {
+                makes(c, &has)
+            } else {
+                has(&c.key)
+            }
+        };
+        let carried = |c: &&Category| known(c, &you) && known(c, &opp) && (!games_left || projected(c));
+        let categories: Vec<Category> = self.categories.iter().filter(carried).cloned().collect();
         if categories.is_empty() {
             return None;
         }
 
         let ends = |so_far: &Base, days: &[DayTotal]| {
             let mut left = StatLine::NONE;
-            days.iter().filter_map(|d| d.left.as_ref()).for_each(|day| left.add(day, 1.0));
+            days.iter().filter_map(DayTotal::left).for_each(|day| left.add(day, 1.0));
             let left = self.scored.iter().filter_map(|key| Some((key.to_string(), left.stat(key)?))).collect();
             overlay(&categories, so_far, &left)
         };
@@ -126,19 +140,23 @@ impl<'a> Expected<'a> {
         })
     }
 
-    /// A side's totals so far with the makes and attempts behind each rate. Where the read carries none, as Yahoo's
-    /// before a week's first shot, they are the ones in its own box scores.
-    fn with_makes(&self, base: &Base, days: &[DayTotal]) -> Base {
-        let mut raw = base.raw.clone().unwrap_or_default();
-        for key in self.categories.iter().flat_map(Category::parts).flat_map(|p| [p.numerator, p.denominator]) {
-            if raw.contains_key(key) {
-                continue;
+    /// A side's totals so far, with the makes and attempts behind each rate. What the read doesn't carry, as Yahoo's
+    /// makes before a week's first shot, is what the side's own box scores have.
+    fn filled_in(&self, base: &Base, days: &[DayTotal]) -> Base {
+        let fill = |into: &mut BTreeMap<String, f64>, key: &str| {
+            let played = || days.iter().map(|d| d.played(key, self.sport)).sum::<Option<f64>>();
+            if let (false, Some(so_far)) = (into.contains_key(key), played()) {
+                into.insert(key.to_string(), so_far);
             }
-            if let Some(so_far) = days.iter().map(|d| d.played(key)).sum::<Option<f64>>() {
-                raw.insert(key.to_string(), so_far);
+        };
+        let (mut totals, mut raw) = (base.totals.clone(), base.raw.clone().unwrap_or_default());
+        for c in self.categories {
+            c.parts().flat_map(|p| [p.numerator, p.denominator]).for_each(|key| fill(&mut raw, key));
+            if !c.is_rate() {
+                fill(&mut totals, &c.key);
             }
         }
-        Base { totals: base.totals.clone(), raw: Some(raw) }
+        Base { totals, raw: Some(raw) }
     }
 
     fn line_on(&self, id: i64, day: NaiveDate, game: &DayGame) -> Option<StatLine> {

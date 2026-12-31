@@ -33,7 +33,7 @@ pub async fn desk(
     }
     let players = rostered(&req.week);
     // Only a category league's desk reads it, and one drawn without it is short of its stat lines alone.
-    let model = Model::newest(&config, req.week.sport).ok();
+    let model = Model::newest(&config, req.week.sport()).ok();
     respond(config, "desk", players, move || {
         let source = model.as_ref().map(Model::source);
         view::view(&req, source.as_deref())

@@ -106,7 +106,7 @@ fn source(today: Option<usize>, players: Vec<SourcePlayer>, opponents: Vec<Sourc
 }
 
 fn total(actual: Option<f64>, projected: f64) -> DayTotal {
-    DayTotal { actual, projected: Some(projected), starts: 0, line: None, led: None, left: None }
+    DayTotal { actual, projected: Some(projected), starts: 0, line: None, led: None, parts: None }
 }
 
 /// A grid of one G, one UT, one bench spot and a drop row; `seats[day]` says who sits in each.

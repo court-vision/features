@@ -205,36 +205,52 @@ pub struct DayTotal {
     /// How many of the league's categories the side leads on that line, the day taken by itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub led: Option<u32>,
-    /// The part of `line` that is still expected.
+    /// What `line` is made of.
     #[serde(skip)]
-    pub left: Option<StatLine>,
+    pub parts: Option<LineParts>,
+}
+
+/// A day's line in its two parts.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LineParts {
+    /// The box scores so far; None before there is one.
+    pub played: Option<StatLine>,
+    /// What is still expected.
+    pub left: StatLine,
+    /// A game that counts has begun, whatever its box score says.
+    pub begun: bool,
 }
 
 impl DayTotal {
     /// The day with its games' lines on it.
-    fn with(self, lines: Option<(StatLine, StatLine)>) -> DayTotal {
-        let (line, left) = lines.unzip();
-        DayTotal { line, left, ..self }
+    fn with(self, lines: Option<(StatLine, LineParts)>) -> DayTotal {
+        let (line, parts) = lines.unzip();
+        DayTotal { line, parts, ..self }
     }
 
-    /// Whether nothing of the day has been played: all of its line is still expected.
-    pub fn is_ahead(&self) -> bool {
-        self.line == self.left.clone().map(StatLine::rounded)
+    /// Whether a game that counts has begun.
+    pub fn has_begun(&self) -> bool {
+        self.parts.as_ref().is_some_and(|p| p.begun)
     }
 
-    /// What the day's box scores have of a stat; None when they don't say.
-    pub fn played(&self, key: &str) -> Option<f64> {
-        if self.is_ahead() && self.line.is_some() {
-            return Some(0.0);
+    /// What is still expected of the day; None when something is and nobody can say what.
+    pub fn left(&self) -> Option<&StatLine> {
+        self.parts.as_ref().map(|p| &p.left)
+    }
+
+    /// What the day's box scores have of a stat; None when they don't say. In a sport whose box scores are all
+    /// stats, one they have none of is a zero.
+    pub fn played(&self, key: &str, sport: Sport) -> Option<f64> {
+        match &self.parts.as_ref()?.played {
+            Some(played) => played.stat(key).or((!in_columns(sport)).then_some(0.0)),
+            None => Some(0.0),
         }
-        let left = self.left.clone().map(StatLine::rounded).and_then(|left| left.stat(key));
-        Some(self.line.as_ref()?.stat(key)? - left.unwrap_or(0.0))
     }
 
     /// A day in points, with no line.
     pub fn points(actual: Option<f64>, projected: f64, starts: u32) -> DayTotal {
         let projected = Some(round1(projected));
-        DayTotal { actual: actual.map(round1), projected, starts, line: None, led: None, left: None }
+        DayTotal { actual: actual.map(round1), projected, starts, line: None, led: None, parts: None }
     }
 }
 
@@ -538,7 +554,7 @@ pub fn week_finish(input: &GridInput) -> Finish {
 
 impl WeekGrid {
     pub fn finish(&self) -> Finish {
-        let points = |d: &DayTotal| DayTotal { line: None, led: None, left: None, ..*d };
+        let points = |d: &DayTotal| DayTotal { line: None, led: None, parts: None, ..*d };
         Finish { week: self.projected.you, days: self.you.iter().map(points).collect() }
     }
 }
@@ -552,29 +568,36 @@ enum Part {
 }
 
 /// Games that count in a category league, added up stat by stat: the box scores with what is expected of those
-/// still to finish, and that part by itself. None when something is still to be played and nothing is known of it.
+/// still to finish, and each part by itself. None when something is still to be played and nothing is known of it.
 /// Someone the model doesn't know adds nothing beside players it does.
-fn lines_of<'a>(games: impl Iterator<Item = &'a DayGame>, sport: Sport) -> Option<(StatLine, StatLine)> {
-    let (mut line, mut left) = (StatLine::NONE, StatLine::NONE);
+fn lines_of<'a>(games: impl Iterator<Item = &'a DayGame>, sport: Sport) -> Option<(StatLine, LineParts)> {
+    let (mut played, mut left) = (StatLine::NONE, StatLine::NONE);
     let mut box_scores = Vec::new();
-    let (mut to_play, mut known) = (false, false);
+    let (mut begun, mut to_play, mut known) = (false, false, false);
     for g in games.filter(|g| !g.out || g.line.is_some()) {
-        if let Some(played) = &g.line {
-            line.add(played, 1.0);
-            box_scores.push(played);
+        if let Some(line) = &g.line {
+            played.add(line, 1.0);
+            box_scores.push(line);
         }
+        begun |= g.status != GameStatus::Scheduled || g.line.is_some();
         to_play |= g.status != GameStatus::Final;
         if let Some(expected) = &g.expected {
-            line.add(expected, g.remaining);
             left.add(expected, g.remaining);
             known = true;
         }
     }
-    // Of a stat the box scores don't have there is only the part still to come, which isn't the day's.
-    if in_columns(sport) {
-        line.stats.retain(|key, _| box_scores.iter().all(|played| played.stats.contains_key(key)));
-    }
-    (known || !to_play).then(|| (line.rounded(), left))
+    // Of a stat a box score doesn't have there is only the rest, which isn't the day's.
+    let whole = |mut line: StatLine| {
+        if in_columns(sport) {
+            line.stats.retain(|key, _| box_scores.iter().all(|b| b.stats.contains_key(key)));
+            line.min = line.min.filter(|_| box_scores.iter().all(|b| b.min.is_some()));
+        }
+        line
+    };
+    let mut line = played.clone();
+    line.add(&left, 1.0);
+    let (line, played) = (whole(line).rounded(), (!box_scores.is_empty()).then(|| whole(played)));
+    (known || !to_play).then_some((line, LineParts { played, left, begun }))
 }
 
 fn their_game(o: &SourceOpponent, day: usize) -> Option<&DayGame> {
@@ -1469,8 +1492,36 @@ mod tests {
     fn a_game_under_way_has_its_box_score_and_its_share_still_to_play() {
         let live = game("live", 0.25, Some(line(20.0, 3.0)), Some(line(24.0, 4.0)));
         let over = game("final", 0.0, Some(line(10.0, 1.0)), None);
-        let (day, left) = lines_of([&live, &over].into_iter(), Sport::Nba).unwrap();
-        assert_eq!((day, left), (line(36.0, 5.0), line(6.0, 1.0)));
+        let (day, parts) = lines_of([&live, &over].into_iter(), Sport::Nba).unwrap();
+        assert_eq!((day, parts.left), (line(36.0, 5.0), line(6.0, 1.0)));
+        assert_eq!((parts.played, parts.begun), (Some(line(30.0, 4.0)), true));
+    }
+
+    #[test]
+    fn a_game_that_just_tipped_off_has_begun_with_nothing_in_its_box_score() {
+        let begun = |g: &DayGame| lines_of([g].into_iter(), Sport::Nba).unwrap().1.begun;
+        let expected = || Some(line(24.0, 4.0));
+        assert!(begun(&game("live", 1.0, Some(line(0.0, 0.0)), expected())));
+        assert!(begun(&game("live", 1.0, None, expected())));
+        assert!(!begun(&game("scheduled", 1.0, None, expected())));
+    }
+
+    #[test]
+    fn what_was_played_is_the_box_scores_whatever_the_clock() {
+        let makes = |fgm: f64| StatLine { fgm, ..StatLine::NONE };
+        for seconds in 0..=2880 {
+            let live = game("live", f64::from(seconds) / 2880.0, Some(makes(5.0)), Some(makes(9.0)));
+            let day = DayTotal::points(None, 0.0, 0).with(lines_of([&live].into_iter(), Sport::Nba));
+            assert_eq!(day.played("fgm", Sport::Nba), Some(5.0), "{seconds} s left");
+        }
+    }
+
+    #[test]
+    fn minutes_a_box_score_lacks_are_not_a_zero() {
+        let with = |min: Option<f64>| Some(StatLine { min, ..line(10.0, 0.0) });
+        let day = |games: [&DayGame; 2]| lines_of(games.into_iter(), Sport::Nba).unwrap().0.min;
+        let (known, unknown) = (game("final", 0.0, with(Some(31.0)), None), game("final", 0.0, with(None), None));
+        assert_eq!((day([&known, &known]), day([&known, &unknown])), (Some(62.0), None));
     }
 
     #[test]
@@ -1490,9 +1541,9 @@ mod tests {
         };
         let ahead = game("scheduled", 1.0, None, Some(with(20.0, &[("oreb", 2.0), ("fg3a", 5.0)])));
         let over = game("final", 0.0, Some(with(10.0, &[("fg3a", 4.0)])), None);
-        let (day, left) = lines_of([&ahead, &over].into_iter(), Sport::Nba).unwrap();
+        let (day, parts) = lines_of([&ahead, &over].into_iter(), Sport::Nba).unwrap();
         assert_eq!(day, with(30.0, &[("fg3a", 9.0)]));
-        assert_eq!(left.stat("oreb"), Some(2.0));
+        assert_eq!(parts.left.stat("oreb"), Some(2.0));
         // In a sport whose box scores are all stats, one he has none of is a zero.
         assert_eq!(lines_of([&ahead, &over].into_iter(), Sport::Mlb).unwrap().0.stat("oreb"), Some(2.0));
     }
