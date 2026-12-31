@@ -15,6 +15,8 @@
 //!   and diluted by those already taken (both are the sport's: `sport::spread`). Each race is won, lost
 //!   or level (two whole-number totals can tie), and the week is won by winning more categories than are
 //!   lost, a level week counting half. The races are counted as independent.
+//! - A league may have a minimum (baseball's innings), and a side that ends short of it loses the categories
+//!   it names (`Forfeits`): in the record when it is projected to, in the chance by how likely it is to.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -23,6 +25,7 @@ use serde::{Deserialize, Serialize};
 use sport::normal::phi;
 use sport::Sport;
 
+use crate::limits::Minimum;
 use crate::valuation::Category;
 
 /// A side's totals so far, as the matchup read holds them.
@@ -96,11 +99,52 @@ pub fn leader(c: &Category, you: Option<f64>, opp: Option<f64>) -> i8 {
     }
 }
 
-/// The record of `you` against `opp` over the categories.
-pub fn compare(categories: &[Category], you: &BTreeMap<String, f64>, opp: &BTreeMap<String, f64>) -> Record {
+/// What a side that ends the matchup short of the league's minimum loses. None: no minimum.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Forfeits<'a> {
+    pub categories: &'a [String],
+    /// How likely each side is to end short: you, the opponent.
+    pub chance: [f64; 2],
+}
+
+impl<'a> Forfeits<'a> {
+    /// By how much of the minimum's stat is still to come for each side.
+    pub fn of(sport: Sport, minimum: &'a Minimum, to_come: [f64; 2]) -> Forfeits<'a> {
+        let short = |side: usize| {
+            let missing = minimum.least - minimum.so_far[side] - to_come[side];
+            outcome(missing, count_variance(sport, &minimum.stat, to_come[side]), true, true).0
+        };
+        Forfeits { categories: &minimum.loses, chance: [short(0), short(1)] }
+    }
+
+    fn holds(&self, key: &str) -> bool {
+        self.categories.iter().any(|k| k == key)
+    }
+}
+
+/// Who leads a category that a side short of the minimum loses, as `leader` says it; None when neither is.
+fn forfeited(short: [bool; 2]) -> Option<i8> {
+    match short {
+        [false, false] => None,
+        [true, false] => Some(-1),
+        [false, true] => Some(1),
+        [true, true] => Some(0),
+    }
+}
+
+/// The record of `you` against `opp` over the categories. A side more likely than not to end short of the
+/// league's minimum has lost what that costs.
+pub fn compare(
+    categories: &[Category],
+    you: &BTreeMap<String, f64>,
+    opp: &BTreeMap<String, f64>,
+    forfeits: Forfeits,
+) -> Record {
+    let lost = forfeited(forfeits.chance.map(|p| p > 0.5));
     let mut r = Record::default();
     for c in categories {
-        match leader(c, you.get(&c.key).copied(), opp.get(&c.key).copied()) {
+        let lost = lost.filter(|_| forfeits.holds(&c.key));
+        match lost.unwrap_or_else(|| leader(c, you.get(&c.key).copied(), opp.get(&c.key).copied())) {
             1 => r.wins += 1,
             -1 => r.losses += 1,
             _ => r.ties += 1,
@@ -207,16 +251,19 @@ fn share_left(races: &[Race], side: usize) -> f64 {
     }
 }
 
+/// How far a count still to come may stray from what it is projected at.
+fn count_variance(sport: Sport, stat: &str, to_come: f64) -> f64 {
+    sport.count_spread(stat) * to_come + (PROJECTION_SD * to_come).powi(2)
+}
+
 fn race_outcome(sport: Sport, r: &Race, left: (f64, f64)) -> Outcome {
     if !r.is_rate {
         let mut finals = [0.0; 2];
         let mut var = 0.0;
-        let spread = sport.count_spread(&r.key);
         for (side, (now, fin)) in [(r.now.0, r.fin.0), (r.now.1, r.fin.1)].into_iter().enumerate() {
             let fin = fin.max(now);
-            let to_come = fin - now;
             finals[side] = fin;
-            var += spread * to_come + (PROJECTION_SD * to_come).powi(2);
+            var += count_variance(sport, &r.key, fin - now);
         }
         return outcome(finals[0] - finals[1], var, r.higher_is_better, true);
     }
@@ -253,10 +300,37 @@ fn week_chance(outcomes: &[Outcome]) -> Option<f64> {
     Some((won + lead[n] / 2.0).clamp(0.0, 1.0))
 }
 
-/// A category matchup's chance from its races (`matchup_odds.categories_chance`); None without one.
-pub fn chance(sport: Sport, races: &[Race]) -> Option<f64> {
+/// A category matchup's chance from its races (`matchup_odds.categories_chance`); None without one. Where a
+/// side may end short of the league's minimum, it is the chance of each case (you, the opponent, both or
+/// neither) times the chance of winning in it.
+pub fn chance(sport: Sport, races: &[Race], forfeits: Forfeits) -> Option<f64> {
     let left = (share_left(races, 0), share_left(races, 1));
-    week_chance(&races.iter().map(|r| race_outcome(sport, r, left)).collect::<Vec<_>>())
+    let raced = |r: &Race| race_outcome(sport, r, left);
+    let [yours, theirs] = forfeits.chance;
+    if forfeits.categories.is_empty() || (yours == 0.0 && theirs == 0.0) {
+        return week_chance(&races.iter().map(raced).collect::<Vec<_>>());
+    }
+    let mut won = 0.0;
+    for (short, p) in [
+        ([false, false], (1.0 - yours) * (1.0 - theirs)),
+        ([true, false], yours * (1.0 - theirs)),
+        ([false, true], (1.0 - yours) * theirs),
+        ([true, true], yours * theirs),
+    ] {
+        if p <= 0.0 {
+            continue;
+        }
+        let outcomes: Vec<Outcome> = match forfeited(short) {
+            None => races.iter().map(raced).collect(),
+            Some(leads) => {
+                let lost = (f64::from(u8::from(leads == 1)), f64::from(u8::from(leads == 0)));
+                let others = races.iter().filter(|r| !forfeits.holds(&r.key)).map(raced);
+                others.chain(forfeits.categories.iter().map(|_| lost)).collect()
+            }
+        };
+        won += p * week_chance(&outcomes)?;
+    }
+    Some(won)
 }
 
 #[cfg(test)]
@@ -297,7 +371,7 @@ mod tests {
         let cats = [cat("pts"), cat("tov"), fg(), cat("blk")];
         let you = map(&[("pts", 300.0), ("tov", 20.0), ("fg_pct", 0.5000001), ("blk", 10.0)]);
         let opp = map(&[("pts", 280.0), ("tov", 25.0), ("fg_pct", 0.5), ("blk", 12.0)]);
-        assert_eq!(compare(&cats, &you, &opp), Record { wins: 2, losses: 1, ties: 1 });
+        assert_eq!(compare(&cats, &you, &opp, Forfeits::default()), Record { wins: 2, losses: 1, ties: 1 });
     }
 
     #[test]
@@ -308,14 +382,15 @@ mod tests {
             Base { totals: map(&[("pts", 300.0), ("reb", 120.0), ("ast", 60.0)]), raw: None },
         ];
         // the week is over and you lead everything
-        let done = chance(Sport::Nba, &races(&cats, &base, [&base[0].totals, &base[1].totals])).unwrap();
+        let done =
+            chance(Sport::Nba, &races(&cats, &base, [&base[0].totals, &base[1].totals]), Forfeits::default()).unwrap();
         assert_eq!(done, 1.0);
         // level now with the same still to come: a coin flip
         let even = [base[0].clone(), base[0].clone()];
         let fin = map(&[("pts", 700.0), ("reb", 280.0), ("ast", 170.0)]);
-        let c = chance(Sport::Nba, &races(&cats, &even, [&fin, &fin])).unwrap();
+        let c = chance(Sport::Nba, &races(&cats, &even, [&fin, &fin]), Forfeits::default()).unwrap();
         assert!((c - 0.5).abs() < 1e-9, "{c}");
-        assert_eq!(chance(Sport::Nba, &[]), None);
+        assert_eq!(chance(Sport::Nba, &[], Forfeits::default()), None);
     }
 
     #[test]
@@ -326,7 +401,8 @@ mod tests {
             Base { totals: map(&[("pts", 300.0), ("fg_pct", 0.5000001)]), raw: None },
             Base { totals: map(&[("pts", 300.0), ("fg_pct", 0.5)]), raw: None },
         ];
-        let c = chance(Sport::Nba, &races(&cats, &base, [&base[0].totals, &base[1].totals])).unwrap();
+        let c =
+            chance(Sport::Nba, &races(&cats, &base, [&base[0].totals, &base[1].totals]), Forfeits::default()).unwrap();
         assert!((c - 0.5).abs() < 1e-9, "{c}");
     }
 
@@ -361,7 +437,7 @@ mod tests {
         let theirs = overlay(&cats, &none, &BTreeMap::new());
         assert_eq!(theirs, map(&[("avg", 0.0)]));
         let ours = map(&[("era", 5.0), ("avg", 0.25)]);
-        assert_eq!(compare(&cats, &ours, &theirs), Record { wins: 1, losses: 0, ties: 1 });
+        assert_eq!(compare(&cats, &ours, &theirs, Forfeits::default()), Record { wins: 1, losses: 0, ties: 1 });
         // on a Monday nobody has one yet, and it is a race all the same: by where it is projected to end
         let fin = [map(&[("era", 3.5), ("avg", 0.25)]), map(&[("era", 4.5), ("avg", 0.25)])];
         let on = races(&cats, &[none.clone(), none], [&fin[0], &fin[1]]);
@@ -380,8 +456,8 @@ mod tests {
         let fin = [0, 1].map(|i| overlay(&cats, &base[i], &BTreeMap::new()));
         let on = races(&cats, &base, [&fin[0], &fin[1]]);
         assert_eq!(on.iter().map(|r| r.key.as_str()).collect::<Vec<_>>(), ["k"]);
-        assert_eq!(chance(Sport::Mlb, &on), Some(0.5)); // level, as `compare` has it
-        assert_eq!(compare(&cats, &fin[0], &fin[1]), Record { wins: 0, losses: 0, ties: 2 });
+        assert_eq!(chance(Sport::Mlb, &on, Forfeits::default()), Some(0.5)); // level, as `compare` has it
+        assert_eq!(compare(&cats, &fin[0], &fin[1], Forfeits::default()), Record { wins: 0, losses: 0, ties: 2 });
     }
 
     #[test]
@@ -397,5 +473,35 @@ mod tests {
         let left = |share: f64| race_outcome(Sport::Mlb, &race, (share, share)).0;
         assert!((0.72..0.80).contains(&left(1.0)), "{}", left(1.0));
         assert!(left(0.2) > left(1.0));
+    }
+
+    #[test]
+    fn a_side_short_of_the_innings_loses_what_they_cost_it() {
+        let cats = [cat("r"), cat("k"), era()];
+        let (ours, theirs) =
+            (map(&[("r", 30.0), ("k", 40.0), ("era", 1.5)]), map(&[("r", 25.0), ("k", 50.0), ("era", 4.5)]));
+        let base = [ours.clone(), theirs.clone()].map(|totals| Base { totals, raw: None });
+        let minimum = |so_far: [f64; 2]| Minimum {
+            stat: "outs".into(),
+            least: 30.0,
+            so_far,
+            loses: vec!["k".into(), "era".into()],
+        };
+        let week = |so_far: [f64; 2], to_come: [f64; 2]| {
+            let minimum = minimum(so_far);
+            let forfeits = Forfeits::of(Sport::Mlb, &minimum, to_come);
+            let on = races(&cats, &base, [&ours, &theirs]);
+            let record = compare(&cats, &ours, &theirs, forfeits);
+            ((record.wins, record.losses, record.ties), chance(Sport::Mlb, &on, forfeits).unwrap())
+        };
+        // the week is over. With the innings we lead two of three
+        assert_eq!(week([30.0, 90.0], [0.0; 2]), ((2, 1, 0), 1.0));
+        // an out short, and only the runs are left
+        assert_eq!(week([29.0, 90.0], [0.0; 2]), ((1, 2, 0), 0.0));
+        assert_eq!(week([30.0, 29.0], [0.0; 2]), ((3, 0, 0), 1.0));
+        assert_eq!(week([29.0, 29.0], [0.0; 2]), ((1, 0, 2), 1.0));
+        // 24 outs so far and a start to come: likely enough, not sure
+        let (record, chance) = week([24.0, 90.0], [16.0, 0.0]);
+        assert!(record == (2, 1, 0) && (0.8..0.95).contains(&chance), "{chance}");
     }
 }

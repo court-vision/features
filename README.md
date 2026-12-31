@@ -743,6 +743,22 @@ Baseball has two kinds of player, hitters and pitchers, and each starting slot c
 seated where the whole lineup gains more, and a catcher who once pitched is worth nothing in P. A day may be worth less
 than nothing there. Whoever has such a day is left out, and his spot stays empty if nobody else fits.
 
+### The limits on starts and innings (`fantasy/src/limits.rs`)
+
+A baseball league may count only so many starts in a matchup. ESPN's rule: a day that begins below the limit counts
+whole, even where it goes over, and nothing that starts on the days after does. Relief always counts. `best_use` finds
+which of the starts left to make, from the last day back, and three questions keep to it when they carry a `limit`
+(`stat`, `most`, `before`, `today`):
+
+- the matchup's what-if counts the starts each side's best use keeps, before the moves and after them, and says how
+  many each side ends with (`limit` in the answer);
+- the day's lineup leaves out a pitcher whose start is better kept (`limit` with the matchup's `last_day`);
+- the streamer list's `score` counts a pickup's starts for what they add to your `staff`'s best use of those left.
+
+A category league may ask for so many innings (`minimum` in the what-if: `stat`, `least`, `so_far`, `loses`). A side
+that ends short loses the categories it names: in the record when it is projected to, in the win chance by how likely
+it is to. No question about basketball or football carries either.
+
 ### The standard boards (`fantasy/src/boards.rs`, `valuation.rs`)
 
 Step 3a of the same plan: where every player ranks for nobody's league in particular (ESPN's default

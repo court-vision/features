@@ -33,6 +33,9 @@
 //! The terminal's step 2b answers its macros here too (`terminal`): who `@fa:5`, `@worst`, `@out`,
 //! `@idle`, `@bench` and `@opp` name, on the desk's week (`desk`) with nothing staged.
 //!
+//! A baseball league limits how many starts a matchup counts, or asks for so many innings (`limits`): the
+//! what-if, the day's lineup and the pickup list keep to it.
+//!
 //! The wall: this crate depends on the engine, never the reverse, and the engine never sees a
 //! league. Nothing here reads a database, ESPN or a clock: the engine's state and the request are
 //! the inputs, and the same inputs give the same answer.
@@ -47,6 +50,7 @@ pub mod draft;
 pub mod draft_lineup;
 pub mod fit;
 pub mod ledger;
+pub mod limits;
 pub mod lineup_rules;
 pub mod matchup;
 pub mod mock;

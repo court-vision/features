@@ -25,6 +25,9 @@ const RP: i64 = 15;
 const BE: i64 = 16;
 const IR: i64 = 17;
 
+/// Who has an id from here up relieves.
+const RELIEVERS: i64 = 100;
+
 /// Monday, and the week it opens.
 const MONDAY: &str = "2027-05-03";
 
@@ -89,10 +92,15 @@ impl Source for Engine {
         vec![lines("r"), lines("k")]
     }
 
-    /// A run a game at bat, a strikeout for each of his points on the mound.
+    /// A run a game at bat, a strikeout for each of his points on the mound: six innings of a starter, one of
+    /// a reliever.
     fn line_on(&self, player_id: i64, day: NaiveDate, kind: usize) -> Option<NightLine> {
         let night = self.players.get(&player_id)?.1.get(&day)?.in_kind(kind)?;
-        let line = if kind == HITTER { StatLine::from([("r", 1.0)]) } else { StatLine::from([("k", night.value)]) };
+        let (starts, outs) = if player_id >= RELIEVERS { (0.0, 3.0) } else { (1.0, 18.0) };
+        let line = match kind {
+            HITTER => StatLine::from([("r", 1.0)]),
+            _ => StatLine::from([("k", night.value), ("gs", starts), ("outs", outs)]),
+        };
         Some(NightLine { line, chance: night.chance })
     }
 }
@@ -435,4 +443,212 @@ fn a_bad_start_under_way_costs_what_is_left_of_it() {
         ask(left, json!([{"key": "k", "higher_is_better": true}])).categories.unwrap().rows[0].you_before
     };
     assert_eq!((strikeouts(None), strikeouts(Some(0.5))), (20.0, 19.0));
+}
+
+/// A week's matchup: your players and the opponent's, each by his id, with the days his team plays from today.
+fn week(today: u64, you: &[i64], opponent: &[i64], more: Value) -> MatchupRequest {
+    let side = |ids: &[i64]| -> Vec<Value> {
+        let days: Vec<u64> = (today..7).collect();
+        let player =
+            |id: &i64| json!({"player_id": id, "name": format!("Player {id}"), "value": 0.0, "game_days": days});
+        ids.iter().map(player).collect()
+    };
+    let mut req = json!({
+        "start": MONDAY, "today": on(today), "last_day": 6, "sport": "mlb", "weights": {}, "current": [100.0, 100.0],
+        "you": side(you), "opponent": side(opponent),
+    });
+    req.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+    serde_json::from_value(req).unwrap()
+}
+
+fn starts(most: f64, before: f64, today: f64) -> Value {
+    json!({"stat": "gs", "most": most, "before": before, "today": today})
+}
+
+#[test]
+fn a_matchup_counts_the_starts_a_limit_leaves() {
+    // on Thursday, with one start left: 9 points today, 15 and 14 on Saturday, a reliever's 2 every day
+    let relief = (3..7).map(|d| (d, arm(2.0))).collect();
+    let engine = engine(vec![
+        (1, vec![(3, arm(9.0))]),
+        (2, vec![(5, arm(15.0))]),
+        (3, vec![(5, arm(14.0))]),
+        (4, vec![(6, arm(20.0))]),
+        (100, relief),
+    ]);
+    let ask = |you: &[i64], more: Value| matchup::answer(&week(3, you, &[1, 2, 3, 100], more), Some(&engine)).unwrap();
+    let free = ask(&[1, 2, 3, 100], json!({}));
+    assert_eq!((free.you.before, free.opponent, free.limit), (146.0, 146.0, None));
+
+    let got = ask(&[1, 2, 3, 100], json!({"limit": [starts(12.0, 11.0, 0.0), starts(12.0, 4.0, 0.0)]}));
+    // Saturday reaches the limit and counts whole; today's start would have closed it
+    assert_eq!((got.you.before, got.opponent), (100.0 + 15.0 + 14.0 + 8.0, 146.0));
+    let used = got.limit.unwrap();
+    assert_eq!((used.key.as_str(), used.you_before, used.opponent), ("gs", 13.0, 7.0));
+    assert!(got.win_chance.before.unwrap() < 0.5);
+
+    // reached before today: only relief is left, and a starter picked up for Sunday adds nothing
+    let add = json!({"player_id": 4, "name": "Player 4", "value": 0.0, "game_days": [3, 4, 5, 6]});
+    let moves = json!({"limit": [starts(12.0, 12.0, 0.0), starts(12.0, 4.0, 0.0)], "adds": [add],
+                       "moves": [{"day": 4, "add": 4, "drop": 3}]});
+    let got = ask(&[1, 2, 3, 100], moves);
+    assert_eq!((got.you.before, got.you.after), (108.0, 108.0));
+    assert_eq!((got.moves[0].add_points, got.moves[0].drop_points), (0.0, 0.0));
+
+    // a start to spare: he adds his 20 for the 14 who leaves
+    let moves = json!({"limit": [starts(12.0, 9.0, 0.0), starts(12.0, 4.0, 0.0)], "adds": [
+        {"player_id": 4, "name": "Player 4", "value": 0.0, "game_days": [3, 4, 5, 6]}],
+        "moves": [{"day": 4, "add": 4, "drop": 3}]});
+    let got = ask(&[1, 2, 3, 100], moves);
+    assert_eq!((got.you.before, got.you.after), (146.0, 152.0));
+    assert_eq!((got.moves[0].add_points, got.moves[0].drop_points), (20.0, 14.0));
+}
+
+#[test]
+fn a_start_under_way_is_among_those_used() {
+    let engine = engine(vec![(1, vec![(3, arm(10.0))]), (2, vec![(4, arm(12.0))])]);
+    let half_way = |before: f64| {
+        let mut req = week(3, &[1, 2], &[], json!({"limit": [starts(12.0, before, 1.0), starts(12.0, 0.0, 0.0)]}));
+        req.you[0].tonight_left = Some(0.5);
+        matchup::answer(&req, Some(&engine)).unwrap()
+    };
+    // it is the twelfth, so tomorrow's doesn't count
+    let got = half_way(11.0);
+    assert_eq!((got.you.before, got.limit.unwrap().you_before), (105.0, 12.0));
+    assert_eq!(half_way(10.0).you.before, 117.0);
+    // the limit was reached yesterday, so the rest of it doesn't either
+    assert_eq!(half_way(12.0).you.before, 100.0);
+}
+
+#[test]
+fn a_start_that_would_cost_points_uses_none_up() {
+    // one start left, and today's would cost 3 points: he sits, and tomorrow's is made
+    let engine = engine(vec![(1, vec![(3, arm(-3.0))]), (2, vec![(4, arm(12.0))])]);
+    let limit = json!({"limit": [starts(12.0, 11.0, 0.0), starts(12.0, 0.0, 0.0)]});
+    let got = matchup::answer(&week(3, &[1, 2], &[], limit), Some(&engine)).unwrap();
+    assert_eq!((got.you.before, got.limit.unwrap().you_before), (112.0, 12.0));
+}
+
+#[test]
+fn a_staff_short_of_its_innings_loses_what_the_league_says() {
+    let engine = engine(vec![(1, vec![(3, arm(6.0))]), (100, vec![(4, arm(1.0))])]);
+    let ask = |you: &[i64], so_far: f64| {
+        let side = |r: f64, k: f64, outs: f64, er: f64| {
+            let raw = json!({"er": er, "outs": outs});
+            json!({"totals": {"r": r, "k": k, "era": 27.0 * er / outs}, "raw": raw})
+        };
+        let era =
+            json!({"key": "era", "higher_is_better": false, "numerator": "er", "denominator": "outs", "per": 27.0});
+        let more = json!({
+            "categories": [{"key": "r", "higher_is_better": true}, {"key": "k", "higher_is_better": true}, era],
+            "base": [side(20.0, 30.0, so_far, 1.0), side(30.0, 40.0, 150.0, 25.0)],
+            "minimum": {"stat": "outs", "least": 30.0, "so_far": [so_far, 150.0], "loses": ["k", "era"]},
+        });
+        matchup::answer(&week(3, you, &[], more), Some(&engine)).unwrap()
+    };
+    let record = |got: &matchup::MatchupAnswer| {
+        let r = got.categories.as_ref().unwrap().before;
+        (r.wins, r.losses, r.ties)
+    };
+    // 6 innings so far. A start more makes 12 of the 10 they need, and the ERA is won
+    let enough = ask(&[1], 18.0);
+    assert_eq!((record(&enough), enough.minimum.as_ref().unwrap().you_before), ((1, 2, 0), 36.0));
+    // an inning of relief doesn't, and it is lost
+    let short = ask(&[100], 18.0);
+    assert_eq!((record(&short), short.minimum.as_ref().unwrap().you_before), ((0, 3, 0), 21.0));
+    assert!(short.win_chance.before.unwrap() < enough.win_chance.before.unwrap());
+
+    let bad = json!({"minimum": {"stat": "outs", "least": 30.0, "so_far": [0.0, 0.0], "loses": ["whip"]}});
+    assert!(matchup::check(&week(3, &[], &[], bad)).is_err(), "a category the league doesn't score");
+}
+
+#[test]
+fn todays_start_is_kept_for_a_better_one() {
+    // one start left. Player 1 pitches today, player 2 on Thursday, and player 100 relieves
+    let engine = engine(vec![(1, vec![(0, arm(6.0))]), (2, vec![(3, arm(15.0))]), (100, vec![(0, arm(2.0))])]);
+    let staff: &[i64] = &[P, SP];
+    let ask = |before: f64, slot: i64| {
+        let mut req = board(
+            &[(1, slot, staff, true), (2, BE, staff, true), (100, BE, &[P, RP], true)],
+            json!({"13": 1, "16": 5}),
+        );
+        req.limit = serde_json::from_value(json!({"limit": starts(12.0, before, 0.0), "last_day": on(6)})).unwrap();
+        req
+    };
+    let plan = fill(&engine, &ask(11.0, P));
+    assert_eq!(made(&plan), [("bench", 1, P, BE), ("start", 100, BE, P)]);
+    assert_eq!(plan.moves[0].note.as_deref(), Some("a better start is ahead"));
+    let plan = fill(&engine, &ask(12.0, P));
+    assert_eq!(made(&plan), [("bench", 1, P, BE), ("start", 100, BE, P)]);
+    assert_eq!(plan.moves[0].note.as_deref(), Some("no starts left"));
+    // two left: both are made
+    assert!(fill(&engine, &ask(10.0, P)).moves.is_empty());
+    assert_eq!(made(&fill(&engine, &ask(10.0, BE))), [("start", 1, BE, P)]);
+
+    // the matchup ends before Thursday's
+    let mut req = ask(11.0, P);
+    req.limit.as_mut().unwrap().last_day = on(2);
+    assert!(fill(&engine, &req).moves.is_empty());
+    // his game has begun: he has made his start, and stays
+    let mut req = ask(11.0, P);
+    req.players[0].locked = true;
+    assert!(fill(&engine, &req).moves.is_empty());
+    // a pinned one starts, whatever comes
+    let mut req = ask(11.0, P);
+    req.pinned = vec![1];
+    assert!(fill(&engine, &req).moves.is_empty());
+}
+
+#[test]
+fn a_pickups_starts_are_worth_what_they_add_to_yours() {
+    // yours: 12 points on Tuesday and 8 on Friday. To be had: 15 on Wednesday, 9 on Friday, and a reliever
+    let relief = (0..7).map(|d| (d, arm(1.0))).collect();
+    let engine = engine(vec![
+        (1, vec![(1, arm(12.0))]),
+        (2, vec![(4, arm(8.0))]),
+        (3, vec![(2, arm(15.0))]),
+        (4, vec![(4, arm(9.0))]),
+        (100, relief),
+    ]);
+    let list = |before: f64| {
+        let days: Vec<i64> = (0..7).collect();
+        let free: Vec<Value> =
+            [3, 4, 100].iter().map(|id| json!({"espn_id": id, "nba_id": id, "game_days": days})).collect();
+        let req: StreamRequest = serde_json::from_value(json!({
+            "mode": "week", "start": MONDAY, "today": MONDAY, "on_day": MONDAY, "sport": "mlb", "weights": {},
+            "players": free, "limit": {"limit": starts(12.0, before, 0.0), "last_day": on(6)},
+            "staff": [{"nba_id": 1}, {"nba_id": 2}],
+        }))
+        .unwrap();
+        let players = stream::answer(&req, Some(&engine)).unwrap().players;
+        assert!(players.iter().all(|p| p.live_week.unwrap() >= 7.0), "what he scores is what it was");
+        players.iter().map(|p| (p.espn_id, p.score)).collect::<Vec<_>>()
+    };
+    assert_eq!(list(0.0), [(3, 15.0), (4, 9.0), (100, 7.0)]);
+    // two left, and yours use both: the third man's 15 takes the place of the 8, and Friday reaches the limit
+    // with his 9 beside it
+    assert_eq!(list(10.0), [(4, 9.0), (3, 7.0), (100, 7.0)]);
+    // none left: only relief adds anything
+    assert_eq!(list(12.0), [(100, 7.0), (3, 0.0), (4, 0.0)]);
+}
+
+#[test]
+fn a_swap_weighs_a_start_the_limit_leaves_no_room_for() {
+    let engine = engine(vec![(1, vec![(0, arm(20.0))]), (2, vec![(0, arm(14.0))]), (3, vec![(0, arm(12.0))])]);
+    let ask = |before: f64, begun: bool| {
+        let drop = json!({"espn_id": 9, "name": "Player 9", "value": 5.0, "source": "rolling", "games": 10});
+        let req: StreamRequest = serde_json::from_value(json!({
+            "mode": "daily", "start": MONDAY, "today": MONDAY, "on_day": MONDAY, "target_day": 0, "sport": "mlb",
+            "weights": {}, "players": [{"espn_id": 3, "nba_id": 3, "game_days": [0], "free_agent": true}],
+            "limit": {"limit": starts(12.0, before, 0.0), "last_day": on(6)},
+            "staff": [{"nba_id": 1, "begun": begun}, {"nba_id": 2}],
+            "swap": {"open_seat": false, "drops": [drop], "roster": [9], "limits": {}, "held": {}, "ratio": 1.0,
+                     "evidence": false, "min_games": 5},
+        }))
+        .unwrap();
+        stream::answer(&req, Some(&engine)).unwrap().swap.map(|s| s.pickup)
+    };
+    // today begins below the limit, so one more of today's counts whatever yours do
+    assert_eq!(ask(11.0, false), Some(3));
+    assert_eq!(ask(12.0, false), None);
 }
