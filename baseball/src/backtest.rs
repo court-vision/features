@@ -309,7 +309,7 @@ impl<'a> Season<'a> {
 ///
 /// Ten teams share out the best players as they are projected on a Monday, nine hitters and seven pitchers each, the order
 /// mixed by their ids, and keep them for six weeks. For one who then misses a whole week his team plays the best that was
-/// left of his kind, for each such one another.
+/// left of his kind, whom no other team has that week.
 fn lineups_stray(all: &[Vec<Ahead>]) -> [f64; 2] {
     const TEAMS: usize = 10;
     const LINEUP: [(&[&str], usize); 2] = [(&["hitters"], 9), (&["starters", "relievers"], 7)];
@@ -329,14 +329,17 @@ fn lineups_stray(all: &[Vec<Ahead>]) -> [f64; 2] {
             its.into_iter().enumerate().for_each(|(i, one)| rosters[i % TEAMS].push((kind, one)));
             left.push(rest);
         }
+        // by week and kind
+        let mut instead: Vec<Vec<_>> = (0..WEEKS)
+            .map(|week| left.iter().map(|its| its.iter().filter_map(move |other| other.got[week])).collect())
+            .collect();
         for roster in rosters {
             let strays: Vec<f64> = (0..WEEKS)
                 .filter_map(|week| {
                     let expected: f64 = roster.iter().map(|(_, one)| one.ours[week]).sum();
-                    let instead = |kind: usize| left[kind].iter().filter_map(move |other| other.got[week]);
-                    let mut instead = [instead(0), instead(1)];
-                    let mut one =
-                        |(kind, one): &(usize, &Ahead)| one.got[week].or_else(|| instead[*kind].next()).unwrap_or(0.0);
+                    let mut one = |(kind, one): &(usize, &Ahead)| {
+                        one.got[week].or_else(|| instead[week][*kind].next()).unwrap_or(0.0)
+                    };
                     (expected > 0.0).then(|| roster.iter().map(&mut one).sum::<f64>() / expected - 1.0)
                 })
                 .collect();
