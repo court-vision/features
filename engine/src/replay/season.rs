@@ -215,11 +215,10 @@ impl Season {
             .filter(|l| l.game_date >= as_of)
             .map(|l| (l.game_date, l.player_id))
             .collect();
-        let feed = read_feed(as_of, &self.verdicts(as_of, at), &filed, &lines, &teams, &ahead, chances);
-        let known = feed
-            .out
-            .iter()
-            .map(|(player, back)| (*player, Availability { out_next: true, return_date: *back, ..Default::default() }));
+        let verdicts = self.verdicts(as_of, at);
+        let feed = read_feed(as_of, &verdicts, &filed, &HashMap::new(), &lines, &teams, &ahead, chances);
+        let ruled_out = Availability { out_next: true, ..Default::default() };
+        let known = feed.out.keys().map(|player| (*player, ruled_out.clone()));
         Inputs {
             season: self.label.clone(),
             as_of,

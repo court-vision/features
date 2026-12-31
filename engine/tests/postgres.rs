@@ -309,6 +309,61 @@ async fn a_status_table_adopted_after_the_build_is_served_on_the_next_rerun() {
     assert_eq!((after.coefficients.as_str(), &after.rows), (morning.coefficients.as_str(), &morning.rows));
 }
 
+/// Whoever ruled a player out, the day ESPN's newest list expects him back is priced, while he is out on it.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn the_day_on_espns_list_is_served_on_the_next_rerun() {
+    let _db = DB.lock().await;
+    let (client, settings, day) = connect().await;
+    let engine = Engine::new(own());
+    let mut seen = None;
+    assert!(matches!(check(&engine, &client, &settings, &mut seen).await.expect("check"), Checked::New { .. }));
+    let morning = engine.current().expect("a state");
+    let undated = |p: &engine::model::Projection| {
+        p.games > 5.0
+            && p.parts.known.as_ref().is_some_and(|k| k.out_next && !k.out_for_season && k.return_date.is_none())
+    };
+    let pid = *morning.projections.iter().find(|(_, p)| undated(p)).expect("a player ruled out with no day").0;
+    let back = day + chrono::Duration::days(60);
+
+    // on the list twice since: its newest word counts
+    let list = |status: &'static str, back: Option<NaiveDate>, after: i32| {
+        let client = &client;
+        async move {
+            client
+                .execute(
+                    "INSERT INTO nba.availability_reports \
+                     (player_id, game_date, source, status, expected_return, observed_at, confidence) \
+                     VALUES ($1::int8, $2, 'espn_injuries', $3, $4, now() + make_interval(mins => $5), 80)",
+                    &[&pid, &day, &status, &back, &after],
+                )
+                .await
+                .expect("a word of the list")
+        }
+    };
+    list("day_to_day", Some(day + chrono::Duration::days(1)), 1).await;
+    list("out", Some(back), 2).await;
+    let refreshed = refresh_with(&engine, &client, &settings, &mut seen).await;
+    let dated = engine.current().expect("a state");
+    // and off it again, he is back on the curve
+    list("available", None, 3).await;
+    let off = refresh_with(&engine, &client, &settings, &mut seen).await;
+    client
+        .execute(
+            "DELETE FROM nba.availability_reports WHERE player_id = $1::int8 AND source = 'espn_injuries' \
+             AND observed_at > now()",
+            &[&pid],
+        )
+        .await
+        .expect("remove them");
+    assert!(matches!(refreshed.expect("refresh"), Refreshed::Rerun { players, .. } if players > 0));
+    let (was, now) = (&morning.projections[&pid], &dated.projections[&pid]);
+    assert_eq!(now.parts.known.as_ref().unwrap().return_date, Some(back));
+    assert!(now.games < was.games, "{} games with the day, {} without", now.games, was.games);
+    off.expect("refresh");
+    assert_eq!(engine.current().expect("a state").rows, morning.rows);
+}
+
 /// A refit of the model adopted after the build is what the next rerun prices on; dropped, the one before
 /// it is, down to the build's own file. One that is no refit of that file never is.
 #[tokio::test(flavor = "multi_thread")]

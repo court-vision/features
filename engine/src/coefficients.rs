@@ -15,6 +15,7 @@ use crate::model::{
     AST, BLK, BUCKETS, FG3A, FGA, FTA, HORIZON, MAX_POSITION_LIFT, PRE_DEBUT, REB, STL, TOV, VOLUME_KEYS,
 };
 use crate::opponent::Opponent;
+use crate::pyfloat;
 
 /// The file this build carries.
 pub const BUNDLED: &str = include_str!("../coefficients/live_projection_coefficients.json");
@@ -119,6 +120,8 @@ pub struct Coefficients {
     pub words: Words,
     /// A player's chances on the second night of a back-to-back (`model::second_night_share`).
     pub second_nights: SecondNights,
+    /// How far the day ESPN's list expects a player back is believed.
+    pub listed_returns: ListedReturns,
     /// Prior weight of each per-minute volume, in minutes, indexed as the line.
     pub volume_weights: [f64; 12],
     /// Prior weight of each shooting percentage, in attempts (`FG2`, `FG3`, `FT`).
@@ -269,6 +272,51 @@ impl Words {
     }
 }
 
+/// How much of his usual chances (those once he is back) a player has around the day ESPN's list expects him
+/// on. Some come back before it, and more come back after: on the day itself he has `1 - short` of them, and
+/// what he is short of halves every `short_days` days. Before it he has `before` of them the day before, half
+/// as much for every `before_days` days it is still off.
+///
+/// Fitted on this season's lists (`listed_returns_fit` in the file), the only ones there are: a refit on past
+/// seasons leaves it alone. The default, for a file from before it, takes the day at its word.
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+pub struct ListedReturns {
+    pub before: f64,
+    pub before_days: f64,
+    pub short: f64,
+    pub short_days: f64,
+}
+
+impl Default for ListedReturns {
+    fn default() -> Self {
+        ListedReturns { before: 0.0, before_days: 1.0, short: 0.0, short_days: 1.0 }
+    }
+}
+
+impl ListedReturns {
+    /// The part of his usual chances he has `days` after the day he is expected (below 0: before it).
+    pub fn share(&self, days: i64) -> f64 {
+        if days < 0 {
+            self.before * pyfloat::pow(0.5, -days as f64 / self.before_days)
+        } else {
+            1.0 - self.short * pyfloat::pow(0.5, days as f64 / self.short_days)
+        }
+    }
+
+    fn check(&self) -> Result<(), String> {
+        let part = |v: f64| (0.0..=1.0).contains(&v);
+        let days = |v: f64| v.is_finite() && v > 0.0;
+        // it only ever rises: nobody is likelier to play the day before he is expected than on it
+        if !(part(self.before) && part(self.short) && self.before <= 1.0 - self.short) {
+            return Err(format!("coefficients: listed_returns {self:?} does not rise from nothing to his usual"));
+        }
+        if !(days(self.before_days) && days(self.short_days)) {
+            return Err(format!("coefficients: listed_returns {self:?} needs days above 0"));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Default, Deserialize)]
 struct RoleDoc {
     #[serde(default)]
@@ -291,6 +339,8 @@ struct GamesDoc {
     words: Option<Words>,
     #[serde(default)]
     second_nights: Option<SecondNights>,
+    #[serde(default)]
+    listed_returns: Option<ListedReturns>,
 }
 
 #[derive(Deserialize)]
@@ -447,6 +497,9 @@ impl Coefficients {
         if let Some(second) = &g.second_nights {
             second.check()?;
         }
+        if let Some(listed) = &g.listed_returns {
+            listed.check()?;
+        }
         if let Some(returning) = &doc.minutes.returning {
             returning.check()?;
         }
@@ -515,6 +568,7 @@ impl Coefficients {
             role_shares: role.minutes.into_iter().zip(role.shares).collect(),
             words: g.words.unwrap_or_default(),
             second_nights: g.second_nights.unwrap_or_default(),
+            listed_returns: g.listed_returns.unwrap_or_default(),
             volume_weights,
             shooting_weights,
             opponent: doc.opponent,
@@ -717,6 +771,26 @@ mod tests {
         let mut d = doc();
         d["games"].as_object_mut().unwrap().remove("second_nights");
         assert!(Coefficients::from_json(&d).unwrap().second_nights.minutes.is_empty());
+    }
+
+    #[test]
+    fn a_listed_return_rises_to_his_usual_chances_and_one_that_does_not_is_refused() {
+        let listed = Coefficients::from_json(&doc()).unwrap().listed_returns;
+        let shares: Vec<f64> = [-90, -30, -7, -1, 0, 7, 30, 90].map(|days| listed.share(days)).to_vec();
+        assert!(shares.windows(2).all(|w| w[0] < w[1]), "{shares:?}");
+        assert!(shares[0] < 0.01 && shares[4] < 0.5 && *shares.last().unwrap() > 0.99, "{shares:?}");
+        for (key, bad) in
+            [("before", 0.9), ("before", -0.1), ("short", 1.1), ("before_days", 0.0), ("short_days", -1.0)]
+        {
+            let mut d = doc();
+            d["games"]["listed_returns"][key] = bad.into();
+            assert!(Coefficients::from_json(&d).unwrap_err().contains("listed_returns"), "{key} {bad}");
+        }
+        // a file from before it takes the day at its word
+        let mut d = doc();
+        d["games"].as_object_mut().unwrap().remove("listed_returns");
+        let word = Coefficients::from_json(&d).unwrap().listed_returns;
+        assert_eq!([-30, -1, 0, 30].map(|days| word.share(days)), [0.0, 0.0, 1.0, 1.0]);
     }
 
     #[test]
