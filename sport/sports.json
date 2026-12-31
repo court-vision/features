@@ -887,6 +887,12 @@
   ],
   "stats": [
    {
+    "key": "g",
+    "label": "G",
+    "higher_is_better": true,
+    "is_rate": false
+   },
+   {
     "key": "ab",
     "label": "AB",
     "higher_is_better": true,
@@ -1016,6 +1022,12 @@
     "key": "gdp",
     "label": "GDP",
     "higher_is_better": false,
+    "is_rate": false
+   },
+   {
+    "key": "gshr",
+    "label": "GSHR",
+    "higher_is_better": true,
     "is_rate": false
    },
    {

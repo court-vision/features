@@ -6,12 +6,20 @@ description = "What a sport gives the league math: who plays when, and what he i
 publish = false
 
 [dependencies]
-chrono = { version = "0.4", default-features = false, features = ["std", "serde"] }
+chrono = { version = "0.4", default-features = false, features = ["std", "serde", "clock"] }
 # Reads a type's shape off its serde attributes, for the service's contract (optimizer/src/contract.rs).
 schemars = { version = "1.2", features = ["chrono04"] }
 serde = { version = "1", features = ["derive"] }
-# Reads the slot tables (`sports.json`, compiled in).
-serde_json = "1"
+# Reads the slot tables (`sports.json`, compiled in), the rows of a sport's tables and its fitted numbers.
+serde_json = { version = "1", features = ["float_roundtrip"] }
+# The files of the past seasons, for the fits alone (`tables::file`).
+flate2 = "1"
+# A sport's tables, over Railway's private network (`pricing`).
+tokio = { version = "1", features = ["rt", "sync", "time"] }
+tokio-postgres = "0.7"
+tracing = "0.1"
+# What the service measures, sent to the metrics proxy (court-vision/moxie). engine/ and optimizer/ have it at the same commit.
+metrics_client = { git = "https://github.com/court-vision/moxie", rev = "5c9439a5c02d95356c00a1ef3294f82ea95c6d35" }
 
 [profile.release]
 lto = "thin"

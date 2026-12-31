@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use chrono::{DateTime, Duration, NaiveDate, NaiveDateTime, Utc};
+use chrono::{DateTime, Duration, NaiveDate, Utc};
 
 use crate::before::{starters_work, Before};
 use crate::chance::{later_game, next_game, Standing};
@@ -47,14 +47,6 @@ pub struct Built {
     /// The Tuesdays of each team's games to come.
     pub nights: BTreeMap<String, Vec<NaiveDate>>,
     pub players: HashMap<i64, Player>,
-}
-
-#[derive(Clone, Debug)]
-pub struct State {
-    pub version: u64,
-    pub built_at: NaiveDateTime,
-    pub built: Built,
-    pub coefficients: std::sync::Arc<Coefficients>,
 }
 
 /// One team's next games, from its side.

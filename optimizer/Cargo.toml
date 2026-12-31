@@ -19,6 +19,7 @@ fantasy = { path = "../fantasy" }
 sport = { path = "../sport" }
 basketball = { path = "../basketball" }
 football = { path = "../football" }
+baseball = { path = "../baseball" }
 # Dates on the league routes' line and trades (the fantasy crate's own).
 chrono = { version = "0.4", default-features = false, features = ["std", "serde"] }
 axum = "0.8"

@@ -4,8 +4,8 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sport::linear::Linear;
 
-use crate::linear::Linear;
 use crate::stats::Position;
 
 const BUNDLED: &str = include_str!("../coefficients/football.json");
@@ -105,23 +105,4 @@ impl Coefficients {
 /// The ones this build carries.
 pub fn bundled() -> Result<Coefficients, String> {
     serde_json::from_str(BUNDLED).map_err(|e| format!("football's coefficients: {e}"))
-}
-
-/// The coefficients to six digits that count: what the file holds.
-pub fn rounded(c: &Coefficients) -> Value {
-    fn round(v: &mut Value) {
-        match v {
-            Value::Number(n) => {
-                if let Some(x) = n.as_f64().filter(|_| n.is_f64()) {
-                    *v = serde_json::json!(format!("{x:.5e}").parse::<f64>().unwrap_or(x));
-                }
-            }
-            Value::Array(all) => all.iter_mut().for_each(round),
-            Value::Object(all) => all.values_mut().for_each(round),
-            _ => {}
-        }
-    }
-    let mut v = serde_json::to_value(c).expect("it is numbers and names");
-    round(&mut v);
-    v
 }
