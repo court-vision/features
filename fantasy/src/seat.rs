@@ -7,11 +7,12 @@
 //! anyone. On the lineup matroid that is optimal, and the started set does not depend on the order
 //! the slots are listed in.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::NaiveDate;
 
 use crate::price::Player;
+use crate::week::plan::assign_min;
 
 /// Slots that start nobody.
 pub const NON_STARTING: [&str; 4] = ["BE", "IR", "Rookie", ""];
@@ -38,7 +39,7 @@ pub fn active_slots(roster_slots: &BTreeMap<String, i64>) -> Vec<String> {
 
 /// The value-maximizing lineup over `seats` for players given as (value, the slots each can
 /// start in): who holds each seat, by index into `players`.
-pub fn lineup(players: &[(f64, &std::collections::BTreeSet<String>)], seats: &[String]) -> Vec<Option<usize>> {
+pub fn lineup(players: &[(f64, &BTreeSet<String>)], seats: &[String]) -> Vec<Option<usize>> {
     // each player's seats: the slot names he can fill, sorted, each name's seat indices in order
     let mut by_name: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
     for (j, name) in seats.iter().enumerate() {
@@ -81,6 +82,9 @@ pub(crate) fn seat(i: usize, fits: &[Vec<usize>], owner: &mut [Option<usize>], s
 /// Each player's points in the day's lineup, in `players` order (0 for one benched, idle or out),
 /// and the day's total.
 ///
+/// Nobody is seated who would cost the lineup points: the seat stays empty. A player with a day in two
+/// kinds of slot (one who hits and pitches) is seated where the whole lineup gains the most (`best_seats`).
+///
 /// With `left` (today, read live: each NBA team whose game has started, with the share of it still
 /// to play), a player whose game has started is locked where ESPN has him: in a starting slot he
 /// holds it and adds the rest of his game, on the bench or IR he adds nothing. The players still to
@@ -94,13 +98,14 @@ pub fn seat_day(
     let mut out = vec![0.0; players.len()];
     let mut free: Vec<String> = slots.to_vec();
     let mut held = 0.0;
-    let mut playing: Vec<(f64, &std::collections::BTreeSet<String>)> = Vec::new();
+    let mut playing: Vec<(f64, &BTreeSet<String>)> = Vec::new();
     let mut index: Vec<usize> = Vec::new();
+    // who could be seated as another kind too: his place in `playing`, and what he is there
+    let mut turns: Vec<(usize, f64, &BTreeSet<String>)> = Vec::new();
     for (i, p) in players.iter().enumerate() {
-        let Some(night) = p.night(day) else { continue };
         let share = left.zip(p.team.as_ref()).and_then(|(l, t)| l.get(t));
         if let Some(&share) = share {
-            // his game has started: his slot is locked
+            // his team's game has started: his slot is locked, whether he plays or not
             if p.slot.as_deref().is_some_and(|s| !is_starting(s)) {
                 continue;
             }
@@ -109,18 +114,19 @@ pub fn seat_day(
                     free.remove(k);
                 }
             }
-            out[i] = night.value.max(0.0) * night.chance * share.clamp(0.0, 1.0);
+            out[i] = p.night_held(day).map_or(0.0, |n| n.expected()) * share.clamp(0.0, 1.0);
             held += out[i];
             continue;
         }
-        if night.value <= 0.0 {
-            continue;
-        }
-        let ev = night.value * night.chance;
+        let Some(by_kind) = p.nights.get(&day) else { continue };
+        let Some((best, night)) = by_kind.best() else { continue };
+        let ev = night.worth();
         if ev <= 0.0 {
             continue;
         }
-        playing.push((ev, &p.slots));
+        let others = by_kind.kinds().filter(|&(kind, night)| kind != best && night.worth() > 0.0);
+        turns.extend(others.map(|(kind, night)| (playing.len(), night.worth(), p.slots_for(kind))));
+        playing.push((ev, p.slots_for(best)));
         index.push(i);
     }
     if playing.is_empty() {
@@ -133,16 +139,70 @@ pub fn seat_day(
         }
         return (out, held + engine::pyfloat::sum(playing.iter().map(|p| p.0)));
     }
-    let owner = lineup(&playing, &free);
     let mut seated = Vec::new();
-    for k in owner.into_iter().flatten() {
-        out[index[k]] = playing[k].0;
-        seated.push(playing[k].0);
+    if turns.is_empty() {
+        for k in lineup(&playing, &free).into_iter().flatten() {
+            out[index[k]] = playing[k].0;
+            seated.push(playing[k].0);
+        }
+    } else {
+        let row = |&(ev, his): &(f64, &BTreeSet<String>)| -> Vec<f64> {
+            free.iter().map(|s| if his.contains(s) { ev } else { 0.0 }).collect()
+        };
+        let mut adds: Vec<Vec<f64>> = playing.iter().map(row).collect();
+        for (k, ev, his) in turns {
+            for (add, _) in adds[k].iter_mut().zip(&free).filter(|(_, s)| his.contains(*s)) {
+                *add = ev;
+            }
+        }
+        seated = best_seats(&adds);
+        for (&i, &points) in index.iter().zip(&seated) {
+            out[i] = points;
+        }
     }
     (out, held + engine::pyfloat::sum(seated))
+}
+
+/// What each player adds in the best lineup when that depends on the seat he is in (he hits and pitches),
+/// which `lineup` can't weigh. `adds[i][j]` is what player `i` adds in seat `j`, 0 where he can't start.
+pub fn best_seats(adds: &[Vec<f64>]) -> Vec<f64> {
+    // a place on the bench for each of them, which adds nothing
+    let bench = std::iter::repeat_n(0.0, adds.len());
+    let cost: Vec<Vec<f64>> = adds.iter().map(|row| row.iter().map(|x| -x).chain(bench.clone()).collect()).collect();
+    assign_min(&cost).iter().zip(adds).map(|(&seat, row)| row.get(seat).copied().unwrap_or(0.0)).collect()
 }
 
 /// A roster's expected points on one day (`seat_day`'s total).
 pub fn day_value(players: &[&Player], day: NaiveDate, slots: &[String], left: Option<&BTreeMap<String, f64>>) -> f64 {
     seat_day(players, day, slots, left).1
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn best_seats_is_the_greedys_lineup_where_a_value_is_the_same_in_every_seat() {
+        let seats: Vec<String> = ["C", "OF", "OF", "UTIL", "UTIL"].map(String::from).to_vec();
+        let names = ["C", "OF", "UTIL"];
+        let mut n: u64 = 7;
+        let mut next = |below: u64| {
+            n = n.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (n >> 33) % below
+        };
+        for _ in 0..200 {
+            let players: Vec<(f64, BTreeSet<String>)> = (0..9)
+                .map(|_| {
+                    (next(20) as f64 + 1.0, names.iter().filter(|_| next(2) == 0).map(|s| s.to_string()).collect())
+                })
+                .collect();
+            let of: Vec<(f64, &BTreeSet<String>)> = players.iter().map(|(x, his)| (*x, his)).collect();
+            let greedy: f64 = lineup(&of, &seats).into_iter().flatten().map(|k| players[k].0).sum();
+            let row = |(x, his): &(f64, BTreeSet<String>)| -> Vec<f64> {
+                seats.iter().map(|s| if his.contains(s) { *x } else { 0.0 }).collect()
+            };
+            let best = best_seats(&players.iter().map(row).collect::<Vec<_>>());
+            assert_eq!(best.iter().sum::<f64>(), greedy, "{players:?}");
+        }
+    }
 }

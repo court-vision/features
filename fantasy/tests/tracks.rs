@@ -21,6 +21,7 @@ fn player(positions: &[&str]) -> Player {
         player_id: None,
         team: None,
         slots: slots(positions),
+        by_kind: Vec::new(),
         slot: None,
         projected: true,
         unplayed: false,

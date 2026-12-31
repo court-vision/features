@@ -12,7 +12,7 @@ use basketball::{spread::tens, stat_line, Weights};
 use chrono::NaiveDate;
 use engine::model::Line;
 use fantasy::matchup::{answer, MatchupRequest, BAD};
-use fantasy::price::{Night, NightLine, Pricer, Projected, Scoring, Source};
+use fantasy::price::{ByKind, Night, NightLine, Pricer, Projected, Scoring, Source};
 use fantasy::stream::{self, StreamRequest};
 use serde_json::{json, Value};
 use sport::StatLine;
@@ -258,7 +258,7 @@ impl Source for Engine {
         vec![self.players.values().map(|p| stat_line(&p.1)).collect()]
     }
 
-    fn line_on(&self, player_id: i64, _day: NaiveDate) -> Option<NightLine> {
+    fn line_on(&self, player_id: i64, _day: NaiveDate, _kind: usize) -> Option<NightLine> {
         let (_, line, chance) = self.players.get(&player_id)?;
         Some(NightLine { line: stat_line(line), chance: *chance })
     }
@@ -273,7 +273,11 @@ impl Pricer for Weighed<'_> {
     fn player(&self, player_id: i64) -> Option<Projected<'_>> {
         let (team, line, chance) = self.engine.players.get(&player_id)?.clone();
         let value = self.weights.value(&line, 30.0);
-        Some(Projected { team: Some(team), on: Box::new(move |_| Night { value, chance }), per_game: value })
+        Some(Projected {
+            team: Some(team),
+            on: Box::new(move |_| ByKind::only(Night { value, chance })),
+            per_game: value,
+        })
     }
 }
 

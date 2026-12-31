@@ -162,7 +162,18 @@ pub struct SourcePlayer {
 /// A player's projected points on a day: that day's own price where he has one, else his
 /// per-game figure.
 pub fn avg_on(p: &SourcePlayer, day: usize) -> f64 {
-    p.day_avg.as_ref().and_then(|d| d.get(day).copied().flatten()).unwrap_or(p.avg)
+    price_on(p, day).unwrap_or(p.avg)
+}
+
+/// His own price on a day, where the engine has one.
+fn price_on(p: &SourcePlayer, day: usize) -> Option<f64> {
+    p.day_avg.as_ref().and_then(|d| d.get(day).copied().flatten())
+}
+
+/// Whether he is expected to cost his team points on a day, so that an empty spot is worth more. A stored
+/// average never says so: it isn't about that day.
+pub fn costs_on(p: &SourcePlayer, day: usize) -> bool {
+    price_on(p, day).is_some_and(|price| price < 0.0)
 }
 
 /// One of the opponent's players over the week.

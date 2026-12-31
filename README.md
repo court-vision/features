@@ -732,6 +732,17 @@ cargo test --release
 cd ../optimizer && cargo test --release --test league_parity
 ```
 
+### Who plays, and where it counts
+
+A sport's source says of each player what each of his team's days holds for him (`Projected::on`), so the league
+math never takes a team's game for his. In basketball and football every one is. A starting pitcher has one in five,
+and a doubleheader is one day worth both games.
+
+Baseball has two kinds of player, hitters and pitchers, and each starting slot counts one of them (`player` in
+`sport/sports.json`, from cv-core). So a day is worth something for each kind (`ByKind`): one who hits and pitches is
+seated where the whole lineup gains more, and a catcher who once pitched is worth nothing in P. A day may be worth less
+than nothing there. Whoever has such a day is left out, and his spot stays empty if nobody else fits.
+
 ### The standard boards (`fantasy/src/boards.rs`, `valuation.rs`)
 
 Step 3a of the same plan: where every player ranks for nobody's league in particular (ESPN's default

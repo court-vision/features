@@ -15,7 +15,7 @@ use sport::slots::Slots;
 use super::board::{assignment, normalize, slot_rows, LineupPlayer, LineupState, Staged};
 use super::plan::{active_slots, assign_min, plan_day, recorded_slots, PlanCandidate, PlanSlot};
 use super::source::{
-    avg_on, DayGame, DayKind, GameStatus, PerSide, Ruling, SourcePlayer, StatLine, WeekDay, WeekSource,
+    avg_on, costs_on, DayGame, DayKind, GameStatus, PerSide, Ruling, SourcePlayer, StatLine, WeekDay, WeekSource,
 };
 
 /// How days ahead are lined up: as set on ESPN (carried forward) or the best fit for each day's games.
@@ -699,6 +699,7 @@ fn build(input: &GridInput, part: Part) -> WeekGrid {
             .iter()
             .filter(|p| Some(p.id) != out && !ir_on(p.id, d.index))
             .filter(|p| game_on(p, d.index).is_some_and(|g| !g.out && g.status != GameStatus::Final))
+            .filter(|p| !costs_on(p, d.index))
             .map(|p| PlanCandidate { id: p.id, avg: avg_on(p, d.index), eligible: eligible_of(p) })
             .collect();
         let mut plan = plan_day(&cands, &slots, source.sport);

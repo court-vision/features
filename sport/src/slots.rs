@@ -16,7 +16,7 @@ use std::sync::OnceLock;
 
 use serde::Deserialize;
 
-use crate::Sport;
+use crate::{Sport, KINDS};
 
 impl Sport {
     /// Its lineup slots.
@@ -163,6 +163,7 @@ pub struct Slots {
     ir: i64,
     flex: i64,
     positions: Vec<String>,
+    player_kinds: Vec<String>,
 }
 
 impl Slots {
@@ -207,6 +208,33 @@ impl Slots {
         self.by_id.iter().flatten().find(named).map(|s| s.id)
     }
 
+    /// Whether the sport has more than one kind of player, so that what one is worth depends on whose
+    /// slot he is in: baseball's hitters and pitchers.
+    pub fn split(&self) -> bool {
+        self.player_kinds.len() > 1
+    }
+
+    /// The kind of player who scores in a starting slot, by its place in `Source::pools`: 1 for baseball's
+    /// P, 0 for its UTIL and for every slot of a sport with one kind.
+    pub fn player_kind(&self, id: i64) -> usize {
+        let whose = self.get(id).and_then(|s| s.player.as_ref());
+        self.player_kinds
+            .iter()
+            .position(|k| Some(k) == whose)
+            .unwrap_or(0)
+    }
+
+    /// The kind to take a player for by his slots alone: that of the one a lineup draws first. So a catcher
+    /// who once pitched is a hitter.
+    pub fn usual_kind(&self, his: impl IntoIterator<Item = i64>) -> usize {
+        let place = |id: &i64| self.order.iter().position(|o| o == id);
+        let first = his
+            .into_iter()
+            .filter(|&id| self.is_active(id))
+            .min_by_key(place);
+        first.map_or(0, |id| self.player_kind(id))
+    }
+
     /// The positions a player is listed at, in the order they are named: "PG" to "C".
     pub fn positions(&self) -> &[String] {
         &self.positions
@@ -245,6 +273,9 @@ struct Slot {
     id: i64,
     name: String,
     kind: Kind,
+    /// Whose slot it is, where the sport has more than one kind of player.
+    #[serde(default)]
+    player: Option<String>,
 }
 
 /// A sport's slots and positions as `sports.json` lists them.
@@ -253,6 +284,7 @@ struct Listed {
     flex_slot: String,
     slots: Vec<Slot>,
     positions: Vec<String>,
+    player_kinds: Vec<String>,
 }
 
 impl TryFrom<Listed> for Slots {
@@ -277,7 +309,11 @@ impl TryFrom<Listed> for Slots {
             ir: one(Kind::Ir)?,
             flex: flex.id,
             positions: table.positions,
+            player_kinds: table.player_kinds,
         };
+        if slots.player_kinds.len() > KINDS {
+            return Err(format!("more than {KINDS} kinds of player"));
+        }
         for slot in table.slots.into_iter().filter(|s| s.kind != Kind::Other) {
             let at = usize::try_from(slot.id).map_err(|_| format!("slot {} below 0", slot.id))?;
             if slots.by_id.len() <= at {
@@ -352,6 +388,24 @@ mod tests {
         let starters = usual.iter().filter(|(id, _)| slots.is_active(*id));
         assert_eq!(starters.map(|(_, count)| count).sum::<i64>(), 16);
         assert_eq!(usual.len(), 10, "every name is one of its slots");
+    }
+
+    #[test]
+    fn a_slot_says_whose_it_is_where_there_are_two_kinds_of_player() {
+        let slots = Sport::Mlb.slots();
+        assert!(slots.split());
+        let ids = ["C", "UTIL", "SP", "RP", "P"].map(|name| slots.starting(name).unwrap());
+        assert_eq!(ids.map(|id| slots.player_kind(id)), [0, 0, 1, 1, 1]);
+        let [c, util, sp, _, p] = ids;
+        let bench = slots.bench();
+        assert_eq!(slots.usual_kind([p, bench, util, c]), 0, "he once pitched");
+        assert_eq!(slots.usual_kind([bench, p, sp]), 1);
+        assert_eq!(slots.usual_kind([bench]), 0);
+        for sport in [Sport::Nba, Sport::Nfl] {
+            let slots = sport.slots();
+            assert!(!slots.split());
+            assert!(slots.order().iter().all(|&id| slots.player_kind(id) == 0));
+        }
     }
 
     #[test]

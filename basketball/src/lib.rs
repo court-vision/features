@@ -14,7 +14,7 @@ pub mod spread;
 use chrono::NaiveDate;
 use engine::contract::State;
 use engine::model::{Line, LINE_KEYS};
-use sport::{Night, NightLine, Pricer, Projected, Scoring, Source, StatLine};
+use sport::{ByKind, Night, NightLine, Pricer, Projected, Scoring, Source, StatLine};
 
 use spread::tens;
 
@@ -130,7 +130,7 @@ impl Source for Basketball<'_> {
         vec![played.map(|p| stat_line(&p.per_game)).collect()]
     }
 
-    fn line_on(&self, player_id: i64, day: NaiveDate) -> Option<NightLine> {
+    fn line_on(&self, player_id: i64, day: NaiveDate, _kind: usize) -> Option<NightLine> {
         self.state.projections.get(&player_id)?;
         let priced = self.state.priced_on(player_id, day)?;
         Some(NightLine {
@@ -151,10 +151,10 @@ impl Pricer for Priced<'_> {
                     .state
                     .priced_on(player_id, day)
                     .expect("his row is there");
-                Night {
+                ByKind::only(Night {
                     value: self.weights.value(&priced.line, priced.minutes),
                     chance: priced.chance,
-                }
+                })
             }),
             per_game: self.weights.value(&p.per_game, p.minutes),
         })

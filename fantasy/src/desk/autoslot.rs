@@ -22,7 +22,7 @@ use crate::lineup_rules::{moves, unstage, Move};
 use crate::week::board::{normalize, slot_of, LineupPlayer, LineupState, Staged};
 use crate::week::grid::{week_roster, Leave};
 use crate::week::plan::{plan_day, PlanCandidate, PlanSlot};
-use crate::week::source::{avg_on, is_out_status, WeekSource};
+use crate::week::source::{avg_on, costs_on, is_out_status, WeekSource};
 
 /// Where everyone sits on a day: a slot for each player.
 pub type Lineup = BTreeMap<i64, i64>;
@@ -245,7 +245,8 @@ pub fn idle_today(p: &LineupPlayer) -> bool {
 
 /// The best lineup for a later day, as staging on that day's ESPN lineup: everyone healthy with a game
 /// seated to make the most projected points, at that night's price where the day's board has one. A player
-/// out now plays a later game only when that game's own ruling says he can.
+/// out now plays a later game only when that game's own ruling says he can. One whose price that night is
+/// below 0 sits, even if his spot stays open.
 /// Players who don't play keep a spot that's still free, and the spots still open go to bench players
 /// who don't play either (`fill_open_spots`). IR is untouched.
 pub fn best_day_staging(board: &LineupState, source: &WeekSource, day: usize) -> Staged {
@@ -258,6 +259,7 @@ pub fn best_day_staging(board: &LineupState, source: &WeekSource, day: usize) ->
         let out_now = is_out_status(p.injury_status.as_deref());
         !on_ir(p) && game.is_some_and(|g| !g.out && (g.ruling.is_some() || !out_now))
     };
+    let costs = |p: &LineupPlayer| plays(p) && of(p.player_id).is_some_and(|m| costs_on(m, day));
     let slots: Vec<PlanSlot> = board
         .slots
         .iter()
@@ -267,7 +269,7 @@ pub fn best_day_staging(board: &LineupState, source: &WeekSource, day: usize) ->
     let playing: Vec<PlanCandidate> = board
         .players
         .iter()
-        .filter(|p| plays(p))
+        .filter(|p| plays(p) && !costs(p))
         .map(|p| PlanCandidate {
             id: p.player_id,
             avg: of(p.player_id).map_or(p.avg_points, |m| avg_on(m, day)),
@@ -284,11 +286,11 @@ pub fn best_day_staging(board: &LineupState, source: &WeekSource, day: usize) ->
     // Players who don't play stay where they sit while it's free.
     for p in board.players.iter().filter(|p| !plan.contains_key(&p.player_id) && !on_ir(p)) {
         let at = p.lineup_slot_id;
-        let keeps = table.is_active(at) && count(at) > used.get(&at).copied().unwrap_or(0);
+        let keeps = table.is_active(at) && !costs(p) && count(at) > used.get(&at).copied().unwrap_or(0);
         let slot = if keeps { at } else { table.bench() };
         target.insert(p.player_id, slot);
         *used.entry(slot).or_insert(0) += 1;
     }
     let playing: HashSet<i64> = playing.iter().map(|c| c.id).collect();
-    fill_open_spots(board, &normalize(board, &target), |p| !playing.contains(&p.player_id))
+    fill_open_spots(board, &normalize(board, &target), |p| !playing.contains(&p.player_id) && !costs(p))
 }

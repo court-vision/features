@@ -578,6 +578,8 @@ mod open_spots_filled {
         // The best per game is priced low that night (a likely rest); without prices he starts.
         assert_eq!(starters([Some(4.0), Some(21.0), Some(12.0)]), [2, 3]);
         assert_eq!(starters([None; 3]), [1, 2]);
+        // One who would cost points leaves his spot open, whoever's it is now.
+        assert_eq!(starters([Some(-1.0), Some(-2.0), Some(12.0)]), [3]);
     }
 
     #[test]
