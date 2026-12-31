@@ -531,7 +531,7 @@ reads! { AiCheckinSummary {
 } }
 
 /// Something that came in about a rostered player that this check-in was told about (the Dime
-/// autopilot plan, step 6; services/ai/events.py).
+/// autopilot plan, step 6).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct AiCheckinEvent {
     /// news: the item's id.
@@ -1183,9 +1183,9 @@ pub struct TeamResponse {
 }
 reads! { TeamResponse { capabilities, league, league_info, team_id } }
 
-/// What this team's provider can do for it (services.providers.capabilities). The client reads
-/// these instead of branching on the provider name: a feature is offered when its capability is
-/// true and renders the empty state with `write_blocked_reason` otherwise.
+/// What this team's provider can do for it. The client reads these instead of branching on the
+/// provider name: a feature is offered when its capability is true and renders the empty state with
+/// `write_blocked_reason` otherwise.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ProviderCapabilitiesResp {
     pub account_teams: bool,
