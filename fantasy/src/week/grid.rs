@@ -1349,3 +1349,49 @@ fn build(input: &GridInput, part: Part) -> WeekGrid {
         opp,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    fn line(pts: f64, tov: f64) -> StatLine {
+        StatLine { pts, tov, ..StatLine::NONE }
+    }
+
+    fn game(status: &str, remaining: f64, line: Option<StatLine>, expected: Option<StatLine>) -> DayGame {
+        let game = json!({"opp": null, "time": null, "status": status, "fpts": null, "clock": null,
+                          "remaining": remaining, "out": false});
+        DayGame { line, expected, ..serde_json::from_value(game).unwrap() }
+    }
+
+    #[test]
+    fn a_game_under_way_has_its_box_score_and_its_share_still_to_play() {
+        let live = game("live", 0.25, Some(line(20.0, 3.0)), Some(line(24.0, 4.0)));
+        let over = game("final", 0.0, Some(line(10.0, 1.0)), None);
+        let (day, left) = lines_of([&live, &over].into_iter()).unwrap();
+        assert_eq!((day, left), (line(36.0, 5.0), line(6.0, 1.0)));
+    }
+
+    #[test]
+    fn a_day_nobody_can_project_has_no_line() {
+        let unknown = game("scheduled", 1.0, None, None);
+        assert_eq!(lines_of([&unknown].into_iter()), None);
+        // One player the model doesn't know leaves the others' lines.
+        let known = game("scheduled", 1.0, None, Some(line(24.0, 4.0)));
+        assert_eq!(lines_of([&unknown, &known].into_iter()).unwrap().0, line(24.0, 4.0));
+    }
+
+    #[test]
+    fn fewer_turnovers_lead_and_a_level_category_is_nobodys() {
+        let category = |key: &str, higher_is_better: bool| MatchupCategory {
+            key: key.to_string(),
+            label: key.to_string(),
+            higher_is_better,
+            is_rate: false,
+        };
+        let categories = [category("pts", true), category("reb", true), category("tov", false)];
+        assert_eq!(led(&categories, &line(100.0, 12.0), &line(90.0, 9.0)), (1, 1));
+    }
+}
