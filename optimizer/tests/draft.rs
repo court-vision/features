@@ -157,12 +157,12 @@ fn room(first_day: Option<&str>) -> Value {
             {"player_id": 4, "gp": 4, "line": line(11.0, 24.0), "fpts_avg": 32.0, "team": "OKC"}
         ],
         "people": [
-            {"player_id": 1, "current_team": "SAS", "in_market": true, "rank": 2, "snapshot_rank": 2, "adp": 2.1,
+            {"player_id": 1, "current_team": "SAS", "in_market": true, "rank": 2, "adp": 2.1,
              "primary": "C", "slots": ["C", "UT"]},
-            {"player_id": 3, "current_team": "OKC", "in_market": true, "rank": 1, "snapshot_rank": 1, "adp": 1.3,
+            {"player_id": 3, "current_team": "OKC", "in_market": true, "rank": 1, "adp": 1.3,
              "primary": "PG", "slots": ["PG", "G", "UT"]},
             {"player_id": 5, "current_team": "SAS"},
-            {"player_id": 9, "current_team": "OKC", "in_market": true, "rank": 3, "snapshot_rank": 3}
+            {"player_id": 9, "current_team": "OKC", "in_market": true, "rank": 3}
         ],
         "live_injury": first_day.map(|_| json!({})),
         "room": {"my_slot": 1, "has_market": true, "front": 2, "my_next_pick": 4, "picked": [1], "mine": [1],
