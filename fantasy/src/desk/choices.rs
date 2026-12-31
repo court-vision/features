@@ -53,6 +53,8 @@ pub struct AddPick {
     pub drop: Option<i64>,
     /// The day it is scheduled for; none made now.
     pub from: Option<usize>,
+    /// Scheduled, he stays on the bench of a full lineup, where he would start over a starter with no game.
+    pub bench: bool,
     /// The staged drop it took over by dropping the same player, given back when it is let go.
     pub took: Option<i64>,
 }
@@ -220,6 +222,6 @@ fn pick_up(desk: &Desk, choices: &mut Choices, pick: Option<AddPick>) {
     choices.add = pick.map(|p| {
         let took = p.drop.filter(|id| choices.drops.contains(id));
         choices.drops.retain(|&id| Some(id) != took);
-        AddPick { took, ..p }
+        AddPick { took, bench: p.bench && p.from.is_some(), ..p }
     });
 }

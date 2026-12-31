@@ -11,6 +11,9 @@ use std::collections::{HashMap, HashSet};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use sport::slots::Slots;
+use sport::Sport;
+
+use crate::day::{off_the_bench, DayPlayer};
 
 use super::board::{assignment, normalize, slot_rows, LineupPlayer, LineupState, Staged};
 use super::plan::{active_slots, assign_min, plan_day, recorded_slots, PlanCandidate, PlanSlot};
@@ -28,6 +31,22 @@ pub enum Mode {
     Best,
 }
 
+/// Whose spot a previewed free agent may have on a day whose lineup is set.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(rename = "PreviewedSeat")]
+#[serde(rename_all = "lowercase")]
+pub enum Takes {
+    /// Whichever is worth most: the user sets the lineup around him himself.
+    #[default]
+    Best,
+    /// An open one, else that of a starter with no game: how a pickup scheduled to start is seated when it
+    /// is made. A starter who plays never sits for him, and he stays on the bench when a better player of
+    /// yours there would have the spot.
+    Idle,
+    /// An open one only: nobody moves for him.
+    Open,
+}
+
 /// A free agent previewed in place of a rostered player (one stretch of a stream lane's chain).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[schemars(rename = "PreviewedAdd")]
@@ -41,6 +60,8 @@ pub struct Incoming {
     /// The day he leaves again (exclusive), for one stretch of a lane; None: he stays.
     #[serde(default)]
     pub until: Option<usize>,
+    #[serde(default)]
+    pub takes: Takes,
 }
 
 /// A player staged to drop, gone from `from` (a day index) on.
@@ -314,8 +335,8 @@ struct SeatInput<'a, 'b> {
     roster: &'b [&'a SourcePlayer],
     day: usize,
     eligible_of: &'b dyn Fn(&SourcePlayer) -> Vec<i64>,
-    /// What each slot id is in this sport, and the league's starting ones.
-    table: &'static Slots,
+    /// The sport, and the league's starting slots.
+    sport: Sport,
     slots: &'b [PlanSlot],
     ir_ids: &'b HashSet<i64>,
     /// Players whose games have started: they stay where they are.
@@ -327,7 +348,8 @@ struct SeatInput<'a, 'b> {
 /// only makes room for him: starters may change spots, one may drop to the bench where he takes the
 /// spot, but nobody comes off the bench. Returns the players it moved.
 fn seat_incoming_best(input: SeatInput) -> HashSet<i64> {
-    let SeatInput { assign, incoming, roster, day, eligible_of, table, slots, ir_ids, locked } = input;
+    let SeatInput { assign, incoming, roster, day, eligible_of, sport, slots, ir_ids, locked } = input;
+    let table = sport.slots();
     let (bench, ir, flex) = (table.bench(), table.ir(), table.flex());
     let before = assign.clone();
     assign.remove(&incoming.replaces);
@@ -397,6 +419,56 @@ fn seat_incoming_best(input: SeatInput) -> HashSet<i64> {
         };
     }
     movers.iter().filter(|p| p.id != fa.id && before.get(&p.id) != assign.get(&p.id)).map(|p| p.id).collect()
+}
+
+/// Seat a pickup scheduled ahead as the backend will when it makes him (`ScheduledPickupService`): the
+/// spot of the player he replaces, else an open one he can play; on a full lineup, and only if he `takes`
+/// an idle starter's, the moves the day's plan starts him with (`day::off_the_bench`). Returns the players
+/// it moved.
+fn seat_scheduled(input: SeatInput) -> HashSet<i64> {
+    let SeatInput { assign, incoming, roster, day, eligible_of, sport, slots, ir_ids, locked } = input;
+    let table = sport.slots();
+    let (fa, left) = (&incoming.player, assign.remove(&incoming.replaces));
+    assign.insert(fa.id, table.bench());
+    let plays = game_on(fa, day).is_some_and(|g| !g.out && g.status == GameStatus::Scheduled);
+    if !plays || costs_on(fa, day) {
+        return HashSet::new();
+    }
+    let fits = eligible_of(fa);
+    let taken = |slot: i64| assign.values().filter(|s| **s == slot).count() as i64;
+    let open = |slot: &i64| fits.contains(slot) && slots.iter().any(|s| s.slot_id == *slot && s.count > taken(*slot));
+    if let Some(slot) = left.filter(open).or_else(|| slots.iter().map(|s| s.slot_id).filter(open).min()) {
+        assign.insert(fa.id, slot);
+        return HashSet::new();
+    }
+    if incoming.takes != Takes::Idle {
+        return HashSet::new();
+    }
+    let there = roster.iter().copied().filter(|p| p.id != incoming.replaces && p.id != fa.id);
+    let player = |p: &SourcePlayer| {
+        let game = game_on(p, day);
+        let off = if ir_ids.contains(&p.id) { table.ir() } else { table.bench() };
+        DayPlayer {
+            player_id: p.id,
+            nba_id: None,
+            name: p.name.clone(),
+            slot_id: assign.get(&p.id).copied().unwrap_or(off),
+            eligible_slot_ids: eligible_of(p),
+            has_game: game.is_some(),
+            locked: locked.contains(&p.id),
+            injured: false,
+            game_note: None,
+            status: None,
+            verdict: None,
+            // Today's OUT tag says nothing of a later day: the price has his chance to play in it.
+            value: avg_on(p, day),
+        }
+    };
+    let players: Vec<DayPlayer> = there.chain(std::iter::once(fa)).map(player).collect();
+    let counts: Vec<(i64, i64)> = slots.iter().map(|s| (s.slot_id, s.count)).collect();
+    let moves = off_the_bench(sport, &counts, &players, fa.id);
+    assign.extend(moves.iter().copied());
+    moves.into_iter().map(|(id, _)| id).filter(|id| *id != fa.id).collect()
 }
 
 /// The week as the grid draws it.
@@ -678,13 +750,14 @@ fn build(input: &GridInput, part: Part) -> WeekGrid {
             let mut m = set_lineup.clone();
             if let Some(here) = in_on(d.index) {
                 let roster_today = roster_on(d.index);
-                shifted_by_day[d.index] = seat_incoming_best(SeatInput {
+                let seat = if here.takes == Takes::Best { seat_incoming_best } else { seat_scheduled };
+                shifted_by_day[d.index] = seat(SeatInput {
                     assign: &mut m,
                     incoming: here,
                     roster: &roster_today,
                     day: d.index,
                     eligible_of: &eligible_of,
-                    table,
+                    sport: source.sport,
                     slots: &slots,
                     ir_ids: &ir_ids,
                     locked: if d.kind == DayKind::Today { &locked_today } else { &no_lock },

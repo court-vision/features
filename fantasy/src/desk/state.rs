@@ -11,7 +11,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 
 use super::autoslot::{held_moves, lineups_before_send, whole_lineup, Carry, Lineup};
-use super::choices::Choices;
+use super::choices::{AddPick, Choices};
 use super::lanes::Lane;
 use super::market::{incoming, FreeAgent, TeamGame};
 use super::race::Snapshot;
@@ -23,8 +23,8 @@ use crate::roster_rules::{drop_refusal, roster_room, Drop, Holds, Named, Pending
 use crate::week::board::{normalize, LineupState, Staged};
 use crate::week::facts::Facts;
 use crate::week::grid::{
-    build_week_grid, default_view_day, week_finish, week_roster, DayBoard, Finish, GridInput, Incoming, Leave, Mode,
-    WeekGrid,
+    build_week_grid, default_view_day, week_finish, week_roster, DailyLineups, DayBoard, Finish, GridInput, Incoming,
+    Leave, Mode, SeatGroup, Takes, WeekGrid,
 };
 use crate::week::source::{source_from_facts, DayGame, DayKind, GameStatus, WeekDay, WeekSource};
 use crate::week::without_dropped;
@@ -79,6 +79,17 @@ pub struct Desk<'a> {
     /// Each day's lineup on ESPN just before its send, the days before it sent.
     before: Vec<Option<Lineup>>,
     names: HashMap<i64, String>,
+}
+
+/// How a scheduled pickup joins the lineup of his day.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Seated {
+    /// The lineup is full, and he can start all the same: the user says whether he does.
+    pub choice: bool,
+    /// The starter with no game who sits if he does; none when others only shift to make room.
+    pub over: Option<i64>,
+    /// He is on the bench.
+    pub benched: bool,
 }
 
 /// One version of the week to work out: the desk's own, with something in it changed.
@@ -320,13 +331,46 @@ impl<'a> Desk<'a> {
     }
 
     /// A free agent as the grid seats him: made now, he counts from the day an add made now does, and never
-    /// before the player he replaces can leave.
+    /// before the player he replaces can leave. Scheduled, he is seated as the pickup will seat him.
     pub fn coming(&self, fa: &FreeAgent, drop: Option<i64>, from: Option<usize>) -> Incoming {
         let stays = drop.is_some_and(|id| self.locked_in().contains(&id));
         let free = self.today.filter(|_| stays).map(|today| today + 1);
+        let takes = if from.is_some() { Takes::Idle } else { Takes::Best };
         let from = from.or(self.adds_from).max(free);
         let games = self.facts.schedules.get(&fa.team).map(Vec::as_slice).unwrap_or_default();
-        incoming(fa.on_grid(self.source.sport, &self.source.days, games, from), drop, from)
+        incoming(fa.on_grid(self.source.sport, &self.source.days, games, from), drop, from, takes)
+    }
+
+    /// A picked free agent as the grid seats him: `coming`, or kept to the bench.
+    pub fn picked(&self, fa: &FreeAgent, pick: AddPick) -> Incoming {
+        let coming = self.coming(fa, pick.drop, pick.from);
+        let takes = if pick.from.is_some() && pick.bench { Takes::Open } else { coming.takes };
+        Incoming { takes, ..coming }
+    }
+
+    /// How a pickup is seated on the day it is scheduled for, in the lineup as set. One made now is the
+    /// user's to seat.
+    pub fn seated(&self, fa: &FreeAgent, pick: AddPick) -> Seated {
+        let Some(day) = pick.from else { return Seated::default() };
+        let held = self.held();
+        let lineup = |bench: bool| {
+            let coming = [self.picked(fa, AddPick { bench, ..pick })];
+            self.grid(Version { incoming: &coming, mode: Mode::Espn, ..self.version(&held) }).lineups
+        };
+        // Who sits on the bench of his day: each player, and whether he is the free agent.
+        let bench = |lineups: &DailyLineups| -> HashSet<(i64, bool)> {
+            let seats = lineups.slots.iter().zip(lineups.seats.get(day).into_iter().flatten());
+            let benched =
+                seats.filter(|(slot, _)| slot.group == SeatGroup::Bench).filter_map(|(_, seat)| seat.as_ref());
+            benched.map(|s| (s.player_id, s.incoming)).collect()
+        };
+        let (left, started) = (bench(&lineup(true)), bench(&lineup(false)));
+        let him = (fa.player_id, true);
+        Seated {
+            choice: left.contains(&him) && !started.contains(&him),
+            over: started.difference(&left).map(|(id, _)| *id).min(),
+            benched: if pick.bench { &left } else { &started }.contains(&him),
+        }
     }
 
     /// The week with these free agents on it.
