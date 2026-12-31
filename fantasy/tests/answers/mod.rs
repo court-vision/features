@@ -70,6 +70,17 @@ pub fn goes_at_the_tip(timing: Option<&mut Value>) {
     }
 }
 
+/// The browser never added up a category league's box scores, by day or by player.
+pub fn no_added_up_box_scores(got: &mut Value) {
+    let rows = ["/grid/you", "/grid/opp", "/grid/rows", "/matchup/week/you/players", "/matchup/week/opp/players"];
+    for rows in rows {
+        let rows = got.pointer_mut(rows).and_then(Value::as_array_mut).into_iter().flatten();
+        for row in rows.filter_map(Value::as_object_mut) {
+            ["line", "led"].iter().for_each(|key| drop(row.remove(*key)));
+        }
+    }
+}
+
 /// The browser had no choice of what a scheduled pickup does with a full lineup: takes those words out of what
 /// an answer says of an add.
 pub fn without_the_choice(added: Option<&mut Value>) {

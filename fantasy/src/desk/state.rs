@@ -20,6 +20,7 @@ use crate::adds::Acquisitions;
 use crate::lineup_rules::{moves, Move};
 use crate::pickup_timing::{adds_count_from, first_tip};
 use crate::roster_rules::{drop_refusal, roster_room, Drop, Holds, Named, Pending};
+use crate::valuation::Category;
 use crate::week::board::{normalize, LineupState, Staged};
 use crate::week::facts::Facts;
 use crate::week::grid::{
@@ -54,6 +55,9 @@ pub struct DeskFacts {
     pub moves: Vec<Row>,
     /// The matchup's stored scores, one a morning.
     pub history: Vec<Snapshot>,
+    /// A category league's categories, with what each rate is made of: what a day and the week come to is
+    /// worked out stat by stat from them. Without them only his value is shown.
+    pub categories: Vec<Category>,
 }
 
 /// One team's week with the user's choices on it.

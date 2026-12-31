@@ -13,6 +13,7 @@ use sport::Sport;
 
 use super::board::{LineupPlayer, LineupState};
 use super::facts::{DailyMatchup, DailyTeam, DayEntry, Facts, Matchup, MatchupPlayer, Verdict, WeeklyMatchup};
+use crate::categories::Base;
 
 /// Whether a day is over, today, or still to come.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -70,9 +71,105 @@ pub struct StatLine {
     pub ftm: f64,
     pub fta: f64,
     pub fg3m: f64,
-    /// By the sport's stat keys: "pass_yds", "rush_td".
+    /// By the sport's stat keys: "pass_yds", "rush_td". Basketball's has only what a category league scores that
+    /// has no column: the threes tried ("fg3a") behind its 3P%.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub stats: BTreeMap<String, f64>,
+}
+
+/// Whether a sport's box scores are `StatLine`'s columns, not its `stats`.
+pub(crate) fn in_columns(sport: Sport) -> bool {
+    sport == Sport::Nba
+}
+
+impl StatLine {
+    /// Nothing recorded.
+    pub const NONE: StatLine = StatLine {
+        min: Some(0.0),
+        pts: 0.0,
+        reb: 0.0,
+        ast: 0.0,
+        stl: 0.0,
+        blk: 0.0,
+        tov: 0.0,
+        fgm: 0.0,
+        fga: 0.0,
+        ftm: 0.0,
+        fta: 0.0,
+        fg3m: 0.0,
+        stats: BTreeMap::new(),
+    };
+
+    /// Adds a share of another line to this one.
+    pub fn add(&mut self, more: &StatLine, share: f64) {
+        self.min = Some(self.min.unwrap_or(0.0) + more.min.unwrap_or(0.0) * share);
+        for (sum, x) in [
+            (&mut self.pts, more.pts),
+            (&mut self.reb, more.reb),
+            (&mut self.ast, more.ast),
+            (&mut self.stl, more.stl),
+            (&mut self.blk, more.blk),
+            (&mut self.tov, more.tov),
+            (&mut self.fgm, more.fgm),
+            (&mut self.fga, more.fga),
+            (&mut self.ftm, more.ftm),
+            (&mut self.fta, more.fta),
+            (&mut self.fg3m, more.fg3m),
+        ] {
+            *sum += x * share;
+        }
+        for (key, x) in &more.stats {
+            *self.stats.entry(key.clone()).or_insert(0.0) += x * share;
+        }
+    }
+
+    /// To two decimals: sums of many shares have a long tail.
+    pub fn rounded(mut self) -> StatLine {
+        let round = |x: f64| crate::round(x, 2);
+        self.min = self.min.map(round);
+        for x in [
+            &mut self.pts,
+            &mut self.reb,
+            &mut self.ast,
+            &mut self.stl,
+            &mut self.blk,
+            &mut self.tov,
+            &mut self.fgm,
+            &mut self.fga,
+            &mut self.ftm,
+            &mut self.fta,
+            &mut self.fg3m,
+        ] {
+            *x = round(*x);
+        }
+        self.stats.values_mut().for_each(|x| *x = round(*x));
+        self
+    }
+
+    /// One stat off it, a rate worked out from its makes and attempts; none for a key it doesn't have. One that
+    /// isn't among basketball's columns is the sport's own.
+    pub fn stat(&self, key: &str) -> Option<f64> {
+        let rate = |made: f64, tried: f64| if tried > 0.0 { made / tried } else { 0.0 };
+        Some(match key {
+            "min" => return self.min,
+            "pts" => self.pts,
+            "reb" => self.reb,
+            "ast" => self.ast,
+            "stl" => self.stl,
+            "blk" => self.blk,
+            "tov" | "to" => self.tov,
+            "fg3m" | "3pm" => self.fg3m,
+            "fgm" => self.fgm,
+            "fga" => self.fga,
+            "ftm" => self.ftm,
+            "fta" => self.fta,
+            "fg_pct" => rate(self.fgm, self.fga),
+            "ft_pct" => rate(self.ftm, self.fta),
+            "fg3_pct" => rate(self.fg3m, *self.stats.get("fg3a")?),
+            "ato" => rate(self.ast, self.tov),
+            _ => return self.stats.get(key).copied(),
+        })
+    }
 }
 
 /// Our verdict on a player's game, with what decided it.
@@ -107,6 +204,9 @@ pub struct DayGame {
     pub out: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub line: Option<StatLine>,
+    /// A category league, a game that isn't over: what he is expected to record in all of it (`week::expected`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected: Option<StatLine>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ruling: Option<Ruling>,
 }
@@ -129,6 +229,7 @@ impl DayGame {
             remaining: 1.0,
             out,
             line: None,
+            expected: None,
             ruling: None,
         }
     }
@@ -326,6 +427,16 @@ pub struct WeekSource {
     pub format: String,
     pub categories: Vec<MatchupCategory>,
     pub week_categories: Option<Vec<WeekCategory>>,
+    /// Both sides' totals behind those, once the matchup read has them.
+    #[serde(skip)]
+    pub so_far: Option<PerSide<Base>>,
+}
+
+impl WeekSource {
+    /// Whether the week is won by categories.
+    pub fn scores_categories(&self) -> bool {
+        self.format == "categories" && !self.categories.is_empty()
+    }
 }
 
 const OUT_STATUSES: [&str; 6] = ["OUT", "O", "IL", "IL+", "SUSPENSION", "INJURY_RESERVE"];
@@ -541,7 +652,14 @@ fn stood_lineup(day: &DailyMatchup, side: Which, sport: Sport) -> Option<Stood> 
     Some(out)
 }
 
-fn past_line(p: &DayEntry) -> Option<StatLine> {
+/// A box score's stats besides its columns. `threes`: the threes he tried, where the league scores them.
+fn with_threes(stats: &BTreeMap<String, f64>, threes: Option<f64>) -> BTreeMap<String, f64> {
+    let threes = threes.map(|tried| ("fg3a".to_string(), tried));
+    stats.clone().into_iter().chain(threes).collect()
+}
+
+/// `threes`: with the threes he tried.
+fn past_line(p: &DayEntry, threes: bool) -> Option<StatLine> {
     let z = |v: Option<f64>| v.unwrap_or(0.0);
     p.has_line().then(|| StatLine {
         min: p.min,
@@ -556,12 +674,13 @@ fn past_line(p: &DayEntry) -> Option<StatLine> {
         ftm: z(p.ftm),
         fta: z(p.fta),
         fg3m: z(p.fg3m),
-        stats: p.stats.clone(),
+        stats: with_threes(&p.stats, p.fg3a.filter(|_| threes)),
     })
 }
 
-/// Today's game as live's row has it, when it has one. `game` is the game as the schedule has it.
-fn live_game(p: Option<&MatchupPlayer>, game: DayGame, sport: Sport) -> Option<DayGame> {
+/// Today's game as live's row has it, when it has one. `game` is the game as the schedule has it; `threes` as
+/// `past_line`'s.
+fn live_game(p: Option<&MatchupPlayer>, game: DayGame, sport: Sport, threes: bool) -> Option<DayGame> {
     let live = p?.live.as_ref()?;
     let status = if live.game_status >= 3 {
         GameStatus::Final
@@ -595,7 +714,7 @@ fn live_game(p: Option<&MatchupPlayer>, game: DayGame, sport: Sport) -> Option<D
             ftm: live.live_ftm,
             fta: live.live_fta,
             fg3m: live.live_fg3m,
-            stats: live.stats.clone(),
+            stats: with_threes(&live.stats, live.live_fg3a.filter(|_| threes)),
         }),
         ..game
     })
@@ -651,6 +770,15 @@ pub fn source_from_facts(
     let match_mine = roster_map(rows, Which::Yours);
     let match_opp = roster_map(rows, Which::Theirs);
 
+    let ended = week.ended.as_ref();
+    let comparison = match ended {
+        Some(e) => e.category_comparison.as_ref().filter(|_| e.scoring_format == "categories"),
+        None => live
+            .and_then(|l| l.category_comparison.as_ref())
+            .or_else(|| matchup.and_then(|m| m.category_comparison.as_ref())),
+    };
+    let threes = comparison.is_some_and(|c| c.items.iter().any(|i| ["fg3_pct", "fg3a"].contains(&i.key.as_str())));
+
     let today_date = today.map(|t| days[t].date.as_str());
     // The board is the lineup for the day it names; a week read across ESPN's 3 AM rollover calls another day today.
     let board_on_today = match (board.and_then(|b| b.nba_date.as_deref()), today_date) {
@@ -677,7 +805,7 @@ pub fn source_from_facts(
         let date = b.and_then(|b| b.game_date.clone()).or_else(|| entry.and_then(|e| e.game_date.clone()));
         let game = DayGame::scheduled(opp, time, date, is_out_status(injury));
         if live_on_today {
-            if let Some(g) = live_game(live_row, game.clone(), sport) {
+            if let Some(g) = live_game(live_row, game.clone(), sport, threes) {
                 return Some(g);
             }
         }
@@ -695,7 +823,7 @@ pub fn source_from_facts(
                 fpts: played.fpts,
                 remaining: 0.0,
                 out: false,
-                line: past_line(played),
+                line: past_line(played, threes),
                 ..game
             });
         }
@@ -726,7 +854,8 @@ pub fn source_from_facts(
                             clock: None,
                             remaining: 0.0,
                             out: false,
-                            line: past_line(e),
+                            line: past_line(e, threes),
+                            expected: None,
                             ruling: None,
                         });
                     }
@@ -952,13 +1081,6 @@ pub fn source_from_facts(
         })
         .collect();
 
-    let ended = week.ended.as_ref();
-    let comparison = match ended {
-        Some(e) => e.category_comparison.as_ref().filter(|_| e.scoring_format == "categories"),
-        None => live
-            .and_then(|l| l.category_comparison.as_ref())
-            .or_else(|| matchup.and_then(|m| m.category_comparison.as_ref())),
-    };
     let active_slot_count = match board {
         Some(b) => b.slots.iter().filter(|s| table.is_active(s.slot_id)).map(|s| s.count).sum(),
         None => usual_spots(sport),
@@ -1034,6 +1156,10 @@ pub fn source_from_facts(
             .unwrap_or_default(),
         week_categories: comparison
             .map(|c| c.items.iter().map(|i| WeekCategory { key: i.key.clone(), you: i.you, opp: i.opp }).collect()),
+        so_far: rows.and_then(|m| {
+            let (you, opp) = (m.your_team.categories.clone(), m.opponent_team.categories.clone());
+            Some(PerSide { you: you?, opp: opp? })
+        }),
         days,
     };
     with_verdicts(source, &facts.verdicts)
