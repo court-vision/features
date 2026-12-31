@@ -224,7 +224,8 @@ pub enum Write {
     /// An add, a drop or both, made now on today's board (`RosterTransactionService.apply`).
     Transact { add: Option<i64>, drop: Option<i64>, scoring_period_id: i64, roster_version: String },
     /// A pickup for a later day, made before that day's games (`ScheduledPickupService.schedule`).
-    /// `start_over_idle`: on a full lineup he starts over a starter with no game.
+    /// `start_over_idle`: on a full lineup he starts over a starter with no game, which the plan has to have
+    /// said (`Plan::choice`).
     Schedule { add: i64, drop: Option<i64>, day: usize, scoring_period_id: i64, start_over_idle: bool },
     /// A pickup still to be made, called off (`ScheduledPickupService.cancel`).
     #[schemars(extend("x-readers-first" = true))]
@@ -544,7 +545,13 @@ impl<'d, 'a> Planner<'d, 'a> {
                 let Some(scoring_period_id) = period_of(desk, day) else {
                     return Err(write_blocked(Some("no_scoring_period")).into());
                 };
-                Write::Schedule { add: f.player_id, drop, day, scoring_period_id, start_over_idle: !bench }
+                Write::Schedule {
+                    add: f.player_id,
+                    drop,
+                    day,
+                    scoring_period_id,
+                    start_over_idle: seat.choice && !bench,
+                }
             }
             None => self.made_now(Some(f.player_id), drop)?,
         };

@@ -216,7 +216,7 @@ fn the_terminals_plan_says_the_same_and_the_pickup_carries_the_choice() {
         for bench in [false, true] {
             let (Some((plan, write)), Some(tray)) = (p.plan(bench), p.tray(bench)) else { continue };
             let Write::Schedule { start_over_idle, day, .. } = write else { panic!("a pickup: {write:?}") };
-            assert_eq!((start_over_idle, day), (!bench, p.day));
+            assert_eq!((start_over_idle, day), (tray.choice && !bench, p.day));
             assert_eq!(plan.over.and_then(|o| o.who.espn_id), tray.over.as_ref().map(|o| o.id));
             assert_eq!((plan.choice, plan.benched), (tray.choice, tray.benched));
             told += usize::from(tray.over.is_some());
