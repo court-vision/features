@@ -25,7 +25,7 @@ use super::macros::{day_label, game_label, MAX_TEAM_NAME};
 use crate::adds::matchup_adds;
 use crate::desk::autoslot::{whole_lineup, with_lineup};
 use crate::desk::check_days;
-use crate::desk::choices::{apply, Act, Acted, Choices};
+use crate::desk::choices::{apply, Act, Acted, AddPick, Choices};
 use crate::desk::market::FreeAgent;
 use crate::desk::state::{anchor, Desk, DeskFacts};
 use crate::desk::view::schedulable;
@@ -97,6 +97,10 @@ pub enum PlanOp {
         fa: i64,
         #[serde(default)]
         drop: Option<i64>,
+        /// Scheduled, he stays on the bench of a full lineup, where he would start over a starter with no
+        /// game.
+        #[serde(default)]
+        bench: bool,
     },
     /// An injured player to an IR spot.
     Ir { p: i64 },
@@ -154,6 +158,13 @@ pub struct Plan {
     pub leaves: Option<String>,
     /// Scheduled for a later day, not made now.
     pub scheduled: bool,
+    /// The lineup is full on a scheduled pickup's day, and he can start all the same; `benched` says
+    /// whether he does.
+    pub choice: bool,
+    /// The starter with no game who sits if he starts; none when others only shift to make room.
+    pub over: Option<PlanPlayer>,
+    /// He joins the bench on his day, and nobody sits for him.
+    pub benched: bool,
     /// What it does to the week, as projected.
     pub gain: Option<f64>,
     /// Adds left this matchup before this one.
@@ -213,7 +224,8 @@ pub enum Write {
     /// An add, a drop or both, made now on today's board (`RosterTransactionService.apply`).
     Transact { add: Option<i64>, drop: Option<i64>, scoring_period_id: i64, roster_version: String },
     /// A pickup for a later day, made before that day's games (`ScheduledPickupService.schedule`).
-    Schedule { add: i64, drop: Option<i64>, day: usize, scoring_period_id: i64 },
+    /// `start_over_idle`: on a full lineup he starts over a starter with no game.
+    Schedule { add: i64, drop: Option<i64>, day: usize, scoring_period_id: i64, start_over_idle: bool },
     /// A pickup still to be made, called off (`ScheduledPickupService.cancel`).
     #[schemars(extend("x-readers-first" = true))]
     Cancel { pickup: i64 },
@@ -271,7 +283,7 @@ impl<'d, 'a> Planner<'d, 'a> {
             &PlanOp::Swap { a, b } => self.lineup(|board| plan_swap(board, &self.named(a), &self.named(b))),
             &PlanOp::Start { p } => self.lineup(|board| plan_start(board, &self.named(p))),
             &PlanOp::Bench { p } => self.lineup(|board| plan_bench(board, &self.named(p))),
-            &PlanOp::Add { fa, drop } => self.add(fa, drop),
+            &PlanOp::Add { fa, drop, bench } => self.add(fa, drop, bench),
             &PlanOp::Drop { p } => self.drop(p),
             PlanOp::Set { moves } => self.lineup(|board| plan_set(board, moves, |id| self.named(id))),
             &PlanOp::Ir { p } => self.lineup(|board| plan_ir(board, &self.named(p))),
@@ -446,7 +458,7 @@ impl<'d, 'a> Planner<'d, 'a> {
 
     // ---- add and drop ----
 
-    fn add(&self, fa: i64, drop: Option<i64>) -> Planned {
+    fn add(&self, fa: i64, drop: Option<i64>, bench: bool) -> Planned {
         let desk = self.desk;
         let Some(f) = self.pool.iter().find(|f| f.player_id == fa) else {
             return Err(format!("{} isn't among the free agents read for this team", self.named(fa).name));
@@ -503,10 +515,16 @@ impl<'d, 'a> Planner<'d, 'a> {
         let pos: Vec<&str> = f.valid_positions.iter().map(String::as_str).filter(|p| slots.is_position(p)).collect();
         let team =
             [pos.join("/"), f.team.clone()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
-        let gain = desk.finish_with(&[desk.coming(f, drop, from)]).week - self.now;
+        let pick = AddPick { player: f.player_id, drop, from, bench, took: None };
+        let gain = desk.finish_with(&[desk.picked(f, pick)]).week - self.now;
+        let seat = desk.seated(f, pick);
+        let sits = seat.over.and_then(|id| roster.iter().copied().find(|p| p.id == id));
         let plan = Plan {
             day: from.map(|d| day_label(desk, d)),
             scheduled: from.is_some(),
+            choice: seat.choice,
+            over: sits.map(plan_player),
+            benched: seat.benched,
             add: Some(PlanPlayer {
                 who: Who { name: f.name.clone(), nba_id: f.nba_player_id, espn_id: Some(f.player_id) },
                 team: (!team.is_empty()).then_some(team),
@@ -526,7 +544,7 @@ impl<'d, 'a> Planner<'d, 'a> {
                 let Some(scoring_period_id) = period_of(desk, day) else {
                     return Err(write_blocked(Some("no_scoring_period")).into());
                 };
-                Write::Schedule { add: f.player_id, drop, day, scoring_period_id }
+                Write::Schedule { add: f.player_id, drop, day, scoring_period_id, start_over_idle: !bench }
             }
             None => self.made_now(Some(f.player_id), drop)?,
         };
