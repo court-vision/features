@@ -43,7 +43,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use sport::{PositionWeights, Sport};
 
-use crate::price::{Prices, Source};
+use crate::price::{Night, Prices, Source};
 use crate::scoring::{check_categories, scoring_for};
 use crate::valuation::Category;
 use crate::{round, Refused};
@@ -309,20 +309,22 @@ pub fn check(req: &StreamRequest) -> Result<(), Refused> {
 
 /// His expected points on each of his game days, or None when the engine doesn't price every one.
 fn nights(p: &FreeAgent, req: &StreamRequest, prices: &Prices) -> Option<Vec<f64>> {
-    game_day_prices(req.sport, p.nba_id, &p.game_days, req.start, req.today, prices)
+    game_day_prices(req.sport, p.nba_id, &p.game_days, req.start, req.today, false, prices)
 }
 
 /// A player's expected points on each of his game days (indexes from the matchup's `start`): his
 /// line under the weights times the chance he plays, to 2 decimals. None unless the engine prices
 /// every one: each a night of his team's, from `today` to `REACH_DAYS` on (the backend's
 /// `live_prices` rule). A day that isn't his after all (another man starts) is 0, and so is one he
-/// would cost points on. The matchup's what-if prices its players the same way.
+/// would cost points on, unless today's game is `under_way`: his slot is locked, so it is what it is. The
+/// matchup's what-if prices its players the same way.
 pub(crate) fn game_day_prices(
     sport: Sport,
     nba_id: Option<i64>,
     game_days: &[i64],
     start: NaiveDate,
     today: NaiveDate,
+    under_way: bool,
     prices: &Prices,
 ) -> Option<Vec<f64>> {
     if game_days.is_empty() {
@@ -340,7 +342,8 @@ pub(crate) fn game_day_prices(
             return None;
         }
         // a day with no game of his adds nothing, and so does one that would cost points: he sits it
-        let v = round((x.on)(day).night().map_or(0.0, |n| n.worth()), 2);
+        let adds = |n: Night| if under_way && d == now { n.expected() } else { n.worth() };
+        let v = round((x.on)(day).night().map_or(0.0, adds), 2);
         if !v.is_finite() {
             return None;
         }

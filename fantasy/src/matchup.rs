@@ -360,8 +360,8 @@ impl Priced<'_> {
 /// What each of his game days adds in a category league: the night's line times the chance he
 /// plays it, a double-double and a triple-double as its chance of one. A stat the engine's line
 /// doesn't carry (offensive rebounds, fouls, minutes) is his stored line's, times the same chance, so
-/// a category on it keeps counting once the engine prices him. A day adds nothing where `nights` is 0
-/// for want of a game of his, or for one that would cost his side. None unless the engine prices every
+/// a category on it keeps counting once the engine prices him. A day with no game of his adds nothing, nor
+/// does one that would cost his side, unless he is playing it already. None unless the engine prices every
 /// game day (`nights`, the points rule).
 fn game_day_lines(p: &SidePlayer, req: &MatchupRequest, prices: &Prices) -> Option<Vec<BTreeMap<String, f64>>> {
     let id = p.player_id?;
@@ -370,7 +370,8 @@ fn game_day_lines(p: &SidePlayer, req: &MatchupRequest, prices: &Prices) -> Opti
         .iter()
         .map(|&d| {
             let day = req.sport.period_after(req.start, d)?;
-            let Some((kind, _)) = (x.on)(day).best().filter(|(_, night)| night.value >= 0.0) else {
+            let under_way = day == req.today && p.tonight_left.is_some();
+            let Some((kind, _)) = (x.on)(day).best().filter(|(_, night)| night.value >= 0.0 || under_way) else {
                 return Some(BTreeMap::new());
             };
             let night = prices.source.line_on(id, day, kind)?;
@@ -385,7 +386,9 @@ fn game_day_lines(p: &SidePlayer, req: &MatchupRequest, prices: &Prices) -> Opti
 }
 
 fn price<'a>(p: &'a SidePlayer, req: &MatchupRequest, prices: Option<&Prices>) -> Priced<'a> {
-    let nights = prices.and_then(|s| game_day_prices(req.sport, p.player_id, &p.game_days, req.start, req.today, s));
+    let under_way = p.tonight_left.is_some();
+    let nights =
+        prices.and_then(|s| game_day_prices(req.sport, p.player_id, &p.game_days, req.start, req.today, under_way, s));
     let lines = match (prices, &nights, &req.categories) {
         (Some(s), Some(_), Some(_)) => game_day_lines(p, req, s),
         _ => None,

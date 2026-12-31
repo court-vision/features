@@ -312,12 +312,12 @@ struct P {
     value: f64,
     /// Worth per game ahead: IR's order.
     ahead: f64,
-    /// The engine gives him no game today, though his team has one.
+    /// The engine gives him no game today in the slots he counts in, though his team has one.
     idle: bool,
     /// The engine expects him to cost points today.
     costs: bool,
-    /// What he is worth in the other kind of player's slots, and those slots. `eligible` and `value` are
-    /// the kind's he is in, or his better one's on the bench.
+    /// What he is worth today in the other kind of player's slots, and those slots. `eligible` and `value`
+    /// are the kind's he is in, or his better one's on the bench.
     other: Option<(BTreeSet<i64>, f64)>,
 }
 
@@ -355,7 +355,7 @@ impl P {
         }
     }
 
-    /// Whether he plays today, whatever he is worth.
+    /// Whether he plays today in the slots he counts in, whatever he is worth.
     fn health(&self, v: &Vocab) -> u8 {
         if !self.has_game {
             TIER_C
@@ -369,7 +369,9 @@ impl P {
     }
 
     fn bench_note(&self) -> String {
-        if self.idle {
+        if self.idle && self.other.is_some() {
+            "nothing to do in that slot today".to_string()
+        } else if self.idle {
             "not playing today".to_string()
         } else if !self.has_game {
             "no game today".to_string()
@@ -384,7 +386,7 @@ impl P {
     fn turned(&self, v: &Vocab) -> Option<P> {
         let (eligible, value) = self.other.clone().filter(|(_, value)| *value > 0.0)?;
         let other = Some((self.eligible.clone(), self.value));
-        Some(P { slot: v.bench, eligible, value, other, costs: false, ..self.clone() })
+        Some(P { slot: v.bench, eligible, value, other, has_game: true, idle: false, costs: false, ..self.clone() })
     }
 }
 
@@ -643,10 +645,10 @@ fn turn(board: &mut Vec<P>, moves: &mut Vec<Move>, b: &Board) {
     let v = b.v;
     for i in 0..board.len() {
         let p = &board[i];
-        if p.locked || !v.is_active(p.slot) || p.health(v) > TIER_A2 {
+        if p.locked || !v.is_active(p.slot) {
             continue;
         }
-        let Some(turned) = p.turned(v).filter(|t| t.value > p.value) else { continue };
+        let Some(turned) = p.turned(v).filter(|t| t.value > p.value && t.health(v) <= TIER_A2) else { continue };
         let off = Move { player_id: p.id, from_slot_id: p.slot, to_slot_id: v.bench, role: "bench".into(), note: None };
         let mut without = board.clone();
         without[i] = turned.clone();
@@ -774,17 +776,26 @@ fn plan_reaction(players: &[P], b: &Board, trigger_id: i64) -> Plan {
             }
         }
     } else if trigger.slot == v.bench && full.iter().any(|m| m.player_id == trigger_id && m.from_slot_id == v.bench) {
-        if let Some((trigger, path)) = reach(trigger, players, b, None, true) {
-            moves = apply_path(&trigger, &path, players, v);
-        }
+        let starts = |board: &[P]| {
+            let (trigger, path) = reach(trigger, board, b, None, true)?;
+            Some(apply_path(&trigger, &path, board, v))
+        };
+        moves = starts(players).unwrap_or_else(|| {
+            // room is made by a starter who is worth more in the other kind of player's slots
+            let (mut board, mut turns) = (players.to_vec(), Vec::new());
+            turn(&mut board, &mut turns, b);
+            let path = if turns.is_empty() { None } else { starts(&board) };
+            path.map_or_else(Vec::new, |path| net([turns, path].concat(), v.bench))
+        });
     }
     let summary = summary(&moves, &[], players);
     Plan { moves, unfilled: Vec::new(), summary }
 }
 
-/// Who the fill counts on today: a game and tier A.
+/// Who the fill counts on today: a game and tier A, in the slots he counts in or the other kind's.
 fn plays_today(players: &[P], v: &Vocab) -> BTreeSet<i64> {
-    players.iter().filter(|p| p.has_game && p.health(v) == TIER_A).map(|p| p.id).collect()
+    let plays = |p: &P| p.health(v) == TIER_A;
+    players.iter().filter(|p| plays(p) || p.turned(v).is_some_and(|t| plays(&t))).map(|p| p.id).collect()
 }
 
 fn plan_ir(players: &[P], b: &Board, playing: &BTreeSet<i64>) -> Vec<IrAction> {
@@ -817,8 +828,8 @@ fn plan_ir(players: &[P], b: &Board, playing: &BTreeSet<i64>) -> Vec<IrAction> {
         }
         room -= 1;
         let has_room = |&s: &i64| v.is_active(s) && (occ.get(&s).map_or(0, Vec::len) as i64) < b.cap(s);
-        let open = p.eligible.iter().copied().find(has_room).filter(|_| !p.costs);
-        let to = open.unwrap_or(v.bench);
+        let open = |p: &P| p.eligible.iter().copied().find(has_room).filter(|_| !p.costs);
+        let to = open(p).or_else(|| p.turned(v).and_then(|p| open(&p))).unwrap_or(v.bench);
         out.push(IrAction {
             kind: "ir_out".into(),
             player_id: p.id,
@@ -994,22 +1005,30 @@ fn on_board(p: &DayPlayer, sport: Sport, worth: Option<&Worth>, v: &Vocab) -> P 
     };
     let slots = sport.slots();
     let today = worth.and_then(|w| w.today);
-    let best = today.and_then(|t| t.best());
-    out.idle = p.has_game && today.is_some() && best.is_none();
-    out.has_game = p.has_game && !out.idle;
     let whole = out.eligible.clone();
-    let best_kind = best.map_or_else(|| slots.usual_kind(whole.iter().copied()), |(kind, _)| kind);
-    // a starter counts as the kind of slot he is in, where he has a day in it
+    // a starter counts as the kind of slot he is in, and one on the bench as whom he is worth the most as
     let held = v.is_active(p.slot_id).then(|| slots.player_kind(p.slot_id));
-    let kind = held.filter(|&k| today.is_some_and(|t| t.in_kind(k).is_some())).unwrap_or(best_kind);
+    let best = today.and_then(|t| t.best());
+    let kind = match best {
+        Some((best, _)) => held.unwrap_or(best),
+        None => slots.usual_kind(whole.iter().copied()),
+    };
     out.eligible = slots_of_kind(&whole, kind, sport, v);
-    for (k, night) in today.iter().flat_map(ByKind::kinds) {
-        if k == kind {
+    let Some(today) = today else { return out };
+    match today.in_kind(kind) {
+        Some(night) => {
             out.value = night.expected();
             out.costs = out.value < 0.0;
-        } else {
-            out.other = Some((slots_of_kind(&whole, k, sport, v), night.expected()));
         }
+        None => {
+            out.idle = p.has_game;
+            out.has_game = false;
+            // what he does in the other kind's slots isn't worth anything in his
+            out.value = if best.is_some() { 0.0 } else { out.value };
+        }
+    }
+    for (k, night) in today.kinds().filter(|&(k, _)| k != kind && p.has_game) {
+        out.other = Some((slots_of_kind(&whole, k, sport, v), night.expected()));
     }
     out
 }

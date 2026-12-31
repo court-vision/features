@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use chrono::NaiveDate;
-use fantasy::day::{self, DayRequest, Move, Plan};
+use fantasy::day::{self, DayRequest, IrAsk, Move, Plan, ReactionAsk, Statuses};
 use fantasy::matchup::{self, MatchupRequest};
 use fantasy::price::{price, ByKind, Night, NightLine, Priced, Pricer, Projected, Scoring, Source};
 use fantasy::request::LeagueRequest;
@@ -181,6 +181,19 @@ fn nobody_is_seated_who_would_cost_points() {
 }
 
 #[test]
+fn a_locked_spot_is_taken_even_by_one_who_does_not_play() {
+    let mut engine = engine(vec![(1, vec![(3, arm(16.0))]), (2, vec![(0, arm(11.0))])]);
+    engine.nights.insert("LAD".to_string(), vec![on(0)]);
+    engine.players.get_mut(&2).unwrap().0 = "LAD".to_string();
+    let starter: &[&str] = &["SP", "P"];
+    let (_, priced) = league(&engine, json!({"P": 1, "BE": 1}), &[(1, starter, "P"), (2, starter, "BE")]);
+    let players: Vec<_> = priced.rosters[0].players.iter().collect();
+    let on_monday = |left: &BTreeMap<String, f64>| seat_day(&players, on(0), &["P".to_string()], Some(left)).1;
+    assert_eq!(on_monday(&BTreeMap::new()), 11.0);
+    assert_eq!(on_monday(&BTreeMap::from([("SD".to_string(), 0.5)])), 0.0, "San Diego has begun: he holds the one P");
+}
+
+#[test]
 fn a_player_counts_in_a_slot_as_whom_it_is_for() {
     // The first hits every day and starts on Tuesday; the second is a catcher who once pitched.
     let two_way = |d: u64| if d == 1 { bat(4.0).and(PITCHER, game(15.0, 1.0)) } else { bat(4.0) };
@@ -198,6 +211,23 @@ fn a_player_counts_in_a_slot_as_whom_it_is_for() {
     let (req, priced) = league(&engine, json!({"UTIL": 1, "P": 1}), &[(1, both, "UTIL"), (3, &["SP", "P"], "P")]);
     let day = seated(&req, &priced, 1);
     assert!((day[0] - 3.6).abs() < 1e-9 && day[1] == 14.0, "{day:?}");
+}
+
+#[test]
+fn two_who_hit_and_pitch_are_seated_together_not_one_by_one() {
+    // in either order, the first pitches and the second hits: turning either alone is worth less
+    let start =
+        |hits: f64, pitches: f64| ByKind::default().and(HITTER, game(hits, 1.0)).and(PITCHER, game(pitches, 1.0));
+    let engine = engine(vec![(1, vec![(0, start(8.0, 10.0))]), (2, vec![(0, start(11.0, 12.0))])]);
+    let both: &[&str] = &["UTIL", "P"];
+    let slots = json!({"UTIL": 1, "P": 1});
+    let (req, priced) = league(&engine, slots.clone(), &[(1, both, "BE"), (2, both, "BE")]);
+    assert_eq!(seated(&req, &priced, 0), [10.0, 11.0]);
+    let (req, priced) = league(&engine, slots, &[(2, both, "BE"), (1, both, "BE")]);
+    assert_eq!(seated(&req, &priced, 0), [11.0, 10.0]);
+    // a league with no pitcher's slot still has his bat
+    let (req, priced) = league(&engine, json!({"UTIL": 1}), &[(1, both, "BE")]);
+    assert_eq!(seated(&req, &priced, 0), [8.0]);
 }
 
 // ------------------------------------------------------------------ the day's lineup
@@ -285,6 +315,47 @@ fn one_who_hits_and_pitches_moves_to_where_he_is_worth_more() {
 }
 
 #[test]
+fn a_reaction_and_a_return_from_ir_find_the_same_spots() {
+    let both: &[i64] = &[UTIL, P, SP];
+    let start = bat(4.0).and(PITCHER, game(15.0, 1.0));
+    let engine = engine(vec![(1, vec![(0, start)]), (2, vec![(0, bat(3.0))]), (3, vec![(0, arm(9.0))])]);
+    let counts = json!({"12": 1, "13": 1, "16": 3, "17": 1});
+    // the bat on the bench gets the spot of the one who goes to pitch
+    let mut req = board(&[(1, UTIL, both, true), (2, BE, &[C, UTIL], true)], counts.clone());
+    req.reaction = Some(ReactionAsk { trigger_player_id: 2, statuses: Statuses::Espn });
+    let reaction = day::answer(&req, Some(&engine)).unwrap().reaction.unwrap();
+    assert_eq!(made(&reaction), [("shift", 1, UTIL, P), ("start", 2, BE, UTIL)]);
+    // off IR he pitches where there is room for it, and hits where there isn't
+    let back = |players: &[(i64, i64, &[i64], bool)]| {
+        let mut req = board(players, counts.clone());
+        req.ir = Some(IrAsk { playing: Statuses::Espn });
+        let ir = day::answer(&req, Some(&engine)).unwrap().ir.unwrap();
+        ir[0].mv.as_ref().map(|m| (m.player_id, m.to_slot_id))
+    };
+    assert_eq!(back(&[(1, IR, both, true)]), Some((1, P)));
+    assert_eq!(back(&[(1, IR, both, true), (3, P, &[P, SP], true)]), Some((1, UTIL)));
+}
+
+#[test]
+fn one_who_hits_today_holds_no_pitchers_spot() {
+    let both: &[i64] = &[UTIL, P, SP];
+    let starter: &[i64] = &[P, SP];
+    let engine = engine(vec![(1, vec![(0, bat(4.0))]), (2, vec![(0, bat(3.0))]), (3, vec![(0, arm(9.0))])]);
+    let counts = json!({"12": 1, "13": 1, "16": 3});
+    // the bat's spot is open: he goes there, and today's starter takes his
+    let req = board(&[(1, P, both, true), (3, BE, starter, true)], counts.clone());
+    assert_eq!(made(&fill(&engine, &req)), [("shift", 1, P, UTIL), ("start", 3, BE, P)]);
+    // it is taken: today's starter comes in for him all the same
+    let mut req = board(&[(1, P, both, true), (2, UTIL, &[C, UTIL], true), (3, BE, starter, true)], counts);
+    let plan = fill(&engine, &req);
+    assert_eq!(made(&plan), [("start", 3, BE, P), ("bench", 1, P, BE)]);
+    assert_eq!(plan.moves[1].note.as_deref(), Some("nothing to do in that slot today"));
+    // his game has started: he stays where he is
+    req.players[0].locked = true;
+    assert!(fill(&engine, &req).moves.is_empty());
+}
+
+#[test]
 fn an_unpriced_player_is_whom_his_first_slot_says() {
     let nobody = engine(vec![]);
     let counts = json!({"0": 1, "13": 1, "15": 1, "16": 3});
@@ -342,4 +413,26 @@ fn a_matchups_categories_count_a_player_as_what_he_does() {
     // Monday at bat, Tuesday on the mound, Wednesday's start he sits, and no game of his on Thursday
     let totals: Vec<(&str, f64)> = got.rows.iter().map(|row| (row.key.as_str(), row.you_before)).collect();
     assert_eq!(totals, [("r", 10.9), ("k", 28.0)]);
+}
+
+#[test]
+fn a_bad_start_under_way_costs_what_is_left_of_it() {
+    let engine = engine(vec![(1, vec![(0, arm(-2.0))])]);
+    let ask = |left: Option<f64>, categories: Value| {
+        let req: MatchupRequest = serde_json::from_value(json!({
+            "start": MONDAY, "today": MONDAY, "last_day": 6, "sport": "mlb", "weights": {}, "categories": categories,
+            "base": [{"totals": {"k": 20.0}}, {"totals": {"k": 20.0}}], "current": [50.0, 50.0], "opponent": [],
+            "you": [{"player_id": 1, "name": "Player 1", "value": 0.0, "game_days": [0], "counts": true,
+                     "tonight_left": left}],
+        }))
+        .unwrap();
+        matchup::answer(&req, Some(&engine)).unwrap()
+    };
+    let points = |left: Option<f64>| ask(left, Value::Null).you.before;
+    assert_eq!(points(None), 50.0, "he can still sit");
+    assert_eq!(points(Some(0.5)), 49.0);
+    let strikeouts = |left: Option<f64>| {
+        ask(left, json!([{"key": "k", "higher_is_better": true}])).categories.unwrap().rows[0].you_before
+    };
+    assert_eq!((strikeouts(None), strikeouts(Some(0.5))), (20.0, 19.0));
 }

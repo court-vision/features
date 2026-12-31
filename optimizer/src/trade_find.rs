@@ -15,9 +15,10 @@
 //! he can fill; nothing here reads a schedule or a projection. Players are named by their index in
 //! the request, and every answer names them the same way.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{BuildHasherDefault, Hasher};
 
+use fantasy::seat::best_seats;
 use serde::{Deserialize, Serialize};
 
 use crate::stream_plan::{PlanError, MAX_SEATS, MAX_VALUE};
@@ -65,12 +66,31 @@ pub struct TradePlayer {
     pub ir: bool,
     /// The lineup seats he can fill (`seat_indices`), in Python's order.
     pub seats: Vec<usize>,
-    /// The days he scores in other seats than those, ascending, each with its seats: one who hits and
-    /// pitches, on a day he is worth more as a pitcher. Empty for everybody else.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub seats_on: Vec<(usize, Vec<usize>)>,
-    /// His expected points on each window day he plays (`Lineups.ev`): (day index, points), days
+    /// His expected points in them on each window day he plays (`Lineups.ev`): (day index, points), days
     /// ascending, points above 0. Players with the same key send the same lineups.
+    pub ev: Vec<(usize, f64)>,
+    /// The other seats of one who hits and pitches, and his points in those: he fills either, never both.
+    /// None for everybody else.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub other: Option<Seated>,
+}
+
+/// Each window day a player scores on in either kind of seat (`TradePlayer`'s `ev` and `other`), at the most
+/// he is worth on it.
+pub fn best_days(ev: &[(usize, f64)], other: Option<&Seated>) -> Vec<(usize, f64)> {
+    let Some(other) = other else { return ev.to_vec() };
+    let mut days: BTreeMap<usize, f64> = ev.iter().copied().collect();
+    for &(i, x) in &other.ev {
+        let best = days.entry(i).or_insert(x);
+        *best = best.max(x);
+    }
+    days.into_iter().collect()
+}
+
+/// The lineup seats a player can fill, and his expected points in them by window day, as `TradePlayer`'s.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
+pub struct Seated {
+    pub seats: Vec<usize>,
     pub ev: Vec<(usize, f64)>,
 }
 
@@ -169,22 +189,23 @@ pub fn check(req: &TradeRequest) -> Result<(), PlanError> {
         return Err(PlanError(format!("a request can have at most {MAX_PLAYERS} players")));
     }
     for p in &req.players {
-        if p.seats.iter().chain(p.seats_on.iter().flat_map(|(_, s)| s)).any(|&j| j >= req.seats) {
-            return err("a player's seats must be the lineup's");
+        let other = p.other.iter().map(|o| (&o.seats, &o.ev));
+        for (seats, ev) in std::iter::once((&p.seats, &p.ev)).chain(other) {
+            if seats.iter().any(|&j| j >= req.seats) {
+                return err("a player's seats must be the lineup's");
+            }
+            if ev.iter().any(|&(i, _)| i >= req.days) || ev.windows(2).any(|w| w[1].0 <= w[0].0) {
+                return err("a player's days must be the window's, ascending");
+            }
         }
-        if p.seats_on.iter().any(|&(i, _)| i >= req.days) || p.seats_on.windows(2).any(|w| w[1].0 <= w[0].0) {
-            return err("the days a player has other seats must be the window's, ascending");
-        }
-        if p.ev.iter().any(|&(i, _)| i >= req.days) || p.ev.windows(2).any(|w| w[1].0 <= w[0].0) {
-            return err("a player's days must be the window's, ascending");
-        }
+        let ev = || p.ev.iter().chain(p.other.iter().flat_map(|o| &o.ev));
         let points = |x: f64| x.is_finite() && x.abs() <= MAX_VALUE;
-        if p.ev.iter().any(|&(_, x)| !points(x) || x <= 0.0) || !points(p.value) {
+        if ev().any(|&(_, x)| !points(x) || x <= 0.0) || !points(p.value) {
             return err("every value must be a number of points");
         }
         // a day's points are a game's times the chance he plays it, so the search may bound a
         // free agent's fill by his points a game on each of his days
-        if p.ev.iter().any(|&(_, x)| x > p.value) {
+        if ev().any(|&(_, x)| x > p.value) {
             return err("a player's points on a day can't be more than his points a game");
         }
         if !p.worth.is_finite() || p.worth.abs() > MAX_WORTH {
@@ -199,7 +220,7 @@ pub fn check(req: &TradeRequest) -> Result<(), PlanError> {
     let mut lineups: HashMap<i64, usize> = HashMap::new();
     for (n, p) in req.players.iter().enumerate() {
         let first = &req.players[*lineups.entry(p.key).or_insert(n)];
-        if first.seats != p.seats || first.seats_on != p.seats_on || first.ev != p.ev {
+        if first.seats != p.seats || first.ev != p.ev || first.other != p.other {
             return err("players with the same key must have the same lineups");
         }
     }
@@ -430,19 +451,28 @@ const NOBODY: K = K::MAX;
 /// A day's players: sorted lineup players, standing for Python's frozenset.
 type DaySet = Vec<K>;
 
+/// A player's day in his other seats.
+#[derive(Clone)]
+struct Turn {
+    k: K,
+    /// What he is worth in his usual seats that day, 0 when he has nothing to do there.
+    usual: f64,
+    points: f64,
+    seats: Vec<usize>,
+}
+
 /// Python's `Lineups`: each day's lineup, remembered by the set of players playing it.
 struct Lineups {
     days: usize,
     seats: usize,
     key: Vec<i64>,
+    /// Each player's days, at the most he is worth on them.
     ev: Vec<Vec<(usize, f64)>>,
     /// ev as a table, day by day: 0 on a day he doesn't play.
     evd: Vec<f64>,
-    /// The seats each player can fill, by table: the first is every day's but those on which somebody
-    /// has other seats (`TradePlayer::seats_on`), which have a table each.
-    seat_tables: Vec<Vec<Vec<usize>>>,
-    /// Each day's table.
-    table_on: Vec<usize>,
+    seat_of: Vec<Vec<usize>>,
+    /// Day by day, who is worth something in other seats too (`TradePlayer::other`).
+    turns: Vec<Vec<Turn>>,
     raw: Vec<f64>,
     /// [day, players...] -> its lineup in `store`
     memo: FxMap<Box<[u32]>, usize>,
@@ -461,7 +491,7 @@ impl Lineups {
     }
 
     /// `Lineups.seat`: day `i`'s lineup of `keys`, its value and who holds each seat, as an index into
-    /// `store`.
+    /// `store`. Who holds them isn't kept where `turns` has one of `keys`: `gain` doesn't ask.
     fn seat(&mut self, i: usize, keys: &[K]) -> usize {
         self.buf.clear();
         self.buf.push(i as u32);
@@ -470,6 +500,10 @@ impl Lineups {
             return hit;
         }
         self.evaluated += 1;
+        if self.turns_among(i, keys) {
+            let total = self.day_of_two_kinds(i, keys);
+            return self.keep(total, vec![]);
+        }
         let mut order = std::mem::take(&mut self.order);
         order.clear();
         order.extend(keys.iter().map(|&k| (self.ev_on(k, i), self.key[k as usize], k)));
@@ -481,7 +515,7 @@ impl Lineups {
         for &(x, _, k) in &order {
             seen.clear();
             seen.resize(self.seats, false);
-            if place(k, seen, &mut owner, &self.seat_tables[self.table_on[i]]) {
+            if place(k, seen, &mut owner, &self.seat_of) {
                 total += x;
                 filled += 1;
                 if filled == owner.len() {
@@ -490,10 +524,36 @@ impl Lineups {
             }
         }
         self.order = order;
+        self.keep(total, owner)
+    }
+
+    /// The lineup of the day and players in `buf`, kept.
+    fn keep(&mut self, total: f64, owner: Vec<K>) -> usize {
         let at = self.store.len();
         self.store.push((total, owner.into_boxed_slice()));
         self.memo.insert(self.buf.clone().into_boxed_slice(), at);
         at
+    }
+
+    /// Whether one of `keys` is worth something in two kinds of seat on day `i`.
+    fn turns_among(&self, i: usize, keys: &[K]) -> bool {
+        self.turns[i].iter().any(|t| keys.contains(&t.k))
+    }
+
+    /// Day `i`'s best lineup of `keys` where some are worth something in two kinds of seat.
+    fn day_of_two_kinds(&self, i: usize, keys: &[K]) -> f64 {
+        let adds = |&k: &K| {
+            let turn = self.turns[i].iter().find(|t| t.k == k);
+            let mut row = vec![0.0; self.seats];
+            for &j in &self.seat_of[k as usize] {
+                row[j] = turn.map_or_else(|| self.ev_on(k, i), |t| t.usual);
+            }
+            for (&j, points) in turn.iter().flat_map(|t| t.seats.iter().map(|j| (j, t.points))) {
+                row[j] = points;
+            }
+            row
+        };
+        py_sum(best_seats(&keys.iter().map(adds).collect::<Vec<_>>()))
     }
 
     fn day(&mut self, i: usize, keys: &[K]) -> f64 {
@@ -503,10 +563,17 @@ impl Lineups {
 
     /// `Lineups.gain`: what `k` adds to day `i`'s lineup of `keys`, read off that lineup.
     fn gain(&mut self, i: usize, keys: &[K], k: K) -> f64 {
+        if self.turns_among(i, &[k]) || self.turns_among(i, keys) {
+            // he, or one he plays with, may change seats: no path through that lineup says what he adds
+            let mut with = keys.to_vec();
+            with.push(k);
+            with.sort_unstable();
+            with.dedup();
+            return self.day(i, &with) - self.day(i, keys);
+        }
         let x = self.ev_on(k, i);
         let at = self.seat(i, keys);
-        let Lineups { store, seat_tables, table_on, evd, days, seen, stack, seats, .. } = self;
-        let seat_of = &seat_tables[table_on[i]];
+        let Lineups { store, seat_of, evd, days, seen, stack, seats, .. } = self;
         let owner = &store[at].1;
         seen.clear();
         seen.resize(*seats, false);
@@ -681,13 +748,19 @@ impl<'a> Search<'a> {
         let mut index: FxMap<i64, K> = FxMap::default();
         let mut k = Vec::with_capacity(req.players.len());
         let (mut key, mut ev, mut seat_of) = (vec![], vec![], vec![]);
+        let mut turns: Vec<Vec<Turn>> = vec![Vec::new(); req.days];
         for p in &req.players {
             let next = index.len() as K;
             let at = *index.entry(p.key).or_insert(next);
             if at == next {
                 key.push(p.key);
-                ev.push(p.ev.clone());
+                ev.push(best_days(&p.ev, p.other.as_ref()));
                 seat_of.push(p.seats.clone());
+                for (i, points) in p.other.iter().flat_map(|o| o.ev.iter().copied()) {
+                    let usual = p.ev.iter().find(|d| d.0 == i).map_or(0.0, |d| d.1);
+                    let seats = p.other.as_ref().map_or(vec![], |o| o.seats.clone());
+                    turns[i].push(Turn { k: at, usual, points, seats });
+                }
             }
             k.push(at);
         }
@@ -698,16 +771,6 @@ impl<'a> Search<'a> {
             }
         }
         // `raw`: the dict's values in insertion order, days ascending
-        let (mut seat_tables, mut table_on) = (vec![seat_of], vec![0; req.days]);
-        for (p, &at) in req.players.iter().zip(&k) {
-            for (i, seats) in &p.seats_on {
-                if table_on[*i] == 0 {
-                    table_on[*i] = seat_tables.len();
-                    seat_tables.push(seat_tables[0].clone());
-                }
-                seat_tables[table_on[*i]][at as usize] = seats.clone();
-            }
-        }
         let raw = ev.iter().map(|days: &Vec<(usize, f64)>| py_sum(days.iter().map(|&(_, x)| x))).collect();
         let lu = Lineups {
             days: req.days,
@@ -715,8 +778,8 @@ impl<'a> Search<'a> {
             key,
             ev,
             evd,
-            seat_tables,
-            table_on,
+            seat_of,
+            turns,
             raw,
             memo: FxMap::default(),
             store: vec![],
@@ -1230,21 +1293,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_day_seats_each_player_where_he_scores_on_it() {
-        let player = |key: i64, seats: Vec<usize>, seats_on: Vec<(usize, Vec<usize>)>, ev: Vec<(usize, f64)>| {
-            let value = ev.iter().map(|&(_, x)| x).fold(0.0, f64::max);
-            let name = format!("Player {key}");
-            TradePlayer { key, espn_id: Some(key), name, value, worth: 1.0, ir: false, seats, seats_on, ev }
+    fn one_who_hits_and_pitches_is_seated_where_the_lineup_gains_more() {
+        let player = |key: i64, usual: Seated, other: Option<Seated>| {
+            let days = usual.ev.iter().chain(other.iter().flat_map(|o| &o.ev));
+            let value = days.map(|&(_, x)| x).fold(0.0, f64::max);
+            let (name, Seated { seats, ev }) = (format!("Player {key}"), usual);
+            TradePlayer { key, espn_id: Some(key), name, value, worth: 1.0, ir: false, seats, ev, other }
         };
-        // Seat 0 is a hitter's and seat 1 a pitcher's. The first hits on day 0 and pitches on day 1.
+        // Seat 0 is a hitter's and seat 1 a pitcher's. The first hits every day and pitches on days 1 and 2.
+        let bat = |points: f64| Seated { seats: vec![0], ev: (0..3).map(|i| (i, points)).collect() };
+        let arm = |ev: &[(usize, f64)]| Seated { seats: vec![1], ev: ev.to_vec() };
         let players = vec![
-            player(1, vec![0], vec![(1, vec![1])], vec![(0, 4.0), (1, 15.0)]),
-            player(2, vec![0], vec![], vec![(0, 3.0), (1, 3.0)]),
-            player(3, vec![1], vec![], vec![(0, 10.0), (1, 12.0)]),
+            player(1, bat(4.0), Some(arm(&[(1, 15.0), (2, 15.0)]))),
+            player(2, bat(3.0), None),
+            player(3, arm(&[(0, 10.0), (1, 12.0), (2, 14.0)]), None),
         ];
         let roster = |id: i64, players: &[usize]| TradeRoster { league_team_id: id, players: players.to_vec() };
         let mut req = TradeRequest {
-            days: 2,
+            days: 3,
             seats: 2,
             players,
             rosters: vec![roster(1, &[0, 1, 2]), roster(2, &[])],
@@ -1262,16 +1328,24 @@ mod tests {
             plain_worth_only: false,
         };
         assert!(check(&req).is_ok());
+        let first = &req.players[0];
+        assert_eq!(best_days(&first.ev, first.other.as_ref()), [(0, 4.0), (1, 15.0), (2, 15.0)]);
         let mut lineups = Search::new(&req).lu;
-        assert_eq!(lineups.day(0, &[0, 1, 2]), 14.0);
-        assert_eq!(lineups.day(1, &[0, 1, 2]), 18.0);
-        // what each adds to the other two
-        assert_eq!([lineups.gain(0, &[1, 2], 0), lineups.gain(1, &[1, 2], 0)], [1.0, 3.0]);
-        assert_eq!([lineups.gain(0, &[0, 2], 1), lineups.gain(1, &[0, 2], 1)], [0.0, 3.0]);
+        let mut days = |keys: &[K]| [0, 1, 2].map(|i| lineups.day(i, keys));
+        // with the bat beside him he pitches, unless the other arm is worth as much; without it he hits
+        assert_eq!(days(&[0, 1, 2]), [14.0, 18.0, 18.0]);
+        assert_eq!(days(&[0, 2]), [14.0, 16.0, 18.0]);
+        assert_eq!(days(&[1, 2]), [13.0, 15.0, 17.0]);
+        // what each adds to the other two is the difference
+        let mut gains = |k: K, others: &[K]| [0, 1, 2].map(|i| lineups.gain(i, others, k));
+        assert_eq!(gains(0, &[1, 2]), [1.0, 3.0, 1.0]);
+        assert_eq!(gains(1, &[0, 2]), [0.0, 2.0, 0.0]);
 
-        req.players[0].seats_on = vec![(2, vec![1])];
+        req.players[0].other = Some(arm(&[(3, 15.0)]));
         assert!(check(&req).is_err(), "a day past the window");
-        req.players[0].seats_on = vec![(1, vec![2])];
+        req.players[0].other = Some(Seated { seats: vec![2], ev: vec![(1, 15.0)] });
         assert!(check(&req).is_err(), "a seat the lineup hasn't");
+        req.players[0].other = Some(arm(&[(1, 16.0)]));
+        assert!(check(&req).is_err(), "more than his value says");
     }
 }
