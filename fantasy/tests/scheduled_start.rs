@@ -96,12 +96,8 @@ impl Pickup<'_> {
             game_note: None,
             status: None,
             verdict: None,
-            // Until auto-lineup's time a tag counts for nobody who plays: the engine's price has his chance.
-            value: if p.games.get(self.day).and_then(Option::as_ref).is_some_and(|g| g.out) {
-                0.0
-            } else {
-                avg_on(p, self.day)
-            },
+            // A tag counts for nobody who plays that day: the engine's price has his chance to.
+            value: avg_on(p, self.day),
         };
         let mut players: Vec<DayPlayer> = Vec::new();
         for b in board.players.iter().filter(|b| b.player_id != self.drop) {

@@ -460,8 +460,8 @@ fn seat_scheduled(input: SeatInput) -> HashSet<i64> {
             game_note: None,
             status: None,
             verdict: None,
-            // One who is out keeps his spot, since he may play by then, but isn't put in one.
-            value: if game.is_some_and(|g| g.out) { 0.0 } else { avg_on(p, day) },
+            // Today's OUT tag says nothing of a later day: the price has his chance to play in it.
+            value: avg_on(p, day),
         }
     };
     let players: Vec<DayPlayer> = there.chain(std::iter::once(fa)).map(player).collect();
