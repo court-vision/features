@@ -658,6 +658,7 @@ fn a_trade_names_footballs_positions() {
             player_id: Some(4),
             team: Some("SF".into()),
             slots: slots.iter().map(|s| s.to_string()).collect::<BTreeSet<String>>(),
+            by_kind: Vec::new(),
             slot: None,
             projected: true,
             unplayed: false,

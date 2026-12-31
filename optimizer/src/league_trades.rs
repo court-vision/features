@@ -18,7 +18,7 @@
 //! - A player's `value` in the search bounds what he adds on a day: the most of his points per game
 //!   and his best day, so a night priced above his average still fits under it.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use chrono::{Duration, NaiveDate};
 use fantasy::moves::{roster_limit, worth, MovePlayer};
@@ -29,7 +29,7 @@ use fantasy::values::{final_matchup, window_days, window_range, WindowIn};
 use fantasy::{r1, Refused};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use sport::Sport;
+use sport::{Sport, KINDS};
 
 use crate::trade_find::{self, py_sum, Pickup, TradePlayer, TradeRequest, TradeResult, TradeRoster};
 
@@ -212,8 +212,36 @@ fn inputs<'a>(
     }
 }
 
-/// A key's lineups: the seats he can fill and his points on each window day he scores.
-type Lineup = (Vec<usize>, Vec<(usize, f64)>);
+/// A key's lineups.
+#[derive(Clone)]
+struct Lineup {
+    /// The seats he can fill.
+    seats: Vec<usize>,
+    /// The days he fills others (`TradePlayer::seats_on`).
+    seats_on: Vec<(usize, Vec<usize>)>,
+    /// His points on each window day he scores.
+    ev: Vec<(usize, f64)>,
+}
+
+impl Lineup {
+    /// Each day in the kind of slot he is worth the most in. `seats` are those of his first day's kind.
+    fn of(p: &Player, days: &[NaiveDate], slots: &[String]) -> Lineup {
+        let by_kind: [Vec<usize>; KINDS] = std::array::from_fn(|kind| seats_of(p.slots_for(kind), slots));
+        let mut ev = Vec::new();
+        let mut kinds = Vec::new();
+        for (i, d) in days.iter().enumerate().filter(|_| p.team.is_some()) {
+            let Some((kind, night)) = p.nights.get(d).and_then(|n| n.best()) else { continue };
+            let points = night.expected();
+            if points > 0.0 && (!by_kind[kind].is_empty() || slots.is_empty()) {
+                ev.push((i, points));
+                kinds.push((i, kind));
+            }
+        }
+        let usual = kinds.first().map_or(0, |&(_, kind)| kind);
+        let other = kinds.iter().filter(|&&(_, kind)| kind != usual);
+        Lineup { seats: by_kind[usual].clone(), seats_on: other.map(|&(i, k)| (i, by_kind[k].clone())).collect(), ev }
+    }
+}
 
 /// The search's players and their lineups (Python's `Lineups.register` and `trades_request`).
 struct Built {
@@ -226,8 +254,8 @@ struct Built {
 
 /// The seats (indices into `slots`) a player can fill: his slots among the lineup's, by name, each
 /// name's seats in order (Python's `seat_indices`).
-fn seats_of(p: &Player, slots: &[String]) -> Vec<usize> {
-    let mut names: Vec<&str> = slots.iter().map(String::as_str).filter(|s| p.slots.contains(*s)).collect();
+fn seats_of(his: &BTreeSet<String>, slots: &[String]) -> Vec<usize> {
+    let mut names: Vec<&str> = slots.iter().map(String::as_str).filter(|s| his.contains(*s)).collect();
     names.sort();
     names.dedup();
     names.iter().flat_map(|name| slots.iter().enumerate().filter(move |(_, s)| s == name).map(|(j, _)| j)).collect()
@@ -290,24 +318,10 @@ fn build(priced: &Priced, inp: &Inputs, mine: i64, search: &SearchIn) -> Built {
     let mut lineups: HashMap<i64, Lineup> = HashMap::new();
     for &n in &order {
         let p = &players[n];
-        lineups.entry(keys[n]).or_insert_with(|| {
-            let seats = seats_of(p, &inp.slots);
-            let mut ev = Vec::new();
-            if p.team.is_some() && (!seats.is_empty() || inp.slots.is_empty()) {
-                for (i, &d) in days.iter().enumerate() {
-                    if let Some(night) = p.night(d) {
-                        let x = night.value * night.chance;
-                        if x > 0.0 {
-                            ev.push((i, x));
-                        }
-                    }
-                }
-            }
-            (seats, ev)
-        });
+        lineups.entry(keys[n]).or_insert_with(|| Lineup::of(p, &days, &inp.slots));
     }
 
-    let raw: HashMap<i64, f64> = lineups.iter().map(|(&k, (_, ev))| (k, py_sum(ev.iter().map(|&(_, x)| x)))).collect();
+    let raw: HashMap<i64, f64> = lineups.iter().map(|(&k, l)| (k, py_sum(l.ev.iter().map(|&(_, x)| x)))).collect();
     let mut protected = search.protected.clone();
     protected.sort();
     protected.dedup();
@@ -315,7 +329,7 @@ fn build(priced: &Priced, inp: &Inputs, mine: i64, search: &SearchIn) -> Built {
         .iter()
         .zip(&keys)
         .map(|(p, &key)| {
-            let (seats, ev) = lineups[&key].clone();
+            let Lineup { seats, seats_on, ev } = lineups[&key].clone();
             // a bound on what he adds a day: his best day, when a night is priced above his average
             let best_day = ev.iter().map(|&(_, x)| x).fold(p.per_game, f64::max);
             TradePlayer {
@@ -326,6 +340,7 @@ fn build(priced: &Priced, inp: &Inputs, mine: i64, search: &SearchIn) -> Built {
                 worth: worth_of(p),
                 ir: p.slot.as_deref() == Some("IR"),
                 seats,
+                seats_on,
                 ev,
             }
         })
@@ -452,4 +467,41 @@ pub fn find_trades(
     trade_find::check(&built.request).map_err(|e| Refused::new("LEAGUE_BAD_REQUEST", e.0))?;
     let found = trade_find::find_trades(&built.request).map_err(|e| Refused::new("LEAGUE_BAD_REQUEST", e.0))?;
     Ok(rows(req, &inp, &built, &found))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fantasy::price::{ByKind, Night};
+
+    #[test]
+    fn a_player_fills_the_seats_of_what_he_does_that_day() {
+        let day = |d: u32| NaiveDate::from_ymd_opt(2027, 5, d).unwrap();
+        let names = |names: &[&str]| names.iter().map(|s| s.to_string()).collect::<BTreeSet<String>>();
+        let night = |value: f64| Night { value, chance: 1.0 };
+        let player = |nights: Vec<(NaiveDate, ByKind)>| Player {
+            name: "Player 1".into(),
+            espn_id: Some(1),
+            player_id: Some(1),
+            team: Some("SD".into()),
+            slots: names(&["UTIL", "SP", "P"]),
+            by_kind: vec![names(&["UTIL"]), names(&["SP", "P"])],
+            slot: None,
+            projected: true,
+            unplayed: false,
+            nights: nights.into_iter().collect(),
+            per_game: 5.0,
+        };
+        let slots: Vec<String> = ["C", "P", "P", "SP", "UTIL"].map(String::from).to_vec();
+        let days = [day(3), day(4), day(5), day(6)];
+        let bat = ByKind::default().and(0, night(4.0));
+        let both =
+            Lineup::of(&player(vec![(day(3), bat), (day(4), bat.and(1, night(15.0))), (day(5), bat)]), &days, &slots);
+        assert_eq!((both.seats, both.seats_on), (vec![4], vec![(1, vec![1, 2, 3])]));
+        assert_eq!(both.ev, [(0, 4.0), (1, 15.0), (2, 4.0)]);
+        // one who only pitches, and would cost points on the 5th
+        let arm = |value: f64| ByKind::default().and(1, night(value));
+        let pitcher = Lineup::of(&player(vec![(day(4), arm(12.0)), (day(5), arm(-1.0))]), &days, &slots);
+        assert_eq!((pitcher.seats, pitcher.seats_on, pitcher.ev), (vec![1, 2, 3], vec![], vec![(1, 12.0)]));
+    }
 }

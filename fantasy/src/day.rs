@@ -30,6 +30,17 @@
 //! one. A player the engine doesn't price (no NBA id, none it carries, or no engine state) keeps the
 //! value the backend sends, the stored average, so with no engine every answer is the Python's own.
 //!
+//! What a sport may add to that, and basketball doesn't:
+//!
+//! - A player the engine prices has a game only where it gives him one: his team may play without him, as
+//!   it does on four of a starting pitcher's five days.
+//! - One it expects to cost points today doesn't start, and sits if he is starting: an empty slot is worth
+//!   more. Only the engine's own price says so, never a stored average.
+//! - Where a sport has two kinds of player, he counts in the slots of the kind he is worth the most in
+//!   today, so a catcher who once pitched is never put in a pitcher's slot. One who is worth something in
+//!   both (he hits and pitches) moves to his better kind's slots when there is room, and takes the other
+//!   kind's when there isn't.
+//!
 //! The backend keeps what is per user or a fact: it reads the board from ESPN, puts our verdicts on
 //! it, and turns Dime's holds into the two lists the fill reads (`pinned`: locked for the day;
 //! `sitting`: a player Dime expects to miss, out for the fill). The ESPN slot ids and the status
@@ -40,7 +51,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use chrono::NaiveDate;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use sport::{PositionWeights, Sport};
+use sport::{ByKind, PositionWeights, Sport};
 
 use crate::price::{Prices, Source};
 use crate::scoring::{check_categories, scoring_for};
@@ -301,6 +312,13 @@ struct P {
     value: f64,
     /// Worth per game ahead: IR's order.
     ahead: f64,
+    /// The engine gives him no game today, though his team has one.
+    idle: bool,
+    /// The engine expects him to cost points today.
+    costs: bool,
+    /// What he is worth in the other kind of player's slots, and those slots. `eligible` and `value` are
+    /// the kind's he is in, or his better one's on the bench.
+    other: Option<(BTreeSet<i64>, f64)>,
 }
 
 fn upper(s: Option<&str>, default: &str) -> String {
@@ -328,7 +346,17 @@ impl P {
             && (self.injured || v.ir_statuses.contains(&upper(self.status.as_deref(), "ACTIVE")))
     }
 
+    /// Whom he may displace, and who may displace him.
     fn tier(&self, v: &Vocab) -> u8 {
+        if self.costs {
+            TIER_C
+        } else {
+            self.health(v)
+        }
+    }
+
+    /// Whether he plays today, whatever he is worth.
+    fn health(&self, v: &Vocab) -> u8 {
         if !self.has_game {
             TIER_C
         } else if self.is_out(v) {
@@ -341,11 +369,22 @@ impl P {
     }
 
     fn bench_note(&self) -> String {
-        if !self.has_game {
+        if self.idle {
+            "not playing today".to_string()
+        } else if !self.has_game {
             "no game today".to_string()
+        } else if self.costs {
+            "expected to cost points".to_string()
         } else {
             upper(self.status.as_deref(), "OUT")
         }
+    }
+
+    /// The same player on the bench, counted as the other kind he is worth something as.
+    fn turned(&self, v: &Vocab) -> Option<P> {
+        let (eligible, value) = self.other.clone().filter(|(_, value)| *value > 0.0)?;
+        let other = Some((self.eligible.clone(), self.value));
+        Some(P { slot: v.bench, eligible, value, other, costs: false, ..self.clone() })
     }
 }
 
@@ -486,6 +525,22 @@ fn find_path(filler: &P, board: &[P], b: &Board, evictable: Option<&BTreeSet<i64
     best.map(|(_, p)| p)
 }
 
+/// The path of a bench player into the slots of the kind he is worth the most in, or into the other
+/// kind's when those are taken; with him as the kind he starts as.
+fn reach(
+    filler: &P,
+    board: &[P],
+    b: &Board,
+    evictable: Option<&BTreeSet<i64>>,
+    allow_empty: bool,
+) -> Option<(P, Path)> {
+    let as_is = Some(filler.clone());
+    [as_is, filler.turned(b.v)].into_iter().flatten().find_map(|p| {
+        let path = find_path(&p, board, b, evictable, allow_empty)?;
+        Some((p, path))
+    })
+}
+
 fn apply_path(filler: &P, path: &Path, board: &[P], v: &Vocab) -> Vec<Move> {
     let mut moves = vec![Move {
         player_id: filler.id,
@@ -583,17 +638,55 @@ fn summary(moves: &[Move], unfilled: &[Unfilled], names: &[P]) -> String {
     text
 }
 
+/// The starters who are worth more in the other kind of player's slots go there, where one can be had.
+fn turn(board: &mut Vec<P>, moves: &mut Vec<Move>, b: &Board) {
+    let v = b.v;
+    for i in 0..board.len() {
+        let p = &board[i];
+        if p.locked || !v.is_active(p.slot) || p.health(v) > TIER_A2 {
+            continue;
+        }
+        let Some(turned) = p.turned(v).filter(|t| t.value > p.value) else { continue };
+        let off = Move { player_id: p.id, from_slot_id: p.slot, to_slot_id: v.bench, role: "bench".into(), note: None };
+        let mut without = board.clone();
+        without[i] = turned.clone();
+        if let Some(path) = find_path(&turned, &without, b, None, true) {
+            let path_moves = apply_path(&turned, &path, &without, v);
+            *board = apply_moves(&without, &path_moves);
+            moves.push(off);
+            moves.extend(path_moves);
+        }
+    }
+}
+
+/// The starters who are expected to cost points today go to the bench, which takes anyone.
+fn sit_who_costs(board: &mut [P], moves: &mut Vec<Move>, v: &Vocab) {
+    for p in board.iter_mut().filter(|p| p.costs && !p.locked && v.is_active(p.slot)) {
+        moves.push(Move {
+            player_id: p.id,
+            from_slot_id: p.slot,
+            to_slot_id: v.bench,
+            role: "bench".into(),
+            note: Some(p.bench_note()),
+        });
+        p.slot = v.bench;
+    }
+}
+
 fn plan_fill(players: &[P], b: &Board) -> Plan {
     let v = b.v;
     let mut board: Vec<P> = players.to_vec();
     let mut moves: Vec<Move> = Vec::new();
     let mut unfilled: Vec<Unfilled> = Vec::new();
+    turn(&mut board, &mut moves, b);
+    sit_who_costs(&mut board, &mut moves, v);
     for id in fillers(&board, v) {
-        let current = board[index_of(&board, id).expect("a filler is on the board")].clone();
+        let at = index_of(&board, id).expect("a filler is on the board");
+        let current = board[at].clone();
         if current.slot != v.bench {
             continue;
         }
-        match find_path(&current, &board, b, None, true) {
+        match reach(&current, &board, b, None, true) {
             None => {
                 let reason = if current.tier(v) == TIER_A { unfilled_reason(&current, &board, b) } else { None };
                 if let Some(reason) = reason {
@@ -605,8 +698,9 @@ fn plan_fill(players: &[P], b: &Board) -> Plan {
                     });
                 }
             }
-            Some(path) => {
-                let path_moves = apply_path(&current, &path, &board, v);
+            Some((starts, path)) => {
+                let path_moves = apply_path(&starts, &path, &board, v);
+                board[at] = starts;
                 board = apply_moves(&board, &path_moves);
                 moves.extend(path_moves);
             }
@@ -671,17 +765,17 @@ fn plan_reaction(players: &[P], b: &Board, trigger_id: i64) -> Plan {
                 if filler.tier(v) >= trigger_tier {
                     break;
                 }
-                if let Some(path) = find_path(filler, players, b, Some(&only), false) {
+                if let Some((filler, path)) = reach(filler, players, b, Some(&only), false) {
                     if path.evicted.is_some() {
-                        moves = apply_path(filler, &path, players, v);
+                        moves = apply_path(&filler, &path, players, v);
                         break;
                     }
                 }
             }
         }
     } else if trigger.slot == v.bench && full.iter().any(|m| m.player_id == trigger_id && m.from_slot_id == v.bench) {
-        if let Some(path) = find_path(trigger, players, b, None, true) {
-            moves = apply_path(trigger, &path, players, v);
+        if let Some((trigger, path)) = reach(trigger, players, b, None, true) {
+            moves = apply_path(&trigger, &path, players, v);
         }
     }
     let summary = summary(&moves, &[], players);
@@ -690,7 +784,7 @@ fn plan_reaction(players: &[P], b: &Board, trigger_id: i64) -> Plan {
 
 /// Who the fill counts on today: a game and tier A.
 fn plays_today(players: &[P], v: &Vocab) -> BTreeSet<i64> {
-    players.iter().filter(|p| p.has_game && p.tier(v) == TIER_A).map(|p| p.id).collect()
+    players.iter().filter(|p| p.has_game && p.health(v) == TIER_A).map(|p| p.id).collect()
 }
 
 fn plan_ir(players: &[P], b: &Board, playing: &BTreeSet<i64>) -> Vec<IrAction> {
@@ -722,8 +816,8 @@ fn plan_ir(players: &[P], b: &Board, playing: &BTreeSet<i64>) -> Vec<IrAction> {
             continue;
         }
         room -= 1;
-        let open =
-            p.eligible.iter().copied().find(|&s| v.is_active(s) && (occ.get(&s).map_or(0, Vec::len) as i64) < b.cap(s));
+        let has_room = |&s: &i64| v.is_active(s) && (occ.get(&s).map_or(0, Vec::len) as i64) < b.cap(s);
+        let open = p.eligible.iter().copied().find(has_room).filter(|_| !p.costs);
         let to = open.unwrap_or(v.bench);
         out.push(IrAction {
             kind: "ir_out".into(),
@@ -798,9 +892,23 @@ fn steer(players: &[P], pinned: &BTreeSet<i64>, sitting: &BTreeSet<i64>, v: &Voc
 
 // ------------------------------------------------------------------ prices
 
-/// What the engine says a player is worth on `day` and per game ahead, None when it doesn't price
-/// him.
-fn priced(nba_id: Option<i64>, prices: &Prices, day: NaiveDate) -> Option<(f64, f64)> {
+/// What the engine says of a player: what he is worth today and per game of his team ahead.
+#[derive(Clone, Copy)]
+struct Worth {
+    /// His day by kind of slot; None when his team has no game the engine knows of.
+    today: Option<ByKind>,
+    ahead: f64,
+}
+
+impl Worth {
+    /// In the kind of slot he is worth the most in; per game ahead on a day with no game of his.
+    fn day(&self) -> f64 {
+        self.today.and_then(|t| t.night()).map_or(self.ahead, |n| n.expected())
+    }
+}
+
+/// None when the engine doesn't price him.
+fn priced(nba_id: Option<i64>, prices: &Prices, day: NaiveDate) -> Option<Worth> {
     let source = prices.source;
     let x = prices.player(nba_id)?;
     let from = day.max(source.known_from());
@@ -808,15 +916,13 @@ fn priced(nba_id: Option<i64>, prices: &Prices, day: NaiveDate) -> Option<(f64, 
         Some(team) => source.team_nights(team).iter().copied().filter(|&d| d >= from).collect(),
         None => Vec::new(),
     };
-    let expected = |d: NaiveDate| {
-        let n = (x.on)(d);
-        n.value * n.chance
-    };
+    let worth = |d: NaiveDate| (x.on)(d).night().map_or(0.0, |n| n.worth());
     let ahead =
-        if nights.is_empty() { 0.0 } else { nights.iter().map(|&d| expected(d)).sum::<f64>() / nights.len() as f64 };
-    let on_day = if nights.first() == Some(&day) { expected(day) } else { ahead };
+        if nights.is_empty() { 0.0 } else { nights.iter().map(|&d| worth(d)).sum::<f64>() / nights.len() as f64 };
+    let today = (nights.first() == Some(&day)).then(|| (x.on)(day));
+    let out = Worth { today, ahead };
     // A price that isn't a number orders nothing: the backend's value stands for him.
-    (on_day.is_finite() && ahead.is_finite()).then_some((on_day, ahead))
+    (out.day().is_finite() && ahead.is_finite()).then_some(out)
 }
 
 // ------------------------------------------------------------------ the answer
@@ -860,7 +966,55 @@ pub fn check(req: &DayRequest) -> Result<(), Refused> {
     Ok(())
 }
 
-fn board_of(req: &DayRequest, statuses: Statuses, values: &BTreeMap<i64, (f64, f64)>) -> Vec<P> {
+/// The slots of a player that count for him as one kind of player, beside the bench and IR.
+fn slots_of_kind(eligible: &BTreeSet<i64>, kind: usize, sport: Sport, v: &Vocab) -> BTreeSet<i64> {
+    let slots = sport.slots();
+    let his = |s: &i64| !v.is_active(*s) || slots.player_kind(*s) == kind;
+    eligible.iter().copied().filter(his).collect()
+}
+
+/// A player's part of the board: his slots, what he is worth in them, and what the engine says of today.
+fn on_board(p: &DayPlayer, sport: Sport, worth: Option<&Worth>, v: &Vocab) -> P {
+    let mut out = P {
+        id: p.player_id,
+        name: p.name.clone(),
+        slot: p.slot_id,
+        eligible: p.eligible_slot_ids.iter().copied().collect(),
+        has_game: p.has_game,
+        status: None,
+        previous: None,
+        locked: p.locked,
+        injured: p.injured,
+        note: p.game_note.clone(),
+        value: worth.map_or(p.value, Worth::day),
+        ahead: worth.map_or(p.value, |w| w.ahead),
+        idle: false,
+        costs: false,
+        other: None,
+    };
+    let slots = sport.slots();
+    let today = worth.and_then(|w| w.today);
+    let best = today.and_then(|t| t.best());
+    out.idle = p.has_game && today.is_some() && best.is_none();
+    out.has_game = p.has_game && !out.idle;
+    let whole = out.eligible.clone();
+    let best_kind = best.map_or_else(|| slots.usual_kind(whole.iter().copied()), |(kind, _)| kind);
+    // a starter counts as the kind of slot he is in, where he has a day in it
+    let held = v.is_active(p.slot_id).then(|| slots.player_kind(p.slot_id));
+    let kind = held.filter(|&k| today.is_some_and(|t| t.in_kind(k).is_some())).unwrap_or(best_kind);
+    out.eligible = slots_of_kind(&whole, kind, sport, v);
+    for (k, night) in today.iter().flat_map(ByKind::kinds) {
+        if k == kind {
+            out.value = night.expected();
+            out.costs = out.value < 0.0;
+        } else {
+            out.other = Some((slots_of_kind(&whole, k, sport, v), night.expected()));
+        }
+    }
+    out
+}
+
+fn board_of(req: &DayRequest, statuses: Statuses, worth: &BTreeMap<i64, Worth>, v: &Vocab) -> Vec<P> {
     req.players
         .iter()
         .map(|p| {
@@ -868,21 +1022,7 @@ fn board_of(req: &DayRequest, statuses: Statuses, values: &BTreeMap<i64, (f64, f
                 (Statuses::Verdicts, Some(s)) => (s.status.clone(), s.previous.clone()),
                 _ => (p.status.clone(), None),
             };
-            let (value, ahead) = values.get(&p.player_id).copied().unwrap_or((p.value, p.value));
-            P {
-                id: p.player_id,
-                name: p.name.clone(),
-                slot: p.slot_id,
-                eligible: p.eligible_slot_ids.iter().copied().collect(),
-                has_game: p.has_game,
-                status,
-                previous,
-                locked: p.locked,
-                injured: p.injured,
-                note: p.game_note.clone(),
-                value,
-                ahead,
-            }
+            P { status, previous, ..on_board(p, req.sport, worth.get(&p.player_id), v) }
         })
         .collect()
 }
@@ -903,12 +1043,12 @@ pub fn answer(req: &DayRequest, source: Option<&dyn Source>) -> Result<DayAnswer
         }
     };
     let prices = source.zip(scoring.as_ref()).map(|(s, scoring)| Prices::under(s, scoring));
-    let mut priced_by: BTreeMap<i64, (f64, f64)> = BTreeMap::new();
+    let mut priced_by: BTreeMap<i64, Worth> = BTreeMap::new();
     let mut values = Vec::with_capacity(req.players.len());
     for p in &req.players {
         let found = prices.as_ref().and_then(|prices| priced(p.nba_id, prices, req.day));
-        let (day, ahead) = found.unwrap_or((p.value, p.value));
-        priced_by.insert(p.player_id, (day, ahead));
+        let (day, ahead) = found.map_or((p.value, p.value), |w| (w.day(), w.ahead));
+        priced_by.extend(found.map(|w| (p.player_id, w)));
         values.push(Value {
             player_id: p.player_id,
             day: crate::round(day, 2),
@@ -917,8 +1057,8 @@ pub fn answer(req: &DayRequest, source: Option<&dyn Source>) -> Result<DayAnswer
         });
     }
 
-    let espn = board_of(req, Statuses::Espn, &priced_by);
-    let verdicts = board_of(req, Statuses::Verdicts, &priced_by);
+    let espn = board_of(req, Statuses::Espn, &priced_by, &v);
+    let verdicts = board_of(req, Statuses::Verdicts, &priced_by, &v);
     let on = |s: Statuses| if s == Statuses::Espn { &espn } else { &verdicts };
 
     let ir = req.ir.as_ref().map(|ask| plan_ir(&espn, &b, &plays_today(on(ask.playing), &v)));

@@ -5,6 +5,7 @@
   "league": "NBA",
   "lineup_period": "day",
   "flex_slot": "UT",
+  "player_kinds": [],
   "slots": [
    {
     "id": 0,
@@ -241,6 +242,7 @@
   "league": "NFL",
   "lineup_period": "week",
   "flex_slot": "FLEX",
+  "player_kinds": [],
   "slots": [
    {
     "id": 0,
@@ -752,91 +754,112 @@
   "league": "MLB",
   "lineup_period": "day",
   "flex_slot": "UTIL",
+  "player_kinds": [
+   "hitter",
+   "pitcher"
+  ],
   "slots": [
    {
     "id": 0,
     "name": "C",
-    "kind": "start"
+    "kind": "start",
+    "player": "hitter"
    },
    {
     "id": 1,
     "name": "1B",
-    "kind": "start"
+    "kind": "start",
+    "player": "hitter"
    },
    {
     "id": 2,
     "name": "2B",
-    "kind": "start"
+    "kind": "start",
+    "player": "hitter"
    },
    {
     "id": 3,
     "name": "3B",
-    "kind": "start"
+    "kind": "start",
+    "player": "hitter"
    },
    {
     "id": 4,
     "name": "SS",
-    "kind": "start"
+    "kind": "start",
+    "player": "hitter"
    },
    {
     "id": 6,
     "name": "2B/SS",
-    "kind": "start"
+    "kind": "start",
+    "player": "hitter"
    },
    {
     "id": 7,
     "name": "1B/3B",
-    "kind": "start"
+    "kind": "start",
+    "player": "hitter"
    },
    {
     "id": 19,
     "name": "IF",
-    "kind": "start"
+    "kind": "start",
+    "player": "hitter"
    },
    {
     "id": 5,
     "name": "OF",
-    "kind": "start"
+    "kind": "start",
+    "player": "hitter"
    },
    {
     "id": 8,
     "name": "LF",
-    "kind": "start"
+    "kind": "start",
+    "player": "hitter"
    },
    {
     "id": 9,
     "name": "CF",
-    "kind": "start"
+    "kind": "start",
+    "player": "hitter"
    },
    {
     "id": 10,
     "name": "RF",
-    "kind": "start"
+    "kind": "start",
+    "player": "hitter"
    },
    {
     "id": 11,
     "name": "DH",
-    "kind": "start"
+    "kind": "start",
+    "player": "hitter"
    },
    {
     "id": 12,
     "name": "UTIL",
-    "kind": "start"
+    "kind": "start",
+    "player": "hitter"
    },
    {
     "id": 14,
     "name": "SP",
-    "kind": "start"
+    "kind": "start",
+    "player": "pitcher"
    },
    {
     "id": 15,
     "name": "RP",
-    "kind": "start"
+    "kind": "start",
+    "player": "pitcher"
    },
    {
     "id": 13,
     "name": "P",
-    "kind": "start"
+    "kind": "start",
+    "player": "pitcher"
    },
    {
     "id": 16,

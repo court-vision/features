@@ -368,9 +368,10 @@ fn a_league_reads_it_as_it_reads_any_sport() {
     let value = |scoring: &Scoring, player: i64| {
         let pricer = football.pricer(scoring);
         let his = pricer.player(player).unwrap();
-        let nights: Vec<f64> = football.team_nights("SF").iter().map(|day| (his.on)(*day).value).collect();
+        let nights: Vec<f64> =
+            football.team_nights("SF").iter().map(|day| (his.on)(*day).night().unwrap().value).collect();
         assert!((nights.iter().sum::<f64>() / nights.len() as f64 - his.per_game).abs() < 1e-9);
-        assert_eq!((his.on)(day("2026-10-20")).chance, 0.0);
+        assert_eq!((his.on)(day("2026-10-20")).night(), None);
         his.per_game
     };
     let (plain, ppr, premium) = (scoring(0.0, 0.0), scoring(1.0, 1.0), scoring(1.0, 1.5));
@@ -378,9 +379,9 @@ fn a_league_reads_it_as_it_reads_any_sport() {
     assert!(value(&premium, id(0, 7)) > value(&ppr, id(0, 7)) + 1.0);
     assert_eq!(value(&premium, id(0, 5)), value(&ppr, id(0, 5)));
     assert!(football.pricer(&ppr).player(999_999).is_none());
-    let line = football.line_on(id(0, 3), day("2026-10-06")).unwrap();
+    let line = football.line_on(id(0, 3), day("2026-10-06"), 0).unwrap();
     assert!(line.line["rush_att"] > 10.0 && line.line["rush_100"] > 0.0 && line.chance > 0.9);
-    assert!(football.line_on(id(0, 3), day("2026-10-07")).is_none());
+    assert!(football.line_on(id(0, 3), day("2026-10-07"), 0).is_none());
 }
 
 #[test]

@@ -180,7 +180,7 @@ pub fn worth<'a>(players: impl IntoIterator<Item = &'a Player>, days: &[Day]) ->
     let mut out = HashMap::new();
     for p in players {
         let Some(id) = p.espn_id else { continue };
-        let total: f64 = days.iter().filter_map(|&(d, _)| p.night(d)).map(|n| n.value.max(0.0) * n.chance).sum();
+        let total: f64 = days.iter().filter_map(|&(d, _)| p.night(d)).map(|n| n.worth()).sum();
         out.insert(id, total);
     }
     out

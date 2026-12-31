@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use chrono::NaiveDate;
-use fantasy::price::{Night, Pricer, Projected, Scoring, Source};
+use fantasy::price::{ByKind, Night, Pricer, Projected, Scoring, Source};
 use serde::Deserialize;
 
 #[derive(Deserialize)]
@@ -52,7 +52,7 @@ impl Pricer for Recorded<'_> {
         let (value, chance) = (p.value, p.chance.clone());
         Some(Projected {
             team: Some(p.team.clone()),
-            on: Box::new(move |day| Night { value, chance: chance.get(&day).copied().unwrap_or(0.0) }),
+            on: Box::new(move |day| ByKind::only(Night { value, chance: chance.get(&day).copied().unwrap_or(0.0) })),
             per_game: value,
         })
     }

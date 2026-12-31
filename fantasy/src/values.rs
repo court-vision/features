@@ -6,7 +6,7 @@
 //!   it. A game already under way today counts only for a rostered player it locked in a starting
 //!   slot, and only for what is left of it.
 //! - `value`: what he scores if every game he plays counts: each night's value times its chance (and
-//!   share left), summed.
+//!   share left), summed. A game that would cost points adds nothing, since he can sit it.
 //! - `started`: for a rostered player, what he adds to his own roster's lineup over the window,
 //!   seated each day as the projection seats rosters. `value - started` sits on the bench.
 //! - `season_value` and the ranks: the same for the rest of the fantasy season, and each player's
@@ -124,7 +124,7 @@ pub fn window_days<'a>(
     (numbers, days)
 }
 
-/// His NBA team's games left in `days`, and the games he's expected to play in them. A game under
+/// His game days left in `days`, and the games he's expected to play in them. A game under
 /// way today counts only for a rostered player not on his bench or IR, for the share still to play.
 pub fn expected_games(
     p: &Player,
@@ -137,6 +137,7 @@ pub fn expected_games(
     for &(day, _) in days {
         let Some(night) = p.night(day) else { continue };
         let mut share = 1.0;
+        let (mut plays, mut adds) = (night.chance, night.worth());
         if let (Some(left), true, Some(team)) = (left, day == today, p.team.as_ref()) {
             if let Some(&l) = left.get(team) {
                 if !rostered || p.slot.as_deref().is_some_and(|s| !is_starting(s)) {
@@ -146,11 +147,13 @@ pub fn expected_games(
                 if share <= 0.0 {
                     continue;
                 }
+                // his slot is locked: what it brings in, whatever that is
+                (plays, adds) = p.night_held(day).map_or((0.0, 0.0), |n| (n.chance, n.expected()));
             }
         }
         team_games += 1;
-        games += night.chance * share;
-        value += night.value * night.chance * share;
+        games += plays * share;
+        value += adds * share;
     }
     (team_games, games, value)
 }

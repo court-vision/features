@@ -26,7 +26,7 @@ pub mod worth;
 use std::collections::HashMap;
 
 use chrono::NaiveDate;
-use sport::{Night, NightLine, Pricer, Projected, Scoring, Source};
+use sport::{ByKind, Night, NightLine, Pricer, Projected, Scoring, Source};
 
 use state::{Player, State};
 use stats::Position;
@@ -64,7 +64,7 @@ impl Source for Football<'_> {
         Box::new(Priced { state: self.state, weights })
     }
 
-    fn line_on(&self, player_id: i64, day: NaiveDate) -> Option<NightLine> {
+    fn line_on(&self, player_id: i64, day: NaiveDate, _kind: usize) -> Option<NightLine> {
         let player = self.state.built.players.get(&player_id)?;
         let week = player.weeks.iter().find(|w| w.day == day)?;
         Some(NightLine { line: stat_line(player.position, &week.line, &self.state.coefficients), chance: week.chance })
@@ -84,7 +84,7 @@ impl Pricer for Priced<'_> {
         let on = move |day| {
             let night = nights.iter().find(|(its, _)| *its == day);
             // a day that isn't one of his team's: he has no game on it
-            night.map_or(Night { value: per_game, chance: 0.0 }, |(_, night)| *night)
+            night.map_or(ByKind::default(), |(_, night)| ByKind::only(*night))
         };
         Some(Projected { team: Some(team.clone()), on: Box::new(on), per_game })
     }

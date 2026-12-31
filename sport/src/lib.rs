@@ -13,6 +13,13 @@
 //! between two dates asks the sport ([`Sport::periods_between`]), and what says when a game is reads
 //! the game's own date where it has one.
 //!
+//! **Who plays is asked of the player.** His team's schedule says on which days he may, and the source
+//! says of him, day by day, whether one is his and how likely he is to play it ([`Projected::on`]). In
+//! basketball every day of his team's is his. A starting pitcher has one in five.
+//!
+//! **A value depends on the slot** where a sport has two kinds of player ([`ByKind`]), and it can be below
+//! nothing where a bad game costs points. An empty slot is worth more than that, so nobody is seated at it.
+//!
 //! **A board's slots are ESPN's ids**, and each sport has its own ([`slots`]).
 //!
 //! **Adding a sport**: a variant of [`Sport`] and its slots, a crate that implements [`Source`], and
@@ -143,15 +150,102 @@ impl Scoring {
 /// What a player is worth on one lineup day if he plays, and the chance he does.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Night {
+    /// Of one game. Below 0 where the sport lets a game cost points.
     pub value: f64,
+    /// Where his team plays twice that day, of both games together, so up to 2: the games he is
+    /// expected to play.
     pub chance: f64,
+}
+
+impl Night {
+    /// A lineup day with more than one game, from each: what they are worth together, and the games he
+    /// is expected to play. None without a game he may play.
+    pub fn of_games(games: &[Night]) -> Option<Night> {
+        let chance: f64 = games.iter().map(|g| g.chance).sum();
+        match games {
+            [] => None,
+            [one] => Some(*one),
+            _ if chance > 0.0 => {
+                let value = games.iter().map(Night::expected).sum::<f64>() / chance;
+                Some(Night { value, chance })
+            }
+            [first, ..] => Some(Night { chance, ..*first }),
+        }
+    }
+
+    /// What he is expected to add to a lineup he is in.
+    pub fn expected(&self) -> f64 {
+        self.value * self.chance
+    }
+
+    /// What he is expected to add to a lineup that leaves him out when he would cost it points.
+    pub fn worth(&self) -> f64 {
+        let expected = self.expected();
+        // not `max`, which would make a number of one that isn't
+        if expected < 0.0 {
+            0.0
+        } else {
+            expected
+        }
+    }
+}
+
+/// The most kinds of player a sport has.
+pub const KINDS: usize = 2;
+
+/// A player's lineup day by the kind of slot he is in (`Slots::player_kind`). A pitcher's day counts in a
+/// pitcher's slot only, and one who hits and pitches is worth something else in each. Empty: no game of
+/// that day is his.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ByKind([Option<Night>; KINDS]);
+
+impl ByKind {
+    /// A day of a sport with one kind of player.
+    pub fn only(night: Night) -> ByKind {
+        ByKind::default().and(0, night)
+    }
+
+    /// The same day with what he is worth in the slots of a kind.
+    pub fn and(mut self, kind: usize, night: Night) -> ByKind {
+        self.0[kind] = Some(night);
+        self
+    }
+
+    /// His day in the slots of a kind; None when he adds nothing there.
+    pub fn in_kind(&self, kind: usize) -> Option<Night> {
+        self.0.get(kind).copied().flatten()
+    }
+
+    /// The kinds he has a day in.
+    pub fn kinds(&self) -> impl Iterator<Item = (usize, Night)> + '_ {
+        let of = |(kind, night): (usize, &Option<Night>)| night.map(|n| (kind, n));
+        self.0.iter().enumerate().filter_map(of)
+    }
+
+    /// His day in the kind he is expected to add the most in; None on a day with no game of his.
+    pub fn night(&self) -> Option<Night> {
+        self.best().map(|(_, night)| night)
+    }
+
+    /// The kind he is expected to add the most in, and his day in it.
+    pub fn best(&self) -> Option<(usize, Night)> {
+        let mut kinds = self.kinds();
+        let first = kinds.next()?;
+        Some(kinds.fold(first, |best, other| {
+            if other.1.expected() > best.1.expected() {
+                other
+            } else {
+                best
+            }
+        }))
+    }
 }
 
 /// A player priced under a league's scoring.
 pub struct Projected<'a> {
     pub team: Option<String>,
-    /// His value and chance on a given day (one of his team's).
-    pub on: Box<dyn Fn(NaiveDate) -> Night + Send + Sync + 'a>,
+    /// What a given day (one of his team's) holds for him.
+    pub on: Box<dyn Fn(NaiveDate) -> ByKind + Send + Sync + 'a>,
     /// His value per game when he plays, for one with no chance left.
     pub per_game: f64,
 }
@@ -159,7 +253,7 @@ pub struct Projected<'a> {
 /// What a player is expected to record in a game, by the sport's stat keys.
 pub type StatLine = BTreeMap<&'static str, f64>;
 
-/// One game's line, and the chance he plays it.
+/// One game's line, and the chance he plays it. On a day with two games, as `Night` has it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct NightLine {
     pub line: StatLine,
@@ -179,7 +273,8 @@ pub struct Noise {
 pub trait Source {
     /// The first day its schedule covers.
     fn known_from(&self) -> NaiveDate;
-    /// The lineup days each team plays on, sorted.
+    /// The lineup days each team plays on, sorted, each once however many games it has. Which of them are
+    /// a player's is `Projected::on`'s word.
     fn team_nights(&self, team: &str) -> &[NaiveDate];
     /// Every team that plays on any day from `known_from`.
     fn teams(&self) -> Vec<&str>;
@@ -196,8 +291,9 @@ pub trait Source {
     fn pools(&self) -> Vec<Vec<StatLine>> {
         Vec::new()
     }
-    /// What he is expected to record on a day (one of his team's); None when it doesn't project him.
-    fn line_on(&self, _player_id: i64, _day: NaiveDate) -> Option<NightLine> {
+    /// What he is expected to record on a day of his, in the slots of a kind (`ByKind`); None when it
+    /// doesn't project him in it.
+    fn line_on(&self, _player_id: i64, _day: NaiveDate, _kind: usize) -> Option<NightLine> {
         None
     }
 }
@@ -225,6 +321,64 @@ mod tests {
         assert_eq!(scoring.weight("rec", Some("WR")), 1.0);
         assert_eq!(scoring.weight("rec", None), 1.0);
         assert_eq!(scoring.weight("sack", Some("WR")), 0.0);
+    }
+
+    #[test]
+    fn two_games_in_a_day_add_up() {
+        let (early, late) = (
+            Night {
+                value: 4.0,
+                chance: 0.9,
+            },
+            Night {
+                value: 3.0,
+                chance: 0.6,
+            },
+        );
+        assert_eq!(Night::of_games(&[early]), Some(early));
+        let both = Night::of_games(&[early, late]).unwrap();
+        assert!((both.expected() - (early.expected() + late.expected())).abs() < 1e-12);
+        assert!((both.chance - 1.5).abs() < 1e-12);
+        assert!(both.value < 4.0 && both.value > 3.0);
+        assert_eq!(
+            Night {
+                value: -2.0,
+                chance: 0.9
+            }
+            .worth(),
+            0.0
+        );
+        assert_eq!(Night::of_games(&[]), None);
+        // he sits both: what one is worth is still said
+        let sits = Night {
+            value: 4.0,
+            chance: 0.0,
+        };
+        assert_eq!(Night::of_games(&[sits, sits]), Some(sits));
+    }
+
+    #[test]
+    fn a_day_is_worth_the_most_in_the_kind_he_is_expected_to_add_more_in() {
+        let (bat, start) = (
+            Night {
+                value: 4.0,
+                chance: 1.0,
+            },
+            Night {
+                value: 15.0,
+                chance: 0.2,
+            },
+        );
+        let day = ByKind::default().and(0, bat).and(1, start);
+        assert_eq!(day.best(), Some((0, bat)));
+        let named = Night {
+            chance: 1.0,
+            ..start
+        };
+        assert_eq!(day.and(1, named).best(), Some((1, named)));
+        assert_eq!(day.in_kind(1), Some(start));
+        assert_eq!(ByKind::only(bat).in_kind(1), None);
+        assert_eq!(ByKind::default().best(), None);
     }
 
     #[test]

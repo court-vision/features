@@ -16,6 +16,7 @@ use fantasy::request::LeagueRequest;
 use fantasy::Refused;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use sport::Sport;
 
 use crate::stream_line::{LineFreeAgent, LineMatchup, LinePlayer, LineRequest, MAX_LANES};
 
@@ -99,8 +100,9 @@ pub fn line_request(
     priced: &Priced,
     line: &LineIn,
 ) -> Result<(LineRequest, Vec<ShownPlayer>), Refused> {
-    if req.sport.days_per_period() > 1 {
-        return bad(format!("{} has no streaming line: one lineup covers a week there", req.sport.key()));
+    // The solver's lineup is basketball's slots (`lineup::is_active`), and its lanes hold one a game.
+    if req.sport != Sport::Nba {
+        return bad(format!("{} has no streaming line", req.sport.key()));
     }
     let Some(mine) = req.mine else {
         return bad("the line is worked out for your team: the league request names none");

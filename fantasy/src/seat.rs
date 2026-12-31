@@ -7,7 +7,7 @@
 //! anyone. On the lineup matroid that is optimal, and the started set does not depend on the order
 //! the slots are listed in.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::NaiveDate;
 
@@ -38,7 +38,7 @@ pub fn active_slots(roster_slots: &BTreeMap<String, i64>) -> Vec<String> {
 
 /// The value-maximizing lineup over `seats` for players given as (value, the slots each can
 /// start in): who holds each seat, by index into `players`.
-pub fn lineup(players: &[(f64, &std::collections::BTreeSet<String>)], seats: &[String]) -> Vec<Option<usize>> {
+pub fn lineup(players: &[(f64, &BTreeSet<String>)], seats: &[String]) -> Vec<Option<usize>> {
     // each player's seats: the slot names he can fill, sorted, each name's seat indices in order
     let mut by_name: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
     for (j, name) in seats.iter().enumerate() {
@@ -81,6 +81,9 @@ pub(crate) fn seat(i: usize, fits: &[Vec<usize>], owner: &mut [Option<usize>], s
 /// Each player's points in the day's lineup, in `players` order (0 for one benched, idle or out),
 /// and the day's total.
 ///
+/// Nobody is seated who would cost the lineup points: the seat stays empty. A player with a day in two
+/// kinds of slot (one who hits and pitches) is seated where the whole lineup gains the most.
+///
 /// With `left` (today, read live: each NBA team whose game has started, with the share of it still
 /// to play), a player whose game has started is locked where ESPN has him: in a starting slot he
 /// holds it and adds the rest of his game, on the bench or IR he adds nothing. The players still to
@@ -94,10 +97,12 @@ pub fn seat_day(
     let mut out = vec![0.0; players.len()];
     let mut free: Vec<String> = slots.to_vec();
     let mut held = 0.0;
-    let mut playing: Vec<(f64, &std::collections::BTreeSet<String>)> = Vec::new();
+    let mut playing: Vec<(f64, &BTreeSet<String>)> = Vec::new();
     let mut index: Vec<usize> = Vec::new();
+    // who could be seated as another kind too: his place in `playing`, and what he is there
+    let mut turns: Vec<(usize, (f64, &BTreeSet<String>))> = Vec::new();
     for (i, p) in players.iter().enumerate() {
-        let Some(night) = p.night(day) else { continue };
+        let Some(by_kind) = p.nights.get(&day) else { continue };
         let share = left.zip(p.team.as_ref()).and_then(|(l, t)| l.get(t));
         if let Some(&share) = share {
             // his game has started: his slot is locked
@@ -109,19 +114,23 @@ pub fn seat_day(
                     free.remove(k);
                 }
             }
-            out[i] = night.value.max(0.0) * night.chance * share.clamp(0.0, 1.0);
+            out[i] = p.night_held(day).map_or(0.0, |n| n.expected()) * share.clamp(0.0, 1.0);
             held += out[i];
             continue;
         }
-        if night.value <= 0.0 {
-            continue;
+        let Some((best, _)) = by_kind.best() else { continue };
+        for (kind, night) in by_kind.kinds() {
+            let ev = night.worth();
+            if ev <= 0.0 {
+                continue;
+            }
+            if kind == best {
+                playing.push((ev, p.slots_for(kind)));
+                index.push(i);
+            } else {
+                turns.push((i, (ev, p.slots_for(kind))));
+            }
         }
-        let ev = night.value * night.chance;
-        if ev <= 0.0 {
-            continue;
-        }
-        playing.push((ev, &p.slots));
-        index.push(i);
     }
     if playing.is_empty() {
         return (out, held);
@@ -133,13 +142,26 @@ pub fn seat_day(
         }
         return (out, held + engine::pyfloat::sum(playing.iter().map(|p| p.0)));
     }
-    let owner = lineup(&playing, &free);
-    let mut seated = Vec::new();
+    let total = |playing: &[(f64, &BTreeSet<String>)]| -> (Vec<Option<usize>>, f64) {
+        let owner = lineup(playing, &free);
+        let sum = engine::pyfloat::sum(owner.iter().flatten().map(|&k| playing[k].0));
+        (owner, sum)
+    };
+    let (mut owner, mut seated) = total(&playing);
+    for (i, turned) in turns {
+        let k = index.iter().position(|&n| n == i).expect("his better kind is playing");
+        let was = std::mem::replace(&mut playing[k], turned);
+        let (other, sum) = total(&playing);
+        if sum > seated {
+            (owner, seated) = (other, sum);
+        } else {
+            playing[k] = was;
+        }
+    }
     for k in owner.into_iter().flatten() {
         out[index[k]] = playing[k].0;
-        seated.push(playing[k].0);
     }
-    (out, held + engine::pyfloat::sum(seated))
+    (out, held + seated)
 }
 
 /// A roster's expected points on one day (`seat_day`'s total).

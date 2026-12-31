@@ -315,7 +315,8 @@ fn nights(p: &FreeAgent, req: &StreamRequest, prices: &Prices) -> Option<Vec<f64
 /// A player's expected points on each of his game days (indexes from the matchup's `start`): his
 /// line under the weights times the chance he plays, to 2 decimals. None unless the engine prices
 /// every one: each a night of his team's, from `today` to `REACH_DAYS` on (the backend's
-/// `live_prices` rule). The matchup's what-if prices its players the same way.
+/// `live_prices` rule). A day that isn't his after all (another man starts) is 0, and so is one he
+/// would cost points on. The matchup's what-if prices its players the same way.
 pub(crate) fn game_day_prices(
     sport: Sport,
     nba_id: Option<i64>,
@@ -338,8 +339,8 @@ pub(crate) fn game_day_prices(
         if d < now || day > reach || nights.binary_search(&day).is_err() {
             return None;
         }
-        let n = (x.on)(day);
-        let v = round(n.value * n.chance, 2);
+        // a day with no game of his adds nothing, and so does one that would cost points: he sits it
+        let v = round((x.on)(day).night().map_or(0.0, |n| n.worth()), 2);
         if !v.is_finite() {
             return None;
         }
@@ -350,6 +351,7 @@ pub(crate) fn game_day_prices(
 
 /// His rest-of-season price: expected points per game over every night his team has left from the
 /// fantasy day (the backend's `LivePrice.season.per_game`); None when the engine doesn't price him.
+/// Per game of his team's, so a starting pitcher and a hitter compare as what a roster spot brings in.
 fn season(nba_id: Option<i64>, today: NaiveDate, prices: &Prices) -> Option<f64> {
     let x = prices.player(nba_id)?;
     let left: Vec<NaiveDate> =
@@ -357,13 +359,7 @@ fn season(nba_id: Option<i64>, today: NaiveDate, prices: &Prices) -> Option<f64>
     if left.is_empty() {
         return None;
     }
-    let value: f64 = left
-        .iter()
-        .map(|&d| {
-            let n = (x.on)(d);
-            n.value * n.chance
-        })
-        .sum();
+    let value: f64 = left.iter().map(|&d| (x.on)(d).night().map_or(0.0, |n| n.worth())).sum();
     let per_game = round(round(value.max(0.0), 2) / left.len() as f64, 2);
     per_game.is_finite().then_some(per_game)
 }
@@ -527,7 +523,8 @@ pub fn answer(req: &StreamRequest, source: Option<&dyn Source>) -> Result<Stream
 
 /// His expected points on each of `days` (the backend's `LivePrice.on` before step 7d): his line
 /// under the weights times the chance he plays, to 2 decimals, as `game_day_prices` prices a game.
-/// A day is None when his team doesn't play it, or it is before `today` or past `REACH_DAYS` from it.
+/// A day is None when no game of it is his, or it is before `today` or past `REACH_DAYS` from it. Below
+/// 0 on a day he would cost points, so that nobody starts him.
 /// None when the engine doesn't price him.
 fn nights_on(nba_id: i64, days: &[NaiveDate], today: NaiveDate, prices: &Prices) -> Option<Vec<Option<f64>>> {
     let x = prices.player(Some(nba_id))?;
@@ -540,8 +537,7 @@ fn nights_on(nba_id: i64, days: &[NaiveDate], today: NaiveDate, prices: &Prices)
                 if day < today || reach.is_none_or(|r| day > r) || nights.binary_search(&day).is_err() {
                     return None;
                 }
-                let n = (x.on)(day);
-                let v = round(n.value * n.chance, 2);
+                let v = round((x.on)(day).night()?.expected(), 2);
                 v.is_finite().then_some(v)
             })
             .collect(),
