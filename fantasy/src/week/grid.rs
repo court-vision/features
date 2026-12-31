@@ -197,6 +197,20 @@ impl DayTotal {
         DayTotal { line, left, ..self }
     }
 
+    /// Whether nothing of the day has been played: all of its line is still expected.
+    pub fn is_ahead(&self) -> bool {
+        self.line == self.left.clone().map(StatLine::rounded)
+    }
+
+    /// What the day's box scores have of a stat; None when they don't say.
+    pub fn played(&self, key: &str) -> Option<f64> {
+        if self.is_ahead() && self.line.is_some() {
+            return Some(0.0);
+        }
+        let left = self.left.clone().map(StatLine::rounded).and_then(|left| left.stat(key));
+        Some(self.line.as_ref()?.stat(key)? - left.unwrap_or(0.0))
+    }
+
     /// A day in points, with no line.
     pub fn points(actual: Option<f64>, projected: f64, starts: u32) -> DayTotal {
         let projected = Some(round1(projected));

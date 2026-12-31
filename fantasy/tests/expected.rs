@@ -267,6 +267,77 @@ fn totals_so_far_that_were_not_read_are_never_guessed() {
     assert_eq!(ends(&ahead)["fg_pct"], (0.5, 0.5));
 }
 
+/// The week of `request` on its first day, before a game has begun.
+fn not_begun() -> Value {
+    let mut req = request();
+    req["week"]["today_day"] = json!(0);
+    for (i, day) in req["week"]["week"]["days"].as_array_mut().unwrap().iter_mut().enumerate() {
+        day["day_type"] = json!(if i == 0 { "today" } else { "future" });
+        for side in ["your_team", "opponent_team"] {
+            for entry in day[side]["roster"].as_array_mut().unwrap() {
+                let entry = entry.as_object_mut().unwrap();
+                if i <= TODAY && entry.remove("had_game").is_some() {
+                    entry.retain(|key, _| !BOX_SCORE.contains(&key.as_str()));
+                    entry.insert("has_game".into(), json!(false));
+                }
+            }
+        }
+    }
+    req
+}
+
+#[test]
+fn makes_and_attempts_that_were_not_read_are_the_box_scores() {
+    // Yahoo's totals before a week's first shot: zeros, and nothing behind the rates.
+    let nothing = json!({"totals": {"pts": 0.0, "reb": 0.0, "fg_pct": 0.0, "fg3_pct": 0.0}, "raw": null});
+    let mut first = not_begun();
+    for side in ["your_team", "opponent_team"] {
+        first["week"]["matchup"][side]["categories"] = nothing.clone();
+    }
+    let desk = drawn(&first, Some(&engine()));
+    assert_eq!(ends(&desk)["fg_pct"], (0.5, 0.5));
+    assert_eq!(ends(&desk)["fg3_pct"], (0.4, 0.25));
+    assert_eq!(desk.finish.unwrap().record, Record { wins: 3, losses: 0, ties: 1 });
+    // Later on, Monday's: 10 of 20 and 1 of 4 to each side.
+    let mut later = request();
+    for side in ["your_team", "opponent_team"] {
+        later["week"]["matchup"][side]["categories"]["raw"] = Value::Null;
+    }
+    let desk = drawn(&later, Some(&engine()));
+    assert_eq!(ends(&desk)["fg_pct"], (0.5, 0.5));
+    assert_eq!(ends(&desk)["fg3_pct"], (0.3571, 0.25));
+}
+
+#[test]
+fn a_category_nobody_can_project_is_in_neither_the_record_nor_the_totals() {
+    let with_offensive_rebounds = |mut req: Value| {
+        for (side, so_far) in [("your_team", 30.0), ("opponent_team", 20.0)] {
+            req["week"]["matchup"][side]["categories"]["totals"]["oreb"] = json!(so_far);
+        }
+        let items = req["week"]["matchup"]["category_comparison"]["items"].as_array_mut().unwrap();
+        items.push(json!({"key": "oreb", "label": "OREB", "you": 30.0, "opp": 20.0, "higher_is_better": true, "is_rate": false}));
+        req["desk"]["categories"].as_array_mut().unwrap().push(json!({"key": "oreb"}));
+        drawn(&req, Some(&engine()))
+    };
+    let desk = with_offensive_rebounds(request());
+    assert_eq!(ends(&desk).keys().copied().collect::<Vec<_>>(), ["fg3_pct", "fg_pct", "pts", "reb"]);
+    assert_eq!(desk.finish.unwrap().record, Record { wins: 3, losses: 1, ties: 0 });
+    // With nobody left to play it stands as it is.
+    let mut over = request();
+    for day in over["week"]["week"]["days"].as_array_mut().unwrap() {
+        for side in ["your_team", "opponent_team"] {
+            for entry in day[side]["roster"].as_array_mut().unwrap() {
+                if entry["has_game"] == json!(true) {
+                    entry["has_game"] = json!(false);
+                }
+            }
+        }
+    }
+    let desk = with_offensive_rebounds(over);
+    assert_eq!(ends(&desk)["oreb"], (30.0, 20.0));
+    assert_eq!(desk.finish.unwrap().record, Record { wins: 2, losses: 2, ties: 1 });
+}
+
 #[test]
 fn a_day_nobody_can_project_leaves_no_finish() {
     let mut without_the_wing = engine();
