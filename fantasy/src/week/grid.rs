@@ -426,7 +426,7 @@ fn seat_incoming_best(input: SeatInput) -> HashSet<i64> {
 /// an idle starter's, the moves the day's plan starts him with (`day::off_the_bench`). Returns the players
 /// it moved.
 fn seat_scheduled(input: SeatInput) -> HashSet<i64> {
-    let SeatInput { assign, incoming, roster, day, eligible_of, sport, slots, ir_ids, .. } = input;
+    let SeatInput { assign, incoming, roster, day, eligible_of, sport, slots, ir_ids, locked } = input;
     let table = sport.slots();
     let (fa, left) = (&incoming.player, assign.remove(&incoming.replaces));
     assign.insert(fa.id, table.bench());
@@ -455,7 +455,7 @@ fn seat_scheduled(input: SeatInput) -> HashSet<i64> {
             slot_id: assign.get(&p.id).copied().unwrap_or(off),
             eligible_slot_ids: eligible_of(p),
             has_game: game.is_some(),
-            locked: false,
+            locked: locked.contains(&p.id),
             injured: false,
             game_note: None,
             status: None,

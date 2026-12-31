@@ -4,6 +4,8 @@
 
 mod answers;
 
+use std::collections::BTreeMap;
+
 use chrono::NaiveDate;
 use fantasy::day::{self, DayPlayer, DayRequest, ReactionAsk, Rules, Statuses};
 use fantasy::desk::choices::{Act, AddPick, Choices};
@@ -202,6 +204,38 @@ fn the_backend_seats_him_as_the_desk_says() {
         *(if started { &mut starts } else { &mut stays }) += 1;
     }
     assert!(starts > 50 && stays > 10, "{starts} started, {stays} left on the bench");
+}
+
+/// The desk can still be open on the day a pickup was scheduled for.
+#[test]
+fn on_the_day_itself_nobody_whose_game_has_started_moves_for_him() {
+    let slots = |case: &Case, facts: &Facts, today: usize, add: Option<AddPick>| -> BTreeMap<i64, i64> {
+        let desk = DeskFacts { free_agents: case.pool.clone(), ..case.desk.clone() };
+        let act = add.map(|pick| Act::Add { pick: Some(pick) });
+        let seen = view(&DeskRequest { week: facts.clone(), desk, act, ..Default::default() });
+        let lineups = seen.expect("an answer").grid.lineups;
+        let seats = lineups.slots.iter().zip(&lineups.seats[today]);
+        seats.filter_map(|(row, seat)| Some((seat.as_ref()?.player_id, row.slot_id))).collect()
+    };
+    let mut held = 0;
+    for case in &cases() {
+        let Some(today) = Desk::new(&case.facts, &case.desk, Choices::default()).source.today_index else { continue };
+        let before = slots(case, &case.facts, today, None);
+        for (fa, &drop) in case.pool.iter().flat_map(|fa| before.keys().step_by(4).map(move |id| (fa, id))) {
+            let pick = AddPick { player: fa.player_id, drop: Some(drop), from: Some(today), ..AddPick::default() };
+            let after = slots(case, &case.facts, today, Some(pick));
+            let moved = |now: &BTreeMap<i64, i64>, id: &i64| *id != drop && now.get(id) != before.get(id);
+            let Some(&id) = before.keys().find(|id| moved(&after, id)) else { continue };
+            // The same day once his game has started.
+            let mut facts = case.facts.clone();
+            let Some(board) = facts.boards.as_mut().and_then(|b| b.get_mut(today)?.as_mut()) else { continue };
+            board.players.iter_mut().filter(|p| p.player_id == id).for_each(|p| p.locked = true);
+            let now = slots(case, &facts, today, Some(pick));
+            assert!(!moved(&now, &id), "{id} is in a game");
+            held += 1;
+        }
+    }
+    assert!(held > 20, "{held}");
 }
 
 #[test]

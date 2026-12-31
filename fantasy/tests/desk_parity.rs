@@ -86,9 +86,19 @@ fn the_desk_matches_the_browsers() {
             answers::diff("", &want, &got, &mut out);
             // From a scheduled pickup's day the browser drew the best lineup around him, and here the others
             // stay where they are set (`tests/scheduled_start.rs`).
-            let theirs = [".grid.lineups.seats[", ".matchup.days["];
-            let day = |at: &str| theirs.iter().find_map(|t| at.strip_prefix(t)?.split(']').next()?.parse().ok());
-            out.retain(|at| !day(at).is_some_and(|d: usize| joins.is_some_and(|j| d >= j)));
+            let seats = |at: &str| -> Option<usize> {
+                if let Some(spot) = at.strip_prefix(".grid.lineups.seats[") {
+                    return spot.split(']').next()?.parse().ok();
+                }
+                let (day, what) = at.strip_prefix(".matchup.days[")?.split_once(']')?;
+                let yours = [".you", ".bars"].iter().any(|k| what.starts_with(k))
+                    || what
+                        .strip_prefix(".rows[")
+                        .and_then(|r| r.split_once(']'))
+                        .is_some_and(|(_, of)| [".you", ".edge"].iter().any(|k| of.starts_with(k)));
+                day.parse().ok().filter(|_| yours)
+            };
+            out.retain(|at| !seats(at).is_some_and(|d| joins.is_some_and(|j| d >= j)));
             out
         }),
     );

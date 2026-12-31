@@ -42,15 +42,22 @@ fn the_macros_match_the_panes() {
             let mut req = MacroRequest { week: c.facts, desk: c.desk, pool: c.pool, ask: c.asks[0].ask.clone() };
             let mut out = Vec::new();
             for a in c.asks {
-                // Free agents for a later day: each is weighed as his scheduled pickup starts him, where the
-                // pane drew the day's best lineup around him (`tests/scheduled_start.rs`).
-                if a.ask.name == MacroName::Fa && a.ask.day.is_some_and(|d| ahead[d]) {
-                    continue;
-                }
                 let at = format!("{:?} on {:?}", a.ask.name, a.ask.day);
+                let scheduled = a.ask.name == MacroName::Fa && a.ask.day.is_some_and(|d| ahead[d]);
                 req.ask = a.ask;
-                let got = serde_json::to_value(answer(&req).expect("an answer")).expect("json");
-                answers::diff(&at, &a.answer, &got, &mut out);
+                let mut got = serde_json::to_value(answer(&req).expect("an answer")).expect("json");
+                let mut want = a.answer;
+                // Free agents for a later day: each is weighed as his scheduled pickup starts him, where the
+                // pane drew the day's best lineup around him (`tests/scheduled_start.rs`). So who they are
+                // and in what order differs, and how many they are and the rest of the answer doesn't.
+                if scheduled {
+                    for said in [&mut want, &mut got] {
+                        if let Some(picks) = said.get_mut("picks") {
+                            *picks = picks.as_array().map(Vec::len).into();
+                        }
+                    }
+                }
+                answers::diff(&at, &want, &got, &mut out);
             }
             out
         }),
