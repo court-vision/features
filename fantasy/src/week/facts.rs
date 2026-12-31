@@ -207,6 +207,8 @@ pub struct LiveStats {
     pub game_status: i64,
     pub period: Option<i64>,
     pub game_clock: Option<String>,
+    /// On the court when his game was last read.
+    pub on_court: bool,
 }
 
 /// The matchup's categories, side against side.
