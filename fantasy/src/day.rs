@@ -815,6 +815,26 @@ fn plan_reaction(players: &[P], b: &Board, trigger_id: i64) -> Plan {
     Plan { moves, unfilled: Vec::new(), summary }
 }
 
+/// Where everybody goes for `him`, on the bench of a day still ahead, to start: each player moved and his new
+/// slot, or nobody when the day's fill leaves him there. It is the reaction the backend asks for once a pickup
+/// scheduled ahead is made (`ScheduledPickupService._start_for_idle`), when no injury tag counts yet, on the
+/// values the players come with.
+pub(crate) fn off_the_bench(sport: Sport, slots: &[(i64, i64)], players: &[DayPlayer], him: i64) -> Vec<(i64, i64)> {
+    let (table, none) = (sport.slots(), BTreeSet::new);
+    let v = Vocab {
+        active: slots.iter().map(|(slot, _)| *slot).collect(),
+        bench: table.bench(),
+        ir: table.ir(),
+        out: none(),
+        ir_statuses: none(),
+        doubtful: none(),
+    };
+    let counts = slots.iter().copied().collect();
+    let board: Vec<P> = players.iter().map(|p| on_board(p, sport, None, &v)).collect();
+    let moves = plan_reaction(&board, &Board::new(&v, &counts), him).moves;
+    moves.into_iter().map(|m| (m.player_id, m.to_slot_id)).collect()
+}
+
 /// Who the fill counts on today: a game and tier A, in the slots he counts in or the other kind's.
 fn plays_today(players: &[P], v: &Vocab) -> BTreeSet<i64> {
     let plays = |p: &P| p.health(v) == TIER_A;

@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use sport::Sport;
 
 use crate::week::board::LineupState;
-use crate::week::grid::{round1, CellState, DayTotal, Finish, Incoming, SeatGroup, WeekGrid};
+use crate::week::grid::{round1, CellState, DayTotal, Finish, Incoming, SeatGroup, Takes, WeekGrid};
 use crate::week::source::{
     is_out_status, slots_from_positions, DayGame, DayKind, GameStatus, SourcePlayer, WeekDay, WeekSource,
 };
@@ -193,8 +193,8 @@ fn falling(a: f64, b: f64) -> Ordering {
 }
 
 /// The free agent previewed in a roster player's place (none: into an open spot).
-pub fn incoming(player: SourcePlayer, drop: Option<i64>, from: Option<usize>) -> Incoming {
-    Incoming { player, replaces: drop.unwrap_or(NOBODY), from, until: None }
+pub fn incoming(player: SourcePlayer, drop: Option<i64>, from: Option<usize>, takes: Takes) -> Incoming {
+    Incoming { player, replaces: drop.unwrap_or(NOBODY), from, until: None, takes }
 }
 
 /// The grid's `replaces` for an add that drops nobody: no player has this id.
