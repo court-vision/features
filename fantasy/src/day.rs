@@ -981,7 +981,8 @@ fn with_room(starts: &[(Start, BTreeSet<i64>)], room: &BTreeMap<i64, i64>) -> Ve
     let fits: Vec<Vec<usize>> =
         starts.iter().map(|(_, slots)| (0..seats.len()).filter(|&j| slots.contains(&seats[j])).collect()).collect();
     let mut order: Vec<usize> = (0..starts.len()).collect();
-    order.sort_by(|&a, &b| starts[b].0.worth().total_cmp(&starts[a].0.worth()));
+    // by the chance they happen too: a spot is taken whether his start is made or not
+    order.sort_by(|&a, &b| starts[b].0.value.total_cmp(&starts[a].0.value));
     let mut owner = vec![None; seats.len()];
     let mut out = vec![false; starts.len()];
     for i in order {

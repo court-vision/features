@@ -744,14 +744,18 @@ fn most_from(days: &[Vec<f64>], left: i64, spots: usize) -> f64 {
     (0..=first.len().min(spots)).map(of).fold(0.0, f64::max)
 }
 
-#[test]
-fn todays_starters_are_the_best_of_every_lineup_there_is() {
-    // a small generator, so the case is the same on every run
+/// A small generator of numbers below `n`, the same ones on every run.
+fn numbers() -> impl FnMut(u64) -> u64 {
     let mut seed = 11u64;
-    let mut draw = |n: u64| {
+    move |n| {
         seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
         (seed >> 33) % n
-    };
+    }
+}
+
+#[test]
+fn todays_starters_are_the_best_of_every_lineup_there_is() {
+    let mut draw = numbers();
     for _ in 0..500 {
         let (left, spots) = (draw(4) as i64, 1 + draw(3) as usize);
         // up to six pitchers, each with a start today, one on a later day, both or neither
@@ -782,6 +786,37 @@ fn todays_starters_are_the_best_of_every_lineup_there_is() {
         let points = if left > 0 { made.iter().sum::<f64>() } else { 0.0 };
         let got = points + most_from(&days[1..], left - made.len() as i64, spots);
         assert_eq!(got, most_from(&days, left, spots), "{left} left, {spots} spots, {days:?}: {made:?}");
+    }
+}
+
+#[test]
+fn a_spot_goes_to_the_start_expected_to_add_the_most() {
+    let ask = |chances: &[(f64, f64)], spots: i64| {
+        let likely =
+            |(id, &(value, chance))| (id as i64, vec![(0, ByKind::default().and(PITCHER, game(value, chance)))]);
+        // and one on a later day, worth next to nothing, so that there are more starts than count
+        let staff: Vec<_> = chances.iter().enumerate().map(likely).chain([(99, vec![(3, arm(0.001))])]).collect();
+        let players: Vec<(i64, i64, &[i64], bool)> =
+            staff.iter().map(|(id, _)| (*id, BE, &[P, SP][..], true)).collect();
+        let mut req = board(&players, json!({"13": spots, "16": 9}));
+        req.limit = ahead(11.0);
+        let plan = fill(&engine(staff), &req);
+        plan.moves.iter().map(|m| m.player_id as usize).collect::<Vec<_>>()
+    };
+    // one start left and one spot: 22 points that most likely won't come, or 20 that most likely will
+    assert_eq!(ask(&[(22.0, 0.11), (20.0, 0.72)], 1), [1]);
+
+    // all of today's count, so the best are those expected to add the most
+    let mut draw = numbers();
+    for _ in 0..200 {
+        let chances: Vec<(f64, f64)> =
+            (0..2 + draw(5)).map(|_| (1.0 + draw(30) as f64, (1 + draw(10)) as f64 / 10.0)).collect();
+        let spots = 1 + draw(3) as usize;
+        let mut adds: Vec<f64> = chances.iter().map(|(value, chance)| value * chance).collect();
+        let got: f64 = ask(&chances, spots as i64).iter().map(|&i| adds[i]).sum();
+        adds.sort_by(|a, b| b.total_cmp(a));
+        let best: f64 = adds.iter().take(spots).sum();
+        assert!((got - best).abs() < 1e-9, "{spots} spots, {chances:?}: {got} of {best}");
     }
 }
 
