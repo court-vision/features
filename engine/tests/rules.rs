@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 use chrono::{Duration, NaiveDate};
 use indexmap::IndexMap;
 
-use engine::coefficients::{bundled, Coefficients, Returning, SecondNights, Words};
+use engine::coefficients::{bundled, Coefficients, ListedReturns, Returning, SecondNights, Words};
 use engine::model::{
     build_morning, minutes_for, outlooks, play_chances, play_lean, project, role_of, Availability, BenchShare, BoxLine,
     GameAhead, Line, Morning, PlayerState, Positions, Prior, Projection, AST, BUCKETS, HORIZON, MAX_MINUTES, PTS, REB,
@@ -301,6 +301,26 @@ fn a_return_date_replaces_the_curve_while_it_can_be_believed() {
     // a season written off is no games, whatever the date
     let gone = Availability { out_for_season: true, return_date: Some(day(12)), ..Default::default() };
     all_near(&of(0, true, 1.0, Some(gone)), &[0.0; 6]);
+}
+
+#[test]
+fn the_day_on_espns_list_is_believed_as_far_as_such_days_have_held() {
+    let c = Coefficients {
+        listed_returns: ListedReturns { before: 0.2, before_days: 2.0, short: 0.5, short_days: 2.0 },
+        ..coeffs()
+    };
+    let of = |known: Availability| {
+        let (share, as_of) = (BenchShare::FULL, Some(day(9)));
+        play_chances(4, false, &days(10, 6), 1.0, &c, Some(&known), as_of, None, None, share, &[], 1.0)
+    };
+    let listed = Availability { out_next: true, return_date: Some(day(16)), listed: true, ..Default::default() };
+    // the game he is ruled out of; four days before and two before; then the day itself, two after and four after
+    all_near(&of(listed.clone()), &[0.0, 0.8 * 0.05, 0.8 * 0.1, 0.8 * 0.5, 0.8 * 0.75, 0.8 * 0.875]);
+    // a note's day is taken at its word
+    all_near(&of(Availability { listed: false, ..listed.clone() }), &[0.0, 0.0, 0.0, 0.8, 0.8, 0.8]);
+    // the day a season is written off to, next October: as good as none
+    let gone = of(Availability { return_date: Some(day(300)), ..listed });
+    assert!(gone.iter().all(|chance| *chance < 1e-9), "{gone:?}");
 }
 
 #[test]

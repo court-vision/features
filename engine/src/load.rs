@@ -406,14 +406,13 @@ pub struct FeedVerdict {
     pub settled: bool,
     pub decided_by: Option<String>,
     pub reason: Option<String>,
-    pub expected_return: Option<NaiveDate>,
 }
 
 /// Every verdict since the earliest last game a team can have had, by player and date.
 async fn feed_verdicts(client: &Client, as_of: NaiveDate) -> Result<Vec<FeedVerdict>, LoadError> {
     let rows = client
         .query(
-            "SELECT player_id::int8, game_date, verdict, final, decided_by, reason, expected_return \
+            "SELECT player_id::int8, game_date, verdict, final, decided_by, reason \
              FROM nba.player_availability WHERE game_date >= $1 ORDER BY player_id, game_date",
             &[&(as_of - Duration::days(LAST_GAME_WITHIN_DAYS))],
         )
@@ -428,7 +427,6 @@ async fn feed_verdicts(client: &Client, as_of: NaiveDate) -> Result<Vec<FeedVerd
             settled: r.get(3),
             decided_by: r.get(4),
             reason: r.get(5),
-            expected_return: r.get(6),
         })
         .collect())
 }
@@ -446,10 +444,48 @@ async fn filed_for(client: &Client, as_of: NaiveDate) -> Result<Vec<(NaiveDate, 
     Ok(rows.iter().map(|r| (r.get(0), r.get(1))).collect())
 }
 
+/// The newest word of ESPN's injury list on a player: whether it has him out, and when it expects him back.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OnList {
+    pub player_id: i64,
+    /// When it was read, Eastern time.
+    pub read: NaiveDateTime,
+    pub out: bool,
+    pub back: Option<NaiveDate>,
+}
+
+/// ESPN's injury list as it was last read. The log starts the list again on every date, and holds an
+/// `available` for a player it stopped naming.
+async fn espn_list(client: &Client, as_of: NaiveDate) -> Result<Vec<OnList>, LoadError> {
+    let rows = client
+        .query(
+            "SELECT DISTINCT ON (player_id) player_id::int8, observed_at AT TIME ZONE 'UTC', status = 'out', \
+             expected_return FROM nba.availability_reports \
+             WHERE game_date BETWEEN $1 AND $2 AND source = 'espn_injuries' \
+             ORDER BY player_id, observed_at DESC, id DESC",
+            &[&(as_of - Duration::days(VERDICT_FRESH_DAYS)), &as_of],
+        )
+        .await
+        .map_err(db)?;
+    Ok(rows
+        .iter()
+        .map(|r| OnList { player_id: r.get(0), read: eastern(r.get(1)), out: r.get(2), back: r.get(3) })
+        .collect())
+}
+
+/// The day ESPN's list expects each player back who is out on it. The day beside any softer status is left
+/// out (the curve does better than that one), and so is what the list said before his last game tipped.
+pub fn listed_back(list: &[OnList], last_played: &HashMap<i64, NaiveDateTime>) -> HashMap<i64, NaiveDate> {
+    list.iter()
+        .filter(|on| on.out && last_played.get(&on.player_id).is_none_or(|tip| on.read > *tip))
+        .filter_map(|on| Some((on.player_id, on.back?)))
+        .collect()
+}
+
 /// The availability feed as a morning reads it (`read_feed`).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Feed {
-    /// Ruled out of his team's next game, and his expected return.
+    /// Ruled out of his team's next game, and the day ESPN's list expects him back.
     pub out: HashMap<i64, Option<NaiveDate>>,
     pub statuses: HashMap<i64, Status>,
     pub words: HashMap<i64, Word>,
@@ -460,17 +496,23 @@ pub struct Feed {
 /// A verdict on his team's last game, or on any the box score has settled, is spent: it says whether
 /// he was listed for that game (`LISTED`; not one his coach left out) and nothing of the next. The
 /// newest one after it, up to his team's next game and no older than two days, speaks for the next:
-/// "out" rules him out of it, with its expected return when that is still to come; any other status
-/// sets its chance for his role (`StatusTable::chance`). ESPN fantasy's OUT for a player who was
-/// already out of the last game is that game's, still standing, and is not heard. A verdict on a
-/// later game sets that game's chance alone: 0 for "out".
+/// "out" rules him out of it; any other status sets its chance for his role (`StatusTable::chance`).
+/// ESPN fantasy's OUT for a player who was already out of the last game is that game's, still standing,
+/// and is not heard. A verdict on a later game sets that game's chance alone: 0 for "out".
+///
+/// Whoever ruled him out, the day he is expected back is ESPN's (`listed`, `listed_back`), while it is still
+/// to come: the NBA's report and the box score, which decide most verdicts, give none. Where no verdict has
+/// come for his team's next game yet, ESPN's day rules him out of it when it is a later one: of the 1,782 times
+/// it was this season (Nov 4 to Dec 28), he played in 1 of 70.
 ///
 /// Every player on a team the feed followed through its last game, or that has filed for its next
 /// (`filed`), also gets a `Word`.
+#[allow(clippy::too_many_arguments)]
 pub fn read_feed(
     as_of: NaiveDate,
     verdicts: &[FeedVerdict],
     filed: &[(NaiveDate, i64)],
+    listed: &HashMap<i64, NaiveDate>,
     lines: &[BoxLine],
     teams: &IndexMap<i64, String>,
     ahead: &HashMap<String, Vec<NaiveDate>>,
@@ -530,12 +572,16 @@ pub fn read_feed(
         // the day his verdicts and his role are read on: tomorrow, once his team's game of the day is over
         let day = if last_day == Some(as_of) { as_of + Duration::days(1) } else { as_of };
         let regular = is_regular(minutes.get(&pid).map_or(&[][..], Vec::as_slice), day);
+        let back = listed.get(&pid).copied().filter(|back| *back >= day);
         let mut status: Status = Vec::new();
         match now {
             Some(v) if v.verdict == "out" => {
-                feed.out.insert(pid, v.expected_return.filter(|back| *back >= day));
+                feed.out.insert(pid, back);
             }
             Some(v) => status.push((v.day, table.chance(&v.verdict, regular))),
+            None if back.is_some_and(|back| back > next_day) => {
+                feed.out.insert(pid, back);
+            }
             None => {}
         }
         status.extend(
@@ -556,9 +602,9 @@ pub fn read_feed(
 }
 
 /// What the availability feed and the curated preseason notes say of a player's absence beyond the
-/// box scores: `out` is who the feed rules out of his team's next game, with his return date while
-/// that is still to come (`Feed::out`), and a preseason adjustment adds a return date the feed does
-/// not give, or a season of no games.
+/// box scores: `out` is who the feed rules out of his team's next game, with the day ESPN's list expects
+/// him back while that is still to come (`Feed::out`), and a preseason adjustment adds a return date the
+/// feed does not give, or a season of no games.
 async fn known_absences(
     client: &Client,
     season: &str,
@@ -568,7 +614,10 @@ async fn known_absences(
 ) -> Result<HashMap<i64, Availability>, LoadError> {
     let mut known: HashMap<i64, Availability> = out
         .iter()
-        .map(|(pid, back)| (*pid, Availability { out_next: true, return_date: *back, ..Default::default() }))
+        .map(|(pid, back)| {
+            let listed = back.is_some();
+            (*pid, Availability { out_next: true, return_date: *back, listed, ..Default::default() })
+        })
         .collect();
     for adj in active_for(client, season, SCOPE_PRESEASON).await? {
         let pid = adj.player_id;
@@ -583,6 +632,7 @@ async fn known_absences(
             Availability {
                 out_next: have.as_ref().is_some_and(|h| h.out_next),
                 return_date: have.as_ref().and_then(|h| h.return_date).or(back),
+                listed: have.as_ref().is_some_and(|h| h.listed),
                 out_for_season: gone,
                 out_now: false,
             },
@@ -816,7 +866,8 @@ pub async fn load_inputs(
     let (mut games, cup_final) = season_games(client, season).await?;
     let ahead = ahead_of(&games, as_of);
     let (verdicts, filed) = (feed_verdicts(client, as_of).await?, filed_for(client, as_of).await?);
-    let feed = read_feed(as_of, &verdicts, &filed, &lines, &teams, &ahead, &table);
+    let listed = listed_back(&espn_list(client, as_of).await?, &last_played);
+    let feed = read_feed(as_of, &verdicts, &filed, &listed, &lines, &teams, &ahead, &table);
     let known = known_absences(client, season, as_of, &played, &feed.out).await?;
     let ages = player_ages(client, season).await?;
     let positions = player_positions(client).await?;
@@ -956,7 +1007,7 @@ mod tests {
 
     fn read(as_of: &str, verdicts: &[FeedVerdict], filed: &[(NaiveDate, i64)], table: &StatusTable) -> Feed {
         let (lines, teams, ahead) = morning(as_of);
-        read_feed(ymd(as_of), verdicts, filed, &lines, &teams, &ahead, table)
+        read_feed(ymd(as_of), verdicts, filed, &HashMap::new(), &lines, &teams, &ahead, table)
     }
 
     #[test]
@@ -984,24 +1035,68 @@ mod tests {
 
     #[test]
     fn an_out_counts_for_the_game_it_is_about_alone() {
-        let back = |day: &str| Some(ymd(day));
         let verdicts = [
             // out of the last game, by the box score or still by the report: nothing of the next
             settled(3, "2026-12-10", "out", "INACTIVE_INJURY"),
-            FeedVerdict { expected_return: back("2026-12-16"), ..verdict(4, "2026-12-10", "out") },
-            // out of tonight's, with a return still to come and with one that has passed
-            FeedVerdict { expected_return: back("2026-12-16"), ..verdict(5, "2026-12-12", "out") },
-            FeedVerdict { expected_return: back("2026-12-11"), ..verdict(6, "2026-12-12", "out") },
+            verdict(4, "2026-12-10", "out"),
+            // out of tonight's
+            verdict(5, "2026-12-12", "out"),
             // out of tomorrow's: that game's chance and no other's
             verdict(7, "2026-12-13", "out"),
         ];
         let feed = read("2026-12-12", &verdicts, &[], &table());
-        assert_eq!(feed.out, HashMap::from([(5, back("2026-12-16")), (6, None)]));
+        assert_eq!(feed.out, HashMap::from([(5, None)]));
         assert_eq!(feed.statuses, HashMap::from([(7, vec![(ymd("2026-12-13"), Some(0.0))])]));
         assert!(feed.words[&3].was_out && feed.words[&4].was_out && !feed.words[&5].was_out);
         // a verdict written the day before, on a day with no game, is tonight's; one three days old no one's
         let old = [verdict(3, "2026-12-11", "out"), verdict(4, "2026-12-09", "out")];
         assert_eq!(read("2026-12-12", &old, &[], &table()).out, HashMap::from([(3, None)]));
+    }
+
+    #[test]
+    fn espns_day_goes_with_an_out_whoever_said_it_and_rules_out_the_games_nobody_spoke_of() {
+        let (lines, teams, ahead) = morning("2026-12-12");
+        let verdicts = [
+            // the league's report, which gives no day: ESPN's is still to come for one and has passed for the other
+            verdict(3, "2026-12-12", "out"),
+            verdict(4, "2026-12-12", "out"),
+            // named for tonight, whatever ESPN's list still says
+            verdict(5, "2026-12-12", "questionable"),
+            verdict(6, "2026-12-12", "available"),
+            // the last game's, and nothing yet of tonight's
+            settled(7, "2026-12-10", "out", "INACTIVE_INJURY"),
+            settled(8, "2026-12-10", "out", "INACTIVE_INJURY"),
+        ];
+        let days = [
+            (3, "2027-03-02"),
+            (4, "2026-12-11"),
+            (5, "2026-12-20"),
+            (6, "2026-12-20"),
+            (7, "2026-12-13"),
+            (8, "2026-12-12"),
+        ];
+        let listed = days.map(|(pid, day)| (pid, ymd(day))).into();
+        let feed = read_feed(ymd("2026-12-12"), &verdicts, &[], &listed, &lines, &teams, &ahead, &table());
+        let back = |day: &str| Some(ymd(day));
+        // 8 is expected back tonight, which leaves tonight open
+        assert_eq!(feed.out, HashMap::from([(3, back("2027-03-02")), (4, None), (7, back("2026-12-13"))]));
+        assert_eq!(feed.statuses.keys().collect::<Vec<_>>(), [&5]);
+    }
+
+    #[test]
+    fn espns_day_counts_for_a_player_it_has_out_and_only_since_he_last_played() {
+        let at = |day: &str, hour| ymd(day).and_hms_opt(hour, 0, 0).unwrap();
+        let on = |player_id, read, out| OnList { player_id, read, out, back: Some(ymd("2027-01-09")) };
+        let list = [
+            on(1, at("2026-12-11", 6), true),
+            on(2, at("2026-12-10", 15), true), // and then he played
+            on(3, at("2026-12-11", 6), false), // day to day, or off the list
+            on(4, at("2026-12-11", 6), true),  // no game yet this season
+            OnList { back: None, ..on(5, at("2026-12-11", 6), true) },
+        ];
+        let tips = HashMap::from([(1, at("2026-12-10", 19)), (2, at("2026-12-10", 19)), (3, at("2026-12-10", 19))]);
+        let day = ymd("2027-01-09");
+        assert_eq!(listed_back(&list, &tips), HashMap::from([(1, day), (4, day)]));
     }
 
     #[test]
@@ -1052,7 +1147,9 @@ mod tests {
             verdict(4, "2026-12-13", "out"),
             verdict(5, "2026-12-13", "questionable"),
         ];
-        let read = |lines: &[BoxLine]| read_feed(ymd("2026-12-12"), &today, &[], lines, &teams, &ahead, &table());
+        let listed = HashMap::new();
+        let read =
+            |lines: &[BoxLine]| read_feed(ymd("2026-12-12"), &today, &[], &listed, lines, &teams, &ahead, &table());
         let before = read(&lines);
         assert_eq!(before.out, HashMap::from([(3, None), (4, None)]));
         assert_eq!(before.statuses[&4], vec![(ymd("2026-12-13"), Some(0.0))]);

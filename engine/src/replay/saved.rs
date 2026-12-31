@@ -39,6 +39,9 @@ type WordRow = (i64, bool, bool, bool);
 struct SavedAvailability {
     out_next: bool,
     return_date: Option<NaiveDate>,
+    /// Left out where it is not so, and by a morning from before it: ESPN's day was taken at its word then.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    listed: bool,
     out_for_season: bool,
     out_now: bool,
 }
@@ -161,6 +164,7 @@ impl Saved {
             known: sorted(&i.known, |a| SavedAvailability {
                 out_next: a.out_next,
                 return_date: a.return_date,
+                listed: a.listed,
                 out_for_season: a.out_for_season,
                 out_now: a.out_now,
             }),
@@ -223,6 +227,7 @@ impl Saved {
                     let a = Availability {
                         out_next: a.out_next,
                         return_date: a.return_date,
+                        listed: a.listed,
                         out_for_season: a.out_for_season,
                         out_now: a.out_now,
                     };
