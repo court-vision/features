@@ -1,6 +1,8 @@
 use std::net::SocketAddr;
+use std::sync::Arc;
 
 use socket2::{Domain, Socket, Type};
+use sport::pricing::{self, Model, Pricing};
 use tokio::sync::watch;
 use tracing_subscriber::EnvFilter;
 
@@ -23,10 +25,11 @@ async fn main() {
         service: "features",
         url: std::env::var("METRICS_URL").ok(),
         token: std::env::var("METRICS_TOKEN").ok(),
-        measures: &[&engine::service::BUILDS, &football::service::BUILDS],
+        measures: &[&engine::service::BUILDS, &football::service::BUILDS, &baseball::service::BUILDS],
     });
     config.engine = start_engine();
-    config.football = start_football();
+    config.football = start_pricing(football::service::Model::bundled());
+    config.baseball = start_pricing(baseball::service::Model::bundled());
     let app = optimizer::server::router(config);
     // The api's port, and Railway's PORT too when it injects another: its healthcheck calls that one.
     let mut ports = vec![API_PORT];
@@ -63,7 +66,7 @@ async fn main() {
 /// morning on start, then rebuilds when gofer calls `POST /v1/rerun`; it reads the analyst's
 /// notes unless `ENGINE_ANALYST_LIVE` is `false`, as the data platform does while its analyst is
 /// live.
-fn start_engine() -> Option<std::sync::Arc<engine::service::Engine>> {
+fn start_engine() -> Option<Arc<engine::service::Engine>> {
     let Some(database_url) = std::env::var("DATABASE_URL").ok().filter(|u| !u.is_empty()) else {
         tracing::warn!(event = "engine_off", "DATABASE_URL is not set: the pricing engine does not run");
         return None;
@@ -83,23 +86,24 @@ fn start_engine() -> Option<std::sync::Arc<engine::service::Engine>> {
         today: None,
     };
     tracing::info!(event = "engine_on", analyst_live, coefficients = %own.read.version);
-    let engine = std::sync::Arc::new(engine::service::Engine::reading(own, settings));
+    let engine = Arc::new(engine::service::Engine::reading(own, settings));
     tokio::spawn(engine::service::run(engine.clone()));
     Some(engine)
 }
 
-/// Football's prices, from the same database: built on start, then again when gofer calls `POST /v1/rerun` with
+/// Another sport's prices, from the same database: built on start, then again when gofer calls `POST /v1/rerun` with
 /// the sport.
-fn start_football() -> Option<std::sync::Arc<football::service::Pricing>> {
+fn start_pricing<M: Model>(model: Result<M, String>) -> Option<Arc<Pricing<M>>> {
     let database_url = std::env::var("DATABASE_URL").ok().filter(|u| !u.is_empty())?;
-    match football::service::Pricing::new(database_url) {
-        Ok(pricing) => {
-            let pricing = std::sync::Arc::new(pricing);
-            tokio::spawn(football::service::start(pricing.clone()));
+    match model {
+        Ok(model) => {
+            let pricing = Arc::new(Pricing::new(model, database_url));
+            tokio::spawn(pricing::start(pricing.clone()));
             Some(pricing)
         }
         Err(e) => {
-            tracing::error!(event = "football_off", error = %e, "the bundled coefficients do not load");
+            let sport = M::SPORT.key();
+            tracing::error!(event = "prices_off", sport, error = %e, "the bundled coefficients do not load");
             None
         }
     }

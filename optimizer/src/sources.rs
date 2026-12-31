@@ -6,6 +6,7 @@
 
 use std::sync::Arc;
 
+use baseball::Baseball;
 use basketball::Basketball;
 use engine::contract;
 use fantasy::day::DayRequest;
@@ -13,6 +14,7 @@ use fantasy::matchup::MatchupRequest;
 use fantasy::request::LeagueRequest;
 use fantasy::stream::{SeasonRequest, StreamRequest};
 use football::Football;
+use sport::pricing::{self, Built, Pricing};
 use sport::{Source, Sport};
 
 use crate::answer::EngineState;
@@ -22,7 +24,8 @@ use crate::server::Config;
 #[derive(Clone)]
 pub enum Model {
     Nba(Arc<contract::State>),
-    Nfl(Arc<football::state::State>),
+    Nfl(Arc<football::service::State>),
+    Mlb(Arc<baseball::service::State>),
 }
 
 impl Model {
@@ -36,14 +39,8 @@ impl Model {
                     format!("the engine has no state: {why}")
                 })
             }
-            Sport::Nfl => {
-                let football = config.football.as_ref().ok_or("football is off: no DATABASE_URL on this service")?;
-                football.current().map(Model::Nfl).ok_or_else(|| {
-                    let why = football.problem().unwrap_or_else(|| "no state built yet".into());
-                    format!("football has no prices: {why}")
-                })
-            }
-            Sport::Mlb => Err("baseball has no prices yet".into()),
+            Sport::Nfl => newest(config.football.as_deref(), "football").map(Model::Nfl),
+            Sport::Mlb => newest(config.baseball.as_deref(), "baseball").map(Model::Mlb),
         }
     }
 
@@ -51,6 +48,7 @@ impl Model {
         match self {
             Model::Nba(state) => Box::new(Basketball { state }),
             Model::Nfl(state) => Box::new(Football { state }),
+            Model::Mlb(state) => Box::new(Baseball { state }),
         }
     }
 
@@ -58,14 +56,22 @@ impl Model {
     pub fn state(&self) -> EngineState {
         match self {
             Model::Nba(state) => EngineState::from(&**state),
-            Model::Nfl(state) => EngineState {
-                version: state.version,
-                as_of: state.built.as_of,
-                built_at: state.built_at,
-                stored_run: None,
-            },
+            Model::Nfl(state) => of(state),
+            Model::Mlb(state) => of(state),
         }
     }
+}
+
+fn newest<M: pricing::Model>(prices: Option<&Pricing<M>>, name: &str) -> Result<Arc<pricing::State<M>>, String> {
+    let prices = prices.ok_or_else(|| format!("{name} is off: no DATABASE_URL on this service"))?;
+    prices.current().ok_or_else(|| {
+        let why = prices.problem().unwrap_or_else(|| "no state built yet".into());
+        format!("{name} has no prices: {why}")
+    })
+}
+
+fn of<M: pricing::Model>(state: &pricing::State<M>) -> EngineState {
+    EngineState { version: state.version, as_of: state.built.as_of(), built_at: state.built_at, stored_run: None }
 }
 
 /// A question about one league.

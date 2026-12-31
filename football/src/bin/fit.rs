@@ -15,6 +15,6 @@ fn main() -> Result<(), String> {
     let c = football::fit::fit(&facts, 2023, version.clone());
     println!("{}", serde_json::to_string_pretty(&c.backtest).map_err(|e| e.to_string())?);
     let out = Path::new(env!("CARGO_MANIFEST_DIR")).join("coefficients/football.json");
-    let text = serde_json::to_string_pretty(&football::coefficients::rounded(&c)).map_err(|e| e.to_string())?;
+    let text = serde_json::to_string_pretty(&sport::linear::rounded(&c)).map_err(|e| e.to_string())?;
     std::fs::write(&out, text + "\n").map_err(|e| e.to_string())
 }

@@ -108,6 +108,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ac07cdecf99051d9a5238b80f35af32cdeba5b336e55d957b318b50137e18da5"
 
 [[package]]
+name = "baseball"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "chrono-tz",
+ "metrics_client",
+ "serde",
+ "serde_json",
+ "sport",
+ "tokio-postgres",
+]
+
+[[package]]
 name = "basketball"
 version = "0.1.0"
 dependencies = [
@@ -406,14 +419,11 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "chrono-tz",
- "flate2",
  "metrics_client",
  "serde",
  "serde_json",
  "sport",
- "tokio",
  "tokio-postgres",
- "tracing",
 ]
 
 [[package]]
@@ -842,6 +852,7 @@ name = "optimizer"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "baseball",
  "basketball",
  "chrono",
  "engine",
@@ -1294,9 +1305,14 @@ name = "sport"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "flate2",
+ "metrics_client",
  "schemars",
  "serde",
  "serde_json",
+ "tokio",
+ "tokio-postgres",
+ "tracing",
 ]
 
 [[package]]

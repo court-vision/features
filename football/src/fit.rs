@@ -7,6 +7,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde_json::json;
+use sport::linear::Linear;
 
 use crate::before::{starters_work, Before};
 use crate::chance::{missed_row, part, practiced, Standing, AHEAD, MISSED, STARTS_AGAIN};
@@ -15,7 +16,6 @@ use crate::facts::{Facts, Player, WeekReport, FINAL};
 use crate::history::{
     team_lines, weeks, History, Seen, Side, TeamLine, T, TEAM_ATT, TEAM_POINTS, TEAM_RUSH, TEAM_TARGETS,
 };
-use crate::linear::Linear;
 use crate::model::{
     chances, defense, defense_facts, gets, kicker, kicker_facts, made_of, offense, share_facts, team_facts, with_espn,
     Day, Matchup, Vacated, DEFENDS, KICKS, TEAM_DAY,

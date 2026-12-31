@@ -7,7 +7,8 @@ use chrono::{DateTime, Duration, NaiveDate, Utc};
 use football::chance::Standing;
 use football::coefficients::bundled;
 use football::facts::{Facts, Game, Player, PlayerWeek, WeekReport};
-use football::state::{build, Built, State};
+use football::service::{Model, State};
+use football::state::{build, Built};
 use football::stats::{Position, Stored, KEYS, PASS_YDS, REC, RUSH_ATT, TARGETS};
 use football::Football;
 use serde_json::json;
@@ -354,8 +355,8 @@ fn espns_projection_moves_a_line_part_of_the_way() {
 
 #[test]
 fn a_league_reads_it_as_it_reads_any_sport() {
-    let coefficients = std::sync::Arc::new(bundled().unwrap());
-    let state = State { version: 1, built_at: at(NOW).naive_utc(), built: built(&facts()), coefficients };
+    let model = std::sync::Arc::new(Model::bundled().unwrap());
+    let state = State { version: 1, built_at: at(NOW).naive_utc(), built: built(&facts()), model };
     let football = Football { state: &state };
     assert_eq!(football.known_from(), day("2026-10-06"));
     assert_eq!(football.teams(), vec!["BUF", "DET", "KC", "SF"]);

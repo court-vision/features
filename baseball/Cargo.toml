@@ -1,0 +1,19 @@
+[package]
+name = "baseball"
+version = "0.1.0"
+edition = "2021"
+description = "Baseball's model: what an MLB player will do on a day, and what that is worth under a league's scoring."
+publish = false
+
+[dependencies]
+sport = { path = "../sport" }
+chrono = { version = "0.4", default-features = false, features = ["std", "serde", "clock"] }
+chrono-tz = "0.10"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+tokio-postgres = "0.7"
+metrics_client = { git = "https://github.com/court-vision/moxie", rev = "5c9439a5c02d95356c00a1ef3294f82ea95c6d35" }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
