@@ -5,7 +5,7 @@
 
 mod answers;
 
-use fantasy::week::grid::{CellState, GridRow};
+use fantasy::week::grid::{CellState, GridRow, Leave};
 use fantasy::week::{answer, WeekRequest};
 use serde::Deserialize;
 use serde_json::Value;
@@ -34,7 +34,7 @@ fn the_week_matches_the_desk() {
 /// The desk of these cases drew no such mark, so one is laid on a player whose game is on.
 #[test]
 fn the_grid_marks_who_is_on_the_court() {
-    let cases: Vec<Case> = answers::cases("WEEK_PARITY", "week_parity.json.gz");
+    let cases: Vec<Case> = answers::one("week_parity.json.gz");
     let on_court = |request: &WeekRequest| -> Vec<(Option<i64>, usize, CellState)> {
         let grid = answer(request).expect("answer").grid;
         let marked = |row: &GridRow| {
@@ -58,5 +58,9 @@ fn the_grid_marks_who_is_on_the_court() {
     let roster = &mut request.facts.live.as_mut().expect("tonight's lines").your_team.roster;
     let his = roster.iter_mut().find(|p| Some(p.player_id) == player).expect("his line");
     his.live.as_mut().expect("his box score").on_court = true;
+    assert_eq!(on_court(&request), [(player, day, CellState::Live)]);
+
+    // Staged to drop, he is on the court all the same.
+    request.ask.dropping = vec![Leave { id: player.expect("a player"), from: day }];
     assert_eq!(on_court(&request), [(player, day, CellState::Live)]);
 }

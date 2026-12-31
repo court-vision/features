@@ -947,6 +947,7 @@ fn build(input: &GridInput, part: Part) -> WeekGrid {
                 note: g.time.clone(),
                 date: Some(g.date.as_ref().unwrap_or(&d.date).clone()),
                 ruling: g.ruling.clone(),
+                on_court: g.on_court,
                 ..seen
             }
         };
@@ -992,9 +993,7 @@ fn build(input: &GridInput, part: Part) -> WeekGrid {
         };
         match g.status {
             GameStatus::Final => base(CellState::Final, g.fpts, active, tag),
-            GameStatus::Live => {
-                GridCell { note: g.clock.clone(), on_court: g.on_court, ..base(CellState::Live, g.fpts, active, tag) }
-            }
+            GameStatus::Live => GridCell { note: g.clock.clone(), ..base(CellState::Live, g.fpts, active, tag) },
             GameStatus::Scheduled if g.out => base(CellState::Out, None, false, None),
             GameStatus::Scheduled => base(CellState::Upcoming, Some(avg_on(p, d.index)), active, tag),
         }
