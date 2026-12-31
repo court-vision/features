@@ -11,6 +11,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use chrono::{NaiveDate, NaiveDateTime};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use sport::Source;
 
 use super::check_days;
 use super::choices::{apply, Act, Acted, AddPick, Choices};
@@ -25,6 +26,7 @@ use crate::lineup_rules::{can_occupy, occupants, slot_capacity, stage_moves, val
 use crate::pickup_timing::{first_tip, pickup_timing};
 use crate::roster_rules::{add_refusal, unstage_from, write_blocked, Add, Named};
 use crate::week::board::{slot_of, LineupState, Staged};
+use crate::week::expected::{CategoryFinish, Expected};
 use crate::week::facts::Facts;
 use crate::week::grid::{round1, week_roster, Incoming, Leave, Mode, WeekGrid};
 use crate::week::source::{DayKind, PerSide, SourcePlayer, WeekSource};
@@ -84,6 +86,10 @@ pub struct DeskView {
     pub lanes: Vec<LaneDays>,
     pub adds: Option<MatchupAdds>,
     pub race: Race,
+    /// A category league: how the week on screen is projected to end. `grid.projected` there is the categories won
+    /// so far plus the values of the games ahead, which is only good for telling two lineups apart.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub finish: Option<CategoryFinish>,
     /// The matchup view, when it is open.
     pub matchup: Option<MatchupView>,
 }
@@ -204,14 +210,22 @@ pub struct MatchupView {
     pub week: WeekSummary,
     pub now: PerSide<f64>,
     pub projected: PerSide<f64>,
+    /// A category league: how the week as ESPN holds it is projected to end.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub finish: Option<CategoryFinish>,
     pub bars: Vec<StatBar>,
 }
 
-/// The desk for a request.
-pub fn view(req: &DeskRequest) -> Result<DeskView, Refused> {
+/// The desk for a request. `model`: the sport's model as it stands, for what a category league's games to come are
+/// expected to bring, stat by stat; without it the desk has only their values.
+pub fn view(req: &DeskRequest, model: Option<&dyn Source>) -> Result<DeskView, Refused> {
     let acted = req.act.iter().flat_map(Act::days);
     check_days(&req.week, req.choices.days().chain(acted).chain(req.look.add.and_then(|a| a.from)))?;
-    let desk = Desk::new(&req.week, &req.desk, req.choices.clone());
+    let mut desk = Desk::new(&req.week, &req.desk, req.choices.clone());
+    let expected = model.and_then(|m| Expected::of(&desk.source, &req.desk.categories, m));
+    if let Some(expected) = &expected {
+        expected.lay_over_week(&mut desk.source);
+    }
     let (desk, changed) = match &req.act {
         Some(act) => {
             let Acted { choices, changed } = apply(&desk, act);
@@ -219,10 +233,15 @@ pub fn view(req: &DeskRequest) -> Result<DeskView, Refused> {
         }
         None => (desk, Vec::new()),
     };
-    Ok(draw(desk, &req.look, changed))
+    Ok(draw(desk, &req.look, changed, expected.as_ref()))
 }
 
-fn draw(desk: Desk, look: &Look, changed: Vec<usize>) -> DeskView {
+fn draw(desk: Desk, look: &Look, changed: Vec<usize>, expected: Option<&Expected>) -> DeskView {
+    let with_lines = |mut p: SourcePlayer| {
+        expected.iter().for_each(|e| e.lay_over(p.nba_id, &mut p.games));
+        p
+    };
+    let finish = |grid: &WeekGrid| expected.and_then(|e| e.finish(&desk.source, grid));
     let days = &desk.source.days;
     let base = desk.base();
     let unstaged = desk.unstaged();
@@ -230,7 +249,8 @@ fn draw(desk: Desk, look: &Look, changed: Vec<usize>) -> DeskView {
 
     let lanes: Vec<LaneDays> =
         desk.facts.lanes.iter().map(|l| LaneDays { id: l.id, cells: lane_cells(l, days) }).collect();
-    let coming = previewed(&desk, look, &lanes);
+    let coming = previewed(&desk, look, &lanes).into_iter();
+    let coming: Vec<Incoming> = coming.map(|c| Incoming { player: with_lines(c.player), ..c }).collect();
     let preview = (!coming.is_empty()).then(|| desk.grid_with(&coming));
     let gains = Gains {
         staged: round1(now - unstaged.projected.you),
@@ -248,6 +268,7 @@ fn draw(desk: Desk, look: &Look, changed: Vec<usize>) -> DeskView {
         let shown = duel_days(&desk.source, &grid, &previewed);
         MatchupView {
             week: week_summary(&desk.source, &duel_days(&desk.source, &unstaged, &[])),
+            finish: finish(&unstaged),
             now: unstaged.now,
             projected: unstaged.projected,
             bars: week_bars(&desk.source, &grid, &shown),
@@ -262,7 +283,8 @@ fn draw(desk: Desk, look: &Look, changed: Vec<usize>) -> DeskView {
         rows: rows(&desk),
         adds: adds(&desk, staged_add),
         race: race(&desk.source, &grid, &desk.facts.history, desk.facts.finished),
-        stats: look.stats.and_then(|id| desk.free_agent(id)).map(|fa| desk.coming(fa, None, None).player),
+        stats: look.stats.and_then(|id| desk.free_agent(id)).map(|fa| with_lines(desk.coming(fa, None, None).player)),
+        finish: finish(&grid),
         grid,
         previewed,
         gains,

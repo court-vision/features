@@ -105,6 +105,7 @@ impl FreeAgent {
                 remaining: 1.0,
                 out,
                 line: None,
+                expected: None,
                 ruling: None,
             })
         };

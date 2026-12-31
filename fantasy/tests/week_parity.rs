@@ -22,7 +22,8 @@ fn the_week_matches_the_desk() {
     answers::check(
         "weeks",
         cases.iter().map(|case| {
-            let got = serde_json::to_value(answer(&case.request).expect("answer")).expect("json");
+            let mut got = serde_json::to_value(answer(&case.request).expect("answer")).expect("json");
+            answers::no_added_up_box_scores(&mut got);
             let mut out = Vec::new();
             answers::diff("", &case.expected, &got, &mut out);
             out

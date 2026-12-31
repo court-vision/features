@@ -13,6 +13,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize};
 use sport::Sport;
 
+use crate::categories::Base;
+
 /// The backend's answers write every field they have, so a player without a box score comes with a null.
 fn null_is_none<'de, D: Deserializer<'de>>(from: D) -> Result<BTreeMap<String, f64>, D::Error> {
     Ok(Option::deserialize(from)?.unwrap_or_default())
@@ -42,6 +44,13 @@ pub struct Facts {
     pub today_day: Option<usize>,
     /// Our availability verdicts on both rosters over the days left.
     pub verdicts: Vec<Verdict>,
+}
+
+impl Facts {
+    /// The sport the week is worked out in: its boards' own, else the one it says.
+    pub fn sport(&self) -> Sport {
+        self.boards.iter().flatten().flatten().next().map_or(self.sport, |board| board.sport)
+    }
 }
 
 /// Every day of the matchup period, for both sides.
@@ -120,6 +129,8 @@ pub struct DayEntry {
     pub fgm: Option<f64>,
     pub fga: Option<f64>,
     pub fg3m: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fg3a: Option<f64>,
     pub ftm: Option<f64>,
     pub fta: Option<f64>,
     /// His box score in a sport other than basketball: "pass_yds", "rush_td".
@@ -166,6 +177,9 @@ pub struct MatchupTeam {
     pub team_name: String,
     pub current_score: Option<f64>,
     pub roster: Vec<MatchupPlayer>,
+    /// A category league: its totals so far.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub categories: Option<Base>,
 }
 
 /// A player on a side's roster.
@@ -198,6 +212,8 @@ pub struct LiveStats {
     pub live_fgm: f64,
     pub live_fga: f64,
     pub live_fg3m: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub live_fg3a: Option<f64>,
     pub live_ftm: f64,
     pub live_fta: f64,
     /// His box score in a sport other than basketball, as `DayEntry` has it.

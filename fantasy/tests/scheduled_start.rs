@@ -68,7 +68,7 @@ impl Pickup<'_> {
     fn tray(&self, bench: bool) -> Option<TrayAdd> {
         let desk = DeskFacts { free_agents: self.case.pool.clone(), ..self.case.desk.clone() };
         let act = Some(Act::Add { pick: Some(self.pick(bench)) });
-        let seen = view(&DeskRequest { week: self.case.facts.clone(), desk, act, ..Default::default() });
+        let seen = view(&DeskRequest { week: self.case.facts.clone(), desk, act, ..Default::default() }, None);
         seen.expect("an answer").tray.into_iter().find_map(|t| t.add)
     }
 
@@ -212,7 +212,7 @@ fn on_the_day_itself_nobody_whose_game_has_started_moves_for_him() {
     let slots = |case: &Case, facts: &Facts, today: usize, add: Option<AddPick>| -> BTreeMap<i64, i64> {
         let desk = DeskFacts { free_agents: case.pool.clone(), ..case.desk.clone() };
         let act = add.map(|pick| Act::Add { pick: Some(pick) });
-        let seen = view(&DeskRequest { week: facts.clone(), desk, act, ..Default::default() });
+        let seen = view(&DeskRequest { week: facts.clone(), desk, act, ..Default::default() }, None);
         let lineups = seen.expect("an answer").grid.lineups;
         let seats = lineups.slots.iter().zip(&lineups.seats[today]);
         seats.filter_map(|(row, seat)| Some((seat.as_ref()?.player_id, row.slot_id))).collect()
@@ -264,7 +264,8 @@ fn an_add_made_now_has_nothing_to_choose() {
         let pick = AddPick { player: fa.player_id, drop: Some(out.id), bench: true, ..AddPick::default() };
         let desk = DeskFacts { free_agents: case.pool.clone(), ..case.desk.clone() };
         let act = Some(Act::Add { pick: Some(pick) });
-        let seen = view(&DeskRequest { week: case.facts.clone(), desk, act, ..Default::default() }).expect("an answer");
+        let seen =
+            view(&DeskRequest { week: case.facts.clone(), desk, act, ..Default::default() }, None).expect("an answer");
         assert!(!seen.choices.add.expect("kept").bench, "the box is a scheduled pickup's");
         let add = seen.tray.iter().find_map(|t| t.add.as_ref()).expect("in the tray");
         assert!(!add.choice && add.over.is_none() && !add.benched);

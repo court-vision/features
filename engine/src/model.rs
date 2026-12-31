@@ -150,6 +150,9 @@ pub struct Availability {
     pub out_next: bool,
     /// Expected back on this day.
     pub return_date: Option<NaiveDate>,
+    /// The day is the one on ESPN's injury list, believed as far as such days have held
+    /// (`Coefficients::listed_returns`). A note's is taken at its word.
+    pub listed: bool,
     pub out_for_season: bool,
     /// Out as of this morning, whatever the box scores say (a note).
     pub out_now: bool,
@@ -824,8 +827,8 @@ pub fn word_said(b: usize, word: &Word) -> Option<Told> {
 /// `lean` scales his bucket's curve (1: the bucket's own), and `share` is his part of a regular's chances
 /// in each game (`play_share`). A player ruled out of the next game misses it for certain, and from the one
 /// after is a player who has missed one more. For a player who is out, a known return date replaces the
-/// curve: nothing before it, the share he plays once back from it. One that has passed while he is still
-/// out is no longer believed. A note can say he is out when the box scores cannot yet (hurt last night): he
+/// curve: nothing before it, the share he plays once back from it. One off ESPN's list is softer on both
+/// sides of the day (`ListedReturns::share`). One that has passed while he is still out is no longer believed. A note can say he is out when the box scores cannot yet (hurt last night): he
 /// is then a player who has missed a game. A game his verdicts give a status with a chance (`status_games`)
 /// takes that chance, unless he misses it for certain.
 ///
@@ -866,6 +869,7 @@ pub fn play_chances(
             back_on = None;
         }
     }
+    let listed = known.is_some_and(|k| k.listed);
     let curve = &coeffs.plays[b];
     let fitted = status_games(status, days, as_of);
     // the next game's chance where something nearer than the curve gives it, and how far the games
@@ -889,16 +893,17 @@ pub fn play_chances(
         .enumerate()
         .map(|(i, day)| {
             let k = i + 1;
-            // the games he misses for certain: the one he is ruled out of, and any before his return
-            if (shift == 1 && k == 1) || back_on.is_some_and(|back| *day < back) {
+            // the games he misses for certain: the one he is ruled out of, and any before a note's return date
+            if (shift == 1 && k == 1) || back_on.is_some_and(|back| *day < back && !listed) {
                 0.0
             } else if let Some(chance) = fitted.get(&i) {
                 pyfloat::min(*chance, MAX_PLAY_CHANCE)
             } else if let (1, Some(first), None) = (k, first, back_on) {
                 first
             } else {
-                let mut chance = if back_on.is_some() {
-                    once_back(b, lean, coeffs, share.at(i))
+                let mut chance = if let Some(back) = back_on {
+                    let believed = if listed { coeffs.listed_returns.share((*day - back).num_days()) } else { 1.0 };
+                    once_back(b, lean, coeffs, share.at(i)) * believed
                 } else {
                     pyfloat::min(curve[(k - shift).min(HORIZON)] * lean, MAX_PLAY_CHANCE) * share.at(i)
                 };

@@ -159,6 +159,7 @@ fn inputs(case: &Value, s: &Season) -> Inputs {
                 let a = Availability {
                     out_next: a["out_next"].as_bool().unwrap(),
                     return_date: opt_day(&a["return_date"]),
+                    listed: false,
                     out_for_season: a["out_for_season"].as_bool().unwrap(),
                     out_now: a["out_now"].as_bool().unwrap(),
                 };
