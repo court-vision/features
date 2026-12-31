@@ -36,6 +36,9 @@ pub struct Fighter {
     /// Points scored (final or live), else what he is expected to score.
     pub fpts: Option<f64>,
     pub projected: bool,
+    /// What he is expected to finish a game that is on with: what he has, and what the rest of it is worth.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub finish_fpts: Option<f64>,
     /// Your side only: put there by a staged move; the free agent a previewed add brings in; moved to
     /// another spot to make room for him; the player that add drops, in a row of his own.
     pub staged: bool,
@@ -130,6 +133,12 @@ fn points(game: Option<&DayGame>, avg: f64) -> Option<f64> {
     scored(game).or_else(|| game.filter(|g| !g.out && g.line.is_none()).map(|_| avg))
 }
 
+/// What he is expected to finish a game that is on with.
+fn finish(game: Option<&DayGame>, avg: f64) -> Option<f64> {
+    let game = game.filter(|g| g.status == GameStatus::Live)?;
+    Some(round1(game.fpts.unwrap_or(0.0) + avg * game.remaining))
+}
+
 fn game_on(games: &[Option<DayGame>], day: usize) -> Option<&DayGame> {
     games.get(day).and_then(Option::as_ref)
 }
@@ -147,6 +156,7 @@ fn your_fighter(p: &SourcePlayer, seat: &Seat, day: usize) -> Fighter {
         counts: !outgoing && seat.cell.counts && game.is_some_and(|g| !g.out),
         fpts: points(game, avg_on(p, day)),
         projected: scored(game).is_none(),
+        finish_fpts: finish(game, avg_on(p, day)),
         staged: seat.staged,
         incoming: seat.incoming,
         shifted: seat.shifted.unwrap_or(false),
@@ -166,6 +176,7 @@ fn their_fighter(o: &SourceOpponent, day: usize, active: bool) -> Fighter {
         counts: active && game.is_some_and(|g| !g.out),
         fpts: points(game, o.avg),
         projected: scored(game).is_none(),
+        finish_fpts: finish(game, o.avg),
         staged: false,
         incoming: false,
         shifted: false,

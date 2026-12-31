@@ -937,6 +937,18 @@ mod the_matchup {
     }
 
     #[test]
+    fn a_game_that_is_on_says_what_he_is_heading_for() {
+        let (mut s, g) = matchup();
+        s.mine[0].games[1].as_mut().unwrap().remaining = 0.25;
+        s.opponents[1].games[1].as_mut().unwrap().remaining = 0.5;
+        let rows = &duel_days(&s, &g, &[])[1].rows;
+        let heading = |f: &Option<duel::Fighter>| f.as_ref().and_then(|f| f.finish_fpts);
+        // 20 and a quarter of his 30, against a game that is over; one still to tip, against 9 and half of 25.
+        assert_eq!((heading(&rows[0].you), heading(&rows[0].opp)), (Some(27.5), None));
+        assert_eq!((heading(&rows[1].you), heading(&rows[1].opp)), (None, Some(21.5)));
+    }
+
+    #[test]
     fn a_player_is_priced_for_the_night_he_plays_as_the_grid_prices_him() {
         let (mut s, g) = matchup();
         s.mine[1].day_avg = Some(vec![None, Some(8.5)]);
