@@ -1,5 +1,5 @@
 {
- "version": "live-2026-27-2026-11-15+positions-2026-12-10+near-2026-12-20+rates-2026-12-22+chances-2026-12-23.2+memory-2026-12-23+prior-2026-12-23+return-2026-12-23.2+opponent-2026-12-25+form-2026-12-25",
+ "version": "live-2026-27-2026-11-15+positions-2026-12-10+near-2026-12-20+rates-2026-12-22+chances-2026-12-31+memory-2026-12-23+prior-2026-12-23+return-2026-12-23.2+opponent-2026-12-25+form-2026-12-25",
  "fitted_at": "2026-11-15T23:01:49+00:00",
  "fitted_on": {
   "seasons": [
@@ -787,6 +787,12 @@
    "age": 0.081,
    "out": 0.063,
    "own": 10.0
+  },
+  "listed_returns": {
+   "before": 0.251,
+   "before_days": 16.3,
+   "short": 0.613,
+   "short_days": 8.7
   }
  },
  "minutes": {
@@ -2283,5 +2289,51 @@
   },
   "picked": "5 games does as well as 7 and is ahead only over the rest of the season; below a weight of 1 the ones who play 30 minutes gain nothing",
   "left_out": "a slower fade than the near rates' own, who was out in his newest games, and a season read with the newer games counting for more instead: none does better"
+ },
+ "listed_returns_fit": {
+  "fitted_at": "2026-12-31T11:50:00+00:00",
+  "source": "ESPN's injury list as the data platform logged it, each player's row on every second morning, and who then played",
+  "season": "2026-27",
+  "mornings": [
+   "2026-11-17",
+   "2026-12-27"
+  ],
+  "players": 182,
+  "player_mornings": 1411,
+  "games": 14816,
+  "scored_on": "Brier score of the chance in each of his team's games through Dec 30, each player on the numbers the others ask for: the curve, the listed day at its word, and this",
+  "held_out": {
+   "expected_within_7_days": {
+    "curve": 0.2242,
+    "at_its_word": 0.2524,
+    "fitted": 0.2123
+   },
+   "in_8_to_14": {
+    "curve": 0.1796,
+    "at_its_word": 0.1995,
+    "fitted": 0.1672
+   },
+   "in_15_to_28": {
+    "curve": 0.1476,
+    "at_its_word": 0.1488,
+    "fitted": 0.1337
+   },
+   "in_29_or_more": {
+    "curve": 0.0728,
+    "at_its_word": 0.0428,
+    "fitted": 0.0377
+   },
+   "all": {
+    "curve": 0.1669,
+    "at_its_word": 0.1745,
+    "fitted": 0.1484
+   }
+  },
+  "from_dec_1_on_numbers_fitted_before_it": {
+   "curve": 0.1521,
+   "at_its_word": 0.1636,
+   "fitted": 0.1286
+  },
+  "left_out": "a day beside a softer status than out: the curve does better than any such day. A part of the curve mixed in for a near day: no better held out"
  }
 }

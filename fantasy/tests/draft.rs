@@ -8,7 +8,9 @@
 //! The fixtures are frozen. Step 5d deleted that Python (backend commit `fa0fdd3` is the last
 //! that has it), so `gen_draft.py` runs only against a checkout of that commit and nothing makes
 //! new cases: they pin these boards as the Python built them. The rules behind the numbers are
-//! worked by hand in `draft_rules.rs`, which is where a rule changed on purpose is stated.
+//! worked by hand in `draft_rules.rs`, which is where a rule changed on purpose is stated. One has
+//! changed: in season the Python read October's ADP for who lasts to the next pick, and the port
+//! goes by ESPN's rank that morning, so `availability` is compared on the preseason boards only.
 
 use std::collections::BTreeMap;
 
@@ -84,6 +86,7 @@ fn check_room(name: &str) -> Value {
     let want = &case["expected"];
     let meta = &want["meta"];
     let mut report = Report { name: name.to_string(), checked: 0, wrong: Vec::new() };
+    let rule_changed = |field: &str| field == "availability" && !case["request"]["first_day"].is_null();
 
     let players: BTreeMap<i64, &Value> =
         answer["players"].as_array().unwrap().iter().map(|p| (p["player_id"].as_i64().unwrap(), p)).collect();
@@ -100,7 +103,9 @@ fn check_room(name: &str) -> Value {
                 report.wrong.push(format!("player {id} is not among the players nothing values"));
                 continue;
             };
-            for field in ["team", "availability", "cap_blocked", "injury_status"] {
+            for field in
+                ["team", "availability", "cap_blocked", "injury_status"].into_iter().filter(|f| !rule_changed(f))
+            {
                 report.check(&format!("{id} {field}"), &got[field], &row[field]);
             }
             report.check(&format!("{id} playoff"), &got["playoff"], &playoff_of(row));
@@ -112,7 +117,7 @@ fn check_room(name: &str) -> Value {
             continue;
         };
         report.check(&format!("{id} available"), &got["available"], &json!(true));
-        for field in ROW_FIELDS {
+        for field in ROW_FIELDS.into_iter().filter(|f| !rule_changed(f)) {
             report.check(&format!("{id} {field}"), &got[field], &row[field]);
         }
         report.check(&format!("{id} score"), &got["score"], &row["score"]);

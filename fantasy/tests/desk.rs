@@ -47,6 +47,7 @@ fn game(status: GameStatus, fpts: Option<f64>) -> DayGame {
         remaining: if status == GameStatus::Final { 0.0 } else { 1.0 },
         out: false,
         line: None,
+        expected: None,
         ruling: None,
     }
 }
@@ -100,11 +101,12 @@ fn source(today: Option<usize>, players: Vec<SourcePlayer>, opponents: Vec<Sourc
         format: "points".into(),
         categories: vec![],
         week_categories: None,
+        so_far: None,
     }
 }
 
 fn total(actual: Option<f64>, projected: f64) -> DayTotal {
-    DayTotal { actual, projected: Some(projected), starts: 0 }
+    DayTotal { actual, projected: Some(projected), starts: 0, line: None, led: None, parts: None }
 }
 
 /// A grid of one G, one UT, one bench spot and a drop row; `seats[day]` says who sits in each.
@@ -330,7 +332,7 @@ mod a_later_day {
 
     fn seen(choices: Choices) -> DeskView {
         let (week, desk) = (facts(), DeskFacts::default());
-        view(&DeskRequest { week, desk, choices, act: None, look: Look::default() }).expect("a desk")
+        view(&DeskRequest { week, desk, choices, act: None, look: Look::default() }, None).expect("a desk")
     }
 
     /// Who starts on a day, at G and UT.
@@ -931,6 +933,18 @@ mod the_matchup {
         // Level at G; at UT an expected 22 is ahead of 9 so far.
         assert_eq!((today.rows[0].edge, today.rows[1].edge), (None, Some(Leader::You)));
         assert!(today.rows[1].you.as_ref().unwrap().projected);
+    }
+
+    #[test]
+    fn a_game_that_is_on_says_what_he_is_heading_for() {
+        let (mut s, g) = matchup();
+        s.mine[0].games[1].as_mut().unwrap().remaining = 0.25;
+        s.opponents[1].games[1].as_mut().unwrap().remaining = 0.5;
+        let rows = &duel_days(&s, &g, &[])[1].rows;
+        let heading = |f: &Option<duel::Fighter>| f.as_ref().and_then(|f| f.finish_fpts);
+        // 20 and a quarter of his 30, against a game that is over; one still to tip, against 9 and half of 25.
+        assert_eq!((heading(&rows[0].you), heading(&rows[0].opp)), (Some(27.5), None));
+        assert_eq!((heading(&rows[1].you), heading(&rows[1].opp)), (None, Some(21.5)));
     }
 
     #[test]

@@ -49,17 +49,31 @@ fn the_desk_matches_the_browsers() {
         cases().into_iter().map(|c| {
             let act = None;
             let joins = c.look.add.or(c.choices.add).and_then(|pick| pick.from);
-            let got = view(&DeskRequest { week: c.facts, desk: c.desk, choices: c.choices, act, look: c.look });
+            let got = view(&DeskRequest { week: c.facts, desk: c.desk, choices: c.choices, act, look: c.look }, None);
             let mut got = serde_json::to_value(got.expect("a desk")).expect("json");
             // What the browser never worked out.
             let own = got.as_object_mut().expect("a desk");
             ["changed", "firstTip"].iter().for_each(|k| drop(own.remove(*k)));
+            answers::no_added_up_box_scores(&mut got);
+            for day in got.pointer_mut("/matchup/days").and_then(Value::as_array_mut).into_iter().flatten() {
+                for side in ["you", "opp"] {
+                    day[side].as_object_mut().expect("a side").remove("expected");
+                }
+            }
+            let own = got.as_object_mut().expect("a desk");
             // The browser put a day a lane missed in words of its own.
             for cell in
                 own["lanes"].as_array_mut().into_iter().flatten().flat_map(|l| l["cells"].as_array_mut()).flatten()
             {
                 if let Some(cell) = cell.as_object_mut() {
                     cell.retain(|k, _| k != "failed" && k != "detail");
+                }
+            }
+            // It didn't say what a player on the court is heading for.
+            let days = own.get_mut("matchup").and_then(|m| m.get_mut("days")).and_then(Value::as_array_mut);
+            for row in days.into_iter().flatten().filter_map(|d| d["rows"].as_array_mut()).flatten() {
+                for side in ["you", "opp"] {
+                    row[side].as_object_mut().map(|p| p.remove("finishFpts"));
                 }
             }
             // Nor had it a choice of what a scheduled pickup does with a full lineup.

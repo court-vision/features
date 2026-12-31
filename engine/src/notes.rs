@@ -172,6 +172,7 @@ pub fn with_notes(
             Availability {
                 out_next,
                 return_date: if note.out_for_season() { None } else { note.return_date },
+                listed: false,
                 out_for_season: note.out_for_season(),
                 out_now: true,
             },
@@ -339,8 +340,8 @@ mod tests {
 
     #[test]
     fn a_notes_return_date_goes_over_the_feeds_and_an_ended_one_leaves_it() {
-        let feed =
-            HashMap::from([(STAR, Availability { out_next: true, return_date: Some(day(3)), ..Default::default() })]);
+        let listed = Availability { out_next: true, return_date: Some(day(3)), listed: true, ..Default::default() };
+        let feed = HashMap::from([(STAR, listed)]);
         let notes = HashMap::from([(STAR, Note { return_date: Some(day(9)), ..note(STAR) })]);
         let at = |n: i64| noted_inputs(&feed, notes.clone(), day(n), &HashMap::new()).known[&STAR].clone();
         let expected = Availability { out_next: true, return_date: Some(day(9)), out_now: true, ..Default::default() };

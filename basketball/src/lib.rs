@@ -133,8 +133,10 @@ impl Source for Basketball<'_> {
     fn line_on(&self, player_id: i64, day: NaiveDate, _kind: usize) -> Option<NightLine> {
         self.state.projections.get(&player_id)?;
         let priced = self.state.priced_on(player_id, day)?;
+        let mut line = stat_line(&priced.line);
+        line.insert(MINUTES, priced.minutes);
         Some(NightLine {
-            line: stat_line(&priced.line),
+            line,
             chance: priced.chance,
         })
     }
