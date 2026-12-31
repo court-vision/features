@@ -102,8 +102,8 @@ impl Sport {
                 team: 0.09,
             },
             Sport::Mlb => Noise {
-                week: 0.19,
-                team: 0.07,
+                week: 0.18,
+                team: 0.06,
             },
         }
     }

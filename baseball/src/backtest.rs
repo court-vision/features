@@ -125,26 +125,42 @@ impl<'a> Season<'a> {
         Season { history, past, season, projections: &history.preseason[&season], days, rows }
     }
 
-    /// The team he was on: the one of his last game before `day`, or of his first after it.
+    /// The team he was on: the one of his last game before `day`, or of his first after it. One who didn't play at all
+    /// had been expected to by somebody, and is still on his last.
     fn team(&self, id: i64, day: NaiveDate) -> Option<&'a str> {
         let its = Kind::ALL.into_iter().filter_map(|kind| self.past.did.get(&(id, kind))).flatten();
-        let mut its: Vec<&Did> = its.filter(|one| one.season == self.season).collect();
+        let mut its: Vec<&Did> = its.filter(|one| one.season <= self.season).collect();
         its.sort_by_key(|one| one.day);
+        let first = its.iter().position(|one| one.season == self.season);
+        let (earlier, its) = its.split_at(first.unwrap_or(its.len()));
         let before = its.iter().rfind(|one| one.day < day);
-        before.or(its.first()).map(|one| one.team)
+        before.or(its.first()).or(earlier.last()).map(|one| one.team)
     }
 
     /// Whether he was on an injured list on `day`, as far as his games tell.
     fn out(&self, id: i64, day: NaiveDate, team: &str) -> bool {
-        Kind::ALL.into_iter().any(|kind| {
-            let Some(his) = self.past.did.get(&(id, kind)) else { return false };
-            let his: Vec<NaiveDate> = his.iter().filter(|one| one.season == self.season).map(|one| one.day).collect();
-            let Some(last) = his.iter().rfind(|on| **on < day) else { return false };
-            let away =
-                his.iter().find(|on| **on >= day).is_none_or(|next| (*next - *last).num_days() >= GONE[kind as usize]);
-            let missed = self.past.played[team][&self.season].iter().filter(|on| *on > last && **on < day).count();
+        let played = &self.past.played[team][&self.season];
+        let his = Kind::ALL.map(|kind| -> Vec<NaiveDate> {
+            let his = self.past.did.get(&(id, kind)).into_iter().flatten();
+            his.filter(|one| one.season == self.season).map(|one| one.day).collect()
+        });
+        let away = |kind: Kind, last: Option<NaiveDate>, next: Option<NaiveDate>| {
+            let since = last.unwrap_or(played[0]);
+            let missed = played.iter().filter(|on| last.is_none_or(|last| **on > last) && **on < day).count();
             // a starter misses four games between two of his own
-            away && missed >= if kind == Kind::Pitcher { 2 * SAID } else { SAID }
+            next.is_none_or(|next| (next - since).num_days() >= GONE[kind as usize])
+                && missed >= if kind == Kind::Pitcher { 2 * SAID } else { SAID }
+        };
+        let seen = his.iter().flatten().any(|on| *on < day);
+        // for one who hasn't played this season: his first game, at whatever it is
+        let first = his.iter().flatten().filter(|on| **on >= day).min().copied();
+        Kind::ALL.into_iter().any(|kind| {
+            let his = &his[kind as usize];
+            let (last, next) = (his.iter().rfind(|on| **on < day), his.iter().find(|on| **on >= day));
+            match last {
+                Some(_) => away(kind, last.copied(), next.copied()),
+                None => !seen && self.past.did.contains_key(&(id, kind)) && away(kind, None, first),
+            }
         })
     }
 
@@ -293,7 +309,7 @@ impl<'a> Season<'a> {
 ///
 /// Ten teams share out the best players as they are projected on a Monday, nine hitters and seven pitchers each, the order
 /// mixed by their ids, and keep them for six weeks. For one who then misses a whole week his team plays the best that was
-/// left of his kind.
+/// left of his kind, for each such one another.
 fn lineups_stray(all: &[Vec<Ahead>]) -> [f64; 2] {
     const TEAMS: usize = 10;
     const LINEUP: [(&[&str], usize); 2] = [(&["hitters"], 9), (&["starters", "relievers"], 7)];
@@ -317,11 +333,11 @@ fn lineups_stray(all: &[Vec<Ahead>]) -> [f64; 2] {
             let strays: Vec<f64> = (0..WEEKS)
                 .filter_map(|week| {
                     let expected: f64 = roster.iter().map(|(_, one)| one.ours[week]).sum();
-                    let one = |(kind, one): &(usize, &Ahead)| {
-                        let instead = || left[*kind].iter().find_map(|other| other.got[week]);
-                        one.got[week].or_else(instead).unwrap_or(0.0)
-                    };
-                    (expected > 0.0).then(|| roster.iter().map(one).sum::<f64>() / expected - 1.0)
+                    let instead = |kind: usize| left[kind].iter().filter_map(move |other| other.got[week]);
+                    let mut instead = [instead(0), instead(1)];
+                    let mut one =
+                        |(kind, one): &(usize, &Ahead)| one.got[week].or_else(|| instead[*kind].next()).unwrap_or(0.0);
+                    (expected > 0.0).then(|| roster.iter().map(&mut one).sum::<f64>() / expected - 1.0)
                 })
                 .collect();
             strays.first().into_iter().for_each(|s| weekly.add(0.0, *s));

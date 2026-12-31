@@ -163,8 +163,8 @@ impl His<'_> {
         days.iter().enumerate().map(one).collect()
     }
 
-    /// His chance to start each of his team's games on `days`. `named` is who ESPN says starts each.
-    pub fn starts(&self, me: i64, days: &[NaiveDate], named: &[Named], c: &Chances) -> Vec<f64> {
+    /// His chance to start each of his team's games on `days`, of which ESPN has `said` who starts.
+    pub fn starts(&self, days: &[NaiveDate], said: &[Said], c: &Chances) -> Vec<f64> {
         let espn = self.espn[Job::Start as usize];
         let back = self.back(Job::Start, days);
         let share = self.form.shares(Job::Start)[2];
@@ -191,10 +191,13 @@ impl His<'_> {
         let mut before = 1.0;
         let mut last: Vec<(usize, f64)> = Vec::new();
         for (k, day) in days.iter().enumerate() {
-            let word = |chance: f64| match named[k] {
-                Named::Nobody => chance,
-                Named::Him(id) if id == me => NAMED,
-                Named::Him(_) => chance * (1.0 - NAMED),
+            // Its word on the game goes over its word on how he is: whoever comes off an injured list to start a game is
+            // named for it while he is still on the list.
+            let word = |chance: f64| match said[k] {
+                Said::Nothing => chance,
+                Said::Him => NAMED,
+                Said::NotHim => 0.0,
+                Said::Another => chance * (1.0 - NAMED),
             };
             let chance = match self.form.start {
                 _ if k < back => 0.0,
@@ -216,11 +219,14 @@ impl His<'_> {
     }
 }
 
-/// Who ESPN says starts a team's game.
+/// ESPN's word on whether he starts a game of his team's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Named {
-    Nobody,
-    Him(i64),
+pub enum Said {
+    Nothing,
+    Him,
+    /// It had said that he does.
+    NotHim,
+    Another,
 }
 
 /// How often the one named starts: 4,825 of the 5,003 ESPN named in 2026.

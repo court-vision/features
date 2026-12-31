@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use chrono::{DateTime, Duration, NaiveDate, Utc};
 use chrono_tz::US::Eastern;
 
-use crate::chance::{His, Named, Standing, NAMED};
+use crate::chance::{His, Said, Standing};
 use crate::coefficients::Coefficients;
 use crate::facts::{Facts, Game, Player as Listed, TO_COME};
 use crate::history::{in_order, Did, Form, Job, Past, Record};
@@ -114,8 +114,11 @@ pub fn build(facts: &Facts, now: DateTime<Utc>, c: &Coefficients) -> Option<Buil
         let words = facts.starters.iter().filter(|word| word.status.as_deref() == Some(status));
         words.map(|word| (word.game_id, word.player_id)).collect()
     };
+    let espn = Kind::ALL.map(|kind| Espn::all(&facts.projections, kind));
     let known = Known {
-        espn: Kind::ALL.map(|kind| Espn::all(&facts.projections, kind)),
+        // what the league does by ESPN's word, before any game of it is in the tables
+        levels: Kind::ALL.map(|kind| past.levels.on(season, kind).unwrap_or(espn[kind as usize].1)),
+        espn: espn.map(|(his, _)| his),
         named: said("PROBABLE"),
         scratched: said("NOTSTARTING"),
         past,
@@ -157,6 +160,8 @@ pub fn build(facts: &Facts, now: DateTime<Utc>, c: &Coefficients) -> Option<Buil
 struct Known<'a> {
     /// By `Kind`.
     espn: [HashMap<i64, Espn>; 2],
+    /// What the league does per chance now, by `Kind`.
+    levels: [Line; 2],
     /// A game and who ESPN says starts it, and who it had said does and no longer.
     named: HashSet<(i64, i64)>,
     scratched: HashSet<(i64, i64)>,
@@ -169,39 +174,29 @@ struct Known<'a> {
 impl Known<'_> {
     /// A team's players over its games to come.
     fn team<'p>(&self, team: &str, his: &[&'p Listed], games: &[&Game]) -> Vec<Part<'p>> {
-        let named: Vec<Named> = games
-            .iter()
-            .map(|game| {
-                let him = his.iter().find(|player| self.named.contains(&(game.id, player.id)));
-                him.map_or(Named::Nobody, |player| Named::Him(player.id))
-            })
-            .collect();
+        let named = |game: &&Game| his.iter().map(|him| him.id).find(|id| self.named.contains(&(game.id, *id)));
+        let named: Vec<Option<i64>> = games.iter().map(named).collect();
         let mut parts: Vec<Part> = Vec::new();
         for him in his {
             parts.extend(him.kinds().filter_map(|kind| self.part(him, kind, team, games, &named)));
         }
-        // one starts each game: where more than one is expected to, each is as much less likely
-        for (k, named) in named.iter().enumerate() {
-            let starts = |part: &Part| if part.kind == Kind::Pitcher { part.chances[k][1] } else { 0.0 };
-            let is_named = |part: &Part| *named == Named::Him(part.him.id);
-            let left = if *named == Named::Nobody { 1.0 } else { 1.0 - NAMED };
-            let others: f64 = parts.iter().filter(|part| !is_named(part)).map(starts).sum();
-            if others > left {
-                for part in parts.iter_mut().filter(|part| part.kind == Kind::Pitcher) {
-                    if *named != Named::Him(part.him.id) {
-                        part.chances[k][1] *= left / others;
-                    }
-                }
-            }
-        }
         parts
     }
 
-    /// None for one nothing is known of: he hasn't played this season, and ESPN expects nothing of him.
-    fn part<'p>(&self, him: &'p Listed, kind: Kind, team: &str, games: &[&Game], named: &[Named]) -> Option<Part<'p>> {
+    /// None for one nothing is known of: he hasn't played this season, and ESPN expects nothing of him and names him for no
+    /// game.
+    fn part<'p>(
+        &self,
+        him: &'p Listed,
+        kind: Kind,
+        team: &str,
+        games: &[&Game],
+        named: &[Option<i64>],
+    ) -> Option<Part<'p>> {
         let his = self.past.did.get(&(him.id, kind)).map_or(&[][..], Vec::as_slice);
         let espn = self.espn[kind as usize].get(&him.id);
-        if espn.is_none() && his.last().is_none_or(|one| one.season < self.season) {
+        let starts = kind == Kind::Pitcher && named.contains(&Some(him.id));
+        if espn.is_none() && !starts && his.last().is_none_or(|one| one.season < self.season) {
             return None;
         }
         let (mut form, mut then) = (Form::default(), Form::default());
@@ -212,7 +207,6 @@ impl Known<'_> {
             }
         }
         let record = record(&self.past, kind, his).on(self.as_of);
-        let level = self.past.levels.on(self.season, kind);
         let share = |job: Job| espn.map_or(0.0, |e| (e.games(job) / games.len().max(1) as f64).min(1.0));
         let standing = Standing::of(him.injury_status.as_deref());
         let gone = self.past.played.get(team).and_then(|seasons| seasons.get(&self.season)).map_or(0, Vec::len);
@@ -222,19 +216,23 @@ impl Known<'_> {
             Kind::Hitter => one.plays(Job::Hit, &days, &self.c.chances.hit).into_iter().map(|c| [c, 0.0]).collect(),
             Kind::Pitcher => {
                 let relieves = one.plays(Job::Relieve, &days, &self.c.chances.relieve);
-                let starts = one.starts(him.id, &days, named, &self.c.chances);
-                let both = relieves.into_iter().zip(starts).enumerate();
-                both.map(|(k, (relieves, starts))| {
-                    let scratched = self.scratched.contains(&(games[k].id, him.id));
-                    let starts = if scratched { 0.0 } else { starts };
-                    // who starts it doesn't come in later
-                    [relieves * (1.0 - starts), starts]
-                })
-                .collect()
+                let said = |(game, named): (&&Game, &Option<i64>)| match named {
+                    Some(id) if *id == him.id => Said::Him,
+                    _ if self.scratched.contains(&(game.id, him.id)) => Said::NotHim,
+                    Some(_) => Said::Another,
+                    None => Said::Nothing,
+                };
+                let said: Vec<Said> = games.iter().zip(named).map(said).collect();
+                let starts = one.starts(&days, &said, &self.c.chances);
+                // who starts it doesn't come in later
+                relieves.into_iter().zip(starts).map(|(relieves, starts)| [relieves * (1.0 - starts), starts]).collect()
             }
         };
         let jobs = Job::ALL.into_iter().filter(|job| job.kind() == kind);
-        let lines = jobs.clone().map(|job| (job, line(job, gone < OPENING, &record, espn, &level, self.c))).collect();
+        let lines = jobs
+            .clone()
+            .map(|job| (job, line(job, gone < OPENING, &record, espn, &self.levels[kind as usize], self.c)))
+            .collect();
         // over the longest of the lives, so that one who has done nothing lately still is what he was
         let past = record[record.len() - 1];
         let mut before = [0.0; 2];
@@ -271,7 +269,7 @@ fn record(past: &Past, kind: Kind, his: &[Did]) -> Record {
     for one in his {
         let level = match level {
             Some((season, level)) if season == one.season => level,
-            _ => level.insert((one.season, past.levels.on(one.season, kind))).1,
+            _ => level.insert((one.season, past.levels.on(one.season, kind).unwrap_or_default())).1,
         };
         record.take(one.day, kind, one.line, &level);
     }

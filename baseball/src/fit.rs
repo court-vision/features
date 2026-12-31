@@ -196,7 +196,7 @@ pub fn evidence(history: &History, past: &Past) -> BTreeMap<i16, Evidence> {
     for (season, projections) in &history.preseason {
         let to = out.entry(*season).or_default();
         for kind in Kind::ALL {
-            let espn = Espn::all(projections, kind);
+            let (espn, _) = Espn::all(projections, kind);
             for ((id, its), did) in &past.did {
                 if *its == kind {
                     of_lines(to, past, kind, *season, did, espn.get(id));
@@ -219,7 +219,7 @@ pub fn evidence(history: &History, past: &Past) -> BTreeMap<i16, Evidence> {
 fn of_lines(to: &mut Evidence, past: &Past, kind: Kind, season: i16, did: &[Did], espn: Option<&Espn>) {
     let mut record = Record::default();
     for one in did.iter().take_while(|one| one.season <= season) {
-        let level = past.levels.on(one.season, kind);
+        let level = past.levels.on(one.season, kind).unwrap_or_default();
         let (job, chances) = (Job::of(kind, one.line), f64::from(one.line[kind.chances()]));
         if one.season == season {
             let before = record.on(one.day);
@@ -283,10 +283,10 @@ fn of_chances(to: &mut Evidence, past: &Past, kind: Kind, season: i16, did: &[Di
             let job = if kind == Kind::Hitter { Job::Hit } else { Job::Relieve };
             let used = kind == Kind::Hitter || form.relief.is_some_and(|ago| ago <= RELIEVED);
             if used && form.missed < LONG_GONE && !(form.missed >= SAID && away) {
-                let facts = facts(&form, job, share(job), *day);
                 for (i, ahead) in AHEAD.iter().enumerate() {
-                    let Some(did) = played.get(n + ahead) else { break };
-                    to.seen[job as usize][i][missed(form.missed)].add(&facts, f64::from(*did == Some(job)));
+                    let Some((on, _)) = games.get(n + ahead) else { break };
+                    let did = f64::from(played[n + ahead] == Some(job));
+                    to.seen[job as usize][i][missed(form.missed)].add(&facts(&form, job, share(job), *on), did);
                 }
             }
             if kind == Kind::Pitcher {

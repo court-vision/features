@@ -705,30 +705,34 @@ Two questions, each with its own numbers:
 2. **Whether he plays it** (`chance.rs`). A hitter or a reliever by how much his team has used him lately, how many games
    he has missed and ESPN's share, and a reliever by the pitches he threw in the last three days. A starter by his turn: how
    many games and days ago he last started, laid from one start to the next. Who ESPN names starts (4,825 of the 5,003 it
-   named in 2026 did), and one it calls out plays nothing until the games it still expects of him are all that is left.
-   What a day-to-day player keeps isn't fitted: ESPN keeps no old word on who was hurt.
+   named in 2026 did), on the injured list or not, and one it calls out plays nothing else until the games it still expects
+   of him are all that is left. Each pitcher is counted by himself, so a game's starters may add up to a little more or less
+   than one: holding them to one put the starters further off. What a day-to-day player keeps isn't fitted: ESPN keeps no
+   old word on who was hurt.
 
 **How good it is.** Points of ESPN's default league over a week, on every Monday of 2022 and 2023, each by a fit on the
 seasons before it alone, for everybody whom either expected 7 points of. The typical miss (and the root of the mean square):
 
 | | weeks | ESPN's season, shared out by game | served, no starter named | served |
 |---|---|---|---|---|
-| Hitters | 11,670 | 7.04 (8.86) | 6.44 (8.25) | 6.44 (8.25) |
-| Starters | 6,671 | 9.87 (12.49) | 9.16 (11.59) | 8.91 (11.34) |
-| Relievers | 4,333 | 6.84 (8.58) | 6.23 (7.92) | 6.24 (7.93) |
-| All | 22,674 | 7.83 (10.02) | 7.20 (9.30) | 7.13 (9.21) |
+| Hitters | 11,499 | 7.02 (8.86) | 6.48 (8.29) | 6.48 (8.29) |
+| Starters | 6,646 | 9.82 (12.49) | 9.16 (11.58) | 9.00 (11.39) |
+| Relievers | 3,767 | 6.85 (8.62) | 6.33 (8.03) | 6.33 (8.03) |
+| All | 21,912 | 7.84 (10.06) | 7.27 (9.37) | 7.22 (9.30) |
 
-A whole season as seen before opening day, which is what a draft goes by, for the 784 players whom either put at 200 points:
+A whole season as seen before opening day, which is what a draft goes by, for the 793 players whom either put at 200 points,
+the nine who then never played among them:
 
 | | players | ESPN | on average | served | on average |
 |---|---|---|---|---|---|
-| Hitters | 452 | 91.6 (115.1) | 59 too high | 85.5 (106.1) | 23 too low |
-| Starters | 248 | 113.8 (142.1) | 65 too high | 107.5 (130.4) | 23 too low |
-| Relievers | 84 | 79.2 (98.2) | 49 too high | 83.2 (100.2) | 45 too low |
+| Hitters | 456 | 93.0 (117.1) | 61 too high | 87.4 (108.1) | 26 too low |
+| Starters | 252 | 115.9 (144.4) | 68 too high | 108.6 (131.2) | 3 too low |
+| Relievers | 85 | 80.9 (100.6) | 51 too high | 84.5 (101.5) | 45 too low |
+| All | 793 | 99.0 (124.9) | 62 too high | 93.8 (115.3) | 21 too low |
 
-It is nearer the mark, not better at the order: among hitters, starters or relievers ESPN's list and ours do equally well, and
-over everybody ESPN's does a little better (a rank correlation of 0.52 against 0.50). Relievers come out too low because
-the fit doesn't know who will close.
+It is nearer the mark, not better at the order: among hitters, starters or relievers ESPN's list and ours do about equally well,
+and over everybody ESPN's does better (a rank correlation of 0.53 against 0.48). Relievers come out too low because the
+fit doesn't know who will close.
 
 Two things flatter it. ESPN's is the projection it made before the season, the only one it still has, and in season it has
 a newer one, which is served too. And the last column knows the starters of the first three days, all of whom did start. So

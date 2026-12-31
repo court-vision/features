@@ -201,10 +201,10 @@ impl Levels {
         Levels(out)
     }
 
-    /// The season's, or the last one's before it.
-    pub fn on(&self, season: i16, kind: Kind) -> Line {
+    /// The season's, or the last one's before it. None: no season has been read.
+    pub fn on(&self, season: i16, kind: Kind) -> Option<Line> {
         let of_kind = |(&(_, its), level): (&(i16, usize), &Line)| (its == kind as usize).then_some(*level);
-        self.0.range(..=(season, usize::MAX)).rev().find_map(of_kind).unwrap_or_default()
+        self.0.range(..=(season, usize::MAX)).rev().find_map(of_kind)
     }
 }
 
@@ -292,9 +292,14 @@ impl<'a> Past<'a> {
             out.extend(days(one.team)[from.min(one.at)..one.at].iter().map(|day| (*day, None)));
             out.push((one.day, Some(**one)));
         }
-        let since = his.last().map(|one| one.day);
-        let later = days(team).iter().filter(|day| since.is_none_or(|since| **day > since));
-        out.extend(later.map(|day| (*day, None)));
+        let its = days(team);
+        let later = match his.last() {
+            None => its,
+            // by the game and not by its day, which may have had a second one
+            Some(last) if last.team == team => &its[last.at + 1..],
+            Some(last) => &its[its.partition_point(|day| *day <= last.day)..],
+        };
+        out.extend(later.iter().map(|day| (*day, None)));
         out
     }
 }

@@ -6,6 +6,7 @@ use std::collections::HashSet;
 use baseball::chance::{Standing, NAMED};
 use baseball::coefficients::bundled;
 use baseball::facts::{Facts, Game, Player, PlayerGame, Projection, Word};
+use baseball::history::Past;
 use baseball::service::{Model, State};
 use baseball::state::{build, Built, Work};
 use baseball::stats::{at, Kind, Stored};
@@ -219,11 +220,27 @@ fn a_starter_has_a_turn() {
     assert!(first[0] > 0.5 && first[1] < first[0] / 2.0 && first[2] < 0.1, "{first:?}");
     assert!(first[5] > 0.3 && first[3] < 0.1, "{first:?}");
     assert!((6.0..10.0).contains(&sum(&first)), "{}", sum(&first));
-    // no game has more than one starter
-    for k in 0..GAMES - PLAYED {
-        let all: f64 = ROTATION.iter().map(|n| chances(&state, id(1, *n), Kind::Pitcher)[1][k]).sum();
-        assert!(all <= 1.0 + 1e-9, "{k}: {all}");
+    // each is counted by himself, and the five come to one starter a game
+    let all: f64 = ROTATION.iter().map(|n| sum(&chances(&state, id(1, *n), Kind::Pitcher)[1])).sum();
+    assert!((0.9..1.1).contains(&(all / (GAMES - PLAYED) as f64)), "{all}");
+}
+
+#[test]
+fn he_may_have_missed_the_second_game_of_a_day() {
+    let mut facts = facts();
+    // the last two games were played on one day, and he played in the first of them alone
+    let (day_of_both, last) = (day(2026, PLAYED - 2), day(2026, PLAYED - 1));
+    let second: HashSet<i64> = facts.games.iter().filter(|g| g.day == last).map(|g| g.id).collect();
+    for game in facts.games.iter_mut().filter(|g| second.contains(&g.id)) {
+        (game.day, game.starts_at) =
+            (day_of_both, game.starts_at.map(|at| at - (last - day_of_both) + Duration::hours(3)));
     }
+    let him = id(1, REGULAR);
+    facts.player_games.retain(|row| row.player_id != him || !second.contains(&row.game_id));
+    let past = Past::of(&facts);
+    let his = past.season(2026, &past.did[&(him, Kind::Hitter)], "SF");
+    assert_eq!((his.len(), his[PLAYED - 1].0, his[PLAYED - 1].1.is_none()), (PLAYED, day_of_both, true));
+    assert!(his[PLAYED - 2].1.is_some());
 }
 
 #[test]
@@ -238,9 +255,45 @@ fn whom_espn_names_starts() {
     let of = |state: &Built, n: usize| chances(state, id(1, ROTATION[n]), Kind::Pitcher)[1].clone();
     assert!((of(&state, 1)[0] - NAMED).abs() < 1e-9 && of(&state, 0)[1] > 0.9, "{:?}", of(&state, 1));
     assert!(of(&state, 0)[0] <= 1.0 - NAMED + 1e-9 && of(&state, 1)[1] < 0.05);
-    // named, and then scratched: it isn't his, whoever's it is
+    // named, and then scratched: it isn't his, whoever's it is, and he hasn't had his turn yet on the day after
+    facts.starters = vec![];
+    let turn = of(&built(&facts), 0);
     facts.starters = vec![word(next[0], ROTATION[0], "NOTSTARTING")];
-    assert_eq!(of(&built(&facts), 0)[0], 0.0);
+    let scratched = of(&built(&facts), 0);
+    assert!(scratched[0] == 0.0 && scratched[1] > 3.0 * turn[1], "{turn:?} {scratched:?}");
+    // named while he is still on the injured list: he comes off it for that game, and no sooner
+    facts.starters = vec![word(next[2], ROTATION[1], "PROBABLE")];
+    status(&mut facts, id(1, ROTATION[1]), "OUT");
+    let back = of(&built(&facts), 1);
+    assert!(back[..2] == [0.0, 0.0] && (back[2] - NAMED).abs() < 1e-9 && back[3] < 0.05 && back[7] > 0.3, "{back:?}");
+}
+
+#[test]
+fn one_called_up_to_start_is_priced() {
+    let mut facts = facts();
+    let him = id(1, ROTATION[0]);
+    facts.player_games.retain(|row| row.player_id != him);
+    facts.projections.retain(|p| p.player_id != him);
+    assert!(!built(&facts).players.contains_key(&him));
+    let next = facts.games.iter().find(|g| g.status == 1 && g.home_team == "LAD").unwrap().id;
+    facts.starters = vec![Word { game_id: next, player_id: him, status: Some("PROBABLE".into()) }];
+    let state = built(&facts);
+    let [_, starts] = chances(&state, him, Kind::Pitcher);
+    assert!((starts[0] - NAMED).abs() < 1e-9, "{starts:?}");
+    let (line, _) = work(&state, him, Kind::Pitcher).on(day(2026, PLAYED)).unwrap();
+    assert!((9.0..19.0).contains(&line[at(Kind::Pitcher, "outs")]) && line[at(Kind::Pitcher, "k")] > 1.0, "{line:?}");
+}
+
+#[test]
+fn before_any_game_is_read_the_league_is_as_espn_projects_it() {
+    let mut facts = facts();
+    facts.player_games.clear();
+    facts.games.retain(|game| game.season == 2026);
+    facts.games.iter_mut().for_each(|game| game.status = 1);
+    let state = build(&facts, day(2026, 0).and_hms_opt(15, 0, 0).unwrap().and_utc(), &bundled().unwrap()).unwrap();
+    let line = work(&state, id(1, REGULAR), Kind::Hitter).typical();
+    assert!((3.8..4.8).contains(&line[at(Kind::Hitter, "pa")]), "{line:?}");
+    assert!((0.1..0.2).contains(&line[at(Kind::Hitter, "hr")]), "{line:?}");
 }
 
 #[test]

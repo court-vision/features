@@ -29,8 +29,8 @@ pub struct Espn {
 }
 
 impl Espn {
-    /// Everybody's of a kind.
-    pub fn all(projections: &[Projection], kind: Kind) -> HashMap<i64, Espn> {
+    /// Everybody's of a kind, and what it projects of the league per chance.
+    pub fn all(projections: &[Projection], kind: Kind) -> (HashMap<i64, Espn>, Line) {
         let lines: Vec<(i64, Line)> = projections
             .iter()
             .filter_map(|p| Some((p.player_id, p.line.of(kind)?.map(f64::from))))
@@ -66,7 +66,8 @@ impl Espn {
             });
             Espn { per_chance, unsaid: league.map(|all| all <= 0.0), per_game, games }
         };
-        lines.iter().map(|(id, line)| (*id, of(line))).collect()
+        let per_chance = league.map(|all| all / league[chances].max(1.0));
+        (lines.iter().map(|(id, line)| (*id, of(line))).collect(), per_chance)
     }
 
     /// The games it expects of him, in a job.
