@@ -40,7 +40,8 @@
 //!
 //! **A league with a limit** on a stat (baseball's starts: `limit`) counts only the starts each side's best
 //! use of what it has left keeps (`limits::best_use`), before the moves and after them, so a pitcher added to
-//! a staff with no start left adds nothing. A category league with a minimum (its innings: `minimum`) takes
+//! a staff with no start left adds nothing. One who hits too is counted as a hitter on a day his start isn't
+//! made. A category league with a minimum (its innings: `minimum`) takes
 //! the categories it names from a side projected to end short of it, and the win chance goes by how likely
 //! each side is to.
 
@@ -53,7 +54,7 @@ use serde::{Deserialize, Serialize};
 use sport::{Noise, PositionWeights, Sport};
 
 use crate::categories::{self, Base, Forfeits, Record};
-use crate::limits::{best_use, part_on, Limit, Minimum, Part, Start};
+use crate::limits::{best_use, start_on, Limit, Minimum, Part, Start, StartDay};
 use crate::odds::win_chance;
 use crate::price::{Prices, Source};
 use crate::scoring::{check_categories, scoring_for};
@@ -275,6 +276,9 @@ pub fn check(req: &MatchupRequest) -> Result<(), Refused> {
         if !minimum.loses.iter().all(scored) {
             return bad("a side short of the minimum loses categories the league scores".into());
         }
+        if minimum.loses.iter().collect::<BTreeSet<_>>().len() < minimum.loses.len() {
+            return bad("a side short of the minimum loses a category once".into());
+        }
     }
     if req.you.len() > MAX_PLAYERS || req.opponent.len() > MAX_PLAYERS {
         return bad(format!("at most {MAX_PLAYERS} players a side"));
@@ -346,12 +350,25 @@ struct Priced<'a> {
     nights: Option<Vec<f64>>,
     lines: Option<Vec<BTreeMap<String, f64>>>,
     share: Vec<f64>,
-    /// With a limit: what of each game day is a start (empty without one).
-    starts: Vec<Part>,
+    /// With a limit: the start in each game day (empty without one).
+    starts: Vec<Option<StartNight>>,
 }
 
-/// One of a player's game days, by its place in `game_days`, and how much of it counts.
-type Counted = (usize, f64);
+/// A game day with a start in it, and what he adds on it in the other kind's slots: his points and his line.
+struct StartNight {
+    start: StartDay,
+    instead: (f64, BTreeMap<String, f64>),
+}
+
+/// One of a player's game days, by its place in `game_days`.
+#[derive(Clone, Copy)]
+struct Counted {
+    day: usize,
+    /// How much of it counts.
+    share: f64,
+    /// How much of `StartNight::instead` does: how likely it is that his start isn't made and he hits.
+    instead: f64,
+}
 
 /// A player on a side, and the game days he is on it.
 type Held<'a> = (&'a Priced<'a>, Vec<Counted>);
@@ -362,13 +379,13 @@ impl Priced<'_> {
         let p = self.player;
         (0..p.game_days.len())
             .filter(|&i| from.is_none_or(|f| p.game_days[i] >= f) && until.is_none_or(|u| p.game_days[i] < u))
-            .map(|i| (i, self.share[i]))
+            .map(|day| Counted { day, share: self.share[day], instead: 0.0 })
             .collect()
     }
 
     /// The games those game days still hold: one each, a game in progress its share left.
     fn games(&self, days: &[Counted]) -> f64 {
-        days.iter().map(|(_, share)| share).sum()
+        days.iter().map(|c| c.share).sum()
     }
 
     /// What a game day is expected to score, the whole of it.
@@ -376,11 +393,20 @@ impl Priced<'_> {
         self.nights.as_ref().map_or(self.player.value, |n| n[i])
     }
 
+    /// What he adds on those of the days that he spends in the other kind's slots, and how much of it counts.
+    fn instead<'b>(&'b self, days: &'b [Counted]) -> impl Iterator<Item = (&'b (f64, BTreeMap<String, f64>), f64)> {
+        let of = |c: &Counted| self.starts[c.day].as_ref().map(|s| &s.instead).zip(Some(c.instead));
+        days.iter().filter(|c| c.instead > 0.0).filter_map(of)
+    }
+
     /// What those game days are expected to score: the engine's nights, or his stored average for
     /// each (one product, as the backend's `value * games`), each at its share still to play.
     fn points(&self, days: &[Counted]) -> f64 {
         match &self.nights {
-            Some(n) => pyfloat::sum(days.iter().map(|&(i, share)| n[i] * share)),
+            Some(n) => {
+                let instead = self.instead(days).map(|((points, _), share)| points * share);
+                pyfloat::sum(days.iter().map(|c| n[c.day] * c.share).chain(instead))
+            }
             None => self.player.value * self.games(days),
         }
     }
@@ -390,8 +416,9 @@ impl Priced<'_> {
     fn adds(&self, days: &[Counted], into: &mut BTreeMap<String, f64>) {
         match (&self.lines, &self.player.line) {
             (Some(lines), _) => {
-                for &(i, share) in days {
-                    for (k, v) in &lines[i] {
+                let days_lines = days.iter().map(|c| (&lines[c.day], c.share));
+                for (line, share) in days_lines.chain(self.instead(days).map(|((_, line), share)| (line, share))) {
+                    for (k, v) in line {
                         *into.entry(k.clone()).or_default() += v * share;
                     }
                 }
@@ -407,10 +434,20 @@ impl Priced<'_> {
     }
 }
 
-/// What each of his game days adds in a category league: the night's line times the chance he
+/// What a day of his in the slots of a kind adds in a category league: the night's line times the chance he
 /// plays it, a double-double and a triple-double as its chance of one. A stat the engine's line
 /// doesn't carry (offensive rebounds, fouls, minutes) is his stored line's, times the same chance, so
-/// a category on it keeps counting once the engine prices him. A day with no game of his adds nothing, nor
+/// a category on it keeps counting once the engine prices him.
+fn line_of(p: &SidePlayer, id: i64, day: NaiveDate, kind: usize, prices: &Prices) -> Option<BTreeMap<String, f64>> {
+    let night = prices.source.line_on(id, day, kind)?;
+    let mut out: BTreeMap<String, f64> = night.line.iter().map(|(k, v)| (k.to_string(), v * night.chance)).collect();
+    for (k, v) in p.line.iter().flatten() {
+        out.entry(k.clone()).or_insert(v * night.chance);
+    }
+    out.values().all(|v| v.is_finite()).then_some(out)
+}
+
+/// What each of his game days adds in a category league. A day with no game of his adds nothing, nor
 /// does one that would cost his side, unless he is playing it already. None unless the engine prices every
 /// game day (`nights`, the points rule).
 fn game_day_lines(p: &SidePlayer, req: &MatchupRequest, prices: &Prices) -> Option<Vec<BTreeMap<String, f64>>> {
@@ -424,13 +461,7 @@ fn game_day_lines(p: &SidePlayer, req: &MatchupRequest, prices: &Prices) -> Opti
             let Some((kind, _)) = (x.on)(day).best().filter(|(_, night)| night.value >= 0.0 || under_way) else {
                 return Some(BTreeMap::new());
             };
-            let night = prices.source.line_on(id, day, kind)?;
-            let mut out: BTreeMap<String, f64> =
-                night.line.iter().map(|(k, v)| (k.to_string(), v * night.chance)).collect();
-            for (k, v) in p.line.iter().flatten() {
-                out.entry(k.clone()).or_insert(v * night.chance);
-            }
-            out.values().all(|v| v.is_finite()).then_some(out)
+            line_of(p, id, day, kind, prices)
         })
         .collect()
 }
@@ -447,17 +478,29 @@ fn price<'a>(p: &'a SidePlayer, req: &MatchupRequest, prices: Option<&Prices>) -
     let share = p.game_days.iter().map(|&d| if d == today { p.tonight_left.unwrap_or(1.0) } else { 1.0 }).collect();
     let starts = match &req.limit {
         Some([limit, _]) => {
-            let on = |d: i64| match (prices.filter(|_| nights.is_some()), p.player_id) {
-                (Some(s), Some(id)) => {
-                    let day = req.sport.period_after(req.start, d)?;
-                    // one who would cost points sits, and makes no start
-                    let sits = |value: f64| value < 0.0 && !(day == req.today && under_way);
-                    let (kind, _) = (s.player(p.player_id)?.on)(day).best().filter(|(_, n)| !sits(n.value))?;
-                    Some(part_on(s, id, &limit.stat, day, kind))
+            let on = |d: i64| -> Option<StartNight> {
+                let (Some(s), Some(id)) = (prices.filter(|_| nights.is_some()), p.player_id) else {
+                    let part = Part::of(p.line.as_ref()?.get(&limit.stat).copied(), 1.0);
+                    let start = StartDay { part, instead: None };
+                    return part.is_start().then_some(StartNight { start, instead: Default::default() });
+                };
+                let day = req.sport.period_after(req.start, d)?;
+                let of_day = (s.player(p.player_id)?.on)(day);
+                // one who would cost points sits, and makes no start
+                let sits = |value: f64| value < 0.0 && !(day == req.today && under_way);
+                let (kind, _) = of_day.best().filter(|(_, n)| !sits(n.value))?;
+                let mut start = start_on(s, id, &limit.stat, day, &of_day, kind)?;
+                let mut instead = Default::default();
+                if let Some((kind, night)) = start.instead {
+                    let line = if lines.is_some() { line_of(p, id, day, kind, s) } else { Some(BTreeMap::new()) };
+                    match line {
+                        Some(line) => instead = (round(night.expected(), 2), line),
+                        None => start.instead = None,
+                    }
                 }
-                _ => Some(Part::of(p.line.as_ref()?.get(&limit.stat).copied(), 1.0)),
+                Some(StartNight { start, instead })
             };
-            p.game_days.iter().map(|&d| on(d).unwrap_or_default()).collect()
+            p.game_days.iter().map(|&d| on(d)).collect()
         }
         None => Vec::new(),
     };
@@ -469,20 +512,26 @@ fn price<'a>(p: &'a SidePlayer, req: &MatchupRequest, prices: Option<&Prices>) -
 fn keep_to(limit: &Limit, side: &mut [Held], req: &MatchupRequest) -> f64 {
     let (mut starts, mut whose) = (Vec::new(), Vec::new());
     for (n, (p, days)) in side.iter_mut().enumerate().filter(|(_, (p, _))| p.player.counts) {
-        for (at, (i, share)) in days.iter_mut().enumerate().filter(|(_, (i, _))| p.starts[*i].is_start()) {
-            let part = p.starts[*i];
-            let day = req.sport.period_after(req.start, p.player.game_days[*i]).expect("checked: a date");
+        for (at, c) in days.iter_mut().enumerate() {
+            let Some(StartNight { start, .. }) = &p.starts[c.day] else { continue };
+            let day = req.sport.period_after(req.start, p.player.game_days[c.day]).expect("checked: a date");
             if day == req.today && p.player.tonight_left.is_some() {
-                *share *= part.counted(if limit.open_today() { 1.0 } else { 0.0 });
+                c.share *= start.part.counted(if limit.open_today() { 1.0 } else { 0.0 });
             } else {
-                starts.push(Start { day, value: part.share * p.night(*i), chance: part.chance });
-                whose.push((n, at, part));
+                let night = p.night(c.day);
+                starts.push(Start { day, value: start.gain(night), chance: start.part.chance, fixed: false });
+                whose.push((n, at, start.part, start.otherwise(night).is_some()));
             }
         }
     }
     let made = best_use(&starts, limit, req.today).made;
-    for (&(n, at, part), &made) in whose.iter().zip(&made) {
-        side[n].1[at].1 *= part.counted(made);
+    for (&(n, at, part, hits), &made) in whose.iter().zip(&made) {
+        let c = &mut side[n].1[at];
+        if hits {
+            (c.share, c.instead) = (c.share * made, 1.0 - made);
+        } else {
+            c.share *= part.counted(made);
+        }
     }
     limit.before + limit.today + crate::sum(starts.iter().zip(&made).map(|(s, made)| s.chance * made))
 }
@@ -494,12 +543,10 @@ fn projection(current: f64, side: &[Held]) -> f64 {
     round(current + pyfloat::sum(counted.map(|(p, days)| p.points(days))), 2)
 }
 
-/// What a move's game days are expected to score on the side it makes, whose limit may leave some out.
-fn points_of(p: &Priced, mut days: Vec<Counted>, side: &[Held]) -> f64 {
+/// What a player's game days from `day` on are expected to score for a side he is on until the end.
+fn points_from(p: &Priced, day: i64, side: &[Held]) -> f64 {
     let his = side.iter().find(|(other, _)| std::ptr::eq(*other, p)).map_or(&[][..], |(_, days)| days);
-    for (i, share) in &mut days {
-        *share = his.iter().find(|(on, _)| on == i).map_or(*share, |(_, counted)| *counted);
-    }
+    let days: Vec<Counted> = his.iter().copied().filter(|c| p.player.game_days[c.day] >= day).collect();
     p.points(&days)
 }
 
@@ -540,66 +587,60 @@ pub fn answer(req: &MatchupRequest, source: Option<&dyn Source>) -> Result<Match
         (0..yours.len()).map(|i| Holding { who: Who::Roster(i), start: None, end: None }).collect();
     let mut order: Vec<&MoveIn> = req.moves.iter().collect();
     order.sort_by_key(|m| m.day);
+    // a side's players and the game days each counts for: his holdings', merged in holding order. With a limit,
+    // the starts its best use keeps, and how many it ends with
+    let side_of = |holdings: &[Holding]| -> (Vec<Held>, f64) {
+        let mut merged: Vec<(Who, Vec<Counted>)> = Vec::new();
+        for h in holdings {
+            let days = of(h.who).days(h.start, h.end.or(end).min(end));
+            match merged.iter_mut().find(|(who, _)| *who == h.who) {
+                Some((_, all)) => all.extend(days),
+                None => merged.push((h.who, days)),
+            }
+        }
+        let mut side: Vec<Held> = merged.into_iter().map(|(who, days)| (of(who), days)).collect();
+        let used = req.limit.as_ref().map_or(0.0, |[limit, _]| keep_to(limit, &mut side, req));
+        (side, used)
+    };
+    let (before, used_before) = side_of(&holdings);
+    let (mut after, mut used_after) = (before.clone(), used_before);
     let mut applied = Vec::with_capacity(order.len());
-    let mut moved: Vec<[Option<Who>; 2]> = Vec::with_capacity(order.len());
     for m in order {
-        let mut who = [None; 2];
-        let mut drop_games = 0;
+        let (mut drop_games, mut drop_points) = (0, 0.0);
         if let Some(id) = m.drop {
             let Some(held) = holdings.iter_mut().find(|h| h.end.is_none() && of(h.who).player.player_id == Some(id))
             else {
                 return Err(Refused::new(BAD, format!("player {id} is not on the roster on day {}", m.day)));
             };
             held.end = Some(m.day);
-            who[1] = Some(held.who);
-            drop_games = of(held.who).days(Some(m.day), end).len() as i64;
+            let p = of(held.who);
+            drop_games = p.days(Some(m.day), end).len() as i64;
+            if p.player.counts {
+                drop_points = round(points_from(p, m.day, &after), 2);
+            }
         }
-        let mut add_games = 0;
+        let mut added = None;
         if let Some(id) = m.add {
             if holdings.iter().any(|h| h.end.is_none() && of(h.who).player.player_id == Some(id)) {
                 return Err(Refused::new(BAD, format!("player {id} is already on the roster on day {}", m.day)));
             }
             let i = adds.iter().position(|p| p.player.player_id == Some(id)).expect("checked: the add is listed");
             holdings.push(Holding { who: Who::Add(i), start: Some(m.day), end: None });
-            who[0] = Some(Who::Add(i));
-            if adds[i].player.counts {
-                add_games = adds[i].days(Some(m.day), end).len() as i64;
-            }
+            added = Some(&adds[i]).filter(|p| p.player.counts);
         }
-        moved.push(who);
-        let (add_points, drop_points) = (0.0, 0.0);
+        (after, used_after) = side_of(&holdings);
+        let add_games = added.map_or(0, |p| p.days(Some(m.day), end).len() as i64);
+        let add_points = added.map_or(0.0, |p| round(points_from(p, m.day, &after), 2));
         applied.push(Applied { day: m.day, add: m.add, add_games, add_points, drop: m.drop, drop_games, drop_points });
     }
 
-    // every player and the game days he counts for: his holdings', merged in holding order
-    let mut merged: Vec<(Who, Vec<Counted>)> = Vec::new();
-    for h in &holdings {
-        let days = of(h.who).days(h.start, h.end.or(end).min(end));
-        match merged.iter_mut().find(|(who, _)| *who == h.who) {
-            Some((_, all)) => all.extend(days),
-            None => merged.push((h.who, days)),
-        }
-    }
-    let mut after: Vec<Held> = merged.into_iter().map(|(who, days)| (of(who), days)).collect();
-    let mut before: Vec<Held> = yours.iter().map(|p| (p, p.days(None, end))).collect();
     let mut opponent: Vec<Held> = theirs.iter().map(|p| (p, p.days(None, end))).collect();
     let limit = req.limit.as_ref().map(|[limit, their_limit]| CategoryRow {
         key: limit.stat.clone(),
-        you_before: round(keep_to(limit, &mut before, req), 2),
-        you_after: round(keep_to(limit, &mut after, req), 2),
+        you_before: round(used_before, 2),
+        you_after: round(used_after, 2),
         opponent: round(keep_to(their_limit, &mut opponent, req), 2),
     });
-    for (m, [add, drop]) in applied.iter_mut().zip(moved) {
-        let points = |who: Option<Who>| match who {
-            Some(who) if of(who).player.counts => {
-                // who was yours before the moves is weighed on the side he leaves
-                let side = if matches!(who, Who::Roster(_)) { &before } else { &after };
-                round(points_of(of(who), of(who).days(Some(m.day), end), side), 2)
-            }
-            _ => 0.0,
-        };
-        (m.add_points, m.drop_points) = (points(add), points(drop));
-    }
 
     let figures = match (&req.categories, &req.base) {
         (Some(cats), Some(base)) => {
@@ -668,9 +709,10 @@ pub fn answer(req: &MatchupRequest, source: Option<&dyn Source>) -> Result<Match
         .iter()
         .flat_map(|f| f.rows.iter())
         .chain(&minimum)
+        .chain(&limit)
         .any(|r| ![r.you_before, r.you_after, r.opponent].iter().all(|x| x.is_finite()))
     {
-        return Err(Refused::new(BAD, "a projected category total is not a number (lines or totals too large)"));
+        return Err(Refused::new(BAD, "a projected total is not a number (lines, limits or totals too large)"));
     }
     // a value or score near f64's limit can overflow in a sum or product: refused, never sent as null
     let numbers = [you.before, you.after, opponent]

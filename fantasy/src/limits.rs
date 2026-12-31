@@ -15,6 +15,9 @@
 //!
 //! Every side is taken to use its starts this way, the opponent's too.
 //!
+//! A player who pitches and hits still has his bat when his start isn't made ([`StartDay`]), so his start is
+//! worth what it adds to that.
+//!
 //! **The least** ([`Minimum`]) is a category league's: a side that ends a matchup short of it loses the
 //! categories the request names, whatever it has in them. Where both sides end short, those are level.
 
@@ -24,7 +27,7 @@ use chrono::NaiveDate;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::price::Prices;
+use crate::price::{ByKind, Night, Prices};
 use crate::Refused;
 
 /// A pitcher whose night is a start by more than this share of it is there to start.
@@ -99,6 +102,15 @@ pub struct Start {
     pub value: f64,
     /// The chance it happens.
     pub chance: f64,
+    /// He is in the lineup of that day whatever comes, so it is made and uses one up.
+    pub fixed: bool,
+}
+
+impl Start {
+    /// What it adds if it happens.
+    pub fn worth(&self) -> f64 {
+        self.value / self.chance
+    }
 }
 
 /// A player's night as a start: how much of it is one, and the chance it happens. A reliever's is none, and
@@ -128,6 +140,27 @@ impl Part {
     /// What still counts of a night whose start does with the chance `made`.
     pub fn counted(&self, made: f64) -> f64 {
         1.0 - self.share + self.share * made
+    }
+}
+
+/// A player's day with a start in it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StartDay {
+    pub part: Part,
+    /// The other kind of player he could be that day, if he adds anything as one: a pitcher who hits too.
+    pub instead: Option<(usize, Night)>,
+}
+
+impl StartDay {
+    /// Who he is on the day when the start isn't made: the other kind, where that adds more than what the
+    /// start leaves of a night expected to score `night`.
+    pub fn otherwise(&self, night: f64) -> Option<(usize, Night)> {
+        self.instead.filter(|(_, n)| n.expected() > (1.0 - self.part.share) * night)
+    }
+
+    /// What the start adds to such a night. Below 0 when he is worth more as the other kind.
+    pub fn gain(&self, night: f64) -> f64 {
+        self.otherwise(night).map_or(self.part.share * night, |(_, n)| night - n.expected())
     }
 }
 
@@ -167,9 +200,9 @@ pub fn best_use(starts: &[Start], limit: &Limit, today: NaiveDate) -> Use {
     for (i, s) in starts.iter().enumerate() {
         by_day.entry(s.day).or_default().push(i);
     }
-    let worth = |i: usize| starts[i].value / starts[i].chance;
     for of_day in by_day.values_mut() {
-        of_day.sort_by(|&a, &b| worth(b).total_cmp(&worth(a)));
+        let first = |i: usize| (starts[i].fixed, starts[i].worth());
+        of_day.sort_by(|&a, &b| first(b).0.cmp(&first(a).0).then(first(b).1.total_cmp(&first(a).1)));
     }
 
     // from the last day back: by the starts made before a day, what is left to gain and how many of the
@@ -181,6 +214,7 @@ pub fn best_use(starts: &[Start], limit: &Limit, today: NaiveDate) -> Use {
         let counts = |made: usize| if day <= today { limit.open_today() } else { !reached(made) };
         let chances: Vec<Vec<f64>> =
             (0..=of_day.len()).map(|k| how_many(of_day[..k].iter().map(|&i| starts[i].chance))).collect();
+        let fixed = of_day.iter().filter(|&&i| starts[i].fixed).count();
         let mut gain = vec![0.0; n + 1];
         let mut take = vec![0; n + 1];
         for made in 0..=n {
@@ -191,6 +225,9 @@ pub fn best_use(starts: &[Start], limit: &Limit, today: NaiveDate) -> Use {
             let mut value = 0.0;
             for (k, happen) in chances.iter().enumerate() {
                 value += if k > 0 { starts[of_day[k - 1]].value } else { 0.0 };
+                if k < fixed {
+                    continue;
+                }
                 let later: f64 = happen.iter().enumerate().map(|(m, p)| p * ahead[(made + m).min(n)]).sum();
                 // of two as good as each other, the one that makes more starts
                 if value + later >= best - EPS {
@@ -224,27 +261,42 @@ pub fn best_use(starts: &[Start], limit: &Limit, today: NaiveDate) -> Use {
     Use { made, value: ahead[0] }
 }
 
-/// A player's starts from `from` to `last`, as his sport's model has them. One that would cost his side
-/// points he sits out.
-pub fn starts_of(prices: &Prices, id: Option<i64>, stat: &str, from: NaiveDate, last: NaiveDate) -> Vec<Start> {
+/// A player's starts from `from` to `last`, as his sport's model has them, each with the kind of slot it counts
+/// in. One that would cost his side points he sits out, and one worth more as a hitter that day hits.
+pub fn starts_of(
+    prices: &Prices,
+    id: Option<i64>,
+    stat: &str,
+    from: NaiveDate,
+    last: NaiveDate,
+) -> Vec<(usize, Start)> {
     let Some((id, x)) = id.zip(prices.player(id)) else { return Vec::new() };
     let nights = x.team.as_deref().map_or(&[][..], |team| prices.source.team_nights(team));
     let mut out = Vec::new();
     for &day in nights.iter().filter(|&&d| (from..=last).contains(&d)) {
-        for (kind, night) in (x.on)(day).kinds().filter(|(_, night)| night.value >= 0.0) {
-            let part = part_on(prices, id, stat, day, kind);
-            if part.is_start() {
-                out.push(Start { day, value: part.share * night.expected(), chance: part.chance });
-            }
+        let nights = (x.on)(day);
+        let Some((kind, night)) = nights.best().filter(|(_, night)| night.value >= 0.0) else { continue };
+        if let Some(start) = start_on(prices, id, stat, day, &nights, kind) {
+            let value = start.gain(night.expected());
+            out.push((kind, Start { day, value, chance: start.part.chance, fixed: false }));
         }
     }
     out
 }
 
-/// What of his day in the slots of a kind is a start.
-pub fn part_on(prices: &Prices, id: i64, stat: &str, day: NaiveDate, kind: usize) -> Part {
-    let line = prices.source.line_on(id, day, kind);
-    line.map_or(Part::default(), |n| Part::of(n.line.get(stat).copied(), n.chance))
+/// The start in what a player does on a day in the slots of a kind; None when it has none.
+pub fn start_on(
+    prices: &Prices,
+    id: i64,
+    stat: &str,
+    day: NaiveDate,
+    nights: &ByKind,
+    kind: usize,
+) -> Option<StartDay> {
+    let line = prices.source.line_on(id, day, kind)?;
+    let part = Part::of(line.line.get(stat).copied(), line.chance);
+    let instead = nights.kinds().find(|(k, night)| *k != kind && night.expected() > 0.0);
+    part.is_start().then_some(StartDay { part, instead })
 }
 
 #[cfg(test)]
@@ -256,7 +308,7 @@ mod tests {
     }
 
     fn sure(day: u64, value: f64) -> Start {
-        Start { day: on(day), value, chance: 1.0 }
+        Start { day: on(day), value, chance: 1.0, fixed: false }
     }
 
     fn limit(most: f64, before: f64, today: f64) -> Limit {
@@ -342,9 +394,34 @@ mod tests {
     #[test]
     fn a_start_that_may_not_happen_uses_one_up_only_when_it_does() {
         // one left: an even chance of 20 points on Tuesday, then a sure 8 on Friday
-        let starts = [Start { day: on(1), value: 10.0, chance: 0.5 }, sure(4, 8.0)];
+        let starts = [Start { day: on(1), value: 10.0, chance: 0.5, fixed: false }, sure(4, 8.0)];
         let best = best_use(&starts, &limit(12.0, 11.0, 0.0), on(0));
         assert_eq!((best.made, best.value), (vec![1.0, 0.5], 14.0));
+    }
+
+    #[test]
+    fn a_start_made_whatever_comes_closes_the_week_as_often_as_it_happens() {
+        // one left, and 15 points on Thursday. Today's 5 are made in any case, 95 times in 100: then Thursday
+        // counts for nothing most of the time, and today's other 6 are worth making too
+        let pinned = Start { day: on(0), value: 5.0, chance: 0.95, fixed: true };
+        let best = best_use(&[sure(0, 6.0), sure(3, 15.0), pinned], &limit(12.0, 11.0, 0.0), on(0));
+        assert_eq!((best.made, best.value), (vec![1.0, 0.0, 1.0], 11.0));
+        // as likely as not, Thursday's is worth waiting for
+        let pinned = Start { day: on(0), value: 5.0, chance: 0.5, fixed: true };
+        let best = best_use(&[sure(0, 6.0), sure(3, 15.0), pinned], &limit(12.0, 11.0, 0.0), on(0));
+        assert_eq!((best.made, best.value), (vec![0.0, 0.5, 1.0], 12.5));
+    }
+
+    #[test]
+    fn a_start_is_worth_what_it_adds_to_his_bat() {
+        let of = |share: f64, bat: Option<f64>| {
+            let instead = bat.map(|value| (0, Night { value, chance: 0.5 }));
+            StartDay { part: Part::of(Some(share), 1.0), instead }
+        };
+        assert_eq!((of(1.0, None).gain(12.0), of(0.25, None).gain(12.0)), (12.0, 3.0));
+        assert_eq!((of(1.0, Some(8.0)).gain(12.0), of(1.0, Some(30.0)).gain(12.0)), (8.0, -3.0));
+        // he relieves for more than his bat adds
+        assert_eq!((of(0.25, Some(8.0)).gain(12.0), of(0.25, Some(8.0)).otherwise(12.0)), (3.0, None));
     }
 
     #[test]

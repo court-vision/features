@@ -108,11 +108,15 @@ pub struct Forfeits<'a> {
 }
 
 impl<'a> Forfeits<'a> {
-    /// By how much of the minimum's stat is still to come for each side.
+    /// By how much of the minimum's stat is still to come for each side. One that has reached it can't lose
+    /// what it has.
     pub fn of(sport: Sport, minimum: &'a Minimum, to_come: [f64; 2]) -> Forfeits<'a> {
         let short = |side: usize| {
-            let missing = minimum.least - minimum.so_far[side] - to_come[side];
-            outcome(missing, count_variance(sport, &minimum.stat, to_come[side]), true, true).0
+            let missing = minimum.least - minimum.so_far[side];
+            if missing <= 0.0 {
+                return 0.0;
+            }
+            outcome(missing - to_come[side], count_variance(sport, &minimum.stat, to_come[side]), true, true).0
         };
         Forfeits { categories: &minimum.loses, chance: [short(0), short(1)] }
     }
@@ -500,6 +504,8 @@ mod tests {
         assert_eq!(week([29.0, 90.0], [0.0; 2]), ((1, 2, 0), 0.0));
         assert_eq!(week([30.0, 29.0], [0.0; 2]), ((3, 0, 0), 1.0));
         assert_eq!(week([29.0, 29.0], [0.0; 2]), ((1, 0, 2), 1.0));
+        // reached already: what is still to come can only add to it
+        assert_eq!(week([30.0, 90.0], [3.0, 0.0]), ((2, 1, 0), 1.0));
         // 24 outs so far and a start to come: likely enough, not sure
         let (record, chance) = week([24.0, 90.0], [16.0, 0.0]);
         assert!(record == (2, 1, 0) && (0.8..0.95).contains(&chance), "{chance}");

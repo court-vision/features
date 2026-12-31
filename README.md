@@ -752,8 +752,12 @@ which of the starts left to make, from the last day back, and three questions ke
 
 - the matchup's what-if counts the starts each side's best use keeps, before the moves and after them, and says how
   many each side ends with (`limit` in the answer);
-- the day's lineup leaves out a pitcher whose start is better kept (`limit` with the matchup's `last_day`);
-- the streamer list's `score` counts a pickup's starts for what they add to your `staff`'s best use of those left.
+- the day's lineup leaves out a pitcher whose start is better kept (`limit` with the matchup's `last_day`), and has him
+  hit instead if he can. It takes no more starts a day than there are slots for, and keeps none for a player on IR;
+- the streamer list's `score` counts a pickup's starts up to `last_day` for what they add to your `staff`'s best use of
+  those left. The swap weighs a pickup beside the staff without the man it drops.
+
+A pitcher who hits too is worth his bat on a day his start isn't made, so his start is worth what it adds to that.
 
 A category league may ask for so many innings (`minimum` in the what-if: `stat`, `least`, `so_far`, `loses`). A side
 that ends short loses the categories it names: in the record when it is projected to, in the win chance by how likely
