@@ -48,11 +48,11 @@ fn room() -> Value {
             {"player_id": CENTRE, "line": {"pts": 10.0}, "source": "baseline", "team": "DEN"},
         ],
         "people": [
-            {"player_id": WEMBY, "coarse": "C", "in_market": true, "rank": 1, "snapshot_rank": 1, "adp": 1.4},
-            {"player_id": GUARD, "coarse": "G", "in_market": true, "rank": 6, "snapshot_rank": 6, "adp": 5.5,
+            {"player_id": WEMBY, "coarse": "C", "in_market": true, "rank": 1, "adp": 1.4},
+            {"player_id": GUARD, "coarse": "G", "in_market": true, "rank": 6, "adp": 5.5,
              "current_team": "BOS"},
-            {"player_id": WING, "coarse": "F", "in_market": true, "rank": 2, "snapshot_rank": 2, "adp": 2.9},
-            {"player_id": ROOKIE, "coarse": "F-C", "in_market": true, "rank": 2, "snapshot_rank": 2},
+            {"player_id": WING, "coarse": "F", "in_market": true, "rank": 2, "adp": 2.9},
+            {"player_id": ROOKIE, "coarse": "F-C", "in_market": true, "rank": 2},
             {"player_id": STRANGER},
             {"player_id": CENTRE, "coarse": "C"},
         ],
@@ -179,7 +179,7 @@ fn a_ranked_player_no_line_values_is_listed_beside_the_board_not_on_it() {
     request["league"]["position_limits"] = json!({"C": 0});
     request["room"] = json!({"front": 1, "my_next_pick": 2});
     request["people"].as_array_mut().unwrap().extend([
-        json!({"player_id": 9, "coarse": "C", "in_market": true, "rank": 3, "snapshot_rank": 3, "adp": 9.0,
+        json!({"player_id": 9, "coarse": "C", "in_market": true, "rank": 3, "adp": 9.0,
                "current_team": "SAS", "injury": "OUT"}),
         // not on ESPN's board either: nothing to list
         json!({"player_id": 10, "coarse": "G"}),
@@ -390,8 +390,8 @@ fn availability_reads_adp_first_then_espns_rank_and_says_nothing_without_either(
     request["room"] = json!({"front": 12, "my_next_pick": 20});
     // an ADP of 30 beside a rank of 1: the crowd's number wins
     person(&mut request, WEMBY)["adp"] = json!(30.0);
-    // no ADP: the snapshot's rank stands in
-    person(&mut request, ROOKIE)["snapshot_rank"] = json!(14);
+    // no ADP: ESPN's rank stands in
+    person(&mut request, ROOKIE)["rank"] = json!(14);
     // on ESPN's board with neither number
     *person(&mut request, GUARD) = json!({"player_id": GUARD, "in_market": true});
     // an ADP on file for a player ESPN's board doesn't carry
@@ -404,8 +404,83 @@ fn availability_reads_adp_first_then_espns_rank_and_says_nothing_without_either(
     assert_eq!(row(&answer, STRANGER).availability, None);
 }
 
+/// A room held on December 1: ESPN ranks `ranked` this morning, in that order (Wemby sixth, unless
+/// a test moves him), `picked` are gone, and ten teams are drafting.
+fn morning(ranked: &[i64], picked: &[i64], front: i64, mine: i64) -> Value {
+    let mut request = in_season(json!([]));
+    request["league"]["league_size"] = json!(10);
+    request["room"] = json!({"front": front, "my_next_pick": mine, "picked": picked});
+    let ranks = ranked.iter().zip(1..).map(|(id, rank)| json!({"player_id": id, "in_market": true, "rank": rank}));
+    request["people"] = ranks.collect();
+    request
+}
+
+/// Forty players this morning, number `rank` ranked there. Wemby is the sixth; the others are no
+/// player the board values.
+fn forty() -> Vec<i64> {
+    (1..=40).map(|rank| if rank == 6 { WEMBY } else { 100 + rank }).collect()
+}
+
+/// What the board says of the player ranked `rank`, valued or not.
+fn lasts(request: &Value, rank: i64) -> Option<&'static str> {
+    let answer = run(request);
+    if rank == 6 {
+        return row(&answer, WEMBY).availability;
+    }
+    answer.market_only.iter().find(|p| p.player_id == 100 + rank).expect("a ranked player").availability
+}
+
+#[test]
+fn in_season_espns_rank_this_morning_says_who_lasts_and_adp_says_nothing() {
+    // pick 1 is on the clock and mine is the tenth: the sixth name on the list goes four picks before
+    let mut request = morning(&forty(), &[], 1, 10);
+    assert_eq!(lasts(&request, 6), Some("gone"));
+    // whatever the crowd thought of him in October, late or early
+    person(&mut request, WEMBY)["adp"] = json!(11.8);
+    assert_eq!(lasts(&request, 6), Some("gone"));
+    person(&mut request, WEMBY)["adp"] = json!(60.0);
+    assert_eq!(lasts(&request, 6), Some("gone"));
+
+    // three picks either way of the tenth decide it
+    assert_eq!(lasts(&request, 7), Some("gone"));
+    assert_eq!(lasts(&request, 8), Some("tossup"));
+    assert_eq!(lasts(&request, 12), Some("tossup"));
+    assert_eq!(lasts(&request, 13), Some("likely"));
+
+    // a player ESPN ranks today counts, on October's snapshot or not; one it no longer ranks doesn't
+    person(&mut request, WEMBY)["in_market"] = json!(false);
+    assert_eq!(lasts(&request, 6), Some("gone"));
+    person(&mut request, WEMBY)["rank"] = Value::Null;
+    assert_eq!(lasts(&request, 6), None);
+}
+
+#[test]
+fn in_season_it_takes_more_to_call_a_player_gone_as_the_draft_goes_on() {
+    // my pick is the thirtieth: gone is a quarter of it before, and three picks after still lasts
+    let request = morning(&forty(), &[], 1, 30);
+    assert_eq!(lasts(&request, 23), Some("gone"));
+    assert_eq!(lasts(&request, 24), Some("tossup"));
+    assert_eq!(lasts(&request, 32), Some("tossup"));
+    assert_eq!(lasts(&request, 33), Some("likely"));
+}
+
+#[test]
+fn in_season_a_player_who_fell_past_his_rank_is_next_up_not_long_gone() {
+    // twenty picks in, everybody ranked in the first twenty-one is gone but the sixth
+    let picked: Vec<i64> = forty().into_iter().take(21).filter(|id| *id != WEMBY).collect();
+    let on_the_clock = 21;
+    // two picks to go before mine: he may well last them. Twelve to go: he won't
+    assert_eq!(lasts(&morning(&forty(), &picked, on_the_clock, 23), 6), Some("tossup"));
+    assert_eq!(lasts(&morning(&forty(), &picked, on_the_clock, 33), 6), Some("gone"));
+    // the next name on the list is the second to go now, wherever the gone ones were ranked
+    assert_eq!(lasts(&morning(&forty(), &picked, on_the_clock, 28), 22), Some("tossup"));
+    assert_eq!(lasts(&morning(&forty(), &picked, on_the_clock, 29), 22), Some("gone"));
+}
+
 #[test]
 fn on_the_clock_everyone_the_market_knows_is_there() {
+    // in season as before it
+    assert_eq!(lasts(&morning(&forty(), &[], 10, 10), 1), Some("likely"));
     // my pick is the one being made: even the first name off ESPN's board is mine to take
     assert_eq!(band(10, 1.0, 12, 12), Some("likely"));
     // one pick before it he is long gone

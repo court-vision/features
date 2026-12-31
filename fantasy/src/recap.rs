@@ -3,7 +3,8 @@
 //! `DraftBoardService.rank_pool`, ported).
 //!
 //! The backend sends the room's board facts as it does for the board (`DraftRequest`: the league,
-//! the pool, ESPN's market facts with each player's auction value) and the picks as recorded. This
+//! the pool, ESPN's list with each player's auction value) and the picks as recorded. For a room
+//! drafted in season that list is the one ESPN had that day, not the preseason's. This
 //! module values the pool on the same ladder the board uses (`draft::build_pool`), so a recap and
 //! its room can never disagree about what a player was worth, and answers three questions:
 //!
@@ -89,7 +90,7 @@ pub struct PickOut {
     /// What our board says he is worth; None when nothing values him.
     pub value: Option<f64>,
     pub cv_rank: Option<i64>,
-    /// ESPN's rank.
+    /// ESPN's rank, on the list the room is priced on (`rank` as it was sent).
     pub market_rank: Option<i64>,
     pub adp: Option<f64>,
     /// Our rank less the pick's number: below zero when he lasted past it.
@@ -262,11 +263,8 @@ pub fn recap(req: &RecapRequest, live: Option<&Live>) -> Result<RecapAnswer, Ref
     // our ladder, best first: the player ranked at pick k is rung k whether or not anybody drafted him
     let cv_rank: BTreeMap<i64, usize> = pool.entries.iter().enumerate().map(|(i, v)| (v.id, i + 1)).collect();
     // ESPN's: one rung per ranked player, ties on rank broken by id
-    let mut espn_ladder: Vec<(i64, i64, Option<f64>)> = people
-        .values()
-        .filter(|p| p.in_market)
-        .filter_map(|p| p.snapshot_rank.map(|rank| (rank, p.player_id, p.auction)))
-        .collect();
+    let mut espn_ladder: Vec<(i64, i64, Option<f64>)> =
+        people.values().filter_map(|p| p.rank.map(|rank| (rank, p.player_id, p.auction))).collect();
     espn_ladder.sort_by_key(|(rank, id, _)| (*rank, *id));
     let rung = |overall: i64, len: usize| {
         (priced_by_slot && overall > 0 && overall as usize <= len).then(|| overall as usize - 1)
@@ -279,8 +277,8 @@ pub fn recap(req: &RecapRequest, live: Option<&Live>) -> Result<RecapAnswer, Ref
         .map(|pick| {
             let valued = pick.player_id.and_then(|id| cv_rank.get(&id)).map(|rank| (*rank, &pool.entries[rank - 1]));
             let value = valued.map(|(_, v)| v.value);
-            let market = pick.player_id.and_then(|id| people.get(&id)).filter(|p| p.in_market);
-            let market_rank = market.and_then(|p| p.snapshot_rank);
+            let market = pick.player_id.and_then(|id| people.get(&id));
+            let market_rank = market.and_then(|p| p.rank);
             let adp = market.and_then(|p| p.adp);
             let market_value = market.and_then(|p| p.auction);
             let slot_value = rung(pick.overall_pick, pool.entries.len()).map(|i| pool.entries[i].value);

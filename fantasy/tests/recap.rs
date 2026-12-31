@@ -6,7 +6,9 @@
 //!
 //! The fixtures are frozen. Step 5d deleted that Python (backend commit `fa0fdd3` is the last
 //! that has it), so `gen_draft.py` runs only against a checkout of that commit and nothing makes
-//! new cases: they pin these recaps as the Python built them.
+//! new cases: they pin these recaps as the Python built them. It priced a pick on the market
+//! snapshot's rank and auction value even in season. The port prices it on the list it is sent as
+//! `rank`, so a fixture is asked with its snapshot's (`on_the_snapshot`).
 
 use fantasy::draft::Live;
 use fantasy::recap::{recap, RecapRequest};
@@ -34,10 +36,19 @@ const PICK_FIELDS: [&str; 14] = [
     "market_value_over_bid",
 ];
 
+/// The request with each player's rank on the list the Python priced the room on.
+fn on_the_snapshot(request: &Value) -> Value {
+    let mut request = request.clone();
+    for person in request["board"]["people"].as_array_mut().expect("people") {
+        person["rank"] = person["snapshot_rank"].clone();
+    }
+    request
+}
+
 /// Run one fixture; returns how many values were checked.
 fn check(name: &str) -> usize {
     let case: Value = one(&format!("{name}.json.gz"));
-    let req: RecapRequest = serde_json::from_value(case["request"].clone()).expect("the request reads");
+    let req: RecapRequest = serde_json::from_value(on_the_snapshot(&case["request"])).expect("the request reads");
     let live: Option<Live> = serde_json::from_value(case["live"].clone()).expect("the live rows read");
     let answer = recap(&req, live.as_ref()).unwrap_or_else(|e| panic!("{name}: refused: {}", e.message));
     let got = serde_json::to_value(&answer).unwrap();
@@ -139,6 +150,49 @@ fn a_room_with_no_pick_has_nothing_to_grade() {
     let case: Value = one("recap_empty.json.gz");
     assert!(case["expected"]["data"].as_array().unwrap().is_empty());
     assert!(check("recap_empty") >= 7);
+}
+
+#[test]
+fn espns_side_of_a_pick_is_the_list_sent_as_his_rank_not_octobers() {
+    // a room drafted in December: Wemby, fourth in October's snapshot, is first on the day's list, and
+    // the riser taken after him is second there without the snapshot ever having carried him
+    let line =
+        |id: i64, pts: f64| json!({"player_id": id, "line": {"pts": pts}, "source": "projection", "projected_gp": 70});
+    let body = json!({
+        "board": {
+            "season": "2026-27",
+            "league": {"format": "points", "weights": [["pts", 1.0]], "default_weights": [["pts", 1.0]],
+                       "league_size": 2, "roster_slots": [["UT", 1]]},
+            "players": [line(1, 30.0), line(2, 25.0), line(3, 24.0)],
+            "people": [
+                {"player_id": 1, "in_market": true, "rank": 1, "snapshot_rank": 4, "adp": 4.2, "auction": 80.0},
+                {"player_id": 2, "in_market": false, "rank": 2, "auction": 55.0},
+                {"player_id": 3, "in_market": true, "snapshot_rank": 1, "adp": 1.1},
+            ],
+            "room": {},
+        },
+        "picks": [
+            {"overall_pick": 1, "slot": 1, "player_id": 1},
+            {"overall_pick": 2, "slot": 2, "player_id": 2},
+            {"overall_pick": 3, "slot": 2, "player_id": 3},
+        ],
+        "grade_basis": "espn",
+    });
+    let answer = recap(&serde_json::from_value(body).unwrap(), None).expect("a recap");
+
+    let espn: Vec<_> = answer.picks.iter().map(|p| (p.market_rank, p.market_value, p.market_value_over_slot)).collect();
+    assert_eq!(
+        espn,
+        [
+            (Some(1), Some(80.0), Some(0.0)),
+            (Some(2), Some(55.0), Some(0.0)),
+            // first in October and off the list by then: nothing of ESPN's to price him at
+            (None, None, None),
+        ]
+    );
+    assert_eq!(answer.graded_by, "market_value_over_slot");
+    // ADP is shown as it was
+    assert_eq!((answer.picks[0].adp, answer.picks[0].surplus_market), (Some(4.2), Some(3.2)));
 }
 
 #[test]

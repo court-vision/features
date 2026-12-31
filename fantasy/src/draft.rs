@@ -61,9 +61,13 @@ pub const RECOMMENDATION_COUNT: usize = 5;
 /// Starting seats assumed for a league whose lineup never synced: it only places the replacement
 /// level.
 const DEFAULT_STARTERS: usize = 10;
-/// How far ADP must sit from the pick in question before the answer stops being a toss-up: half a
-/// round, floored for a tiny league.
+/// How far he must be expected to go from the pick in question before the answer stops being a
+/// toss-up: at least this many picks, and before the season half a round.
 const AVAILABILITY_MIN_THRESHOLD: i64 = 3;
+/// In season he is only gone when he should go this share of my pick's number before it: a real room
+/// follows ESPN's list to within a few names early on and scatters as it goes, so later any one
+/// name is likelier to be left over. Measured on a ten-team ESPN draft of 2026-12-31, pick by pick.
+const AVAILABILITY_GONE_SHARE: i64 = 4;
 /// How old the engine's state may be and still price a board (`live_projection.FRESH_DAYS`).
 pub const FRESH_DAYS: i64 = 2;
 /// The most seats a lineup may carry and the most teams a room may seat.
@@ -192,15 +196,18 @@ pub struct PersonIn {
     /// ESPN's market snapshot carries him.
     #[serde(default)]
     pub in_market: bool,
-    /// ESPN's rank on this league's board: this morning's in season, the snapshot's before.
+    /// ESPN's rank on this league's board: this morning's in season, the snapshot's before. For a
+    /// recap, that of the day the room was drafted.
     #[serde(default)]
     pub rank: Option<i64>,
-    /// The snapshot's rank, which availability falls back to without an ADP.
+    /// The snapshot's rank. Nothing reads it any more: `rank` is the snapshot's before the season.
     #[serde(default)]
+    #[schemars(extend("deprecated" = true))]
     pub snapshot_rank: Option<i64>,
+    /// The preseason crowd's average draft position. In season it decides nothing.
     #[serde(default)]
     pub adp: Option<f64>,
-    /// The snapshot's auction value on this league's board: what the recap prices a pick on.
+    /// ESPN's auction value on the same list as `rank`: what the recap prices a pick on.
     #[serde(default)]
     pub auction: Option<f64>,
     /// His ESPN primary position (PG ... C).
@@ -1255,26 +1262,55 @@ impl<'a> Caps<'a> {
     }
 }
 
-/// Likely, toss-up or gone, from where the market drafts him against my next pick. Crowd ADP
-/// first, ESPN's rank without one. While I am on the clock everyone the market knows is likely.
-fn availability(
-    person: Option<&PersonIn>,
-    horizon: Option<i64>,
-    league_size: Option<i64>,
-    on_clock: bool,
-) -> Option<&'static str> {
-    let horizon = horizon?;
-    let league_size = league_size.filter(|n| *n != 0)?;
-    let person = person.filter(|p| p.in_market)?;
-    let expected = person.adp.or(person.snapshot_rank.map(|r| r as f64))?;
-    if on_clock {
-        return Some("likely");
+/// Where the room is expected to take each player, and how many picks after mine he is likely to last
+/// to it, or before mine gone by it: what availability goes by.
+struct Expected {
+    at: BTreeMap<i64, f64>,
+    likely: f64,
+    gone: f64,
+}
+
+impl Expected {
+    /// Before the season the crowd's ADP says it, ESPN's rank for a player without one, and half a
+    /// round either way is a toss-up.
+    ///
+    /// Once it runs ADP is the preseason's, and the room drafts off ESPN's list of the morning. So a
+    /// player goes when everyone still there and ranked above him has: his place among those left,
+    /// counted from the pick on the clock. One who fell past his rank is next up, not long gone.
+    fn of(req: &DraftRequest, people: &BTreeMap<i64, &PersonIn>, removed: &BTreeSet<i64>) -> Option<Expected> {
+        let horizon = req.room.my_next_pick?;
+        let league_size = req.league.league_size.filter(|n| *n != 0)?;
+        if req.first_day.is_none() {
+            let at = people
+                .values()
+                .filter(|p| p.in_market)
+                .filter_map(|p| Some((p.player_id, p.adp.or(p.rank.map(|r| r as f64))?)))
+                .collect();
+            let half_round = AVAILABILITY_MIN_THRESHOLD.max(pyfloat::round_int(league_size as f64 / 2.0)) as f64;
+            return Some(Expected { at, likely: half_round, gone: half_round });
+        }
+        let front = req.room.front?;
+        let mut left: Vec<(i64, i64)> = people
+            .values()
+            .filter(|p| !removed.contains(&p.player_id))
+            .filter_map(|p| Some((p.rank?, p.player_id)))
+            .collect();
+        left.sort_unstable();
+        let at = left.iter().zip(front..).map(|((_, id), pick)| (*id, pick as f64)).collect();
+        let gone = AVAILABILITY_MIN_THRESHOLD.max(horizon / AVAILABILITY_GONE_SHARE) as f64;
+        Some(Expected { at, likely: AVAILABILITY_MIN_THRESHOLD as f64, gone })
     }
-    let threshold = AVAILABILITY_MIN_THRESHOLD.max(pyfloat::round_int(league_size as f64 / 2.0)) as f64;
-    let gap = expected - horizon as f64;
-    Some(if gap >= threshold {
+}
+
+/// Likely, toss-up or gone, from where the room is expected to take him against my next pick. While
+/// I am on the clock everyone ESPN lists is likely.
+fn availability(id: i64, expected: Option<&Expected>, horizon: Option<i64>, on_clock: bool) -> Option<&'static str> {
+    let horizon = horizon?;
+    let expected = expected?;
+    let gap = expected.at.get(&id)? - horizon as f64;
+    Some(if on_clock || gap >= expected.likely {
         "likely"
-    } else if gap <= -threshold {
+    } else if gap <= -expected.gone {
         "gone"
     } else {
         "tossup"
@@ -1323,7 +1359,8 @@ pub fn board(req: &DraftRequest, live: Option<&Live>) -> Result<DraftAnswer, Ref
         Some(PlayoffGames { games: on.games, light: on.light, per_week: on.per_week.clone() })
     };
     let on_clock = matches!((room.my_next_pick, room.front), (Some(next), Some(front)) if next <= front);
-    let available_to_me = |id: i64| availability(person(id), room.my_next_pick, league.league_size, on_clock);
+    let expected = Expected::of(req, &people, &removed);
+    let available_to_me = |id: i64| availability(id, expected.as_ref(), room.my_next_pick, on_clock);
 
     // what this roster is short of and what it has conceded: None in a points league, which has no
     // per-category scores to weigh

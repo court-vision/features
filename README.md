@@ -971,6 +971,12 @@ then scores the room:
   at a position whose own seats the league can't fill) + punts + injury (only where nothing projects
   his games) + congestion, one currency. It places every undrafted player the caps allow
   (`room_rank`), and the five best are the pick cards, each term with the sentence the room shows.
+- **Who lasts to my next pick** (`availability`): likely, a toss-up or gone. Before the season the
+  crowd's ADP says when he goes (ESPN's rank without one), half a round either way being a toss-up. In
+  season ADP is still October's and the room drafts off ESPN's list of the morning, so he goes when
+  everyone left and ranked above him has (`rank`). He is likely to last from three picks after mine
+  on, and gone from three picks before it, or a quarter of its number: set on a ten-team ESPN draft held
+  on 2026-12-31.
 
 In season (`first_day`) the route reads the live projection off the engine's state in process
 (`draft::live_from`): its rows when the state is this season's and no more than two days older than
@@ -979,7 +985,7 @@ Before opening night the request carries every fact and the route answers with t
 
 | Route | Body | Answer |
 |---|---|---|
-| `POST /v1/draft/board` | `{season, first_day, calendar: [{number, start, days: [[teams]]}], league: {format, weights, default_weights, categories, league_size, rounds, roster_slots, position_limits, provider, matchup_periods, playoff_weight}, players: [{player_id, line, source, projected_gp, fpts_avg, dd_rate, td_rate, team}], season_rows: [{player_id, gp, line, fpts_avg, team}], people: [{player_id, current_team, coarse, in_market, rank, snapshot_rank, adp, primary, slots, injury}], live_injury, room: {my_slot, punts, rank_source, has_market, front, my_next_pick, picked, mine, seats}}` | `players` in big-board order (`cv_rank`, `available`, `value`, `season_value`, `value_source`, `team`, `season_games`, `playoff`, `fit_value`, `fit_rank`, `availability`, `cap_blocked`, `room_rank`, `room_score`, `injury_status`, the category fields, `live_parts`), `market_only` (ranked players nothing values), `recommendations` (the cards: every term and its sentence, the reason without his name), `fit`, `congestion`, `playoffs`, `in_season`, `counts`; `engine` (null unless its rows priced the board) |
+| `POST /v1/draft/board` | `{season, first_day, calendar: [{number, start, days: [[teams]]}], league: {format, weights, default_weights, categories, league_size, rounds, roster_slots, position_limits, provider, matchup_periods, playoff_weight}, players: [{player_id, line, source, projected_gp, fpts_avg, dd_rate, td_rate, team}], season_rows: [{player_id, gp, line, fpts_avg, team}], people: [{player_id, current_team, coarse, in_market, rank, adp, primary, slots, injury}], live_injury, room: {my_slot, punts, rank_source, has_market, front, my_next_pick, picked, mine, seats}}` | `players` in big-board order (`cv_rank`, `available`, `value`, `season_value`, `value_source`, `team`, `season_games`, `playoff`, `fit_value`, `fit_rank`, `availability`, `cap_blocked`, `room_rank`, `room_score`, `injury_status`, the category fields, `live_parts`), `market_only` (ranked players nothing values), `recommendations` (the cards: every term and its sentence, the reason without his name), `fit`, `congestion`, `playoffs`, `in_season`, `counts`; `engine` (null unless its rows priced the board) |
 
 The backend keeps the reads, names and ESPN ids, ESPN's ranks and the stored boards' moves, the
 reason beside a rank (read from `live_parts`) and the order of the rows. A request it never sends is
@@ -996,9 +1002,9 @@ route against a morning the engine built. **The rules by hand** (`fantasy/tests/
 room of six players small enough to work with a pencil, for what the fixtures pin without
 explaining: the league's formula over a line and his games, the replacement level (the first player
 past the league's starters, which doesn't fall as they are drafted), the caps (ESPN's primary
-position when the whole roster has one, coarse groups otherwise), the bands at my next pick, what a
-pick card adds up to, the injury discount charged once, this season's games against the prior's
-ten, and a punt as a term of its own.
+position when the whole roster has one, coarse groups otherwise), the bands at my next pick (in season
+only here: the fixtures' Python read ADP then too), what a pick card adds up to, the injury discount
+charged once, this season's games against the prior's ten, and a punt as a term of its own.
 
 ```bash
 cargo test --release --test draft --test draft_rules
@@ -1026,7 +1032,8 @@ a recap, a mock and their room can never disagree about what a player is worth.
 
 - **The recap** (the backend's `draft_recap.build_recap` over `DraftBoardService.rank_pool`). The
   backend sends the room's board facts as it does for the board, each ranked player's auction value
-  added, and the picks as recorded. The port prices every pick against our board and against ESPN's
+  added, and the picks as recorded. For a room drafted in season `rank` and the auction value are those
+  of the day it was drafted. The port prices every pick against our board and against ESPN's
   (its value over the player ranked at that pick number; in an auction, ESPN's value over the bid),
   grades each seat A to F on the sum of one quantity (`graded_by`: whose board grades is the
   backend's rule, sent as `grade_basis`), and projects where the drafted rosters would finish: each
@@ -1035,14 +1042,14 @@ a recap, a mock and their room can never disagree about what a player is worth.
   values is carried unscored, never dropped or charged as a loss.
 - **The mock seats** (the backend's `draft_mock_service.simulate`). The backend sends the turns to play
   (it owns the draft's geometry: whose pick each number is, which are spent, where my next turn is),
-  what each seat holds, the caps, and the queue: the market's (`candidates`, by ADP else ESPN's rank),
-  or with no market snapshot the room's board facts, which the port ranks itself. Each seat takes one
-  of the top five names its caps allow, by one draw per pick. **The draw is the Python's own**: the
-  first `random()` of CPython's Mersenne Twister seeded with the 64-bit BLAKE2b digest of
-  `"court-vision/draft-mock/v1:{session}:{pick}"`, the reach weights summed as Python sums them. So
-  advancing turn by turn makes the draft one call makes, and a mock drafted before this module
-  replays pick for pick. A run stops, and says so,
-  where every player left would break the caps of the seat on the clock, or the queue runs out.
+  what each seat holds, the caps, and the queue: the market's (`candidates`, by ADP else ESPN's rank,
+  in season by ESPN's rank that morning), or with no market snapshot the room's board facts, which the
+  port ranks itself. Each seat takes one of the top five names its caps allow, by one draw per pick.
+  **The draw is the Python's own**: the first `random()` of CPython's Mersenne Twister seeded with the
+  64-bit BLAKE2b digest of `"court-vision/draft-mock/v1:{session}:{pick}"`, the reach weights summed as
+  Python sums them. So advancing turn by turn makes the draft one call makes, and a mock drafted before
+  this module replays pick for pick. A run stops, and says so, where every player left would break the
+  caps of the seat on the clock, or the queue runs out.
 
 | Route | Body | Answer |
 |---|---|---|

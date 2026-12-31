@@ -3,10 +3,10 @@
 //! backend's `services/draft_mock_service.simulate`, ported).
 //!
 //! Each seat takes the best available by where the market expects a player to go (`order_key`:
-//! his ADP, else ESPN's rank), with a small preference for reaching a few names down the board,
-//! and never past a hard position cap. There is no roster-need model: the seats are a clock, not
-//! opponents. With no market snapshot the queue is our own board, in `cv_rank` order
-//! (`draft::build_pool`).
+//! his ADP, else ESPN's rank; in season ESPN's rank that morning), with a small preference for
+//! reaching a few names down the board, and never past a hard position cap. There is no
+//! roster-need model: the seats are a clock, not opponents. With no market snapshot the queue is
+//! our own board, in `cv_rank` order (`draft::build_pool`).
 //!
 //! Two promises the room's copy makes, kept here:
 //!
