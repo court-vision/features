@@ -198,6 +198,9 @@ pub struct DayGame {
     pub fpts: Option<f64>,
     /// In progress: "Q3 4:12".
     pub clock: Option<String>,
+    /// In progress: he is on the court, as of the last read of his game. Left out when he isn't.
+    #[serde(default, rename = "onCourt", skip_serializing_if = "std::ops::Not::not")]
+    pub on_court: bool,
     /// Share of the game still to play: 1 before tip, 0 at the final.
     pub remaining: f64,
     /// Ruled out for this game: our verdict when we hold one, else ESPN's status.
@@ -226,6 +229,7 @@ impl DayGame {
             status: GameStatus::Scheduled,
             fpts: None,
             clock: None,
+            on_court: false,
             remaining: 1.0,
             out,
             line: None,
@@ -695,6 +699,7 @@ fn live_game(p: Option<&MatchupPlayer>, game: DayGame, sport: Sport, threes: boo
         status,
         fpts: (!scheduled).then_some(live.live_fpts),
         clock: clock.as_ref().map(|c| c.0.clone()),
+        on_court: status == GameStatus::Live && live.on_court,
         remaining: match status {
             GameStatus::Final => 0.0,
             GameStatus::Live => clock.as_ref().map_or(1.0, |c| c.1),
@@ -852,6 +857,7 @@ pub fn source_from_facts(
                             status: GameStatus::Final,
                             fpts: e.fpts,
                             clock: None,
+                            on_court: false,
                             remaining: 0.0,
                             out: false,
                             line: past_line(e, threes),
@@ -1275,6 +1281,22 @@ mod tests {
         assert_eq!(clock(Some(1), Some("15:00")), ("Q1 15:00".to_string(), 1.0));
         assert_eq!(clock(Some(3), Some("3:00")), ("Q3 3:00".to_string(), 0.3));
         assert_eq!(clock(Some(2), None), ("Q2".to_string(), 37.5 / 60.0));
+    }
+
+    #[test]
+    fn a_game_in_progress_says_whether_he_is_on_the_court() {
+        let game = |game_status, on_court| {
+            let live = crate::week::facts::LiveStats { game_status, on_court, period: Some(3), ..Default::default() };
+            let row = MatchupPlayer { live: Some(live), ..Default::default() };
+            let game =
+                live_game(Some(&row), DayGame::scheduled(None, None, None, false), Sport::Nba, false).expect("a game");
+            serde_json::to_value(game).expect("it writes").get("onCourt").cloned()
+        };
+        assert_eq!(game(2, true), Some(true.into()));
+        // Left out when he isn't, so an answer is no longer for it.
+        assert_eq!(game(2, false), None);
+        assert_eq!(game(1, true), None);
+        assert_eq!(game(3, true), None);
     }
 
     #[test]

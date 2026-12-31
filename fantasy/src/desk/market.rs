@@ -101,6 +101,7 @@ impl FreeAgent {
                 status: GameStatus::Scheduled,
                 fpts: None,
                 clock: None,
+                on_court: false,
                 remaining: 1.0,
                 out,
                 line: None,

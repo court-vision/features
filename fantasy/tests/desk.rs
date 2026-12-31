@@ -44,6 +44,7 @@ fn game(status: GameStatus, fpts: Option<f64>) -> DayGame {
         status,
         fpts,
         clock: None,
+        on_court: false,
         remaining: if status == GameStatus::Final { 0.0 } else { 1.0 },
         out: false,
         line: None,

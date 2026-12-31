@@ -257,6 +257,7 @@ pub fn projected_player(p: &LanePlayer, projection: &LaneProjection, sport: Spor
             status: GameStatus::Scheduled,
             fpts: None,
             clock: None,
+            on_court: false,
             remaining: 1.0,
             out: false,
             line: None,

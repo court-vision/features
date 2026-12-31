@@ -134,6 +134,9 @@ pub struct GridCell {
     pub opp: Option<String>,
     /// Tip time ("19:30" ET) or the game clock.
     pub note: Option<String>,
+    /// His game is on and he is on the court, as of the last read of it. Left out when he isn't.
+    #[serde(default, rename = "onCourt", skip_serializing_if = "std::ops::Not::not")]
+    pub on_court: bool,
     /// The day the tip is on: the game's own date where it says one, else the lineup day's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub date: Option<String>,
@@ -152,6 +155,7 @@ impl GridCell {
             value: None,
             opp: None,
             note: None,
+            on_court: false,
             date: None,
             counts: false,
             tag: None,
@@ -943,6 +947,7 @@ fn build(input: &GridInput, part: Part) -> WeekGrid {
                 note: g.time.clone(),
                 date: Some(g.date.as_ref().unwrap_or(&d.date).clone()),
                 ruling: g.ruling.clone(),
+                on_court: g.on_court,
                 ..seen
             }
         };
