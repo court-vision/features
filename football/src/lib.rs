@@ -15,7 +15,6 @@ pub mod coefficients;
 pub mod facts;
 pub mod fit;
 pub mod history;
-pub mod linear;
 pub mod load;
 pub mod model;
 pub mod service;
@@ -28,7 +27,8 @@ use std::collections::HashMap;
 use chrono::NaiveDate;
 use sport::{ByKind, Night, NightLine, Pricer, Projected, Scoring, Source};
 
-use state::{Player, State};
+use service::State;
+use state::Player;
 use stats::Position;
 use worth::{stat_line, Weights};
 
@@ -67,14 +67,17 @@ impl Source for Football<'_> {
     fn line_on(&self, player_id: i64, day: NaiveDate, _kind: usize) -> Option<NightLine> {
         let player = self.state.built.players.get(&player_id)?;
         let week = player.weeks.iter().find(|w| w.day == day)?;
-        Some(NightLine { line: stat_line(player.position, &week.line, &self.state.coefficients), chance: week.chance })
+        Some(NightLine {
+            line: stat_line(player.position, &week.line, &self.state.model.coefficients),
+            chance: week.chance,
+        })
     }
 }
 
 impl Pricer for Priced<'_> {
     fn player(&self, player_id: i64) -> Option<Projected<'_>> {
         let Player { position, team, weeks, usual, .. } = self.state.built.players.get(&player_id)?;
-        let value = |line| self.weights[position].value(line, &self.state.coefficients);
+        let value = |line| self.weights[position].value(line, &self.state.model.coefficients);
         let nights: Vec<(NaiveDate, Night)> =
             weeks.iter().map(|w| (w.day, Night { value: value(&w.line), chance: w.chance })).collect();
         let per_game = match nights.len() {

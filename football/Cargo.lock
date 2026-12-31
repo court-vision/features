@@ -230,14 +230,11 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "chrono-tz",
- "flate2",
  "metrics_client",
  "serde",
  "serde_json",
  "sport",
- "tokio",
  "tokio-postgres",
- "tracing",
 ]
 
 [[package]]
@@ -812,9 +809,14 @@ name = "sport"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "flate2",
+ "metrics_client",
  "schemars",
  "serde",
  "serde_json",
+ "tokio",
+ "tokio-postgres",
+ "tracing",
 ]
 
 [[package]]

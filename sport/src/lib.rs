@@ -3,8 +3,8 @@
 //! The fantasy crate seats lineups, plans pickups, finds trades and plays a season out for any sport:
 //! it asks what a player is worth on a day under a league's scoring and how likely he is to play it,
 //! never what the stats behind that are. A sport answers by implementing [`Source`]. Basketball's is
-//! `basketball/`, over the pricing engine; football's is `football/`. Baseball has none yet: its leagues
-//! read, and nobody in them is priced.
+//! `basketball/`, over the pricing engine; football's is `football/` and baseball's `baseball/`, each a
+//! model of its own over its sport's tables, which [`pricing`] keeps built.
 //!
 //! **A day is a lineup.** Everything is filed under the day a lineup is set for. In basketball that is
 //! a calendar day. In football a lineup covers a week, so a week is one lineup day, filed under the
@@ -31,9 +31,12 @@ use chrono::{Duration, NaiveDate};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+pub mod linear;
 pub mod normal;
+pub mod pricing;
 pub mod slots;
 pub mod spread;
+pub mod tables;
 
 /// The sports a league can play. A request that names none is basketball's, as every request was
 /// before there was a second one.
@@ -85,10 +88,9 @@ impl Sport {
     }
 
     /// How far its scores stray from what they are projected at. Basketball's are the prototype's, not
-    /// calibrated yet. Football's are what 2019 to 2026 came to, on lineups shared out by projection
-    /// and kept for six weeks (`football::fit`): a week projected at 115 lands within about 20 points of it.
-    /// Baseball's week is what `spread` was measured on, in the points of ESPN's default league; how far
-    /// off a roster is for a season is a guess, until there are projections of ours to hold it against.
+    /// calibrated yet. Football's and baseball's are what past seasons came to, on lineups shared out by
+    /// projection and kept for six weeks (`football::fit` on 2019 to 2026, `baseball::backtest` on 2022 and
+    /// 2023): a football week projected at 115 lands within about 20 points of it.
     pub fn noise(self) -> Noise {
         match self {
             Sport::Nba => Noise {
@@ -100,8 +102,8 @@ impl Sport {
                 team: 0.09,
             },
             Sport::Mlb => Noise {
-                week: 0.17,
-                team: 0.04,
+                week: 0.19,
+                team: 0.06,
             },
         }
     }

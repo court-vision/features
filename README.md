@@ -19,8 +19,9 @@ inside the same binary: it prices every player from what Postgres holds now (a g
 the moment it is final), rebuilds whenever gofer tells it something changed or the day turned,
 checks each morning the data platform stores against its own build, and serves the backend's prices.
 
-**`football/`** is the same for the NFL: what every player will do in each week ahead, priced under a league's scoring
-through the same trait (`sport/`) as basketball, so the league math doesn't know which sport it is on.
+**`football/`** is the same for the NFL and **`baseball/`** for MLB: what every player will do in each week or on each day
+ahead, priced under a league's scoring through the same trait (`sport/`) as basketball, so the league math doesn't know
+which sport it is on.
 
 **`terminal/`** is not part of the service: Court Vision's terminal views in Rust (ratatui), compiled to
 Wasm for the web app's terminal pane and built natively as the `cv` command line. Nothing in it deploys
@@ -54,9 +55,10 @@ The pricing engine's and the league math's routes are in their own sections belo
 Every `/v1` route needs the shared token `FEATURES_TOKEN`, set on this service and on the api. Without
 it on this service, `/v1` answers 503: it never runs open. The api sends nothing without it either.
 
-Each request is measured, by route, as `api.request`, and each rebuild of the prices as `engine.build` (`football.build` for football's): how long it took and
-what came of it. They go to the metrics proxy ([moxie](https://github.com/court-vision/moxie)) that `METRICS_URL` and
-`METRICS_TOKEN` name. Without both, nothing is measured. engine/, football/ and optimizer/ take its client at one commit: move all three.
+Each request is measured, by route, as `api.request`, and each rebuild of the prices as `engine.build` (`football.build`
+and `baseball.build` for theirs): how long it took and what came of it. They go to the metrics proxy
+([moxie](https://github.com/court-vision/moxie)) that `METRICS_URL` and `METRICS_TOKEN` name. Without both, nothing is
+measured. engine/, sport/, football/, baseball/ and optimizer/ take its client at one commit: move all five.
 
 Mappings a plan is asked with (`slot_counts`, `position_room`) travel as lists of pairs in the backend's
 dicts' own order, because that order sets the order of the model's rows, and with it the solver's path
@@ -675,6 +677,73 @@ cargo run --release --bin fit -- <folder> <version>
 ```
 
 nflverse's data is under CC BY 4.0: a page that shows these numbers credits it.
+
+---
+
+## Baseball's model (`baseball/`)
+
+What every MLB player will do on each day ahead, and the chance he plays: baseball's answer to `sport::Source`. A
+request with `"sport": "mlb"` is priced from it.
+
+- **Facts**: the five `mlb` tables, which data-platform's `mlb-facts` fills from ESPN: the schedule, what everybody did in
+  each game, who is hurt, who is named to start, and ESPN's projection of the rest of the season. It projects no day.
+- **A build** (`state.rs`) walks this season and the two before it game by game, then prices every game to come, in
+  under a second. `POST /v1/rerun` with `{"sport": "mlb"}` builds again; nothing here watches a clock. The part that keeps
+  the newest state is `sport::pricing`, football's too.
+- **A hitter and a pitcher are two kinds of player**, and one who does both has a day of each. A day with two games has a
+  chance of up to 2.
+
+Two questions, each with its own numbers:
+
+1. **What he does in a game** (`model.rs`): his own record, the newest games counting most, laid on ESPN's projection of
+   him. Each stat has the speed at which old games fade, and the number of times at bat (or batters) that ESPN's word is
+   worth, that foretold it best. How often he comes to bat in a game, or how many batters he faces, also starts from what he
+   has long done, and its start is another one for a team's first 15 games, when everybody's record is old. A rate is counted
+   as so many times the league's, because the ball flies one year and not the next: homers came to 0.83 to 1.22 of what ESPN
+   projected of the league. Each season counts half as much in the fit as the one after it (pitchers batted until 2021). Who
+   he plays against and where isn't in it.
+2. **Whether he plays it** (`chance.rs`). A hitter or a reliever by how much his team has used him lately, how many games
+   he has missed and ESPN's share, and a reliever by the pitches he threw in the last three days. A starter by his turn: how
+   many games and days ago he last started, laid from one start to the next. Who ESPN names starts (4,825 of the 5,003 it
+   named in 2026 did), on the injured list or not, and one it calls out plays nothing else until the games it still expects
+   of him are all that is left. Each pitcher is counted by himself, so a game's starters may add up to a little more or less
+   than one: holding them to one put the starters further off. What a day-to-day player keeps isn't fitted: ESPN keeps no
+   old word on who was hurt.
+
+**How good it is.** Points of ESPN's default league over a week, on every Monday of 2022 and 2023, each by a fit on the
+seasons before it alone, for everybody whom either expected 7 points of. The typical miss (and the root of the mean square):
+
+| | weeks | ESPN's season, shared out by game | served, no starter named | served |
+|---|---|---|---|---|
+| Hitters | 11,499 | 7.02 (8.86) | 6.48 (8.29) | 6.48 (8.29) |
+| Starters | 6,646 | 9.82 (12.49) | 9.16 (11.58) | 9.00 (11.39) |
+| Relievers | 3,767 | 6.85 (8.62) | 6.33 (8.03) | 6.33 (8.03) |
+| All | 21,912 | 7.84 (10.06) | 7.27 (9.37) | 7.22 (9.30) |
+
+A whole season as seen before opening day, which is what a draft goes by, for the 793 players whom either put at 200 points,
+the nine who then never played among them:
+
+| | players | ESPN | on average | served | on average |
+|---|---|---|---|---|---|
+| Hitters | 456 | 93.0 (117.1) | 61 too high | 87.4 (108.1) | 26 too low |
+| Starters | 252 | 115.9 (144.4) | 68 too high | 108.6 (131.2) | 3 too low |
+| Relievers | 85 | 80.9 (100.6) | 51 too high | 84.5 (101.5) | 45 too low |
+| All | 793 | 99.0 (124.9) | 62 too high | 93.8 (115.3) | 21 too low |
+
+It is nearer the mark, not better at the order: among hitters, starters or relievers ESPN's list and ours do about equally well,
+and over everybody ESPN's does better (a rank correlation of 0.53 against 0.48). Relievers come out too low because the
+fit doesn't know who will close.
+
+Two things flatter it. ESPN's is the projection it made before the season, the only one it still has, and in season it has
+a newer one, which is served too. And the last column knows the starters of the first three days, all of whom did start. So
+fit it again once a season of ESPN's daily word is stored.
+
+```bash
+cd baseball && cargo test --release
+# fit again on the past seasons (15 s): writes coefficients/baseball.json and prints the table above.
+# The folder is what history.sh writes
+cargo run --release --bin fit -- <folder> <version>
+```
 
 ---
 

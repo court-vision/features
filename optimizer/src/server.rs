@@ -64,6 +64,8 @@ pub struct Config {
     pub engine: Option<Arc<Engine>>,
     /// Football's prices, from the same database.
     pub football: Option<Arc<football::service::Pricing>>,
+    /// Baseball's.
+    pub baseball: Option<Arc<baseball::service::Pricing>>,
 }
 
 impl Config {
@@ -82,6 +84,7 @@ impl Config {
             lines: SharedLines::default(),
             engine,
             football: None,
+            baseball: None,
         }
     }
 }
