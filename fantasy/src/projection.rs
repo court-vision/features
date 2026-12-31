@@ -65,6 +65,7 @@ pub struct Benchmark {
     pub line: Option<f64>,
     pub best: Option<f64>,
     pub worst: Option<f64>,
+    pub average: Option<f64>,
     /// The teams measured.
     pub teams: usize,
 }
@@ -137,6 +138,18 @@ pub struct MatchupProjection {
     pub result: Option<MatchupResult>,
     /// Your chance to win; null once it is final.
     pub win_chance: Option<f64>,
+    /// What every roster has or is heading for, in the rosters' order: what the benchmark is of.
+    pub scores: Vec<TeamScore>,
+}
+
+/// A roster's points in one matchup.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+pub struct TeamScore {
+    pub league_team_id: i64,
+    /// Its score once it is final; before that, what it has and what the rest is expected to add.
+    pub score: f64,
+    /// What of that it has already.
+    pub so_far: f64,
 }
 
 /// The calendar weeks a matchup is played over (its own number when ESPN maps none).
@@ -228,6 +241,7 @@ pub fn benchmark(values: &[(i64, f64)], mine: Option<i64>, line_rank: usize) -> 
         line: line.map(r1),
         best: Some(r1(ordered[0])),
         worst: Some(r1(ordered[ordered.len() - 1])),
+        average: Some(r1(engine::pyfloat::sum(ordered.iter().copied()) / ordered.len() as f64)),
         teams: ordered.len(),
     }
 }
@@ -435,6 +449,17 @@ pub fn project(req: &LeagueRequest, priced: &Priced, moved: Option<&Moved>) -> L
             opponent_score: None,
             result: None,
             win_chance: None,
+            scores: values
+                .iter()
+                .map(|&(tid, v)| TeamScore {
+                    league_team_id: tid,
+                    score: r1(v),
+                    so_far: match status {
+                        MatchupStatus::Final => r1(v),
+                        _ => base.get(&(tid, m)).copied().map_or(0.0, r1),
+                    },
+                })
+                .collect(),
         };
         if let Some(p) = mine.and_then(|me| pairings.get(&(m, me)).map(|p| (me, *p))).filter(|(_, p)| p.away.is_some())
         {

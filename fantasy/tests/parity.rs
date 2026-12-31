@@ -6,7 +6,7 @@
 
 use fantasy::moves::{move_test, MoveIn};
 use fantasy::price::price;
-use fantasy::projection::project;
+use fantasy::projection::{project, MatchupStatus};
 use fantasy::request::LeagueRequest;
 use fantasy::values::{final_matchup, price_league, window_range, WindowIn};
 use serde_json::Value;
@@ -161,4 +161,46 @@ fn league_c() {
 #[test]
 fn league_in_playoffs() {
     league("league_playoffs");
+}
+
+/// What the app's Team screen sets side by side comes to the same numbers as the benchmarks it stands beside.
+#[test]
+fn every_rosters_scores_are_what_its_benchmarks_are_of() {
+    for name in ["league_a", "league_playoffs"] {
+        let fx: Value = one(&format!("{name}.json.gz"));
+        let req: LeagueRequest = serde_json::from_value(fx["request"].clone()).unwrap();
+        let source: FixtureSource = serde_json::from_value(fx["source"].clone()).unwrap();
+        let priced = price(&req, &source).unwrap();
+        let projected = project(&req, &priced, None);
+        let mine = req.mine.unwrap();
+        for m in &projected.matchups {
+            let of = |team: i64| m.scores.iter().find(|s| s.league_team_id == team);
+            let n = m.scores.len();
+            assert_eq!(n, m.benchmark.teams, "{name} {}", m.matchup);
+            assert_eq!(of(mine).map(|s| s.score), m.benchmark.you, "{name} {}", m.matchup);
+            if let Some(opponent) = m.opponent_league_team_id {
+                assert_eq!(of(opponent).map(|s| s.score), m.opponent_score, "{name} {}", m.matchup);
+            }
+            // a matchup the fixture has no scores of has no average either
+            let average = (n > 0).then(|| m.scores.iter().map(|s| s.score).sum::<f64>() / n as f64);
+            assert_eq!(average.is_some(), m.benchmark.average.is_some(), "{name} {}", m.matchup);
+            let off = average.zip(m.benchmark.average).map_or(0.0, |(a, b)| (a - b).abs());
+            assert!(off <= 0.11, "{name} {}: {average:?}", m.matchup);
+            for s in &m.scores {
+                match m.status {
+                    MatchupStatus::Final => assert_eq!(s.so_far, s.score),
+                    MatchupStatus::Current => assert!(0.0 <= s.so_far && s.so_far <= s.score, "{s:?}"),
+                    MatchupStatus::Upcoming => assert_eq!(s.so_far, 0.0),
+                }
+            }
+        }
+
+        let whole = WindowIn { key: Some("rest_of_season".into()), first: None, last: None };
+        let values = price_league(&req, &priced, &whole).unwrap();
+        // your lineup's points, player by player down the roster and as one number
+        let lineup = values.tracks.iter().find(|t| t.id == "lineup").unwrap().you;
+        let players: f64 = values.lineup_tiers.iter().filter_map(|t| t.you).sum();
+        assert!((lineup - players).abs() <= 0.06 * values.lineup_tiers.len() as f64, "{name}: {lineup}, {players}");
+        assert!(values.lineup_tiers.windows(2).all(|t| t[0].average >= t[1].average || t[1].teams < t[0].teams));
+    }
 }

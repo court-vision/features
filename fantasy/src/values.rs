@@ -13,8 +13,8 @@
 //!   place among every player priced.
 //!
 //! The tiers set each roster against the rest of the league: its best player's window value against
-//! the other rosters' best, its second against their second, down the roster. `tracks` splits the
-//! same window by where the points come from.
+//! the other rosters' best, its second against their second, down the roster; `lineup_tiers` does it
+//! with what each adds to his own lineup. `tracks` splits the same window by where the points come from.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -206,6 +206,9 @@ pub struct LeagueValues {
     pub edge: Option<Edge>,
     /// Best players first.
     pub tiers: Vec<Tier>,
+    /// The same by what each player adds to his own roster's lineup (`started`): one roster's come to
+    /// what its lineup scores, so what is ahead or behind here is of the teams' points.
+    pub lineup_tiers: Vec<Tier>,
 }
 
 /// The window that was priced, as the league's calendar has it.
@@ -314,13 +317,11 @@ pub fn price_league(req: &LeagueRequest, priced: &Priced, window: &WindowIn) -> 
         rostered.push(prices[at..at + r.players.len()].to_vec());
         at += r.players.len();
     }
-    let by_team: Vec<(i64, Vec<f64>)> = priced
-        .rosters
-        .iter()
-        .zip(&rostered)
-        .map(|(r, ps)| (r.league_team_id, ps.iter().map(|p| p.value).collect()))
-        .collect();
-    let tiers = tiers(&by_team, req.mine);
+    let by_team = |of: fn(&Price) -> f64| -> Vec<(i64, Vec<f64>)> {
+        priced.rosters.iter().zip(&rostered).map(|(r, ps)| (r.league_team_id, ps.iter().map(of).collect())).collect()
+    };
+    let lineup_tiers = tiers(&by_team(|p| p.started.unwrap_or(0.0)), req.mine);
+    let tiers = tiers(&by_team(|p| p.value), req.mine);
     let starters = tracks::starters(req.sport, &slots);
     // a roster with nobody on it is not one to be measured against
     let measured: Vec<_> = priced.rosters.iter().zip(&rostered).filter(|(r, _)| !r.players.is_empty()).collect();
@@ -349,10 +350,11 @@ pub fn price_league(req: &LeagueRequest, priced: &Priced, window: &WindowIn) -> 
         tracks: mine.map(|m| tracks::tracks(req.sport, &sums, m, playoff_teams)).unwrap_or_default(),
         edge: tracks::edge(&tiers, starters),
         tiers,
+        lineup_tiers,
     })
 }
 
-/// Each roster's Nth-best window value against the league's Nth best, N = 1 down to the deepest
+/// Each roster's Nth-best number against the league's Nth best, N = 1 down to the deepest
 /// roster: where `mine` ranks, the league's average and median, best and worst.
 pub fn tiers(values: &[(i64, Vec<f64>)], mine: Option<i64>) -> Vec<Tier> {
     let by_team: Vec<(i64, Vec<f64>)> = values
