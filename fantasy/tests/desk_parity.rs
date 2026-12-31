@@ -48,11 +48,18 @@ fn the_desk_matches_the_browsers() {
         "desks",
         cases().into_iter().map(|c| {
             let act = None;
-            let got = view(&DeskRequest { week: c.facts, desk: c.desk, choices: c.choices, act, look: c.look });
+            let got = view(&DeskRequest { week: c.facts, desk: c.desk, choices: c.choices, act, look: c.look }, None);
             let mut got = serde_json::to_value(got.expect("a desk")).expect("json");
             // What the browser never worked out.
             let own = got.as_object_mut().expect("a desk");
             ["changed", "firstTip"].iter().for_each(|k| drop(own.remove(*k)));
+            answers::no_added_up_box_scores(&mut got);
+            for day in got.pointer_mut("/matchup/days").and_then(Value::as_array_mut).into_iter().flatten() {
+                for side in ["you", "opp"] {
+                    day[side].as_object_mut().expect("a side").remove("expected");
+                }
+            }
+            let own = got.as_object_mut().expect("a desk");
             // The browser put a day a lane missed in words of its own.
             for cell in
                 own["lanes"].as_array_mut().into_iter().flatten().flat_map(|l| l["cells"].as_array_mut()).flatten()

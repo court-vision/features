@@ -436,7 +436,7 @@ impl Priced<'_> {
 
 /// What a day of his in the slots of a kind adds in a category league: the night's line times the chance he
 /// plays it, a double-double and a triple-double as its chance of one. A stat the engine's line
-/// doesn't carry (offensive rebounds, fouls, minutes) is his stored line's, times the same chance, so
+/// doesn't carry (offensive rebounds, fouls) is his stored line's, times the same chance, so
 /// a category on it keeps counting once the engine prices him.
 fn line_of(p: &SidePlayer, id: i64, day: NaiveDate, kind: usize, prices: &Prices) -> Option<BTreeMap<String, f64>> {
     let night = prices.source.line_on(id, day, kind)?;

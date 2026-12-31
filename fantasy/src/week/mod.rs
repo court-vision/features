@@ -9,6 +9,7 @@
 //! clock: the same request gives the same answer.
 
 pub mod board;
+pub mod expected;
 pub mod facts;
 pub mod grid;
 pub mod plan;

@@ -13,6 +13,7 @@ use sport::Sport;
 
 use super::board::{LineupPlayer, LineupState};
 use super::facts::{DailyMatchup, DailyTeam, DayEntry, Facts, Matchup, MatchupPlayer, Verdict, WeeklyMatchup};
+use crate::categories::Base;
 
 /// Whether a day is over, today, or still to come.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -75,6 +76,93 @@ pub struct StatLine {
     pub stats: BTreeMap<String, f64>,
 }
 
+impl StatLine {
+    /// Nothing recorded.
+    pub const NONE: StatLine = StatLine {
+        min: Some(0.0),
+        pts: 0.0,
+        reb: 0.0,
+        ast: 0.0,
+        stl: 0.0,
+        blk: 0.0,
+        tov: 0.0,
+        fgm: 0.0,
+        fga: 0.0,
+        ftm: 0.0,
+        fta: 0.0,
+        fg3m: 0.0,
+        stats: BTreeMap::new(),
+    };
+
+    /// Adds a share of another line to this one.
+    pub fn add(&mut self, more: &StatLine, share: f64) {
+        self.min = Some(self.min.unwrap_or(0.0) + more.min.unwrap_or(0.0) * share);
+        for (sum, x) in [
+            (&mut self.pts, more.pts),
+            (&mut self.reb, more.reb),
+            (&mut self.ast, more.ast),
+            (&mut self.stl, more.stl),
+            (&mut self.blk, more.blk),
+            (&mut self.tov, more.tov),
+            (&mut self.fgm, more.fgm),
+            (&mut self.fga, more.fga),
+            (&mut self.ftm, more.ftm),
+            (&mut self.fta, more.fta),
+            (&mut self.fg3m, more.fg3m),
+        ] {
+            *sum += x * share;
+        }
+        for (key, x) in &more.stats {
+            *self.stats.entry(key.clone()).or_insert(0.0) += x * share;
+        }
+    }
+
+    /// To two decimals: sums of many shares have a long tail.
+    pub fn rounded(mut self) -> StatLine {
+        let round = |x: f64| crate::round(x, 2);
+        self.min = self.min.map(round);
+        for x in [
+            &mut self.pts,
+            &mut self.reb,
+            &mut self.ast,
+            &mut self.stl,
+            &mut self.blk,
+            &mut self.tov,
+            &mut self.fgm,
+            &mut self.fga,
+            &mut self.ftm,
+            &mut self.fta,
+            &mut self.fg3m,
+        ] {
+            *x = round(*x);
+        }
+        self.stats.values_mut().for_each(|x| *x = round(*x));
+        self
+    }
+
+    /// One stat off it, a rate worked out from its makes and attempts; none for a key it doesn't have. One that
+    /// isn't among basketball's columns is the sport's own.
+    pub fn stat(&self, key: &str) -> Option<f64> {
+        let rate = |made: f64, tried: f64| if tried > 0.0 { made / tried } else { 0.0 };
+        Some(match key {
+            "pts" => self.pts,
+            "reb" => self.reb,
+            "ast" => self.ast,
+            "stl" => self.stl,
+            "blk" => self.blk,
+            "tov" | "to" => self.tov,
+            "fg3m" | "3pm" => self.fg3m,
+            "fgm" => self.fgm,
+            "fga" => self.fga,
+            "ftm" => self.ftm,
+            "fta" => self.fta,
+            "fg_pct" => rate(self.fgm, self.fga),
+            "ft_pct" => rate(self.ftm, self.fta),
+            _ => return self.stats.get(key).copied(),
+        })
+    }
+}
+
 /// Our verdict on a player's game, with what decided it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -107,6 +195,9 @@ pub struct DayGame {
     pub out: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub line: Option<StatLine>,
+    /// A category league, a game that isn't over: what he is expected to record in all of it (`week::expected`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected: Option<StatLine>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ruling: Option<Ruling>,
 }
@@ -129,6 +220,7 @@ impl DayGame {
             remaining: 1.0,
             out,
             line: None,
+            expected: None,
             ruling: None,
         }
     }
@@ -326,6 +418,16 @@ pub struct WeekSource {
     pub format: String,
     pub categories: Vec<MatchupCategory>,
     pub week_categories: Option<Vec<WeekCategory>>,
+    /// Both sides' totals behind those, once the matchup read has them.
+    #[serde(skip)]
+    pub so_far: Option<PerSide<Base>>,
+}
+
+impl WeekSource {
+    /// Whether the week is won by categories.
+    pub fn scores_categories(&self) -> bool {
+        self.format == "categories" && !self.categories.is_empty()
+    }
 }
 
 const OUT_STATUSES: [&str; 6] = ["OUT", "O", "IL", "IL+", "SUSPENSION", "INJURY_RESERVE"];
@@ -727,6 +829,7 @@ pub fn source_from_facts(
                             remaining: 0.0,
                             out: false,
                             line: past_line(e),
+                            expected: None,
                             ruling: None,
                         });
                     }
@@ -1034,6 +1137,10 @@ pub fn source_from_facts(
             .unwrap_or_default(),
         week_categories: comparison
             .map(|c| c.items.iter().map(|i| WeekCategory { key: i.key.clone(), you: i.you, opp: i.opp }).collect()),
+        so_far: rows.and_then(|m| {
+            let (you, opp) = (m.your_team.categories.clone(), m.opponent_team.categories.clone());
+            Some(PerSide { you: you?, opp: opp? })
+        }),
         days,
     };
     with_verdicts(source, &facts.verdicts)

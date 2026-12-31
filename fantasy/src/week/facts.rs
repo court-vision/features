@@ -13,6 +13,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize};
 use sport::Sport;
 
+use crate::categories::Base;
+
 /// The backend's answers write every field they have, so a player without a box score comes with a null.
 fn null_is_none<'de, D: Deserializer<'de>>(from: D) -> Result<BTreeMap<String, f64>, D::Error> {
     Ok(Option::deserialize(from)?.unwrap_or_default())
@@ -166,6 +168,9 @@ pub struct MatchupTeam {
     pub team_name: String,
     pub current_score: Option<f64>,
     pub roster: Vec<MatchupPlayer>,
+    /// A category league: its totals so far.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub categories: Option<Base>,
 }
 
 /// A player on a side's roster.

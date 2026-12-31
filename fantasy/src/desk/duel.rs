@@ -8,13 +8,13 @@
 //! over approximate spots.
 
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use schemars::JsonSchema;
 use serde::Serialize;
 use sport::Sport;
 
-use crate::week::grid::{round1, Seat, SeatGroup, WeekGrid};
+use crate::week::grid::{round1, DayTotal, Seat, SeatGroup, WeekGrid};
 use crate::week::source::{
     avg_on, DayGame, DayKind, GameStatus, MatchupCategory, PerSide, SourceOpponent, SourcePlayer, StatLine, WeekSource,
 };
@@ -77,6 +77,9 @@ pub struct SideDay {
     /// The box scores of the players who count, added up.
     pub line: StatLine,
     pub has_line: bool,
+    /// A category league: that with what is expected of the games still to finish (`DayTotal::line`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expected: Option<StatLine>,
     pub live: usize,
     pub done: usize,
     pub to_play: usize,
@@ -96,44 +99,6 @@ pub struct DuelDay {
     pub spots_as_today: PerSide<bool>,
     /// The day, stat by stat.
     pub bars: Vec<StatBar>,
-}
-
-const NO_LINE: StatLine = StatLine {
-    min: Some(0.0),
-    pts: 0.0,
-    reb: 0.0,
-    ast: 0.0,
-    stl: 0.0,
-    blk: 0.0,
-    tov: 0.0,
-    fgm: 0.0,
-    fga: 0.0,
-    ftm: 0.0,
-    fta: 0.0,
-    fg3m: 0.0,
-    stats: BTreeMap::new(),
-};
-
-fn add_lines(a: &StatLine, b: &StatLine) -> StatLine {
-    let mut stats = a.stats.clone();
-    for (key, more) in &b.stats {
-        *stats.entry(key.clone()).or_insert(0.0) += more;
-    }
-    StatLine {
-        min: Some(a.min.unwrap_or(0.0) + b.min.unwrap_or(0.0)),
-        pts: a.pts + b.pts,
-        reb: a.reb + b.reb,
-        ast: a.ast + b.ast,
-        stl: a.stl + b.stl,
-        blk: a.blk + b.blk,
-        tov: a.tov + b.tov,
-        fgm: a.fgm + b.fgm,
-        fga: a.fga + b.fga,
-        ftm: a.ftm + b.ftm,
-        fta: a.fta + b.fta,
-        fg3m: a.fg3m + b.fg3m,
-        stats,
-    }
 }
 
 /// A slot's name as the desk writes it, whichever provider's word it came in.
@@ -208,11 +173,20 @@ fn their_fighter(o: &SourceOpponent, day: usize, active: bool) -> Fighter {
     }
 }
 
-fn side_day<'a>(fighters: impl Iterator<Item = &'a Fighter>, actual: Option<f64>, projected: Option<f64>) -> SideDay {
-    let mut out = SideDay { actual, projected, line: NO_LINE, has_line: false, live: 0, done: 0, to_play: 0 };
+fn side_day<'a>(fighters: impl Iterator<Item = &'a Fighter>, total: Option<&DayTotal>) -> SideDay {
+    let mut out = SideDay {
+        actual: total.and_then(|t| t.actual),
+        projected: total.and_then(|t| t.projected),
+        line: StatLine::NONE,
+        has_line: false,
+        expected: total.and_then(|t| t.line.clone()),
+        live: 0,
+        done: 0,
+        to_play: 0,
+    };
     for game in fighters.filter(|f| f.counts).filter_map(|f| f.game.as_ref()) {
         if let Some(line) = &game.line {
-            out.line = add_lines(&out.line, line);
+            out.line.add(line, 1.0);
             out.has_line = true;
         }
         match game.status {
@@ -306,10 +280,8 @@ fn duel_day(source: &WeekSource, grid: &WeekGrid, players: &HashMap<i64, &Source
         r.edge = edge(r.you.as_ref(), r.opp.as_ref());
     }
 
-    let total = |side: &[crate::week::grid::DayTotal]| side.get(day).map_or((None, None), |t| (t.actual, t.projected));
-    let (yours, theirs) = (total(&grid.you), total(&grid.opp));
-    let you = side_day(rows.iter().filter_map(|r| r.you.as_ref()), yours.0, yours.1);
-    let opp = side_day(rows.iter().filter_map(|r| r.opp.as_ref()), theirs.0, theirs.1);
+    let you = side_day(rows.iter().filter_map(|r| r.you.as_ref()), grid.you.get(day));
+    let opp = side_day(rows.iter().filter_map(|r| r.opp.as_ref()), grid.opp.get(day));
     let past = kind == DayKind::Past;
     let as_today = PerSide {
         you: past && !grid.lineups.as_it_stood.get(day).copied().unwrap_or(false),
@@ -334,26 +306,6 @@ pub struct StatBar {
     pub headline: bool,
     /// A projection, not a result.
     pub projected: bool,
-}
-
-/// A stat off summed box scores; none for a key they don't have. One that isn't among basketball's
-/// columns is the sport's own.
-fn stat_of(line: &StatLine, key: &str) -> Option<f64> {
-    let rate = |made: f64, tried: f64| if tried > 0.0 { made / tried } else { 0.0 };
-    Some(match key {
-        "pts" => line.pts,
-        "reb" => line.reb,
-        "ast" => line.ast,
-        "stl" => line.stl,
-        "blk" => line.blk,
-        "tov" | "to" => line.tov,
-        "fg3m" | "3pm" => line.fg3m,
-        "fgm" => line.fgm,
-        "ftm" => line.ftm,
-        "fg_pct" => rate(line.fgm, line.fga),
-        "ft_pct" => rate(line.ftm, line.fta),
-        _ => return line.stats.get(key).copied(),
-    })
 }
 
 /// What a points league's days are compared on, after the points themselves.
@@ -431,7 +383,7 @@ fn points_bar(you: f64, opp: f64, projected: bool) -> StatBar {
 
 /// A stat's bar off both sides' summed box scores; none when neither has it. A side without it has 0.
 fn stat_bar(c: &MatchupCategory, you: &StatLine, opp: &StatLine) -> Option<StatBar> {
-    let (you, opp) = (stat_of(you, &c.key), stat_of(opp, &c.key));
+    let (you, opp) = (you.stat(&c.key), opp.stat(&c.key));
     (you.is_some() || opp.is_some()).then(|| bar(c, you.unwrap_or(0.0), opp.unwrap_or(0.0)))
 }
 
@@ -439,13 +391,10 @@ fn stat_bars(stats: &[MatchupCategory], you: &StatLine, opp: &StatLine) -> Vec<S
     stats.iter().filter_map(|c| stat_bar(c, you, opp)).collect()
 }
 
-fn scores_categories(source: &WeekSource) -> bool {
-    source.format == "categories" && !source.categories.is_empty()
-}
-
-/// The day's bars: fantasy points first in a points league, then each stat of the players who count.
+/// The day's bars: fantasy points first in a points league, then each stat of the players who count. A category
+/// league's day ahead has what is expected of them.
 fn day_bars(source: &WeekSource, kind: DayKind, you: &SideDay, opp: &SideDay) -> Vec<StatBar> {
-    let categories = scores_categories(source);
+    let categories = source.scores_categories();
     let mut out = Vec::new();
     if !categories {
         let ahead = kind == DayKind::Future;
@@ -455,6 +404,9 @@ fn day_bars(source: &WeekSource, kind: DayKind, you: &SideDay, opp: &SideDay) ->
     if you.has_line || opp.has_line {
         let stats = if categories { source.categories.clone() } else { points_stats(source.sport) };
         out.extend(stat_bars(&stats, &you.line, &opp.line));
+    } else if let (DayKind::Future, Some(you), Some(opp)) = (kind, &you.expected, &opp.expected) {
+        let bars = stat_bars(&source.categories, you, opp);
+        out.extend(bars.into_iter().map(|b| StatBar { projected: true, ..b }));
     }
     out
 }
@@ -462,10 +414,12 @@ fn day_bars(source: &WeekSource, kind: DayKind, you: &SideDay, opp: &SideDay) ->
 /// The week's bars: ESPN's own score in a points league or its category scores in a category one, then
 /// each stat summed over the days played.
 pub fn week_bars(source: &WeekSource, grid: &WeekGrid, days: &[DuelDay]) -> Vec<StatBar> {
-    let played = || days.iter().filter(|d| d.kind != DayKind::Future);
-    let you = played().fold(NO_LINE, |sum, d| add_lines(&sum, &d.you.line));
-    let opp = played().fold(NO_LINE, |sum, d| add_lines(&sum, &d.opp.line));
-    if scores_categories(source) {
+    let (mut you, mut opp) = (StatLine::NONE, StatLine::NONE);
+    for d in days.iter().filter(|d| d.kind != DayKind::Future) {
+        you.add(&d.you.line, 1.0);
+        opp.add(&d.opp.line, 1.0);
+    }
+    if source.scores_categories() {
         let official = |key: &str| source.week_categories.iter().flatten().rev().find(|c| c.key == key);
         let of = |c: &MatchupCategory| match official(&c.key) {
             Some(espn) => Some(bar(c, espn.you, espn.opp)),
@@ -489,6 +443,9 @@ pub struct WeekScorer {
     /// Points scored in an active spot, a game under way included, and how many games.
     pub counted: f64,
     pub games: usize,
+    /// A category league: the box scores of those games, added up.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub line: Option<StatLine>,
     /// Points scored on the bench or IR: shown, never counted.
     pub benched: f64,
     pub bench_games: usize,
@@ -526,14 +483,20 @@ pub fn week_summary(source: &WeekSource, days: &[DuelDay]) -> WeekSummary {
     let gone_you = source.gone.mine.iter().map(|p| p.id).collect();
     let gone_opp = source.gone.opp.iter().map(|p| p.id).collect();
     WeekSummary {
-        you: week_side(&played, |r| r.you.as_ref(), &gone_you),
-        opp: week_side(&played, |r| r.opp.as_ref(), &gone_opp),
+        you: week_side(&played, |r| r.you.as_ref(), &gone_you, source.scores_categories()),
+        opp: week_side(&played, |r| r.opp.as_ref(), &gone_opp, source.scores_categories()),
         started: !played.is_empty(),
         approximate: played.iter().filter(approximate).map(|d| d.day).collect(),
     }
 }
 
-fn week_side(days: &[&DuelDay], of: impl Fn(&DuelRow) -> Option<&Fighter>, gone: &HashSet<i64>) -> WeekSide {
+/// `lines`: with each player's box scores added up, for a category league.
+fn week_side(
+    days: &[&DuelDay],
+    of: impl Fn(&DuelRow) -> Option<&Fighter>,
+    gone: &HashSet<i64>,
+    lines: bool,
+) -> WeekSide {
     let mut players: Vec<WeekScorer> = Vec::new();
     for row in days.iter().flat_map(|d| &d.rows).filter(|r| r.group != SeatGroup::Drop) {
         // A previewed free agent never scored for the team, and the player he'd drop is in his own spot.
@@ -546,6 +509,7 @@ fn week_side(days: &[&DuelDay], of: impl Fn(&DuelRow) -> Option<&Fighter>, gone:
                 nba_id: f.nba_id,
                 counted: 0.0,
                 games: 0,
+                line: lines.then_some(StatLine::NONE),
                 benched: 0.0,
                 bench_games: 0,
                 live: false,
@@ -559,6 +523,9 @@ fn week_side(days: &[&DuelDay], of: impl Fn(&DuelRow) -> Option<&Fighter>, gone:
         if row.group == SeatGroup::Active {
             p.counted += fpts;
             p.games += 1;
+            if let (Some(sum), Some(line)) = (&mut p.line, &game.line) {
+                sum.add(line, 1.0);
+            }
             p.live |= game.status == GameStatus::Live;
         } else {
             p.benched += fpts;

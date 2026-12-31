@@ -47,6 +47,7 @@ fn game(status: GameStatus, fpts: Option<f64>) -> DayGame {
         remaining: if status == GameStatus::Final { 0.0 } else { 1.0 },
         out: false,
         line: None,
+        expected: None,
         ruling: None,
     }
 }
@@ -100,11 +101,12 @@ fn source(today: Option<usize>, players: Vec<SourcePlayer>, opponents: Vec<Sourc
         format: "points".into(),
         categories: vec![],
         week_categories: None,
+        so_far: None,
     }
 }
 
 fn total(actual: Option<f64>, projected: f64) -> DayTotal {
-    DayTotal { actual, projected: Some(projected), starts: 0 }
+    DayTotal { actual, projected: Some(projected), starts: 0, line: None, led: None, left: None }
 }
 
 /// A grid of one G, one UT, one bench spot and a drop row; `seats[day]` says who sits in each.
@@ -330,7 +332,7 @@ mod a_later_day {
 
     fn seen(choices: Choices) -> DeskView {
         let (week, desk) = (facts(), DeskFacts::default());
-        view(&DeskRequest { week, desk, choices, act: None, look: Look::default() }).expect("a desk")
+        view(&DeskRequest { week, desk, choices, act: None, look: Look::default() }, None).expect("a desk")
     }
 
     /// Who starts on a day, at G and UT.

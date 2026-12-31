@@ -254,6 +254,7 @@ pub fn projected_player(p: &LanePlayer, projection: &LaneProjection, sport: Spor
             remaining: 1.0,
             out: false,
             line: None,
+            expected: None,
             ruling: None,
         })
     };

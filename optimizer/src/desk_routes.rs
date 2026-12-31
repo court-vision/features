@@ -21,6 +21,7 @@ use fantasy::week::{check_facts, BAD};
 use crate::answer::{Answer, Refusal, WithMs};
 use crate::board_routes::respond;
 use crate::server::Config;
+use crate::sources::Model;
 
 pub async fn desk(
     State(config): State<Config>,
@@ -31,7 +32,13 @@ pub async fn desk(
         return Err(Refusal::coded(StatusCode::BAD_REQUEST, &refused.message, Some(&refused.code)));
     }
     let players = rostered(&req.week);
-    respond(config, "desk", players, move || view::view(&req)).await
+    // Only a category league's desk reads it, and one drawn without it is short of its stat lines alone.
+    let model = Model::newest(&config, req.week.sport).ok();
+    respond(config, "desk", players, move || {
+        let source = model.as_ref().map(Model::source);
+        view::view(&req, source.as_deref())
+    })
+    .await
 }
 
 pub async fn market(
