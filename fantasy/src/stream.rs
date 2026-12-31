@@ -34,6 +34,10 @@
 //! category value of the engine's line (`scoring::category_scoring`), the scale of the backend's
 //! stored category value, so a player the engine doesn't price keeps that value beside the rest. A
 //! points league that scores double-doubles prices them as the line's chance of one (`basketball::spread::tens`).
+//!
+//! In a league that limits a matchup's starts (`limit`), what a pickup is expected to score counts his starts
+//! for what they add to your best use of those left (`limits::best_use`): with none left, nothing, or his bat
+//! if he hits too. The swap weighs a pickup beside the staff that is left without the man it drops.
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
@@ -43,6 +47,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use sport::{PositionWeights, Sport};
 
+use crate::limits::{best_use, start_on, starts_of, LimitAhead, Start};
 use crate::price::{Night, Prices, Source};
 use crate::scoring::{check_categories, scoring_for};
 use crate::valuation::Category;
@@ -161,6 +166,21 @@ pub struct StreamRequest {
     pub players: Vec<FreeAgent>,
     #[serde(default)]
     pub swap: Option<SwapAsk>,
+    /// Your limit on a stat in the matchup, in a league that has one: a pitching staff's starts.
+    #[serde(default)]
+    pub limit: Option<LimitAhead>,
+    /// With a limit: the players whose starts it is kept for, yours.
+    #[serde(default)]
+    pub staff: Vec<StaffIn>,
+}
+
+/// One of your players, whose starts use up the league's limit.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct StaffIn {
+    pub nba_id: i64,
+    /// His game of the fantasy day has begun: a start in it is among those used.
+    #[serde(default)]
+    pub begun: bool,
 }
 
 /// A free agent priced, in the list's order.
@@ -276,6 +296,12 @@ pub fn check(req: &StreamRequest) -> Result<(), Refused> {
         (Mode::Week, Some(_)) => return bad("a week's list names no day".into()),
         (Mode::Week, None) => {}
     }
+    if let Some(ahead) = &req.limit {
+        ahead.limit.check(BAD)?;
+    }
+    if req.staff.len() > MAX_DROPS {
+        return bad(format!("at most {MAX_DROPS} players of yours"));
+    }
     let mut seen = BTreeSet::new();
     for p in &req.players {
         if !seen.insert(p.espn_id) {
@@ -372,13 +398,72 @@ fn high_first(a: f64, b: f64) -> Ordering {
     b.partial_cmp(&a).unwrap_or(Ordering::Equal)
 }
 
+/// Your starts still to come under the league's limit, and what their best use adds.
+struct Staff<'a> {
+    ahead: &'a LimitAhead,
+    /// Each with whose it is.
+    starts: Vec<(i64, Start)>,
+    value: f64,
+}
+
+impl<'a> Staff<'a> {
+    fn of(req: &'a StreamRequest, prices: &Prices) -> Option<Staff<'a>> {
+        let ahead = req.limit.as_ref()?;
+        let from = |p: &StaffIn| if p.begun { req.today.succ_opt() } else { Some(req.today) };
+        let his = |p: &StaffIn| {
+            let starts = starts_of(prices, Some(p.nba_id), &ahead.limit.stat, from(p)?, ahead.last_day);
+            let id = p.nba_id;
+            Some(starts.into_iter().map(move |(_, start)| (id, start)))
+        };
+        Some(Staff::with(req.staff.iter().filter_map(his).flatten().collect(), ahead, req.today))
+    }
+
+    fn with(starts: Vec<(i64, Start)>, ahead: &'a LimitAhead, today: NaiveDate) -> Staff<'a> {
+        let all: Vec<Start> = starts.iter().map(|(_, start)| *start).collect();
+        Staff { value: best_use(&all, &ahead.limit, today).value, ahead, starts }
+    }
+
+    /// Your staff once a player is dropped; None when he has no start to come.
+    fn without(&self, nba_id: i64, today: NaiveDate) -> Option<Staff<'a>> {
+        let left: Vec<(i64, Start)> = self.starts.iter().copied().filter(|(id, _)| *id != nba_id).collect();
+        (left.len() < self.starts.len()).then(|| Staff::with(left, self.ahead, today))
+    }
+
+    /// What a pickup's starts on some of his game days add to yours, less what they are worth without a
+    /// limit: 0, or below it. The limit isn't on a day past the matchup's end.
+    fn less(
+        &self,
+        p: &FreeAgent,
+        on: impl Fn(i64) -> bool,
+        values: &[f64],
+        req: &StreamRequest,
+        prices: &Prices,
+    ) -> f64 {
+        let Some((id, x)) = p.nba_id.zip(prices.player(p.nba_id)) else { return 0.0 };
+        let start = |(&d, &value): (&i64, &f64)| {
+            let day = req.sport.period_after(req.start, d).filter(|&day| on(d) && day <= self.ahead.last_day)?;
+            let nights = (x.on)(day);
+            let (kind, _) = nights.best().filter(|(_, night)| night.value >= 0.0)?;
+            let start = start_on(prices, id, &self.ahead.limit.stat, day, &nights, kind)?;
+            Some(Start { day, value: start.gain(value), chance: start.part.chance, fixed: false })
+        };
+        let his: Vec<Start> = p.game_days.iter().zip(values).filter_map(start).collect();
+        if his.is_empty() {
+            return 0.0;
+        }
+        let alone = crate::sum(his.iter().map(|s| s.value));
+        let with: Vec<Start> = self.starts.iter().map(|(_, start)| *start).chain(his).collect();
+        best_use(&with, &self.ahead.limit, req.today).value - self.value - alone
+    }
+}
+
 struct Priced<'a> {
     fa: &'a FreeAgent,
     out: Streamer,
     key: f64,
 }
 
-fn priced<'a>(p: &'a FreeAgent, req: &StreamRequest, prices: Option<&Prices>) -> Priced<'a> {
+fn priced<'a>(p: &'a FreeAgent, req: &StreamRequest, prices: Option<&Prices>, staff: Option<&Staff>) -> Priced<'a> {
     let values = prices.and_then(|s| nights(p, req, s));
     let on_day = req.sport.periods_between(req.start, req.on_day);
     let (live_week, live_day) = match &values {
@@ -400,6 +485,17 @@ fn priced<'a>(p: &'a FreeAgent, req: &StreamRequest, prices: Option<&Prices>) ->
                 None => avg + if plays(t + 1) { avg } else { 0.0 },
             }
         }
+    };
+    // under a limit his starts are worth what they add to yours
+    let key = match (staff, prices, &values) {
+        (Some(staff), Some(prices), Some(values)) => {
+            let bought = |d: i64| match req.target_day {
+                Some(t) => d == t || d == t + 1,
+                None => true,
+            };
+            (key + staff.less(p, bought, values, req, prices)).max(0.0)
+        }
+        _ => key,
     };
     Priced {
         fa: p,
@@ -427,9 +523,10 @@ fn stream_value(p: &FreeAgent, values: Option<&[f64]>, live_day: Option<f64>, da
     Some(tonight + next)
 }
 
-/// What a pickup tonight is weighed at: his price tonight, else his stored average.
+/// What a pickup tonight is weighed at: his price tonight (no more than the pickup is worth, under a limit),
+/// else his stored average.
 fn pickup_value(p: &Priced) -> Option<f64> {
-    p.out.live_day.or(p.fa.value)
+    p.out.live_day.map(|v| v.min(p.key)).or(p.fa.value)
 }
 
 // ------------------------------------------------------------------ the swap
@@ -454,7 +551,13 @@ fn weigh_drop(d: &DropIn, season: Option<f64>, ask: &SwapAsk) -> Option<(f64, Ba
     Some((prior, Basis::Projection))
 }
 
-fn swap(list: &[Priced], req: &StreamRequest, ask: &SwapAsk, prices: Option<&Prices>) -> Option<Swap> {
+fn swap(
+    list: &[Priced],
+    req: &StreamRequest,
+    ask: &SwapAsk,
+    prices: Option<&Prices>,
+    staff: Option<&Staff>,
+) -> Option<Swap> {
     let mut drop: Option<(&DropIn, f64, Basis)> = None;
     if !ask.open_seat {
         let mut valued: Vec<(&DropIn, f64, Basis)> = ask
@@ -468,6 +571,11 @@ fn swap(list: &[Priced], req: &StreamRequest, ask: &SwapAsk, prices: Option<&Pri
         valued.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(Ordering::Equal).then_with(|| a.0.name.cmp(&b.0.name)));
         drop = Some(*valued.first()?);
     }
+    // the starts of the man who goes are a pickup's to make
+    let dropped = drop.and_then(|(d, _, _)| d.nba_id);
+    let left = staff.zip(dropped).and_then(|(staff, id)| staff.without(id, req.today));
+    let again = left.map(|staff| listed(req, prices, Some(&staff)));
+    let list = again.as_deref().unwrap_or(list);
     let roster: BTreeSet<i64> = ask.roster.iter().copied().collect();
     let capped = |p: &Priced| -> bool {
         let Some(pos) = p.fa.default_position else { return false };
@@ -482,21 +590,15 @@ fn swap(list: &[Priced], req: &StreamRequest, ask: &SwapAsk, prices: Option<&Pri
     let first = *eligible.first()?;
     let floor = drop.map(|(_, v, _)| v * ask.ratio);
     let worth = |p: &Priced| floor.is_none_or(|f| pickup_value(p).is_some_and(|v| v >= f));
-    let day = req.target_day;
-    let mut best: Option<(&Priced, f64)> = None;
-    for p in eligible.iter().copied() {
-        let Some(v) = stream_value(p.fa, p.out.live_values.as_deref(), p.out.live_day, day) else { continue };
-        if worth(p) && best.is_none_or(|(_, b)| v > b) {
-            best = Some((p, v));
+    let mut best: Option<&Priced> = None;
+    for p in eligible.iter().copied().filter(|p| p.out.live_day.is_some()) {
+        if worth(p) && best.is_none_or(|b| p.key > b.key) {
+            best = Some(p);
         }
     }
     let pickup = match best {
-        Some((p, _)) => p,
-        None if stream_value(first.fa, first.out.live_values.as_deref(), first.out.live_day, day).is_none()
-            && worth(first) =>
-        {
-            first
-        }
+        Some(p) => p,
+        None if first.out.live_day.is_none() && worth(first) => first,
         None => return None,
     };
     Some(Swap {
@@ -509,6 +611,14 @@ fn swap(list: &[Priced], req: &StreamRequest, ask: &SwapAsk, prices: Option<&Pri
 
 // ------------------------------------------------------------------ the answer
 
+/// Every free agent priced, the best first.
+fn listed<'a>(req: &'a StreamRequest, prices: Option<&Prices>, staff: Option<&Staff>) -> Vec<Priced<'a>> {
+    let mut list: Vec<Priced> = req.players.iter().map(|p| priced(p, req, prices, staff)).collect();
+    // stable: equal figures keep the backend's order
+    list.sort_by(|a, b| high_first(a.key, b.key));
+    list
+}
+
 /// The list priced and ordered, and the day's swap when asked (see the module docstring). Without
 /// the engine (`source` None) every player keeps his stored average.
 pub fn answer(req: &StreamRequest, source: Option<&dyn Source>) -> Result<StreamAnswer, Refused> {
@@ -516,10 +626,9 @@ pub fn answer(req: &StreamRequest, source: Option<&dyn Source>) -> Result<Stream
     let w = scoring_for(req.sport, &req.weights, &req.position_weights, req.categories.as_deref(), source, BAD)?;
     let prices = source.map(|s| Prices::under(s, &w));
     let prices = prices.as_ref();
-    let mut list: Vec<Priced> = req.players.iter().map(|p| priced(p, req, prices)).collect();
-    // stable: equal figures keep the backend's order
-    list.sort_by(|a, b| high_first(a.key, b.key));
-    let swap = req.swap.as_ref().and_then(|ask| swap(&list, req, ask, prices));
+    let staff = prices.and_then(|s| Staff::of(req, s));
+    let list = listed(req, prices, staff.as_ref());
+    let swap = req.swap.as_ref().and_then(|ask| swap(&list, req, ask, prices, staff.as_ref()));
     let priced = list.iter().filter(|p| p.out.projected).count();
     Ok(StreamAnswer { players: list.into_iter().map(|p| p.out).collect(), priced, swap })
 }
