@@ -35,7 +35,7 @@ use axum::extract::rejection::JsonRejection;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::Json;
-use fantasy::draft::{board, live_from, DraftAnswer, DraftRequest, Live};
+use fantasy::draft::{board, live_from, DraftAnswer, DraftRequest, Live, NO_PRICES};
 use fantasy::mock::{simulate, MockAnswer, MockRequest};
 use fantasy::recap::{recap, RecapAnswer, RecapRequest};
 use fantasy::Refused;
@@ -69,7 +69,7 @@ fn live_for(state: Option<&Model>, board: Option<&DraftRequest>) -> Option<Live>
     match state? {
         Model::Nba(state) => live_from(state, &board.season, board.first_day?),
         other => {
-            let seasons = other.source().seasons();
+            let seasons = other.source().seasons(&board.season);
             Some(Live { as_of: other.state().as_of, version: None, rows: Vec::new(), seasons })
         }
     }
@@ -102,7 +102,11 @@ where
         }
         Ok(Err(refused)) => {
             tracing::warn!(event = format!("{event}_refused"), code = %refused.code, reason = %refused.message);
-            Err(Refusal::coded(StatusCode::BAD_REQUEST, &refused.message, Some(&refused.code)))
+            let status = match refused.code.as_str() {
+                NO_PRICES => StatusCode::SERVICE_UNAVAILABLE,
+                _ => StatusCode::BAD_REQUEST,
+            };
+            Err(Refusal::coded(status, &refused.message, Some(&refused.code)))
         }
         Err(e) => {
             tracing::error!(event = format!("{event}_failed"), error = %e);

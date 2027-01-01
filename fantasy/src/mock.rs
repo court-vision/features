@@ -31,7 +31,9 @@ use serde::{Deserialize, Serialize};
 use sport::Sport;
 
 use crate::congestion::active_slots;
-use crate::draft::{bad, build_pool, check, lineup_of, Caps, DraftRequest, Live, PersonIn, MAX_PICKS, MAX_TEAMS};
+use crate::draft::{
+    bad, build_pool, check, check_slots, lineup_of, Caps, DraftRequest, Live, PersonIn, MAX_PICKS, MAX_TEAMS,
+};
 use crate::seat::seat;
 use crate::week::source::admits;
 use crate::Refused;
@@ -376,6 +378,7 @@ pub fn simulate(req: &MockRequest, live: Option<&Live>) -> Result<MockAnswer, Re
     if req.people.len() > MAX_CANDIDATES || req.candidates.as_ref().is_some_and(|c| c.len() > MAX_CANDIDATES) {
         return Err(bad("more players than a queue holds"));
     }
+    check_slots(&req.roster_slots)?;
     if req.turns.windows(2).any(|pair| pair[0].overall_pick >= pair[1].overall_pick) {
         return Err(bad("the turns are not in pick order"));
     }

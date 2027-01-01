@@ -130,7 +130,7 @@ fn facts() -> Facts {
             facts.projections.push(Projection { player_id: id(team, number), line: projection });
         };
         add(REGULAR, "SS", &[4, 6, 12, 16], line(bat(left)));
-        add(HALF, "OF", &[5, 12, 16], line(bat(left / 2.0)));
+        add(HALF, "LF", &[5, 8, 12, 16], line(bat(left / 2.0)));
         for number in ROTATION {
             match id(team, number) == BOTH {
                 true => add(number, "DH", &[11, 12, 13, 14, 16], joined(bat(left), starts(left / 5.0))),
@@ -410,7 +410,7 @@ fn one_nobody_has_seen_is_what_espn_says() {
 fn season(facts: &Facts, id: i64, kind: Kind) -> Option<SeasonLine> {
     let model = std::sync::Arc::new(Model::bundled().unwrap());
     let state = State { version: 1, built_at: now().naive_utc(), built: built(facts), model };
-    let all = Baseball { state: &state }.seasons();
+    let all = Baseball { state: &state }.seasons("2026");
     all.into_iter().find(|s| s.player_id == id && s.kind == kind as usize)
 }
 
@@ -445,6 +445,44 @@ fn one_nobody_has_signed_has_a_season_and_no_nights() {
     let season = season(&facts, him, Kind::Hitter).unwrap();
     // as if he had a team's games to play
     assert!(season.team.is_none() && season.games > 30.0, "{season:?}");
+    // and nobody has one in a season that isn't the one under way
+    let model = std::sync::Arc::new(Model::bundled().unwrap());
+    let state = State { version: 1, built_at: now().naive_utc(), built: built(&facts), model };
+    assert!(Baseball { state: &state }.seasons("2027").is_empty());
+}
+
+#[test]
+fn a_two_way_players_games_at_bat_are_told_by_his_plate_appearances() {
+    let mut facts = facts();
+    let whole = season(&facts, BOTH, Kind::Hitter).unwrap();
+    // ESPN gives them no games, and everything else
+    let him = facts.projections.iter_mut().find(|p| p.player_id == BOTH).unwrap();
+    let mut said = bat(40.0);
+    said.as_object_mut().unwrap().remove("g");
+    him.line = joined(said, starts(8.0));
+    let season = season(&facts, BOTH, Kind::Hitter).unwrap();
+    let all = |s: &SeasonLine, key: &str| s.line[key] * s.games;
+    assert!((season.games / whole.games - 1.0).abs() < 0.05, "{} of {}", season.games, whole.games);
+    assert!((all(&season, "hr") / all(&whole, "hr") - 1.0).abs() < 0.05);
+}
+
+#[test]
+fn nobody_plays_more_games_than_his_team() {
+    let mut facts = facts();
+    let him = id(1, REGULAR);
+    facts.projections.iter_mut().find(|p| p.player_id == him).unwrap().line = line(bat(50.0));
+    let season = season(&facts, him, Kind::Hitter).unwrap();
+    // what he does in them is still all ESPN has him do
+    assert!(season.games <= 40.0 && season.line["hr"] * season.games > 6.3, "{season:?}");
+}
+
+#[test]
+fn a_team_with_no_game_left_leaves_its_players_no_season() {
+    let mut facts = facts();
+    // SF has played its last one, and ESPN still says what it said before it
+    facts.games.retain(|g| g.status == 3 || ![&g.home_team, &g.away_team].contains(&&"SF".to_string()));
+    assert!(season(&facts, id(1, REGULAR), Kind::Hitter).is_none());
+    assert!(season(&facts, id(2, REGULAR), Kind::Hitter).is_some());
 }
 
 #[test]

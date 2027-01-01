@@ -255,7 +255,8 @@ impl Known<'_> {
             .map(|job| (job, line(job, gone < OPENING, &record, espn, &self.levels[kind as usize], self.c)))
             .collect();
         let ahead = std::array::from_fn(|i| chances.iter().map(|by| by[i]).sum());
-        let season = season(&lines, ahead, espn);
+        // ESPN's last word of a season outlives its last game
+        let season = if games.is_empty() { Default::default() } else { season(&lines, ahead, espn, games.len()) };
         // over the longest of the lives, so that one who has done nothing lately still is what he was
         let past = record[record.len() - 1];
         let mut before = [0.0; 2];

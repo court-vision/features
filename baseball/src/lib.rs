@@ -112,8 +112,11 @@ impl Source for Baseball<'_> {
         Some(NightLine { line: stat_line(kind, &line), chance })
     }
 
-    fn seasons(&self) -> Vec<SeasonLine> {
+    fn seasons(&self, season: &str) -> Vec<SeasonLine> {
         let built = &self.state.built;
+        if season != built.season.to_string() {
+            return Vec::new();
+        }
         let mut all: Vec<(&i64, &Player)> = built.players.iter().chain(&built.unsigned).collect();
         // in one order whatever the maps', so that the same build always gives the same board
         all.sort_unstable_by_key(|(id, _)| **id);

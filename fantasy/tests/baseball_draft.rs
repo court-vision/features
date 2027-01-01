@@ -159,6 +159,34 @@ fn one_who_hits_and_pitches_is_one_player_worth_both() {
 }
 
 #[test]
+fn one_who_hits_and_pitches_is_measured_where_he_is_further_over_the_last_starter() {
+    // he is worth a little more on the mound than at bat, and there is a good pitcher left over and no good hitter
+    let seasons = vec![bat(1, "1B", 10.0), arm(21, 99.0), bat(99, "DH", 90.0), arm(99, 100.0)];
+    let who = [(1, "1B", FIRST), (21, "SP", THROWS), (99, "DH", &["DH", "UTIL", "P", "SP", "BE", "IR"][..])];
+    let mut req = room(&who);
+    req["league"]["league_size"] = json!(1);
+    req["league"]["roster_slots"] = json!([["UTIL", 1], ["P", 1], ["BE", 1]]);
+    let answer = asked(&req, seasons).unwrap();
+    assert_eq!((of(&answer, 99).season_value, of(&answer, 99).over), (190.0, Some(180.0)));
+    // and nobody is left over on the mound now
+    assert_eq!(of(&answer, 21).over, Some(99.0));
+}
+
+#[test]
+fn a_bench_by_another_name_is_a_bench() {
+    let board = |bench: &str| {
+        let mut req = room(&people());
+        req["room"] = json!({"rank_source": "cv", "mine": [11, 12, 1], "picked": [11, 12, 1]});
+        let slots = req["league"]["roster_slots"].as_array_mut().unwrap();
+        slots.iter_mut().filter(|s| s[0] == "BE").for_each(|s| s[0] = json!(bench));
+        let answer = asked(&req, pool()).unwrap();
+        let score = |p: &PlayerOut| (p.player_id, p.over, p.room_score);
+        answer.players.iter().map(score).collect::<Vec<_>>()
+    };
+    assert_eq!(board("BN"), board("BE"));
+}
+
+#[test]
 fn a_league_that_pays_a_position_its_own_way_is_valued_so() {
     let mut req = room(&people());
     req["league"]["position_weights"] = json!({"C": {"r": 2.0}});
@@ -229,6 +257,44 @@ fn a_team_short_of_pitchers_is_behind_in_what_they_bring() {
 }
 
 #[test]
+fn who_brings_what_a_team_lacks_moves_up_even_when_he_is_below_average_in_it() {
+    let (who, seasons) = two_staffs();
+    let mut req = room(&who);
+    by_category(&mut req);
+    req["league"]["league_size"] = json!(8);
+    req["room"] = json!({"rank_source": "cv", "mine": [11, 12, 1], "picked": [11, 12, 1]});
+    let answer = asked(&req, seasons).unwrap();
+    let lacks = answer.fit.as_ref().unwrap().needs.iter().find(|n| n.key == "k").unwrap().need;
+    // a closer has fewer strikeouts than the average pitcher of the league, and more than a team without any
+    let few = |p: &&PlayerOut| p.player_id >= 200 && p.category_z.as_ref().unwrap()["k"] < 0.0;
+    let below: Vec<&PlayerOut> = answer.players.iter().filter(few).collect();
+    assert!(lacks > 0.0 && below.len() == 30, "{lacks} {}", below.len());
+    assert!(below.iter().all(|p| p.fit_value.unwrap() > p.value), "{below:?}");
+    // and the list for this team is still one of hitters and pitchers, each over his own last starter
+    let first: Vec<i64> = {
+        let mut ranked: Vec<(usize, i64)> =
+            answer.players.iter().filter_map(|p| Some((p.fit_rank?, p.player_id))).collect();
+        ranked.sort();
+        ranked.into_iter().take(20).map(|(_, id)| id).collect()
+    };
+    assert!(first.iter().any(|id| *id < 100) && first.iter().any(|id| *id >= 100), "{first:?}");
+}
+
+#[test]
+fn a_day_of_two_games_is_two_of_his_games() {
+    let worth = |days: Value| {
+        let mut req = room(&people());
+        req["calendar"] = json!([{"number": 1, "start": "2027-03-29", "days": days}]);
+        let mut seasons = pool();
+        seasons.iter_mut().find(|s| s.player_id == 11).unwrap().games = 4.0;
+        of(&asked(&req, seasons).unwrap(), 11).season_value
+    };
+    let one = ["SD"];
+    let (single, double) = (worth(json!([one, one, one])), worth(json!([one, one, ["SD", "SD"]])));
+    assert!((double / single - 4.0 / 3.0).abs() < 1e-6, "{single} {double}");
+}
+
+#[test]
 fn every_seat_of_a_mock_drafts_a_team_that_can_start() {
     let req = json!({
         "sport": "mlb", "session_id": 7,
@@ -253,6 +319,10 @@ fn every_seat_of_a_mock_drafts_a_team_that_can_start() {
         let of = |ids: std::ops::Range<i64>| team.iter().filter(|id| ids.contains(id)).count();
         assert!(of(1..10) >= 1 && of(11..20) >= 1 && of(21..30) >= 2, "seat {seat}: {team:?}");
     }
+    // no lineup has so many slots
+    let mut endless = req.clone();
+    endless["roster_slots"] = json!(vec![json!(["P", 64]); 1000]);
+    assert!(simulate(&serde_json::from_value(endless).unwrap(), None).is_err());
     // in basketball a seat goes by its place in the queue alone
     let mut basketball = req.clone();
     basketball["sport"] = json!("nba");
@@ -281,7 +351,7 @@ fn a_board_that_makes_no_sense_is_refused() {
     };
     let sent = json!([{"player_id": 1, "line": {"pts": 20.0}, "source": "projection"}]);
     assert!(refused(&|r| r["players"] = sent.clone(), pool()).contains("send none"));
-    assert!(refused(&|_| (), Vec::new()).contains("nobody's season is projected"));
+    assert!(refused(&|_| (), Vec::new()).contains("nobody's 2027 season is projected"));
     // what baseball has, and basketball does not
     let basketball = |change: &dyn Fn(&mut Value)| {
         let mut req = room(&people());

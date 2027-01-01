@@ -597,6 +597,9 @@ impl Pool {
     }
 }
 
+/// A question that can't be priced, which is no fault of the one who asks.
+pub const NO_PRICES: &str = "DRAFT_NO_PRICES";
+
 pub(crate) fn bad(message: impl Into<String>) -> Refused {
     Refused::new(BAD, message)
 }
@@ -617,7 +620,10 @@ pub(crate) fn check(req: &DraftRequest, live: Option<&Live>) -> Result<(), Refus
             return Err(bad(format!("the players of {} are priced here: send none", req.sport.key())));
         }
         if live.is_none_or(|l| l.seasons.is_empty()) {
-            return Err(bad(format!("nobody's season is projected in {} to draft by", req.sport.key())));
+            return Err(Refused::new(
+                NO_PRICES,
+                format!("nobody's {} season is projected in {} to draft by", req.season, req.sport.key()),
+            ));
         }
     }
     check_positions(req.sport, &league.position_weights, BAD)?;
@@ -643,12 +649,7 @@ pub(crate) fn check(req: &DraftRequest, live: Option<&Live>) -> Result<(), Refus
     if league.rounds.is_some_and(|n| !(0..=MAX_SEATS).contains(&n)) {
         return Err(bad("more rounds than a roster has spots"));
     }
-    if league.roster_slots.len() > MAX_SEATS as usize
-        || league.roster_slots.iter().any(|(_, n)| !(0..=MAX_SEATS).contains(n))
-        || league.roster_slots.iter().map(|(_, n)| *n).sum::<i64>() > MAX_SEATS
-    {
-        return Err(bad("more lineup slots than a roster has spots"));
-    }
+    check_slots(&league.roster_slots)?;
     if league.playoff_weight.is_some_and(|w| !w.is_finite()) {
         return Err(bad("the playoff weight is not a number"));
     }
@@ -669,6 +670,18 @@ pub(crate) fn check(req: &DraftRequest, live: Option<&Live>) -> Result<(), Refus
     Ok(())
 }
 
+/// Refuse a lineup of more slots than a roster has spots.
+pub(crate) fn check_slots(roster_slots: &[(String, i64)]) -> Result<(), Refused> {
+    let counts = || roster_slots.iter().map(|(_, n)| *n);
+    if roster_slots.len() > MAX_SEATS as usize
+        || counts().any(|n| !(0..=MAX_SEATS).contains(&n))
+        || counts().sum::<i64>() > MAX_SEATS
+    {
+        return Err(bad("more lineup slots than a roster has spots"));
+    }
+    Ok(())
+}
+
 fn number(id: i64, what: &str, value: Option<f64>) -> Result<(), Refused> {
     match value {
         Some(v) if !v.is_finite() => Err(bad(format!("player {id}'s {what} is not a number"))),
@@ -676,15 +689,25 @@ fn number(id: i64, what: &str, value: Option<f64>) -> Result<(), Refused> {
     }
 }
 
-/// The league's lineup, its bench included: its own, or its sport's usual one when it never synced.
+/// The league's lineup, its bench included: its own by our names for its slots, or its sport's usual one when it never
+/// synced.
 pub(crate) fn lineup_of(sport: Sport, own: &[(String, i64)]) -> Vec<(String, i64)> {
     if !own.is_empty() {
-        return own.to_vec();
+        return by_our_names(sport, own);
     }
     sport.usual_lineup().into_iter().map(|(id, count)| (sport.slots().name(id), count)).collect()
 }
 
-/// How many of a roster's spots go to each kind of player: as many as start, and the bench in the same share.
+/// A lineup's slots by our names for them, where a provider has its own. Basketball's stand as they were sent.
+fn by_our_names(sport: Sport, own: &[(String, i64)]) -> Vec<(String, i64)> {
+    if sport.is_default() {
+        return own.to_vec();
+    }
+    own.iter().map(|(slot, n)| (draft_lineup::canonical(sport, slot), *n)).collect()
+}
+
+/// How many of a roster's spots go to each kind of player: as many as start, and the bench in the same share. They add
+/// up to the roster: what rounding down leaves goes to those it took the most from.
 fn spots(sport: Sport, lineup: &[(String, i64)], rounds: Option<i64>) -> Vec<i64> {
     let slots = sport.slots();
     let mut starting = vec![0; slots.kinds()];
@@ -694,8 +717,13 @@ fn spots(sport: Sport, lineup: &[(String, i64)], rounds: Option<i64>) -> Vec<i64
     let all: i64 = starting.iter().sum();
     let bench: i64 = lineup.iter().filter(|(name, _)| name == "BE").map(|(_, n)| (*n).max(0)).sum();
     let rounds = rounds.filter(|n| *n != 0).unwrap_or(all + bench);
-    let share = |n: &i64| pyfloat::round_int((rounds * n) as f64 / all.max(1) as f64);
-    starting.iter().map(share).collect()
+    let all = all.max(1);
+    let mut spots: Vec<i64> = starting.iter().map(|n| rounds * n / all).collect();
+    let mut short: Vec<usize> = (0..spots.len()).filter(|kind| rounds * starting[*kind] % all > 0).collect();
+    short.sort_by_key(|kind| (-(rounds * starting[*kind] % all), *kind));
+    let left = rounds - spots.iter().sum::<i64>();
+    short.into_iter().take(left.max(0) as usize).for_each(|kind| spots[kind] += 1);
+    spots
 }
 
 /// The slots a player scores in as a kind of player: the ones he has, or those his position fills.
@@ -770,7 +798,7 @@ pub(crate) fn build_pool(
     if by_category && categories.is_empty() {
         return Err(bad("a category board needs its categories"));
     }
-    let calendar = calendar_of(&req.calendar).map_err(|e| bad(e.message))?;
+    let calendar = calendar_of(&req.calendar, req.sport).map_err(|e| bad(e.message))?;
     let house = &league.default_weights;
     let current_team = |id: i64| people.get(&id).and_then(|p| named(&p.current_team));
 
@@ -1010,8 +1038,31 @@ pub(crate) fn build_pool(
             slots.insert(v.id, scores_at(req.sport, v.kind, person, &listed[&v.id], &starting));
         }
         if req.sport.anyones_slot().is_none() {
-            let everybody = entries.iter().map(|v| (v.season_value, slots[&v.id].as_slice(), true));
-            let levels = levels_of(&starting, model.league_size, everybody);
+            let leveled = |entries: &[Valued], slots: &BTreeMap<i64, Vec<String>>| {
+                let everybody = entries.iter().map(|v| (v.season_value, slots[&v.id].as_slice(), true));
+                levels_of(&starting, model.league_size, everybody)
+            };
+            let mut levels = leveled(&entries, &slots);
+            // one who is two kinds is the one that leaves him further over its last starter
+            let mut turned = false;
+            for v in entries.iter_mut().filter(|v| v.otherwise.is_some()) {
+                let other = v.otherwise.take().expect("it was looked at above");
+                let person = people.get(&v.id).copied();
+                let its = scores_at(req.sport, other.kind, person, &listed[&v.id], &starting);
+                let over =
+                    |v: &Valued, his: &[String]| v.season_value - level_of(&levels, req.sport, his, v.season_value).0;
+                if over(&other, &its) > over(v, &slots[&v.id]) {
+                    let p = as_kind[&(v.id, other.kind)];
+                    let row = pool.get_mut(&v.id).expect("he was put there above");
+                    (row.line, row.fpts_avg) = (p.line.clone(), p.fpts_avg);
+                    slots.insert(v.id, its);
+                    *v = *other;
+                    turned = true;
+                }
+            }
+            if turned {
+                levels = leveled(&entries, &slots);
+            }
             for v in &entries {
                 let (level, _) = level_of(&levels, req.sport, &slots[&v.id], v.season_value);
                 over.insert(v.id, round(v.season_value - level, VALUE_DECIMALS));
@@ -1019,7 +1070,11 @@ pub(crate) fn build_pool(
             entries.sort_by(|a, b| {
                 let worth = |v: &Valued| (over[&v.id], v.season_value);
                 let ((a_over, a_season), (b_over, b_season)) = (worth(a), worth(b));
-                descending(a_over, b_over).then(descending(a_season, b_season)).then(a.id.cmp(&b.id))
+                // a category's index is rounded, so many a pair is worth the same by it
+                descending(a_over, b_over)
+                    .then(descending(a_season, b_season))
+                    .then(descending(a.z_sum.unwrap_or(0.0), b.z_sum.unwrap_or(0.0)))
+                    .then(a.id.cmp(&b.id))
             });
         }
     }
@@ -1596,19 +1651,25 @@ pub fn board(req: &DraftRequest, live: Option<&Live>) -> Result<DraftAnswer, Ref
     let fit_values: Vec<Option<f64>> = pool
         .entries
         .iter()
-        .map(|v| fit.as_ref().map(|f| category_index(req.sport, f.fit_z(v.z_sum.unwrap_or(0.0), v.z.as_ref()))))
+        .map(|v| fit.as_ref().map(|f| category_index(req.sport, f.fit_z(v.z_sum.unwrap_or(0.0), v.for_a_team()))))
         .collect();
     // by fit among the players still available, over his position's last starter where the board goes by
-    // that; ties keep the balanced order
-    let past = |i: usize| {
-        let v = &pool.entries[i];
-        pool.over.get(&v.id).map_or(0.0, |over| (over - v.season_value) / DEFAULT_GAMES)
+    // that, who is worth as much more or less to this roster; ties keep the balanced order
+    let last_starters = (by_category && !pool.over.is_empty()).then(|| {
+        let starting = active_slots(&lineup_of(req.sport, &league.roster_slots));
+        let teams = league.league_size.filter(|n| *n != 0).unwrap_or(DEFAULT_LEAGUE_SIZE);
+        let fits = pool.entries.iter().zip(&fit_values);
+        levels_of(&starting, teams, fits.map(|(v, fit)| (fit.unwrap_or(0.0), pool.slots[&v.id].as_slice(), true)))
+    });
+    let level = |i: usize, fit: f64| match &last_starters {
+        Some(levels) => level_of(levels, req.sport, &pool.slots[&pool.entries[i].id], fit).0,
+        None => 0.0,
     };
     let mut by_fit: Vec<(usize, f64)> = fit_values
         .iter()
         .enumerate()
         .filter(|(i, _)| !removed.contains(&pool.entries[*i].id))
-        .filter_map(|(i, v)| v.map(|v| (i, v + past(i))))
+        .filter_map(|(i, v)| v.map(|v| (i, v - level(i, v))))
         .collect();
     by_fit.sort_by(|a, b| descending(a.1, b.1));
     let fit_rank: BTreeMap<usize, usize> = by_fit.iter().enumerate().map(|(place, (i, _))| (*i, place + 1)).collect();
@@ -1623,7 +1684,7 @@ pub fn board(req: &DraftRequest, live: Option<&Live>) -> Result<DraftAnswer, Ref
             let row = &pool.rows[&v.id];
             let live = pool.live.contains(&v.id);
             let injured_since = new_injury.contains(&v.id);
-            let (room_per_game, room_value) = match (&v.z, v.z_sum) {
+            let (room_per_game, room_value) = match (v.for_a_team(), v.z_sum) {
                 (Some(z), Some(z_sum)) if !punts.is_empty() => {
                     let kept = z_sum - pyfloat::sum(punts.iter().map(|key| z.get(key).copied().unwrap_or(0.0)));
                     let per_game = category_index(req.sport, kept);
@@ -1645,7 +1706,7 @@ pub fn board(req: &DraftRequest, live: Option<&Live>) -> Result<DraftAnswer, Ref
                 market_rank: person(v.id).and_then(|p| p.rank),
                 cv_rank: i + 1,
                 season_value: v.season_value,
-                z: v.z.as_ref(),
+                z: v.for_a_team(),
                 games_projected: live
                     || (pool.projected_gp.get(&v.id).copied().flatten().is_some_and(|g| g != 0) && !injured_since),
                 expected_games: v.expected_games,
@@ -1672,12 +1733,13 @@ pub fn board(req: &DraftRequest, live: Option<&Live>) -> Result<DraftAnswer, Ref
     let daily = |c: &Candidate| req.sport.plays_daily(c.kind);
     let roster: Vec<congestion::Player> =
         candidates.iter().filter(|c| mine.contains(&c.id) && daily(c)).map(Candidate::in_lineup).collect();
-    let lineup = congestion::build(req.sport, &roster, &league.roster_slots, &scored, scored.len() as i64);
+    let own_slots = by_our_names(req.sport, &league.roster_slots);
+    let lineup = congestion::build(req.sport, &roster, &own_slots, &scored, scored.len() as i64);
 
     // every player this roster could still draft, scored for this room
     let league_size = league.league_size.unwrap_or(0);
     let open: Vec<&Candidate> = candidates.iter().filter(|c| c.available && !c.blocked).collect();
-    let seats = active_slots(&league.roster_slots);
+    let seats = active_slots(&own_slots);
     let lineup_known = !league.roster_slots.is_empty();
     let bars_by = |key: fn(&Candidate) -> f64| match req.sport.anyones_slot() {
         Some(_) => {
@@ -1896,4 +1958,20 @@ pub fn board(req: &DraftRequest, live: Option<&Live>) -> Result<DraftAnswer, Ref
         counts: Counts { pool: pool.entries.len(), projection: count("projection"), baseline: count("baseline") },
         players,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_rosters_spots_are_all_given_to_some_kind_of_player() {
+        let lineup = [("C", 1), ("P", 1), ("BE", 1)].map(|(slot, n)| (slot.to_string(), n));
+        assert_eq!(spots(Sport::Mlb, &lineup, None), [2, 1]);
+        assert_eq!(spots(Sport::Mlb, &lineup, Some(5)), [3, 2]);
+        let usual = lineup_of(Sport::Mlb, &[]);
+        for rounds in 1..30 {
+            assert_eq!(spots(Sport::Mlb, &usual, Some(rounds)).iter().sum::<i64>(), rounds);
+        }
+    }
 }

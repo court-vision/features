@@ -735,7 +735,7 @@ and over everybody ESPN's does better (a rank correlation of 0.53 against 0.48).
 fit doesn't know who will close.
 
 So **a draft goes by the middle of the two** (`model::season`, `Source::seasons`): every stat and the games of the rest of his
-season, half ESPN's word and half ours. Before 2019, 2021, 2022 and 2023, for the 1,572 worth drafting, ESPN's points were 102
+season, half ESPN's word and half ours, and no more games than his team has. Before 2019, 2021, 2022 and 2023, for the 1,572 worth drafting, ESPN's points were 102
 off, ours 97 and the middle 93, the nearest or as near for hitters, starters and relievers alike, and its order is as good as
 ESPN's. A player nobody has signed is given the longest schedule there is, so that he is on a board while he waits for a team.
 One who hits and pitches has a season of each, and hits only on the days he doesn't start.
@@ -1059,11 +1059,11 @@ then scores the room:
   on 2026-12-31.
 
 **Another sport's draft** (`sport`) asks the same of its own model. Nothing is sent of its players but ESPN's market facts:
-their seasons come from `sport::Source::seasons`, and a sport that has none is refused. What is different in baseball:
+their seasons come from `sport::Source::seasons`, and a sport or a season that has none is a 503 (`DRAFT_NO_PRICES`). What is different in baseball:
 
 - **Hitters and pitchers are valued apart** (`valuation.rs`, `value_kinds`): each kind has its own categories and its own
   cohort, as many of a league's roster spots as it has of the starting slots. One who is both is measured among the kind that
-  makes him worth more, with what he does as the other on top. A pitcher either starts or saves games, and three rankings swing
+  leaves him further over his last starter, with what he does as the other on top. A pitcher either starts or saves games, and three rankings swing
   from a cohort of the one to a cohort of the other (setup men came out as first-round picks), so theirs is everybody who was
   in it over forty rankings, as often as he was.
 - **Every slot has a level of its own** (`scarcity.rs`): no slot takes everybody, and the eleventh catcher is worth far less
@@ -1071,12 +1071,14 @@ their seasons come from `sport::Source::seasons`, and a sport that has none is r
   once, best first, and a slot's level is the best one left over who could play there, himself or by moving others over.
   A player counts over the lowest level among his slots (`over`), and the big board is in that order.
 - **A pitcher has no congestion**: he takes his turn. A hitter plays every day, so one more than the lineup takes costs his.
+- **A team is named twice on a day it plays two games**, and both count as his.
 - **A season is told as its totals** in a category league, and the index behind `value` may go below zero.
 
 In season (`first_day`) the route reads the live projection off the engine's state in process
 (`draft::live_from`): its rows when the state is this season's and no more than two days older than
 the board's day, else the board stands on the blend, as it always did on a morning with no projection.
-Before opening night the request carries every fact and the route answers with the engine off.
+Before opening night a basketball request carries every fact and the route answers with the engine off. Another sport's
+board needs its state on any day.
 
 | Route | Body | Answer |
 |---|---|---|
@@ -1156,9 +1158,9 @@ a recap, a mock and their room can never disagree about what a player is worth.
 
 The backend keeps the reads, the names, the picks' own columns, the rule about whose board grades a
 room, the draft's geometry and the writes: a mock's picks are decided outside any transaction and
-written in one that first checks the room is still as it was read. Only a question that ranks an
-in-season board reads the engine's state (a recap held in season; a mock with no market), and with no
-state it answers 503. On a 503, a 400 `DRAFT_BAD_REQUEST` or an answer it can't lay out, the backend
+written in one that first checks the room is still as it was read. Only a question that ranks a board
+held in season, or another sport's on any day, reads the engine's state (a recap; a mock with no
+market), and with no state it answers 503. On a 503, a 400 `DRAFT_BAD_REQUEST` or an answer it can't lay out, the backend
 shows an error, and a mock room's seats make no pick: step 5d deleted its own Python recap and
 picker. Logs: `draft_recap` (picks, seats, unscored, `graded_by`), `draft_mock` (session, turns,
 picks, why it stopped, `by_value`). **Parity** (`fantasy/tests/recap.rs`, `mock.rs`; frozen, as the

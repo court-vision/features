@@ -329,9 +329,10 @@ pub trait Source {
     fn line_on(&self, _player_id: i64, _day: NaiveDate, _kind: usize) -> Option<NightLine> {
         None
     }
-    /// Everybody's season still to come: the pool a draft board values. Empty for basketball, whose board is
-    /// sent its players, and in a sport that has no draft board yet.
-    fn seasons(&self) -> Vec<SeasonLine> {
+    /// What everybody has still to do in a season, by the name its league gives it: the pool a draft board values.
+    /// Empty for another season than its own, for basketball, whose board is sent its players, and in a sport that
+    /// has no draft board yet.
+    fn seasons(&self, _season: &str) -> Vec<SeasonLine> {
         Vec::new()
     }
     /// Whether it has that day of his, and no line (`line_on`) is its answer: most days aren't a starting pitcher's.

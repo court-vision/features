@@ -61,7 +61,7 @@ fn built() -> Built {
             (2, player("C", hitter(0.25))),
             (3, player("SP", starter(6.0, &[1, 6]))),
             (4, player("SP", starter(4.0, &[3]))),
-            (5, player("OF", hitter(0.4))),
+            (5, player("LF", hitter(0.4))),
         ]),
         unsigned: HashMap::from([(6, Player { team: String::new(), ..player("1B", hitter(0.3)) })]),
     }
@@ -192,7 +192,7 @@ fn room() -> Value {
             "league_size": 2, "rounds": 3, "roster_slots": [["UTIL", 1], ["P", 1], ["BE", 1]]
         },
         "people": [person(1, "SS", &bats), person(2, "C", &bats), person(3, "SP", &["SP", "P"]), person(4, "SP", &["SP", "P"]),
-                   person(5, "OF", &bats), person(6, "1B", &bats), person(7, "RP", &["RP", "P"])],
+                   person(5, "LF", &bats), person(6, "1B", &bats), person(7, "RP", &["RP", "P"])],
         "room": {"rank_source": "cv"}
     })
 }
@@ -228,6 +228,15 @@ async fn a_recap_and_a_mock_go_by_the_same_board() {
     assert_eq!(status, StatusCode::OK, "{answer}");
     assert_eq!((answer["picks"].as_array().unwrap().len(), answer["by_value"].clone()), (6, json!(true)));
     assert_eq!(answer["engine"]["as_of"], json!(MONDAY));
+}
+
+#[tokio::test]
+async fn a_draft_of_another_season_has_no_prices() {
+    let mut last = room();
+    last["season"] = json!("2026");
+    let (status, answer) = call(app(Some(built())), "/v1/draft/board", last).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{answer}");
+    assert!(answer["error"].as_str().unwrap().contains("nobody's 2026 season"), "{answer}");
 }
 
 #[tokio::test]

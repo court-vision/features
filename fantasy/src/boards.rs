@@ -68,8 +68,8 @@ const BAD: &str = "BOARD_BAD_REQUEST";
 
 // ---- the request -------------------------------------------------------------------------------
 
-/// One fantasy week of the season calendar: its number, its first day, and the NBA teams that play
-/// on each of its days (the All-Star week is two weeks long).
+/// One fantasy week of the season calendar: its number, its first day, and the teams that play on each of its days
+/// (the All-Star week is two weeks long). In baseball a team with two games on a day is named twice.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct CalendarWeek {
     pub number: i64,
@@ -285,7 +285,8 @@ pub(crate) struct Week {
     pub(crate) days: Vec<Vec<String>>,
 }
 
-pub(crate) fn calendar_of(weeks: &[CalendarWeek]) -> Result<Vec<Week>, Refused> {
+/// The calendar as it was sent, in order. A team named twice on a day plays twice, in a sport that has such days.
+pub(crate) fn calendar_of(weeks: &[CalendarWeek], sport: Sport) -> Result<Vec<Week>, Refused> {
     if weeks.len() > MAX_WEEKS {
         return Err(Refused::new(BAD, format!("a calendar of {} weeks is more than a season", weeks.len())));
     }
@@ -300,7 +301,9 @@ pub(crate) fn calendar_of(weeks: &[CalendarWeek]) -> Result<Vec<Week>, Refused> 
                 .map(|teams| {
                     let mut day: Vec<String> = teams.iter().filter(|t| !t.is_empty()).cloned().collect();
                     day.sort();
-                    day.dedup();
+                    if sport.is_default() {
+                        day.dedup();
+                    }
                     day
                 })
                 .collect(),
@@ -739,7 +742,7 @@ fn daily_pool(req: &DailyRequest) -> Result<Pool, Refused> {
     if total > MAX_BOARD_PLAYERS * 2 {
         return Err(Refused::new(BAD, format!("{total} rows is more than a board reads")));
     }
-    let calendar = calendar_of(&req.calendar)?;
+    let calendar = calendar_of(&req.calendar, Sport::Nba)?;
     let weights = &req.scoring.weights;
     let current_team: BTreeMap<i64, String> =
         req.current_team.iter().filter_map(|(id, t)| named(t).map(|t| (*id, t))).collect();
@@ -963,7 +966,7 @@ pub fn standard(req: &StandardRequest) -> Result<StandardAnswer, Refused> {
     if req.players.len() > MAX_BOARD_PLAYERS {
         return Err(Refused::new(BAD, format!("{} players is more than a board reads", req.players.len())));
     }
-    let calendar = calendar_of(&req.calendar)?;
+    let calendar = calendar_of(&req.calendar, Sport::Nba)?;
     let weights = &req.scoring.weights;
     let mut order: Vec<i64> = Vec::new();
     let mut by_id: BTreeMap<i64, ProjectedPlayer> = BTreeMap::new();
@@ -1159,12 +1162,12 @@ mod tests {
 
     #[test]
     fn a_team_with_no_games_left_counts_none() {
-        let weeks = calendar_of(&[CalendarWeek {
+        let week = CalendarWeek {
             number: 1,
             start: d("2026-12-07"),
             days: vec![vec!["AAA".into(), "BBB".into()], vec!["BBB".into()]],
-        }])
-        .unwrap();
+        };
+        let weeks = calendar_of(&[week], Sport::Nba).unwrap();
         let days = team_days(&weeks, d("2026-12-08"));
         // AAA played on the 7th only: it stays on the calendar with nothing left
         assert_eq!(days.get("AAA"), Some(&Vec::new()));

@@ -376,6 +376,9 @@ pub struct Valued {
     /// kind, where every player is measured in all of them and the two tell the same.
     #[serde(skip)]
     pub brings: Option<BTreeMap<String, f64>>,
+    /// The same player measured as the other kind he is, which may leave him further over its last starter.
+    #[serde(skip)]
+    pub otherwise: Option<Box<Valued>>,
 }
 
 impl Valued {
@@ -629,6 +632,7 @@ fn value_points(players: &[ProjectedPlayer], model: &LeagueModel) -> Vec<Valued>
             fpts_avg: p.fpts_avg,
             kind: p.kind,
             brings: None,
+            otherwise: None,
         })
         .collect();
     out.sort_by(|a, b| order(b.season_value, a.season_value).then(order(b.value, a.value)).then(a.id.cmp(&b.id)));
@@ -929,6 +933,7 @@ fn value_categories(players: &[ProjectedPlayer], model: &LeagueModel) -> (Vec<Va
                 fpts_avg: p.fpts_avg,
                 kind: p.kind,
                 brings: None,
+                otherwise: None,
             }
         })
         .collect();
@@ -987,18 +992,28 @@ fn value_kinds(players: &[ProjectedPlayer], model: &LeagueModel) -> Vec<Valued> 
 
 /// One player out of what he is among each kind.
 fn both(mut his: Vec<Valued>, model: &LeagueModel) -> Valued {
-    let brought = |v: &Valued| pyfloat::sum(v.brings.iter().flat_map(BTreeMap::values).copied());
     // whatever he is measured as, what he brings as the other comes on top whole, so what tells is how far that leaves
     // him from average
     let among = |v: &Valued| v.z_sum.map_or(v.season_value, |z_sum| z_sum - brought(v));
     his.sort_by(|a, b| order(among(b), among(a)).then(a.kind.cmp(&b.kind)));
-    let mut main = his.remove(0);
-    for other in his {
+    let mut main = with(his[0].clone(), &his[1..], model);
+    main.otherwise = (his.len() > 1).then(|| Box::new(with(his[1].clone(), &[his[0].clone()], model)));
+    main
+}
+
+/// What he brings in all his categories.
+fn brought(v: &Valued) -> f64 {
+    pyfloat::sum(v.brings.iter().flat_map(BTreeMap::values).copied())
+}
+
+/// A player measured as one kind, with what he brings as the others on top.
+fn with(mut main: Valued, others: &[Valued], model: &LeagueModel) -> Valued {
+    for other in others {
         let Some(z_sum) = main.z_sum else {
             main.season_value = pyfloat::round(main.season_value + other.season_value, VALUE_DECIMALS);
             continue;
         };
-        let z_sum = clean(z_sum + brought(&other), Z_DECIMALS);
+        let z_sum = clean(z_sum + brought(other), Z_DECIMALS);
         (main.z_sum, main.value) = (Some(z_sum), category_index(model.sport, z_sum));
         main.season_value = pyfloat::round(main.value * DEFAULT_GAMES, VALUE_DECIMALS);
         let add = |to: &mut Option<BTreeMap<String, f64>>| {

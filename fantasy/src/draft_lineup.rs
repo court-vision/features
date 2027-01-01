@@ -30,7 +30,7 @@ fn anyones(sport: Sport) -> Option<String> {
 }
 
 /// The providers' other names for a slot.
-fn canonical(sport: Sport, slot: &str) -> String {
+pub(crate) fn canonical(sport: Sport, slot: &str) -> String {
     let (slots, name) = (sport.slots(), slot.trim());
     match name.to_uppercase().as_str() {
         "UTIL" => anyones(sport).unwrap_or_else(|| name.to_string()),
