@@ -193,16 +193,19 @@ impl<'a> Desk<'a> {
     }
 
     /// Whom an earlier day's IR move no longer puts on IR, or off it, has the place back that a held day's plan had
-    /// for him. Where that is taken by now he has his own on ESPN, else the bench. Once ESPN has the move there is
-    /// nothing to give back.
+    /// for him (`places_back`). Once ESPN has the move there is nothing to give back.
     fn give_back(&mut self) {
         let held = &self.choices.held;
         self.choices.before_ir.retain(|day, _| held.contains(day));
         for day in self.choices.before_ir.keys().copied().collect::<Vec<_>>() {
-            let (Some(b), set) = (self.boards[day].as_ref(), self.ir_set_before(day)) else { continue };
+            let (Some(b), Some(Some((_, sent)))) = (self.boards[day].as_ref(), self.sent.get(day)) else { continue };
+            let set = self.ir_set_before(day);
+            // In the plan they may still have a spot
+            let to_ir = |p: &&LineupPlayer| set.contains(&p.player_id) && slot_of(p, sent) == b.sport.slots().ir();
+            let gone: HashSet<i64> = b.players.iter().filter(to_ir).map(|p| p.player_id).collect();
             let Some(mut places) = self.choices.before_ir.remove(&day) else { continue };
             let Some(plan) = self.choices.staged.get_mut(&day) else { continue };
-            if places_back(b, plan, &mut places, &set) {
+            if places_back(b, plan, &mut places, &set, &gone) {
                 self.staging[day] = normalize(b, plan);
                 self.sent = lineups_sent(&self.carry());
             }
@@ -546,37 +549,64 @@ impl<'a> Desk<'a> {
 }
 
 /// Gives the players in `places` theirs back in a day's plan, but for those in `set`, whom an IR move still puts
-/// elsewhere. Whether that changed the plan; `places` keeps who waits for his.
-fn places_back(b: &LineupState, plan: &mut Staged, places: &mut Staged, set: &HashSet<i64>) -> bool {
+/// elsewhere. Where a place is taken by now he has his own on ESPN, else the bench, and waits: he has it once the IR
+/// move that filled it is taken back too, and not because it is empty for another reason. `gone`: whom an IR move
+/// takes to IR. Whether the plan changed; `places` keeps who waits.
+fn places_back(
+    b: &LineupState,
+    plan: &mut Staged,
+    places: &mut Staged,
+    set: &HashSet<i64>,
+    gone: &HashSet<i64>,
+) -> bool {
     let (ir, bench) = (b.sport.slots().ir(), b.sport.slots().bench());
-    let mut changed = false;
-    let mut back: Vec<(&LineupPlayer, i64)> = Vec::new();
+    let holders = |plan: &Staged, slot: i64, but: i64| -> Vec<i64> {
+        let others = b.players.iter().filter(|h| h.player_id != but && !gone.contains(&h.player_id));
+        others.filter(|h| slot_of(h, plan) == slot).map(|h| h.player_id).collect()
+    };
+    let free = |plan: &Staged, slot: i64, id: i64| {
+        slot == ir || (holders(plan, slot, id).len() as i64) < slot_capacity(b, slot)
+    };
+    let (mut back, mut waiting) = (Vec::new(), Vec::new());
     for p in b.players.iter().filter(|p| !set.contains(&p.player_id)) {
-        back.extend(places.remove(&p.player_id).map(|place| (p, place)));
+        let Some(place) = places.remove(&p.player_id) else { continue };
+        let (own, at) = (p.lineup_slot_id, slot_of(p, plan));
+        // Where it was an IR move of his it is on ESPN by now
+        if (place == ir) != (own == ir) {
+            continue;
+        }
+        if (at == ir) != (own == ir) {
+            back.push((p, place));
+        } else {
+            waiting.push((p, place));
+        }
     }
     places.retain(|id, _| set.contains(id));
     // Who goes back to IR leaves his spot to another
     back.sort_by_key(|(_, place)| *place != ir);
+    let mut freed: Vec<i64> = back.iter().map(|(p, _)| slot_of(p, plan)).collect();
+    let changed = !back.is_empty();
+    let mut wait = |plan: &Staged, id: i64, place: i64| {
+        // Its holder is there by an IR move that can still be taken back
+        if holders(plan, place, id).iter().any(|h| places.contains_key(h)) {
+            places.insert(id, place);
+        }
+    };
     for (p, place) in back {
-        let (own, at) = (p.lineup_slot_id, slot_of(p, plan));
-        // He waited for it, and the user has found him another
-        let moved_on = (at == ir) == (own == ir) && at != own && at != bench;
-        // On ESPN by now, where it was an IR move of his
-        if (place == ir) != (own == ir) || moved_on {
-            continue;
-        }
-        let holders = |slot: i64| {
-            let in_it = |h: &&LineupPlayer| h.player_id != p.player_id && slot_of(h, plan) == slot;
-            b.players.iter().filter(in_it).map(|h| h.player_id).collect::<Vec<_>>()
-        };
-        let free = |slot: i64| slot == ir || (holders(slot).len() as i64) < slot_capacity(b, slot);
-        let to = [place, own].into_iter().find(|slot| free(*slot)).unwrap_or(bench);
-        if to != place && holders(place).iter().any(|id| places.contains_key(id)) {
-            // Its holder is there by an IR move that can still be taken back
-            places.insert(p.player_id, place);
-        }
-        changed |= to != at;
+        let to = [place, p.lineup_slot_id].into_iter().find(|slot| free(plan, *slot, p.player_id)).unwrap_or(bench);
         plan.insert(p.player_id, to);
+        if to != place {
+            wait(plan, p.player_id, place);
+        }
+    }
+    for (p, place) in waiting {
+        match freed.iter().position(|slot| *slot == place) {
+            Some(spot) if free(plan, place, p.player_id) => {
+                freed.remove(spot);
+                plan.insert(p.player_id, place);
+            }
+            _ => wait(plan, p.player_id, place),
+        }
     }
     changed
 }

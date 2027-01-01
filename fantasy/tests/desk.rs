@@ -615,6 +615,60 @@ mod a_later_day {
         assert_eq!(left, ([Some(X), Some(W)], vec![(LATER, vec![(Z, UT, BE), (W, BE, UT)])], Default::default()));
     }
 
+    /// The player chosen for IR on Tuesday is changed after Wednesday was planned. UT takes two here.
+    #[test]
+    fn who_waits_for_his_place_has_it_when_the_ir_move_that_filled_it_is_taken_back() {
+        let week_of = |slots: [(i64, i64); 4]| {
+            let (mut week, desk) = ir_week(TIP, &[]);
+            for b in week.boards.iter_mut().flatten().flatten() {
+                b.slot_counts.insert(UT.to_string(), 2);
+                b.slots.iter_mut().filter(|s| s.slot_id == UT).for_each(|s| s.count = 2);
+                b.players.iter_mut().for_each(|p| {
+                    (p.lineup_slot_id, p.injured) =
+                        (slots.iter().find(|s| s.0 == p.player_id).unwrap().1, p.player_id != Y)
+                });
+            }
+            (week, desk)
+        };
+        // What the answer to a press has staged. Asked again, it is the same.
+        let press = |(week, desk): &(Facts, DeskFacts), choices, act: &Act| {
+            let left = Desk::new(week, desk, apply(&Desk::new(week, desk, choices), act).choices).choices;
+            assert_eq!(Desk::new(week, desk, left.clone()).choices, left);
+            left
+        };
+        let all = |of: &(Facts, DeskFacts), acts: &[Act]| acts.iter().fold(Choices::default(), |c, a| press(of, c, a));
+        let wednesday = |choices: Choices| [X, Y, Z, W].map(|id| choices.staged[&LATER][&id]);
+        let on = |day, moves: &[(i64, i64)]| Move { day, moves: moves.to_vec() };
+
+        // Z instead of X, who has his spot back: as if it had been Z from the start.
+        let of = week_of([(X, UT), (Y, IR), (Z, UT), (W, BE)]);
+        let plan = on(LATER, &[(W, G)]);
+        let z_to_ir = on(1, &[(Z, IR), (Y, UT)]);
+        let changed = all(&of, &[plan.clone(), on(1, &[(X, IR), (Y, UT)]), on(1, &[(Z, IR), (X, UT)])]);
+        assert_eq!(wednesday(changed), [UT, UT, IR, G]);
+        assert_eq!(wednesday(all(&of, &[plan.clone(), z_to_ir])), [UT, UT, IR, G]);
+
+        // W instead of X, who sits: a spot that the user opens on Wednesday isn't his, and Y's is once Y is back on IR.
+        let waits = all(&of, &[plan, on(1, &[(X, IR), (Y, UT)]), on(1, &[(W, IR), (X, BE)])]);
+        assert_eq!(wednesday(waits.clone()), [BE, UT, UT, IR]);
+        let opened = press(&of, waits.clone(), &on(LATER, &[(Z, BE)]));
+        assert_eq!(wednesday(opened), [BE, UT, BE, IR]);
+        assert_eq!(wednesday(press(&of, waits.clone(), &Clear { day: 1 })), [UT, IR, UT, G]);
+        // Seated by hand, he waits no more.
+        let seated = press(&of, waits, &on(LATER, &[(X, G)]));
+        assert_eq!(wednesday(press(&of, seated, &Clear { day: 1 })), [G, IR, UT, BE]);
+
+        // Z instead of X, who plays in Z's spot on Tuesday. Once that is sent it is X's own, and still not Wednesday's.
+        let of = week_of([(X, G), (Y, IR), (Z, UT), (W, BE)]);
+        let acts = [on(LATER, &[(W, UT)]), on(1, &[(X, IR), (Y, G)]), on(1, &[(Z, IR), (X, UT)])];
+        let waits = all(&of, &acts);
+        assert_eq!(wednesday(waits.clone()), [BE, G, IR, UT]);
+        let mut after = week_of([(X, UT), (Y, G), (Z, IR), (W, BE)]);
+        after.0.boards.as_mut().unwrap()[TODAY] = of.0.boards.as_ref().unwrap()[TODAY].clone();
+        let sent = press(&after, waits, &Act::Sent { days: vec![1], drops: vec![], add: false });
+        assert_eq!(wednesday(sent), [BE, G, IR, UT]);
+    }
+
     #[test]
     fn who_comes_off_ir_the_evening_before_has_his_seat_on_the_days_that_take_that_lineup() {
         // ESPN has a lineup of Wednesday's own, with G open like every day's.

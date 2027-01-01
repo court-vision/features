@@ -198,8 +198,14 @@ pub fn apply(desk: &Desk, act: &Act) -> Acted {
 }
 
 /// A day that is held from this press on was planned on the lineup carried into it. Whom an IR move has in that
-/// one goes back to his own place with the move.
+/// one goes back to his own place with the move. And who waited for his place waits no more once the press has
+/// found him another.
 fn remember(desk: &Desk, next: &mut Choices) {
+    for (day, places) in &mut next.before_ir {
+        let (was, is, set) = (desk.choices.staged.get(day), next.staged.get(day), desk.ir_set_before(*day));
+        let at = |plan: Option<&Staged>, id: &i64| plan.and_then(|plan| plan.get(id).copied());
+        places.retain(|id, _| set.contains(id) || at(was, id) == at(is, id));
+    }
     for &day in next.held.difference(&desk.choices.held) {
         let (Some(b), Some(plan)) = (desk.board(day), next.staged.get(&day)) else { continue };
         let (ir, set) = (b.sport.slots().ir(), desk.ir_set_before(day));
