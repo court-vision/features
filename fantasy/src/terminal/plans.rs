@@ -747,8 +747,13 @@ fn plan_ir(board: &LineupState, p: &Named) -> LineupPlan {
     let allowed = can_occupy(board, lp, ir) && !locked_out(board, lp, ir);
     if allowed && !holders.is_empty() && holders.len() as i64 >= slot_capacity(board, ir) {
         let names: Vec<&str> = holders.iter().map(|h| h.name.as_str()).collect();
-        let first = last(&holders[0].name);
-        return Err(format!("IR is full ({}): swap {short} {first} trades their spots", names.join(", ")));
+        let back = lp.lineup_slot_id;
+        let trades = |h: &&&LineupPlayer| can_occupy(board, h, back) && !locked_out(board, h, back);
+        let way = match holders.iter().find(trades) {
+            Some(h) => format!("swap {short} {} trades their spots", last(&h.name)),
+            None => format!("bench {} first, if your roster has room for him", last(&holders[0].name)),
+        };
+        return Err(format!("IR is full ({}): {way}", names.join(", ")));
     }
     checked(board, staged)
 }

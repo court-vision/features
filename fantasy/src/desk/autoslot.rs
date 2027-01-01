@@ -12,6 +12,8 @@
 //! lineup ESPN already has is still written when an earlier day's edit would carry over it. Days
 //! nobody held keep carrying, as on ESPN.
 //!
+//! A move to or from IR reaches every later day, held or with an edit of its own (`ir_carried`).
+//!
 //! Whether an edit will reach a day is read the way the week's grid reads it: a day whose lineup is the
 //! day before's (players leaving aside) has no edit of its own yet.
 
@@ -19,7 +21,7 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crate::lineup_rules::{moves, unstage, Move};
-use crate::week::board::{normalize, slot_of, LineupPlayer, LineupState, Staged};
+use crate::week::board::{ir_carried, normalize, slot_of, LineupPlayer, LineupState, Staged};
 use crate::week::grid::{week_roster, Leave};
 use crate::week::plan::{plan_day, PlanCandidate, PlanSlot};
 use crate::week::source::{avg_on, costs_on, is_out_status, WeekSource};
@@ -61,6 +63,11 @@ pub fn with_lineup(board: &LineupState, lineup: Option<&Lineup>) -> LineupState 
 /// what an earlier day's write carries in, or its own when it has an edit of its own. None for a day
 /// already played or not read.
 pub fn lineups_before_send(carry: &Carry) -> Vec<Option<Lineup>> {
+    lineups_sent(carry).into_iter().map(|day| day.map(|(before, _)| before)).collect()
+}
+
+/// Each day's lineup just before the send writes it, and as the send leaves it.
+pub fn lineups_sent(carry: &Carry) -> Vec<Option<(Lineup, Lineup)>> {
     let less_gone = |lineup: &Lineup, day: usize| -> Lineup {
         let gone = |id: &i64| carry.leaves.iter().any(|x| day >= x.from && x.id == *id);
         lineup.iter().filter(|(id, _)| !gone(id)).map(|(id, slot)| (*id, *slot)).collect()
@@ -76,17 +83,26 @@ pub fn lineups_before_send(carry: &Carry) -> Vec<Option<Lineup>> {
         };
         let raw = whole_lineup(board, &none);
         let carried = last.as_ref().filter(|(own, _)| raw == less_gone(own, day)).map(|(_, sent)| less_gone(sent, day));
-        let before = carried.unwrap_or_else(|| raw.clone());
+        let of_ir = |lineup: &mut Lineup| {
+            let Some((was, now)) = &last else { return };
+            let on = |lineup: &Lineup, id: i64| lineup.get(&id).copied();
+            let moved = ir_carried(board, |id| on(lineup, id), |id| on(was, id), |id| on(now, id));
+            lineup.extend(moved);
+        };
+        let mut before = carried.unwrap_or_else(|| raw.clone());
+        of_ir(&mut before);
         let staged = normalize(board, carry.staged.get(&day).unwrap_or(&none));
         // A held day ends as planned. Any other staged day's send moves only the players it names,
         // from wherever the lineup carried in has them.
-        let sent = if carry.held.contains(&day) {
-            whole_lineup(board, &staged)
+        let sent: Lineup = if carry.held.contains(&day) {
+            let mut plan = whole_lineup(board, &staged);
+            of_ir(&mut plan);
+            plan
         } else {
             before.iter().map(|(id, slot)| (*id, staged.get(id).copied().unwrap_or(*slot))).collect()
         };
-        last = Some((raw, sent));
-        out.push(Some(before));
+        last = Some((raw, sent.clone()));
+        out.push(Some((before, sent)));
     }
     out
 }

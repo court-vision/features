@@ -490,13 +490,149 @@ mod a_later_day {
         assert_eq!(both, vec![(1, swap.clone(), vec![]), (LATER, vec![(Z, BE, UT)], vec![])]);
         // The same swap staged there too asks nothing of ESPN that Tuesday's doesn't.
         let twice = said(week(), &[x_to_ir(1), x_to_ir(LATER)]);
-        assert_eq!(twice, vec![(1, swap.clone(), vec![]), (LATER, swap.clone(), vec![])]);
-        // But Tuesday's has to be one it takes.
-        let early = said(ir_week((12, 0), &[LATER]), &[x_to_ir(1), x_to_ir(LATER)]);
-        assert!(early.iter().all(|(_, _, why)| why.len() == 1), "{early:?}");
+        assert_eq!(twice, vec![(1, swap.clone(), vec![])]);
         // A day held whole keeps to its plan, but for IR.
         let held = said(ir_week(TIP, &[]), &[Move { day: LATER, moves: vec![(W, G)] }, x_to_ir(1)]);
         assert_eq!(held, vec![(1, swap, vec![]), (LATER, vec![(W, BE, G)], vec![])]);
+    }
+
+    #[test]
+    fn the_days_after_an_ir_move_show_it() {
+        let shown = |(week, desk): (Facts, DeskFacts), acts: &[Act]| {
+            let choices =
+                acts.iter().fold(Choices::default(), |c, act| apply(&Desk::new(&week, &desk, c), act).choices);
+            let view = view(&DeskRequest { week, desk, choices, act: None, look: Look::default() }, None);
+            let view = view.expect("a desk");
+            (starters(&view, LATER), tray(&view).into_iter().filter(|(day, _)| *day == LATER).collect::<Vec<_>>())
+        };
+        let put = |day, id, slot| Move { day, moves: vec![(id, slot)] };
+        // Wednesday starts X, staged here or set on ESPN. Tuesday's swap leaves his spot open.
+        let (mut week, desk) = ir_week(TIP, &[]);
+        let staged = shown((week.clone(), desk.clone()), &[put(LATER, X, G), x_to_ir(1)]);
+        assert_eq!(staged, ([None, Some(Z)], vec![]));
+        let wednesday = week.boards.as_mut().unwrap()[LATER].as_mut().unwrap();
+        wednesday.players.iter_mut().filter(|p| p.player_id == X).for_each(|p| p.lineup_slot_id = G);
+        assert_eq!(shown((week, desk), &[x_to_ir(1)]), ([None, Some(Z)], vec![]));
+
+        // Who Wednesday's plan puts on IR finds X there too.
+        let (mut week, desk) = ir_week(TIP, &[]);
+        week.boards
+            .iter_mut()
+            .flatten()
+            .flatten()
+            .flat_map(|b| &mut b.players)
+            .for_each(|p| p.injured |= p.player_id == W);
+        let w_to_ir = Move { day: LATER, moves: vec![(W, IR), (Y, BE)] };
+        let both = said((week, desk), &[w_to_ir, x_to_ir(1)]);
+        assert!(both[1].2.iter().any(|why| why.contains("IR would hold 2 players")), "{both:?}");
+        // And nothing there takes him off IR.
+        let (week, desk) = ir_week(TIP, &[]);
+        let choices = apply(&Desk::new(&week, &desk, Choices::default()), &x_to_ir(1)).choices;
+        let offered = view(&DeskRequest { week, desk, choices, act: None, look: Look::default() }, None).unwrap().moves;
+        assert!(offered[&1].contains_key(&X) && !offered[&LATER].contains_key(&X));
+
+        // Y comes off IR to start on Tuesday. On Wednesday he keeps the spot, unless its plan has W there.
+        let y_starts = Move { day: 1, moves: vec![(X, IR), (Y, G)] };
+        let kept = shown(ir_week(TIP, &[]), &[put(LATER, Z, BE), y_starts.clone()]);
+        assert_eq!(kept, ([Some(Y), None], vec![(LATER, vec![(Z, UT, BE)])]));
+        let (starts, moves) = shown(ir_week(TIP, &[]), &[put(LATER, W, G), y_starts]);
+        assert_eq!((starts, moves[0].1.len()), ([Some(W), Some(Z)], 2));
+        assert!(moves[0].1.contains(&(Y, G, BE)) && moves[0].1.contains(&(W, BE, G)), "{moves:?}");
+    }
+
+    /// The week as ESPN has it once X is on IR and Y off it from Tuesday.
+    fn swapped(mut week: Facts) -> Facts {
+        for board in week.boards.iter_mut().flatten().skip(1).flatten() {
+            for p in &mut board.players {
+                p.lineup_slot_id =
+                    [(X, IR), (Y, BE)].iter().find(|m| m.0 == p.player_id).map_or(p.lineup_slot_id, |m| m.1);
+            }
+        }
+        week
+    }
+
+    #[test]
+    fn a_plan_made_before_an_ir_move_keeps_to_it_after_the_send() {
+        let (week, desk) = ir_week(TIP, &[]);
+        let press = |week: &Facts, choices, act: &Act| apply(&Desk::new(week, &desk, choices), act).choices;
+        let all = |acts: &[Act]| acts.iter().fold(Choices::default(), |c, act| press(&week, c, act));
+        let shown = |week: Facts, choices| {
+            let desk = desk.clone();
+            tray(&view(&DeskRequest { week, desk, choices, act: None, look: Look::default() }, None).expect("a desk"))
+        };
+        let start_w = Move { day: LATER, moves: vec![(W, G)] };
+        let sent = |days: &[usize]| Act::Sent { days: days.to_vec(), drops: vec![], add: false };
+
+        // Wednesday was planned first. Tuesday goes out alone.
+        let staged = all(&[start_w.clone(), x_to_ir(1)]);
+        let after = swapped(week.clone());
+        let left = press(&after, staged.clone(), &sent(&[1]));
+        assert_eq!(shown(after.clone(), left), vec![(LATER, vec![(W, BE, G)])]);
+        // Y off IR on Tuesday, and then the whole swap from today's lineup: nothing is left to send.
+        let y_back = Move { day: 1, moves: vec![(Y, BE)] };
+        let left = press(&after, all(&[y_back, x_to_ir(TODAY)]), &sent(&[TODAY]));
+        assert_eq!(shown(after, left), vec![]);
+        // Taken back instead, it goes from Wednesday too.
+        let left = press(&week, staged, &Clear { day: 1 });
+        assert_eq!(shown(week.clone(), left), vec![(LATER, vec![(W, BE, G)])]);
+    }
+
+    #[test]
+    fn a_day_planned_on_an_ir_move_waits_with_it() {
+        let start_w = Move { day: 3, moves: vec![(W, G)] };
+        let tray = said(ir_week((12, 0), &[]), &[x_to_ir(1), start_w.clone()]);
+        assert_eq!(
+            tray[1],
+            (3, vec![(W, BE, G)], vec!["This lineup has Tue's IR move in it, which ESPN doesn't take yet".into()])
+        );
+        assert!(said(ir_week(TIP, &[]), &[x_to_ir(1), start_w])[1].2.is_empty());
+    }
+
+    #[test]
+    fn who_goes_to_ir_this_evening_keeps_his_spot_tonight() {
+        // X plays tonight at UT, in Z's place.
+        let evening = |started: bool, now| {
+            let (mut week, desk) = ir_week(now, &[]);
+            for p in &mut week.boards.as_mut().unwrap()[TODAY].as_mut().unwrap().players {
+                match p.player_id {
+                    X => (p.lineup_slot_id, p.game_started, p.locked) = (UT, started, started),
+                    Z => p.lineup_slot_id = BE,
+                    _ => {}
+                }
+            }
+            (week, desk)
+        };
+        let seen = |(week, desk): (Facts, DeskFacts), choices| {
+            view(&DeskRequest { week, desk, choices, act: None, look: Look::default() }, None).expect("a desk")
+        };
+        let (week, desk) = evening(true, TIP);
+        let choices = apply(&Desk::new(&week, &desk, Choices::default()), &x_to_ir(TODAY)).choices;
+        let view = seen((week, desk), choices);
+        assert_eq!(tray(&view), vec![(TODAY, vec![(X, UT, IR), (Y, IR, BE)])]);
+        assert!(view.tray[0].problems.is_empty());
+        assert_eq!(starters(&view, TODAY)[1], Some(X));
+        assert!(view.moves[&TODAY][&W].iter().all(|t| t.slot != UT), "{:?}", view.moves[&TODAY][&W]);
+
+        // Staged before the tip with somebody in his spot, it can't go out after it.
+        let both = Move { day: TODAY, moves: vec![(X, IR), (Y, BE), (Z, UT)] };
+        let why = |now| said(evening(false, now), std::slice::from_ref(&both))[0].2.clone();
+        assert_eq!(why((12, 0)), Vec::<String>::new());
+        assert_eq!(why(TIP), vec!["P1 goes to IR from tomorrow and has the UT spot until then"]);
+    }
+
+    #[test]
+    fn a_move_back_to_ir_waits_whatever_an_earlier_day_did() {
+        // ESPN has X on IR on Tuesday alone, and each day is set the other way round.
+        let (mut week, desk) = ir_week(TIP, &[]);
+        week.boards.iter_mut().flatten().flatten().flat_map(|b| &mut b.players).for_each(|p| p.injured = true);
+        for p in &mut week.boards.as_mut().unwrap()[1].as_mut().unwrap().players {
+            p.lineup_slot_id =
+                [(X, IR), (Y, BE)].into_iter().find(|m| m.0 == p.player_id).map_or(p.lineup_slot_id, |m| m.1);
+        }
+        let back = Move { day: 1, moves: vec![(X, BE), (Y, IR)] };
+        let tray = said((week, desk), &[x_to_ir(TODAY), back, x_to_ir(LATER)]);
+        let why: Vec<(usize, usize)> = tray.iter().map(|(day, _, why)| (*day, why.len())).collect();
+        assert_eq!(why, vec![(TODAY, 0), (1, 0), (LATER, 1)], "{tray:?}");
     }
 
     #[test]

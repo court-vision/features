@@ -183,12 +183,14 @@ fn ir_takes_an_injured_player_while_a_spot_is_open() {
             let held = board.players.iter().filter(|p| p.lineup_slot_id == IR).count() as i64;
             for p in &board.players {
                 let got = made(&asked(&req, Some(day), PlanOp::Ir { p: p.player_id }));
+                // Made for today, or for tomorrow once today's games have started (`tests/desk.rs`).
+                let later = desk.source.days[day].kind == DayKind::Future && desk.adds_from != Some(day);
+                let early = later && !req.desk.sample;
                 if p.lineup_slot_id == IR {
                     assert!(got.unwrap_err().contains("is on IR already: start "));
                     back += 1;
-                } else if injured(p) && held < spots && got.as_ref().is_err_and(|why| why.starts_with("ESPN takes ")) {
-                    // Made for today, or for tomorrow once today's games have started (`tests/desk.rs`).
-                    assert!(desk.source.days[day].kind == DayKind::Future && desk.adds_from != Some(day), "{got:?}");
+                } else if injured(p) && held < spots && early {
+                    assert!(got.as_ref().is_err_and(|why| why.starts_with("ESPN takes ")), "{got:?}");
                     waits += 1;
                 } else if injured(p) && held < spots {
                     let Ok((plan, Write::Lineup { moves, .. })) = got else { panic!("{got:?}") };
@@ -197,7 +199,14 @@ fn ir_takes_an_injured_player_while_a_spot_is_open() {
                     moved += 1;
                 } else if injured(p) && spots > 0 {
                     let why = got.unwrap_err();
-                    assert!(why.starts_with("IR is full (") && why.ends_with(" trades their spots"), "{why}");
+                    assert!(why.starts_with("IR is full ("), "{why}");
+                    // A swap is named only where ESPN would take it.
+                    let holders = board.players.iter().filter(|h| h.lineup_slot_id == IR);
+                    let swap = |h: &LineupPlayer| PlanOp::Swap { a: p.player_id, b: h.player_id };
+                    let takes =
+                        |r: &Result<_, String>| r.as_ref().err().is_none_or(|why| why.starts_with("ESPN takes "));
+                    let can = holders.into_iter().any(|h| takes(&made(&asked(&req, Some(day), swap(h)))));
+                    assert_eq!(why.ends_with(" trades their spots"), can, "{why}");
                     full += 1;
                 } else if !p.injured && p.injury_status.as_deref().is_none_or(|s| s == "ACTIVE") {
                     assert!(got.is_err());

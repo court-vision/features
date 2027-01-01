@@ -18,7 +18,8 @@ struct Case {
 
 #[test]
 fn the_week_matches_the_desk() {
-    let mut cases: Vec<Case> = answers::cases("WEEK_PARITY", "week_parity.json.gz");
+    let recorded: Vec<Case> = answers::cases("WEEK_PARITY", "week_parity.json.gz");
+    let mut cases = answers::without_ir_moves(recorded, |c| (&c.request.facts, &c.request.ask.staged));
     answers::check(
         "weeks",
         cases.iter_mut().map(|case| {

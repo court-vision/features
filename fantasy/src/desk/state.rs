@@ -10,7 +10,7 @@ use chrono::{Duration, NaiveDate, NaiveDateTime};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
-use super::autoslot::{held_moves, lineups_before_send, whole_lineup, Carry, Lineup};
+use super::autoslot::{held_moves, lineups_sent, whole_lineup, Carry, Lineup};
 use super::choices::{AddPick, Choices};
 use super::lanes::Lane;
 use super::market::{incoming, FreeAgent, TeamGame};
@@ -21,7 +21,7 @@ use crate::lineup_rules::{moves, Move};
 use crate::pickup_timing::{adds_count_from, first_tip, without_games};
 use crate::roster_rules::{drop_refusal, roster_room, Drop, Holds, Named, Pending};
 use crate::valuation::Category;
-use crate::week::board::{normalize, LineupState, Staged};
+use crate::week::board::{normalize, slot_of, LineupState, Staged};
 use crate::week::facts::Facts;
 use crate::week::grid::{
     build_week_grid, default_view_day, week_finish, week_roster, DailyLineups, DayBoard, Finish, GridInput, Incoming,
@@ -80,8 +80,8 @@ pub struct Desk<'a> {
     /// Each day's board without the players gone by then: what lineup moves are staged on.
     pub boards: Vec<Option<LineupState>>,
     staging: Vec<Staged>,
-    /// Each day's lineup on ESPN just before its send, the days before it sent.
-    before: Vec<Option<Lineup>>,
+    /// Each day's lineup on ESPN just before its send, the days before it sent, and as its send leaves it.
+    sent: Vec<Option<(Lineup, Lineup)>>,
     names: HashMap<i64, String>,
 }
 
@@ -156,7 +156,7 @@ impl<'a> Desk<'a> {
             leaves,
             boards,
             staging,
-            before: Vec::new(),
+            sent: Vec::new(),
             names,
         };
         desk.settle();
@@ -165,10 +165,26 @@ impl<'a> Desk<'a> {
 
     /// Which days are held, once the boards or the choices are new.
     fn settle(&mut self) {
-        self.before = lineups_before_send(&self.carry());
+        self.sent = lineups_sent(&self.carry());
         self.release_held();
         for day in self.first_open..self.boards.len() {
             self.hold_shown(day);
+        }
+        self.keep_ir();
+    }
+
+    /// Writes the IR moves of the days before into the plan of each held day after them. Once those moves are
+    /// sent nothing else says that the plan was made before them, and it would take them back.
+    fn keep_ir(&mut self) {
+        for &day in &self.choices.held {
+            let (Some(b), Some(Some((_, sent)))) = (self.boards[day].as_ref(), self.sent.get(day)) else { continue };
+            let plan = self.choices.staged.entry(day).or_default();
+            for p in &b.players {
+                if slot_of(p, plan) != slot_of(p, sent) {
+                    plan.insert(p.player_id, slot_of(p, sent));
+                }
+            }
+            self.staging[day] = normalize(b, plan);
         }
     }
 
@@ -181,7 +197,7 @@ impl<'a> Desk<'a> {
         let Some(whole) = self.board(day).map(|b| whole_lineup(b, &self.staging[day])) else { return };
         self.choices.staged.insert(day, whole);
         self.choices.held.insert(day);
-        self.before = lineups_before_send(&self.carry());
+        self.sent = lineups_sent(&self.carry());
     }
 
     /// A held day is done once ESPN has its lineup and no day before it waits to be sent: until then an
@@ -232,7 +248,14 @@ impl<'a> Desk<'a> {
 
     /// A day's lineup on ESPN when a send gets to it: an earlier day's edit carried in, or its own.
     pub fn before(&self, day: usize) -> Option<&Lineup> {
-        self.before.get(day).and_then(Option::as_ref)
+        self.sent.get(day)?.as_ref().map(|(before, _)| before)
+    }
+
+    /// Who an earlier day's staged move has on IR on a day, or off it. That day can't have him otherwise.
+    pub fn ir_set_before(&self, day: usize) -> HashSet<i64> {
+        let (Some(b), Some(before)) = (self.board(day), self.before(day)) else { return HashSet::new() };
+        let of_ir = |m: &Move| m.is_of_ir(b.sport);
+        moves(b, before).iter().filter(|m| of_ir(m)).map(|m| m.player_id).collect()
     }
 
     /// Whether an earlier day's staged edit carries into a day.
@@ -249,17 +272,17 @@ impl<'a> Desk<'a> {
         self.board(day).zip(self.before(day)).map(|(b, before)| normalize(b, before)).unwrap_or_default()
     }
 
+    /// Whether a move to or from IR made on this day counts from the next: it is today, and games have started.
+    pub fn ir_from_tomorrow(&self, day: usize) -> bool {
+        self.today == Some(day) && self.adds_from.is_some_and(|from| from > day)
+    }
+
     /// The moves a day has to send. A held day's are made on the lineup carried into it, so it can have
-    /// some with nothing staged. Who an earlier day puts on IR, or takes off it, stays so: that move
-    /// reaches every day after it, and a lineup planned before it doesn't take it back.
+    /// some with nothing staged.
     pub fn day_moves(&self, day: usize) -> Vec<Move> {
         let Some(b) = self.board(day) else { return Vec::new() };
         if self.choices.held.contains(&day) {
-            let here = moves(b, &self.staging[day]);
-            let own = |m: &Move| here.iter().any(|h| h.player_id == m.player_id && h.is_of_ir(b.sport));
-            let mut all = held_moves(b, self.before(day), &self.staging[day]);
-            all.retain(|m| !m.is_of_ir(b.sport) || own(m));
-            all
+            held_moves(b, self.before(day), &self.staging[day])
         } else {
             moves(b, &self.staging[day])
         }
@@ -290,17 +313,25 @@ impl<'a> Desk<'a> {
 
     /// The grid's question for a version of the week, asked of `of`.
     fn ask<T>(&self, v: Version, of: impl Fn(&GridInput) -> T) -> T {
-        let day_boards: Vec<Option<DayBoard>> = v
-            .boards
-            .iter()
-            .zip(v.staging)
-            .map(|(b, s)| b.as_ref().map(|board| DayBoard { board, staged: s.clone() }))
-            .collect();
+        let mut day_boards: Vec<Option<DayBoard>> = Vec::with_capacity(v.boards.len());
+        for (day, (board, all)) in v.boards.iter().zip(v.staging).enumerate() {
+            day_boards.push(board.as_ref().map(|board| {
+                let mut staged = all.clone();
+                if !self.ir_from_tomorrow(day) {
+                    return DayBoard { board, staged, carries: None };
+                }
+                let of_ir = moves(board, all).into_iter().filter(|m| m.is_of_ir(board.sport));
+                for m in of_ir {
+                    staged.remove(&m.player_id);
+                }
+                DayBoard { board, staged, carries: Some(all.clone()) }
+            }));
+        }
         let none = Staged::new();
         of(&GridInput {
             source: &self.source,
             board: anchor(v.boards, self.today),
-            staged: self.today.and_then(|t| v.staging.get(t)).unwrap_or(&none),
+            staged: self.today.and_then(|t| Some(&day_boards.get(t)?.as_ref()?.staged)).unwrap_or(&none),
             day_boards: &day_boards,
             incoming: v.incoming,
             dropping: v.leaves,

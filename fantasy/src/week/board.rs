@@ -34,6 +34,41 @@ pub fn normalize(state: &LineupState, staged: &Staged) -> Staged {
         .collect()
 }
 
+/// What the IR moves of the days before change in a day's lineup (player, slot). ESPN has one reach every day
+/// after it, those with a lineup of their own too: who goes on IR is there from then on, and who comes off it
+/// keeps his new spot where this lineup has it free, and else sits on the bench. An IR move the day makes
+/// itself stands. `lineup` is the day's without them, `was` the day before's on ESPN and `now` as it will be.
+pub fn ir_carried(
+    board: &LineupState,
+    lineup: impl Fn(i64) -> Option<i64>,
+    was: impl Fn(i64) -> Option<i64>,
+    now: impl Fn(i64) -> Option<i64>,
+) -> Vec<(i64, i64)> {
+    let slots = board.sport.slots();
+    let on_ir = |slot: i64| slot == slots.ir();
+    // Seen with a lineup of one day only
+    if board.sport.days_per_period() > 1 {
+        return Vec::new();
+    }
+    let carried = |p: &LineupPlayer| {
+        let (before, after, here) = (was(p.player_id)?, now(p.player_id)?, lineup(p.player_id)?);
+        let own = on_ir(p.lineup_slot_id);
+        let reaches = on_ir(before) != on_ir(after) && on_ir(after) != own && on_ir(here) == own;
+        reaches.then_some((p.player_id, after))
+    };
+    let mut out: Vec<(i64, i64)> = board.players.iter().filter_map(carried).collect();
+    let stays = |p: &&LineupPlayer| !out.iter().any(|(id, _)| *id == p.player_id);
+    let mut taken: Vec<i64> = board.players.iter().filter(stays).filter_map(|p| lineup(p.player_id)).collect();
+    for (_, slot) in out.iter_mut().filter(|(_, slot)| !on_ir(*slot)) {
+        let room = board.slots.iter().filter(|s| s.slot_id == *slot).map(|s| s.count).sum::<i64>();
+        if taken.iter().filter(|t| *t == slot).count() as i64 >= room {
+            *slot = slots.bench();
+        }
+        taken.push(*slot);
+    }
+    out
+}
+
 /// One row per slot instance (`UT` has three, told apart by `ordinal`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SlotRow {

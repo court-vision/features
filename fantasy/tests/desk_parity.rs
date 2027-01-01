@@ -39,7 +39,9 @@ struct Asked {
 }
 
 fn cases() -> Vec<Case> {
-    answers::cases("DESK_PARITY", "desk_parity.json.gz")
+    answers::without_ir_moves(answers::cases("DESK_PARITY", "desk_parity.json.gz"), |c: &Case| {
+        (&c.facts, &c.choices.staged)
+    })
 }
 
 #[test]
@@ -49,10 +51,6 @@ fn the_desk_matches_the_browsers() {
         cases().into_iter().map(|c| {
             let act = None;
             let joins = c.look.add.or(c.choices.add).and_then(|pick| pick.from);
-            let boards = c.facts.boards.iter().flatten().enumerate().filter_map(|(d, b)| Some((d, b.as_ref()?)));
-            let players = boards.flat_map(|(d, b)| b.players.iter().map(move |p| (d, p)));
-            let locked: Vec<(usize, i64)> = players.filter(|(_, p)| p.locked).map(|(d, p)| (d, p.player_id)).collect();
-            let asked = c.choices.staged.clone();
             let got = view(&DeskRequest { week: c.facts, desk: c.desk, choices: c.choices, act, look: c.look }, None);
             let mut got = serde_json::to_value(got.expect("a desk")).expect("json");
             // What the browser never worked out.
@@ -87,18 +85,6 @@ fn the_desk_matches_the_browsers() {
             for staged in own["tray"].as_array_mut().into_iter().flatten() {
                 answers::without_the_choice(staged.get_mut("add"));
             }
-            // Nor did it know when ESPN takes a move to or from IR (`tests/desk.rs`),
-            for day in own["tray"].as_array_mut().into_iter().flatten() {
-                let says =
-                    |p: &Value| p.as_str().is_some_and(|p| p.starts_with("ESPN takes ") && p.contains(" IR move for "));
-                day["problems"].as_array_mut().expect("problems").retain(|p| !says(p));
-            }
-            // or offer a locked player the way back to his own slot.
-            for (day, id) in &locked {
-                if let Some(day) = own["moves"].get_mut(day.to_string()).and_then(Value::as_object_mut) {
-                    day.remove(&id.to_string());
-                }
-            }
             // The browser didn't say that a move made already drops him.
             for p in own["roster"].as_array_mut().into_iter().flatten() {
                 if let Some(Value::String(why)) = p.get_mut("dropRefusal") {
@@ -111,12 +97,6 @@ fn the_desk_matches_the_browsers() {
             let mut want = c.view;
             for staged in want["tray"].as_array_mut().into_iter().flatten() {
                 answers::goes_at_the_tip(staged.pointer_mut("/add/timing"));
-                // It had a held day take back the IR move an earlier day makes.
-                let Some(day) = staged["day"].as_u64() else { continue };
-                let his = asked.get(&(day as usize));
-                let own = |m: &Value| his.zip(m["player"]["id"].as_i64()).is_some_and(|(s, id)| s.contains_key(&id));
-                let moves = staged["moves"].as_array_mut().expect("moves");
-                moves.retain(|m| (m["from"] != 13 && m["to"] != 13) || own(m));
             }
             let mut out = Vec::new();
             answers::diff("", &want, &got, &mut out);

@@ -13,9 +13,9 @@ use serde::{Deserialize, Serialize};
 use super::autoslot::{best_day_staging, fill_open_spots, idle_today, plan_days, unstage_held, whole_lineup};
 use super::state::Desk;
 use super::today::{stage_all, stage_row, unstage_row};
-use crate::lineup_rules::stage_moves;
+use crate::lineup_rules::{moves, occupants, slot_capacity, stage_moves};
 use crate::roster_rules::unstage_from;
-use crate::week::board::{normalize, Staged};
+use crate::week::board::{normalize, slot_of, Staged};
 use crate::week::grid::Mode;
 
 /// Everything staged on the desk, none of it on ESPN yet.
@@ -182,7 +182,36 @@ pub fn apply(desk: &Desk, act: &Act) -> Acted {
             next = Choices { mode, view_day, ..Choices::default() };
         }
     }
+    if !matches!(act, Act::Sent { .. }) {
+        give_back(desk, &mut next);
+    }
     Acted { choices: next, changed }
+}
+
+/// An IR move taken back from a day goes from the held days after it too, which have it from there
+/// (`Desk::keep_ir`): he has his own spot back where it is free, else the bench.
+fn give_back(desk: &Desk, next: &mut Choices) {
+    for (day, board) in desk.boards.iter().enumerate() {
+        let Some(board) = board else { continue };
+        let (ir, from_before) = (board.sport.slots().ir(), desk.ir_set_before(day));
+        for m in moves(board, desk.staging(day)) {
+            let now = next.staged.get(&day).and_then(|s| s.get(&m.player_id)).copied().unwrap_or(m.from_slot_id);
+            let stands = (now == ir) == (m.to_slot_id == ir);
+            if !m.is_of_ir(board.sport) || from_before.contains(&m.player_id) || stands {
+                continue;
+            }
+            for (later, plan) in next.staged.range_mut(day + 1..).filter(|(d, _)| next.held.contains(d)) {
+                let Some(b) = desk.board(*later) else { continue };
+                let Some(p) = b.players.iter().find(|p| p.player_id == m.player_id) else { continue };
+                let own = p.lineup_slot_id;
+                if (slot_of(p, plan) == ir) == (own == ir) {
+                    continue;
+                }
+                let free = own == ir || (occupants(b, plan, own).len() as i64) < slot_capacity(b, own);
+                plan.insert(p.player_id, if free { own } else { b.sport.slots().bench() });
+            }
+        }
+    }
 }
 
 /// A day's new lineup, as staging on its board. One an earlier day's edit carries into is held, so the

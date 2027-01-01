@@ -15,7 +15,7 @@ use sport::Sport;
 
 use crate::day::{off_the_bench, DayPlayer};
 
-use super::board::{assignment, normalize, slot_rows, LineupPlayer, LineupState, Staged};
+use super::board::{assignment, ir_carried, normalize, slot_rows, LineupPlayer, LineupState, Staged};
 use super::plan::{active_slots, assign_min, plan_day, recorded_slots, PlanCandidate, PlanSlot};
 use super::source::{
     avg_on, costs_on, in_columns, DayGame, DayKind, GameStatus, MatchupCategory, PerSide, Ruling, SourceOpponent,
@@ -78,6 +78,9 @@ pub struct Leave {
 pub struct DayBoard<'a> {
     pub board: &'a LineupState,
     pub staged: Staged,
+    /// What the days after it get, when that isn't `staged`: a move to or from IR made once the day's games
+    /// have started counts from the next day.
+    pub carries: Option<Staged>,
 }
 
 /// Everything the grid is built from (`GridInput`).
@@ -747,11 +750,17 @@ fn build(input: &GridInput, part: Part) -> WeekGrid {
                         }
                         _ => None,
                     };
-                    let eff = carried.unwrap_or_else(|| assignment(b, st));
+                    let mut eff = carried.unwrap_or_else(|| assignment(b, st));
+                    if let (Some(pr), Some(pe)) = (&prev_raw, &prev_eff) {
+                        let on = |lineup: &Assign, id: i64| lineup.get(&id).copied();
+                        let of_ir = ir_carried(b, |id| on(&eff, id), |id| on(pr, id), |id| on(pe, id));
+                        eff.extend(of_ir);
+                    }
                     as_set_by_day.push(Some(eff.clone()));
                     raw_by_day.push(Some(raw.clone()));
                     prev_raw = Some(raw);
-                    prev_eff = Some(eff);
+                    let carries = day_boards_in.get(d.index).and_then(|own| own.as_ref()?.carries.as_ref());
+                    prev_eff = Some(carries.map_or(eff, |carries| assignment(b, carries)));
                 }
                 None => {
                     as_set_by_day.push(match (&prev_eff, &today_assign) {
