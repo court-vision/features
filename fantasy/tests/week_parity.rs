@@ -18,12 +18,16 @@ struct Case {
 
 #[test]
 fn the_week_matches_the_desk() {
-    let cases: Vec<Case> = answers::cases("WEEK_PARITY", "week_parity.json.gz");
+    let mut cases: Vec<Case> = answers::cases("WEEK_PARITY", "week_parity.json.gz");
     answers::check(
         "weeks",
-        cases.iter().map(|case| {
+        cases.iter_mut().map(|case| {
             let mut got = serde_json::to_value(answer(&case.request).expect("answer")).expect("json");
             answers::no_added_up_box_scores(&mut got);
+            let staged = !case.request.ask.staged.is_empty();
+            [&mut got, &mut case.expected]
+                .into_iter()
+                .for_each(|answer| answers::no_finished_seats_under_staged_moves(staged, answer));
             let mut out = Vec::new();
             answers::diff("", &case.expected, &got, &mut out);
             out

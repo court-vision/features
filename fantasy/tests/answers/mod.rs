@@ -89,6 +89,19 @@ pub fn without_the_choice(added: Option<&mut Value>) {
     }
 }
 
+/// The browser laid today's staged moves over the finished days too. With any staged, takes those days' seats out.
+pub fn no_finished_seats_under_staged_moves(staged: bool, answer: &mut Value) {
+    if !staged {
+        return;
+    }
+    let days = answer.pointer("/grid/days").and_then(Value::as_array).cloned().unwrap_or_default();
+    for (i, _) in days.iter().enumerate().filter(|(_, d)| d["kind"] == "past") {
+        for seats in [format!("/grid/lineups/seats/{i}"), format!("/terminal/days/{i}/lineup")] {
+            answer.pointer_mut(&seats).map(Value::take);
+        }
+    }
+}
+
 /// Fails with the first differences of the first cases that have any.
 pub fn check(what: &str, answers: impl IntoIterator<Item = Vec<String>>) {
     let (mut all, mut failed) = (0, 0);

@@ -1337,7 +1337,8 @@ fn build(input: &GridInput, part: Part) -> WeekGrid {
             .find_map(|i| day_boards.get(i).copied().flatten())
             .or_else(|| day_boards.iter().copied().flatten().next());
         if let Some((b, st)) = db {
-            for (i, r) in slot_rows(b, st).iter().enumerate() {
+            let staged = if kind(day_index) == DayKind::Past { &no_staging } else { st };
+            for (i, r) in slot_rows(b, staged).iter().enumerate() {
                 if let Some(id) = r.player {
                     order.insert(id, i);
                 }
@@ -1353,10 +1354,13 @@ fn build(input: &GridInput, part: Part) -> WeekGrid {
     };
     let empty = Assign::new();
     let fallback_assign = today_assign.as_ref().or(unplayed_assign).unwrap_or(&empty);
+    // A finished day that isn't on record has today's spots as ESPN holds them: nothing staged changes it.
+    let on_espn: Option<Assign> = board.map(|b| assignment(b, &no_staging));
     let by_day: Vec<HashMap<i64, Vec<&SourcePlayer>>> = days
         .iter()
         .map(|d| {
-            let assign = day_assign[d.index].as_ref().unwrap_or(fallback_assign);
+            let fallback = on_espn.as_ref().filter(|_| d.kind == DayKind::Past).unwrap_or(fallback_assign);
+            let assign = day_assign[d.index].as_ref().unwrap_or(fallback);
             // Lineups as set keep ESPN's order inside a slot; planned days go by projection.
             let from_board = today_assign.is_some() && (d.kind != DayKind::Future || as_set);
             let board_order = if from_board { order_of(d.index) } else { HashMap::new() };
