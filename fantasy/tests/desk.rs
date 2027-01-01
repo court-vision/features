@@ -583,7 +583,7 @@ mod a_later_day {
         let tray = said(ir_week((12, 0), &[]), &[x_to_ir(1), start_w.clone()]);
         assert_eq!(
             tray[1],
-            (3, vec![(W, BE, G)], vec!["This lineup has Tue's IR move in it, which ESPN doesn't take yet".into()])
+            (3, vec![(W, BE, G)], vec!["This lineup has Tue's IR move in it, which can't be sent yet".into()])
         );
         assert!(said(ir_week(TIP, &[]), &[x_to_ir(1), start_w])[1].2.is_empty());
     }
@@ -618,6 +618,9 @@ mod a_later_day {
         let why = |now| said(evening(false, now), std::slice::from_ref(&both))[0].2.clone();
         assert_eq!(why((12, 0)), Vec::<String>::new());
         assert_eq!(why(TIP), vec!["P1 goes to IR from tomorrow and has the UT spot until then"]);
+        let later = Move { day: 3, moves: vec![(W, G)] };
+        let rests = &said(evening(false, TIP), &[both, later])[1].2;
+        assert_eq!(rests, &["This lineup has Mon's IR move in it, which can't be sent yet"]);
     }
 
     #[test]

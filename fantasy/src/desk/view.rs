@@ -461,7 +461,7 @@ fn seats_kept(desk: &Desk, day: usize, board: &LineupState) -> Vec<String> {
 /// Everything staged, by the day it is sent on: the lineup moves, the drops made now, the add.
 fn tray(desk: &Desk, now: f64) -> Vec<TrayDay> {
     let mut columns: BTreeMap<Option<usize>, TrayDay> = BTreeMap::new();
-    // Whose IR move ESPN doesn't take yet, and the day it is staged on.
+    // Whose IR move can't be sent yet, and the day it is staged on.
     let mut waiting: HashMap<i64, &str> = HashMap::new();
     for day in 0..desk.boards.len() {
         let Some(board) = desk.board(day) else { continue };
@@ -482,14 +482,14 @@ fn tray(desk: &Desk, now: f64) -> Vec<TrayDay> {
         let mut problems: Vec<String> = validate(board, desk.staging(day)).into_iter().map(|e| e.message).collect();
         problems.extend(seats_kept(desk, day, board));
         let of_ir = |m: &&lineup_rules::Move| m.is_of_ir(board.sport);
-        if let Some(why) = desk.ir_waits(day, &staged) {
-            problems.push(why);
+        let on_espn = lineup_rules::moves(board, desk.staging(day));
+        let needs = on_espn.iter().filter(of_ir).find_map(|m| waiting.get(&m.player_id));
+        problems.extend(desk.ir_waits(day, &staged).or_else(|| {
+            let why = |dow| format!("This lineup has {dow}'s IR move in it, which can't be sent yet");
+            needs.map(why)
+        }));
+        if !problems.is_empty() {
             waiting.extend(staged.iter().filter(of_ir).map(|m| (m.player_id, desk.source.days[day].dow.as_str())));
-        } else {
-            let on_espn = lineup_rules::moves(board, desk.staging(day));
-            let needs = on_espn.iter().filter(of_ir).find_map(|m| waiting.get(&m.player_id));
-            problems
-                .extend(needs.map(|dow| format!("This lineup has {dow}'s IR move in it, which ESPN doesn't take yet")));
         }
         let others: HashSet<usize> = desk.held().into_iter().filter(|&d| d != day).collect();
         let column = TrayDay {
