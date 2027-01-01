@@ -111,6 +111,11 @@ impl Source for Baseball<'_> {
         let (line, chance) = on(kind, work, day)?;
         Some(NightLine { line: stat_line(kind, &line), chance })
     }
+
+    fn knows(&self, player_id: i64, day: NaiveDate) -> bool {
+        let player = self.state.built.players.get(&player_id);
+        player.is_some_and(|p| works(p).any(|(_, work)| work.on(day).is_some()))
+    }
 }
 
 impl Pricer for Priced<'_> {

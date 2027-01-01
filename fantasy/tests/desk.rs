@@ -49,6 +49,7 @@ fn game(status: GameStatus, fpts: Option<f64>) -> DayGame {
         out: false,
         line: None,
         expected: None,
+        expected_by: None,
         ruling: None,
     }
 }
@@ -1103,6 +1104,7 @@ fn categories() -> Vec<MatchupCategory> {
         label: key.to_uppercase(),
         higher_is_better,
         is_rate,
+        made_of: None,
     };
     [("pts", true, false), ("tov", false, false), ("fg_pct", true, true)].map(category).to_vec()
 }

@@ -812,6 +812,11 @@ Baseball has two kinds of player, hitters and pitchers, and each starting slot c
 seated where the whole lineup gains more, and a catcher who once pitched is worth nothing in P. A day may be worth less
 than nothing there. Whoever has such a day is left out, and his spot stays empty if nobody else fits.
 
+The desk draws each of them by the same rule: in a category league one who hits and pitches shows the line of the slot
+he is in. A line holds only counts, so a day's ERA or average is worked out from both sides' sums. A side that hasn't
+pitched yet has no ERA (`without` on a bar) and nobody leads it. Who sat out a game that is over reads as one who didn't
+play, not as one still to come.
+
 ### The limits on starts and innings (`fantasy/src/limits.rs`)
 
 A baseball league may count only so many starts in a matchup. ESPN's rule: a day that begins below the limit counts

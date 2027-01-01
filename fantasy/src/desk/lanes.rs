@@ -262,6 +262,7 @@ pub fn projected_player(p: &LanePlayer, projection: &LaneProjection, sport: Spor
             out: false,
             line: None,
             expected: None,
+            expected_by: None,
             ruling: None,
         })
     };

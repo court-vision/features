@@ -298,6 +298,11 @@ pub trait Source {
     fn line_on(&self, _player_id: i64, _day: NaiveDate, _kind: usize) -> Option<NightLine> {
         None
     }
+    /// Whether it has that day of his, and no line (`line_on`) is its answer: most days aren't a starting pitcher's.
+    /// False in a sport that has a line of everybody it projects on every day his team plays.
+    fn knows(&self, _player_id: i64, _day: NaiveDate) -> bool {
+        false
+    }
 }
 
 /// A sport's players under one league's scoring.

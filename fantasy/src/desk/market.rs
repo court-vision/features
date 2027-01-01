@@ -106,6 +106,7 @@ impl FreeAgent {
                 out,
                 line: None,
                 expected: None,
+                expected_by: None,
                 ruling: None,
             })
         };

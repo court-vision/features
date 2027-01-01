@@ -9,11 +9,12 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use chrono::NaiveDate;
 use schemars::{json_schema, JsonSchema, Schema, SchemaGenerator};
 use serde::{Deserialize, Serialize};
-use sport::Sport;
+use sport::{Sport, KINDS};
 
 use super::board::{LineupPlayer, LineupState};
 use super::facts::{DailyMatchup, DailyTeam, DayEntry, Facts, Matchup, MatchupPlayer, Verdict, WeeklyMatchup};
 use crate::categories::Base;
+use crate::valuation::Category;
 
 /// Whether a day is over, today, or still to come.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -210,11 +211,25 @@ pub struct DayGame {
     /// A category league, a game that isn't over: what he is expected to record in all of it (`week::expected`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected: Option<StatLine>,
+    /// The same by the kind of player a slot is for (`Slots::player_kind`), once the sport's model was asked and has
+    /// that day of his: nothing for a kind is a slot he adds nothing in. Baseball has hitters who pitch, one day in
+    /// five. A lineup puts the one for his slot in `expected` (`expected_in`).
+    #[serde(skip)]
+    pub expected_by: Option<[Option<StatLine>; KINDS]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ruling: Option<Ruling>,
 }
 
 impl DayGame {
+    /// What he is expected to record in a starting slot for a kind of player, and nothing else he does that day. With
+    /// no kind, as on the bench: what he does first.
+    pub fn expected_in(&self, kind: Option<usize>) -> Option<&StatLine> {
+        match (&self.expected_by, kind) {
+            (Some(by), Some(kind)) => by[kind].as_ref(),
+            _ => self.expected.as_ref(),
+        }
+    }
+
     /// Nothing was recorded of him: once the day is over, he didn't play in it.
     pub fn no_line(&self) -> bool {
         self.fpts.is_none() && self.line.is_none()
@@ -234,6 +249,7 @@ impl DayGame {
             out,
             line: None,
             expected: None,
+            expected_by: None,
             ruling: None,
         }
     }
@@ -370,6 +386,22 @@ pub struct MatchupCategory {
     pub label: String,
     pub higher_is_better: bool,
     pub is_rate: bool,
+    /// What a rate is worked out from, in a sport whose lines hold only counts (`of_counts`).
+    #[serde(skip)]
+    pub made_of: Option<Category>,
+}
+
+impl MatchupCategory {
+    /// What a side has of the category on a line that holds counts by their keys, as every sport's but
+    /// basketball's does: nothing recorded is 0. A rate with nothing to divide by is 0 where more is better. Where
+    /// less is, it is None: who hasn't pitched hasn't the best ERA.
+    pub fn of_counts(&self, line: &StatLine) -> Option<f64> {
+        let count = |key: &str| line.stats.get(key).copied().unwrap_or(0.0);
+        if !self.is_rate {
+            return Some(count(&self.key));
+        }
+        self.made_of.as_ref()?.rate_of(count).or(self.higher_is_better.then_some(0.0))
+    }
 }
 
 /// One category's totals in the matchup so far.
@@ -440,6 +472,21 @@ impl WeekSource {
     /// Whether the week is won by categories.
     pub fn scores_categories(&self) -> bool {
         self.format == "categories" && !self.categories.is_empty()
+    }
+
+    /// Takes what each of the league's rates is made of, which the matchup's own list leaves out.
+    pub fn with_rates(mut self, scored: &[Category]) -> Self {
+        for c in self.categories.iter_mut().filter(|c| c.is_rate) {
+            c.made_of = scored.iter().find(|s| s.key == c.key).cloned();
+        }
+        self
+    }
+
+    /// Which sides have no total in a category so far: a rate where less is better with nothing to divide by yet,
+    /// which the matchup's own numbers say as a 0.
+    pub fn without(&self, c: &MatchupCategory) -> PerSide<bool> {
+        let none = |b: &Base| c.is_rate && !c.higher_is_better && !b.totals.contains_key(&c.key);
+        self.so_far.as_ref().map_or_else(PerSide::default, |s| PerSide { you: none(&s.you), opp: none(&s.opp) })
     }
 }
 
@@ -575,8 +622,11 @@ fn js_number(s: &str) -> f64 {
 }
 
 /// "PT04M12.00S" / "4:12" with the period -> ("Q3 4:12", the share of the game left). A quarter with no
-/// clock is taken as half over, and so is an inning, which never has one.
+/// clock is taken as half over, and so is an inning, which never has one, and a game whose inning isn't known.
 pub fn live_clock(sport: Sport, period: Option<i64>, clock: Option<&str>) -> (String, f64) {
+    if sport == Sport::Mlb && period.is_none() {
+        return ("LIVE".to_string(), 0.5);
+    }
     let (periods, period_minutes) = sport.periods();
     let game_minutes = periods as f64 * period_minutes;
     let q = period.unwrap_or(1);
@@ -683,7 +733,8 @@ fn past_line(p: &DayEntry, threes: bool) -> Option<StatLine> {
 }
 
 /// Today's game as live's row has it, when it has one. `game` is the game as the schedule has it; `threes` as
-/// `past_line`'s.
+/// `past_line`'s. In baseball most pitchers sit out most games: a row with nothing on it once the game is over is
+/// one who did, who is then as a player with no box score on a day gone by.
 fn live_game(p: Option<&MatchupPlayer>, game: DayGame, sport: Sport, threes: bool) -> Option<DayGame> {
     let live = p?.live.as_ref()?;
     let status = if live.game_status >= 3 {
@@ -695,9 +746,11 @@ fn live_game(p: Option<&MatchupPlayer>, game: DayGame, sport: Sport, threes: boo
     };
     let clock = (status == GameStatus::Live).then(|| live_clock(sport, live.period, live.game_clock.as_deref()));
     let scheduled = status == GameStatus::Scheduled;
+    let sat_out = sport == Sport::Mlb && status == GameStatus::Final && live.stats.is_empty();
+    let played = !scheduled && !sat_out;
     Some(DayGame {
         status,
-        fpts: (!scheduled).then_some(live.live_fpts),
+        fpts: played.then_some(live.live_fpts),
         clock: clock.as_ref().map(|c| c.0.clone()),
         on_court: status == GameStatus::Live && live.on_court,
         remaining: match status {
@@ -706,7 +759,7 @@ fn live_game(p: Option<&MatchupPlayer>, game: DayGame, sport: Sport, threes: boo
             GameStatus::Scheduled => 1.0,
         },
         out: scheduled && game.out,
-        line: (!scheduled).then(|| StatLine {
+        line: played.then(|| StatLine {
             min: Some(live.live_min),
             pts: live.live_pts,
             reb: live.live_reb,
@@ -862,6 +915,7 @@ pub fn source_from_facts(
                             out: false,
                             line: past_line(e, threes),
                             expected: None,
+                            expected_by: None,
                             ruling: None,
                         });
                     }
@@ -1156,6 +1210,7 @@ pub fn source_from_facts(
                         label: i.label.clone(),
                         higher_is_better: i.higher_is_better,
                         is_rate: i.is_rate,
+                        made_of: None,
                     })
                     .collect()
             })
@@ -1273,6 +1328,7 @@ mod tests {
         assert_eq!(clock(Some(9)), ("INN 9".to_string(), 0.5 / 9.0));
         // extra innings are always about to end
         assert_eq!(clock(Some(11)), ("INN 11".to_string(), 0.5 / 9.0));
+        assert_eq!(clock(None), ("LIVE".to_string(), 0.5));
     }
 
     #[test]
@@ -1297,6 +1353,23 @@ mod tests {
         assert_eq!(game(2, false), None);
         assert_eq!(game(1, true), None);
         assert_eq!(game(3, true), None);
+    }
+
+    #[test]
+    fn a_ballgame_over_with_nothing_on_his_line_is_one_he_sat_out() {
+        let game = |sport, game_status, stats: &[(&str, f64)]| {
+            let stats = stats.iter().map(|(k, v)| (k.to_string(), *v)).collect();
+            let live = crate::week::facts::LiveStats { game_status, stats, ..Default::default() };
+            let row = MatchupPlayer { live: Some(live), ..Default::default() };
+            let game =
+                live_game(Some(&row), DayGame::scheduled(None, None, None, false), sport, false).expect("a game");
+            (game.status, game.fpts, game.line.is_some())
+        };
+        assert_eq!(game(Sport::Mlb, 3, &[]), (GameStatus::Final, None, false));
+        assert_eq!(game(Sport::Mlb, 3, &[("g", 1.0)]), (GameStatus::Final, Some(0.0), true));
+        // While it is on he may still come in, and the other sports have no row for who sat out.
+        assert_eq!(game(Sport::Mlb, 2, &[]), (GameStatus::Live, Some(0.0), true));
+        assert_eq!(game(Sport::Nfl, 3, &[]), (GameStatus::Final, Some(0.0), true));
     }
 
     #[test]
