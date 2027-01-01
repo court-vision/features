@@ -302,9 +302,19 @@ mod a_later_day {
 
     /// Every day on ESPN: Y starts at G and Z at UT, X and W sit.
     fn facts() -> Facts {
-        let days = week(Some(TODAY)).into_iter().map(|d| DailyMatchup {
+        facts_on(TODAY)
+    }
+
+    /// The same week seen on another of its days. The days before it have no lineup on record.
+    fn facts_on(today: usize) -> Facts {
+        let kind = |d: DayKind| match d {
+            DayKind::Past => "past",
+            DayKind::Today => "today",
+            DayKind::Future => "future",
+        };
+        let days = week(Some(today)).into_iter().map(|d| DailyMatchup {
             date: d.date,
-            day_type: if d.index == TODAY { "today" } else { "future" }.into(),
+            day_type: kind(d.kind).into(),
             day_of_week: d.dow,
             day_index: d.index as i64,
             ..Default::default()
@@ -319,8 +329,8 @@ mod a_later_day {
         Facts {
             week: WeeklyMatchup { days: days.collect(), ..Default::default() },
             live: Some(Matchup { your_team: MatchupTeam { roster, ..Default::default() }, ..Default::default() }),
-            boards: Some((0..7).map(|day| Some(board(day))).collect()),
-            today_day: Some(TODAY),
+            boards: Some((0..7).map(|day| (day >= today).then(|| board(day))).collect()),
+            today_day: Some(today),
             ..Default::default()
         }
     }
@@ -433,6 +443,22 @@ mod a_later_day {
         assert_eq!(read.paired, Some(X));
         let after = apply(&read, &Act::Sent { days: vec![], drops: vec![Y], add: true }).choices;
         assert_eq!((after.drops, after.add), (vec![X], None));
+    }
+
+    #[test]
+    fn a_finished_day_without_a_record_never_shows_what_is_staged_for_today() {
+        let with = |act: Option<Act>| {
+            let (week, desk, choices, look) =
+                (facts_on(LATER), DeskFacts::default(), Choices::default(), Look::default());
+            view(&DeskRequest { week, desk, choices, act, look }, None).expect("a desk")
+        };
+        let seated = |view: &DeskView, day: usize| -> Vec<Option<i64>> {
+            view.grid.lineups.seats[day].iter().map(|s| s.as_ref().map(|s| s.player_id)).collect()
+        };
+        let (espn, staged) = (with(None), with(Some(Move { day: LATER, moves: vec![(W, G), (Y, BE)] })));
+        assert_eq!((starters(&espn, LATER), starters(&staged, LATER)), ([Some(Y), Some(Z)], [Some(W), Some(Z)]));
+        // Nor does it change the order of who sat
+        assert_eq!([0, 1].map(|day| seated(&staged, day)), [0, 1].map(|day| seated(&espn, day)));
     }
 
     #[test]
