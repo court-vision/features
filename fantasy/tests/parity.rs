@@ -6,7 +6,7 @@
 
 use fantasy::moves::{move_test, MoveIn};
 use fantasy::price::price;
-use fantasy::projection::project;
+use fantasy::projection::{project, MatchupStatus};
 use fantasy::request::LeagueRequest;
 use fantasy::values::{final_matchup, price_league, window_range, WindowIn};
 use serde_json::Value;
@@ -161,4 +161,86 @@ fn league_c() {
 #[test]
 fn league_in_playoffs() {
     league("league_playoffs");
+}
+
+/// What the app's Team screen sets side by side comes to the same numbers as the benchmarks it stands beside.
+#[test]
+fn every_rosters_scores_are_what_its_benchmarks_are_of() {
+    for name in ["league_a", "league_playoffs"] {
+        let fx: Value = one(&format!("{name}.json.gz"));
+        let req: LeagueRequest = serde_json::from_value(fx["request"].clone()).unwrap();
+        let source: FixtureSource = serde_json::from_value(fx["source"].clone()).unwrap();
+        let priced = price(&req, &source).unwrap();
+        let projected = project(&req, &priced, None);
+        let mine = req.mine.unwrap();
+        // what ESPN says a team has in a matchup, to a tenth
+        let had = |matchup: i64, team: i64| {
+            let p = req.schedule.iter().find(|p| p.matchup == matchup && (p.home == team || p.away == Some(team)));
+            let score = p.and_then(|p| if p.home == team { p.home_score } else { p.away_score });
+            (score.unwrap_or(0.0) * 10.0).round() / 10.0
+        };
+        for m in &projected.matchups {
+            let of = |team: i64| m.scores.iter().find(|s| s.league_team_id == team);
+            let n = m.scores.len();
+            assert_eq!(n, m.benchmark.teams, "{name} {}", m.matchup);
+            assert_eq!(of(mine).map(|s| s.score), m.benchmark.you, "{name} {}", m.matchup);
+            if let Some(opponent) = m.opponent_league_team_id {
+                assert_eq!(of(opponent).map(|s| s.score), m.opponent_score, "{name} {}", m.matchup);
+            }
+            // a matchup the fixture has no scores of has no average either
+            let average = (n > 0).then(|| m.scores.iter().map(|s| s.score).sum::<f64>() / n as f64);
+            assert_eq!(average.is_some(), m.benchmark.average.is_some(), "{name} {}", m.matchup);
+            let off = average.zip(m.benchmark.average).map_or(0.0, |(a, b)| (a - b).abs());
+            assert!(off <= 0.11, "{name} {}: {average:?}", m.matchup);
+            for s in &m.scores {
+                match m.status {
+                    MatchupStatus::Final => assert_eq!(s.so_far, s.score),
+                    MatchupStatus::Current => assert_eq!(s.so_far, had(m.matchup, s.league_team_id), "{name}"),
+                    MatchupStatus::Upcoming => assert_eq!(s.so_far, 0.0),
+                }
+            }
+        }
+
+        let whole = WindowIn { key: Some("rest_of_season".into()), first: None, last: None };
+        let values = price_league(&req, &priced, &whole).unwrap();
+        // your lineup's points, player by player down the roster and as one number
+        let lineup = values.tracks.iter().find(|t| t.id == "lineup").unwrap().you;
+        let players: f64 = values.lineup_tiers.iter().filter_map(|t| t.you).sum();
+        assert!((lineup - players).abs() <= 0.06 * values.lineup_tiers.len() as f64, "{name}: {lineup}, {players}");
+        assert!(values.lineup_tiers.windows(2).all(|t| t[0].average >= t[1].average || t[1].teams < t[0].teams));
+    }
+}
+
+/// A trade tested on the app's Team screen has both sides' points in every matchup left, not only yours.
+#[test]
+fn a_trade_says_what_it_does_for_the_partner_in_each_matchup() {
+    let fx: Value = one("league_a.json.gz");
+    let req: LeagueRequest = serde_json::from_value(fx["request"].clone()).unwrap();
+    let source: FixtureSource = serde_json::from_value(fx["source"].clone()).unwrap();
+    let priced = price(&req, &source).unwrap();
+    let projected = project(&req, &priced, None);
+    let (mut trades, mut met) = (0, 0);
+    for case in fx["moves"].as_array().unwrap() {
+        let mv: MoveIn = serde_json::from_value(case["move"].clone()).unwrap();
+        let Ok(tested) = move_test(&req, &priced, &mv) else { continue };
+        let Some(partner) = tested.partner.map(|t| t.league_team_id) else {
+            assert!(tested.matchups.iter().all(|m| m.before.partner.is_none() && m.after.partner.is_none()));
+            continue;
+        };
+        trades += 1;
+        for m in &tested.matchups {
+            let whole = projected.matchups.iter().find(|p| p.matchup == m.matchup).unwrap();
+            let score = whole.scores.iter().find(|s| s.league_team_id == partner).map(|s| s.score);
+            assert_eq!(m.before.partner, score, "{}", m.matchup);
+            assert_eq!(m.after.partner.is_some(), score.is_some(), "{}", m.matchup);
+            if m.opponent_league_team_id == Some(partner) {
+                met += 1;
+                assert_eq!(m.before.partner, m.before.opponent_score, "{}", m.matchup);
+                assert_eq!(m.after.partner, m.after.opponent_score, "{}", m.matchup);
+            }
+        }
+        // somebody changed teams, so some week of theirs did too
+        assert!(tested.matchups.iter().any(|m| m.before.partner != m.after.partner));
+    }
+    assert!(trades > 0 && met > 0, "{trades} trades, {met} against the partner");
 }
