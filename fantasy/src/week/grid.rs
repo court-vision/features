@@ -986,9 +986,11 @@ fn build(input: &GridInput, part: Part) -> WeekGrid {
             let state = match g.status {
                 GameStatus::Scheduled => CellState::Upcoming,
                 GameStatus::Live => CellState::Live,
+                GameStatus::Final if g.no_line() => CellState::Dnp,
                 GameStatus::Final => CellState::Final,
             };
-            return base(state, Some(g.fpts.unwrap_or_else(|| avg_on(p, d.index))), false, Some(CellTag::Drop));
+            let value = (state != CellState::Dnp).then(|| g.fpts.unwrap_or_else(|| avg_on(p, d.index)));
+            return base(state, value, false, Some(CellTag::Drop));
         }
         let slot = day_assign[d.index].as_ref().and_then(|m| m.get(&p.id).copied());
         let active = slot.is_some_and(|s| table.is_active(s));

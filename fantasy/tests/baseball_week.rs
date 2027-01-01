@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use chrono::NaiveDate;
-use fantasy::desk::duel::{Leader, StatBar};
+use fantasy::desk::duel::{Fighter, Leader, StatBar};
 use fantasy::desk::view::{view, DeskRequest, DeskView, MatchupView};
 use fantasy::price::{NightLine, Pricer, Scoring, Source};
 use fantasy::week::grid::CellState;
@@ -239,4 +239,23 @@ fn a_game_over_without_him_reads_as_one_he_sat_out() {
         (seat.cell.state, seat.cell.counts)
     };
     assert_eq!((state(BOTH), state(SHORTSTOP)), ((CellState::Dnp, false), (CellState::Final, true)));
+}
+
+#[test]
+fn who_sat_out_has_no_points_in_the_matchup_and_leads_no_spot() {
+    let mut req = request(UTIL);
+    let live = &mut req["week"]["live"];
+    let row = |fpts: f64, stats: Value| json!({"game_status": 3, "live_fpts": fpts, "stats": stats});
+    live["your_team"]["roster"][0]["live"] = row(0.0, json!({}));
+    live["your_team"]["roster"][1]["live"] = row(0.5, json!({"ab": 3.0, "h": 1.0}));
+    live["opponent_team"]["roster"][0]["live"] = row(0.0, json!({}));
+    let desk = drawn(&req);
+    let today = &matchup(&desk).days[TODAY];
+    let his = |f: &Fighter| (f.counts, f.fpts, f.projected);
+    let (sat, played) = ((false, None, false), (true, Some(0.5), false));
+    let shortstops = today.rows.iter().find(|r| r.slot == "SS").expect("the spot at short");
+    let (you, opp) = (shortstops.you.as_ref().expect("yours"), shortstops.opp.as_ref().expect("theirs"));
+    assert_eq!((his(you), his(opp), shortstops.edge), (played, sat, Some(Leader::You)));
+    let hitter = today.rows.iter().filter_map(|r| r.you.as_ref()).find(|f| f.id == BOTH).expect("yours");
+    assert_eq!((his(hitter), today.you.done, today.opp.done), (sat, 1, 0));
 }
