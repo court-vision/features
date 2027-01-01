@@ -18,6 +18,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use chrono::{Duration, NaiveDate};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use sport::Sport;
 
 use crate::boards::{points_of, row_line};
 use crate::valuation::{check_categories, check_weights, Category, StatLine, Weights};
@@ -336,8 +337,8 @@ fn check(req: &LedgerRequest) -> Result<(), Refused> {
     if s.categories.len() > MAX_CATEGORIES || s.point_weights.len() > MAX_WEIGHTS {
         return Err(Refused::new(BAD, "the scoring names more categories or weights than a league has"));
     }
-    check_weights(&s.point_weights).map_err(|r| Refused::new(BAD, r.message))?;
-    check_categories(&s.categories).map_err(|r| Refused::new(BAD, r.message))?;
+    check_weights(Sport::Nba, &s.point_weights).map_err(|r| Refused::new(BAD, r.message))?;
+    check_categories(Sport::Nba, &s.categories).map_err(|r| Refused::new(BAD, r.message))?;
     if s.format == Format::Categories && s.categories.is_empty() {
         return Err(Refused::new(BAD, "a category league needs its categories"));
     }

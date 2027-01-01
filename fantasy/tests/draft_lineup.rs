@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 
 use fantasy::draft_lineup::{lineup, Drafted, Lineup, Who};
+use sport::Sport;
 
 fn league(slots: &[(&str, i64)]) -> Vec<(String, i64)> {
     slots.iter().map(|(s, n)| (s.to_string(), *n)).collect()
@@ -28,7 +29,7 @@ fn open(l: &Lineup) -> Vec<(&str, usize)> {
 }
 
 fn seated(slots: &[(&str, i64)], players: &[Drafted]) -> Lineup {
-    lineup(&league(slots), &BTreeMap::new(), players)
+    lineup(Sport::Nba, &league(slots), &BTreeMap::new(), players)
 }
 
 #[test]
@@ -92,7 +93,7 @@ fn a_cap_counts_primary_positions_in_position_order() {
     let limits = BTreeMap::from([("C".to_string(), 4), ("PG".to_string(), 3)]);
     let both = names(&["PF", "C"]);
     let players = [player(1, 9.0, &both, Some("PF")), player(2, 8.0, &both, Some("C"))];
-    let l = lineup(&league(&[("C", 2)]), &limits, &players);
+    let l = lineup(Sport::Nba, &league(&[("C", 2)]), &limits, &players);
     let caps: Vec<_> = l.caps.iter().map(|c| (c.position.as_str(), c.count, c.limit)).collect();
     assert_eq!(caps, [("PG", 0, 3), ("C", 1, 4)]);
 }

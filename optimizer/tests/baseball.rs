@@ -35,7 +35,8 @@ fn line(kind: Kind, of: &[(&str, f64)]) -> [f64; N] {
 fn hitter(homers: f64) -> [Option<Work>; 2] {
     let line = line(Kind::Hitter, &[("g", 1.0), ("pa", 4.0), ("hr", homers), ("r", homers), ("so", 1.0)]);
     let days = (0..7).map(|d| (on(d), [0.9, 0.0])).collect();
-    [Some(Work { out: false, lines: vec![(Job::Hit, line)], days, usual: [6.3, 0.0] }), None]
+    let season = (line.map(|a_game| a_game * 6.3), 6.3);
+    [Some(Work { out: false, lines: vec![(Job::Hit, line)], days, usual: [6.3, 0.0], season }), None]
 }
 
 /// One who starts on some days, six innings of so many strikeouts, and never relieves.
@@ -43,7 +44,8 @@ fn starter(strikeouts: f64, starts: &[u64]) -> [Option<Work>; 2] {
     let start = line(Kind::Pitcher, &[("p_g", 1.0), ("gs", 1.0), ("outs", 18.0), ("k", strikeouts), ("er", 2.0)]);
     let days = (0..7).map(|d| (on(d), [0.0, if starts.contains(&d) { 1.0 } else { 0.0 }])).collect();
     let lines = vec![(Job::Relieve, [0.0; N]), (Job::Start, start)];
-    [None, Some(Work { out: false, lines, days, usual: [0.0, starts.len() as f64] })]
+    let n = starts.len() as f64;
+    [None, Some(Work { out: false, lines, days, usual: [0.0, n], season: (start.map(|a_game| a_game * n), n) })]
 }
 
 /// San Diego plays all seven days.
@@ -61,6 +63,7 @@ fn built() -> Built {
             (4, player("SP", starter(4.0, &[3]))),
             (5, player("OF", hitter(0.4))),
         ]),
+        unsigned: HashMap::from([(6, Player { team: String::new(), ..player("1B", hitter(0.3)) })]),
     }
 }
 
@@ -174,4 +177,62 @@ async fn without_a_state_it_says_why_and_a_rerun_says_the_tables_cant_be_read() 
     let off = router(Config::new(Some("t".into()), 2, None));
     let (status, answer) = call(off, "/v1/rerun", json!({"sport": "mlb"})).await;
     assert_eq!((status, answer["skipped"].clone()), (StatusCode::OK, json!("engine off")));
+}
+
+/// A draft room of the same players for a league of two teams that start a UTIL and a pitcher.
+fn room() -> Value {
+    let person = |id: i64, primary: &str, slots: &[&str]| json!({"player_id": id, "primary": primary, "slots": slots, "current_team": "SD", "in_market": true, "rank": id});
+    let bats = ["UTIL", "BE"];
+    json!({
+        "sport": "mlb", "season": "2027",
+        "calendar": [{"number": 1, "start": MONDAY, "days": vec![vec!["SD"]; 7]}],
+        "league": {
+            "format": "points", "weights": [["tb", 1.0], ["k", 1.0], ["outs", 1.0]],
+            "default_weights": [["tb", 1.0], ["k", 1.0], ["outs", 1.0]], "position_weights": {"SP": {"k": 2.0}},
+            "league_size": 2, "rounds": 3, "roster_slots": [["UTIL", 1], ["P", 1], ["BE", 1]]
+        },
+        "people": [person(1, "SS", &bats), person(2, "C", &bats), person(3, "SP", &["SP", "P"]), person(4, "SP", &["SP", "P"]),
+                   person(5, "OF", &bats), person(6, "1B", &bats), person(7, "RP", &["RP", "P"])],
+        "room": {"rank_source": "cv"}
+    })
+}
+
+#[tokio::test]
+async fn a_draft_board_is_priced_from_baseballs_state() {
+    let (status, answer) = call(app(Some(built())), "/v1/draft/board", room()).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(answer["engine"]["as_of"], json!(MONDAY));
+    let players = answer["players"].as_array().unwrap();
+    // everybody it has a season of, the one without a team too, and not the one it knows nothing of
+    assert_eq!(players.len(), 6);
+    assert_eq!(answer["market_only"][0]["player_id"], json!(7));
+    let of = |id: i64| players.iter().find(|p| p["player_id"] == json!(id)).unwrap();
+    // two starts of 18 outs and 6 strikeouts at 2 each, and one start; both of them start for somebody
+    assert_eq!((of(3)["season_value"].clone(), of(3)["over"].clone()), (json!(60.0), json!(60.0)));
+    assert_eq!(of(6)["value_source"], json!("live"));
+    // the third hitter is the first one left over
+    assert_eq!(of(6)["over"], json!(0.0), "{players:?}");
+    assert_eq!(answer["recommendations"][0]["player_id"], json!(3));
+}
+
+#[tokio::test]
+async fn a_recap_and_a_mock_go_by_the_same_board() {
+    let picks = json!([{"overall_pick": 1, "slot": 1, "player_id": 3}, {"overall_pick": 2, "slot": 2, "player_id": 1}]);
+    let (status, answer) = call(app(Some(built())), "/v1/draft/recap", json!({"board": room(), "picks": picks})).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!((answer["picks"][0]["value"].clone(), answer["live_as_of"].clone()), (json!(60.0), json!(MONDAY)));
+    let turns: Vec<Value> = (1..=6).map(|n| json!({"overall_pick": n, "seat": 1 + n % 2})).collect();
+    let mock = json!({"sport": "mlb", "session_id": 3, "turns": turns, "roster_slots": room()["league"]["roster_slots"],
+                      "people": room()["people"], "board": room()});
+    let (status, answer) = call(app(Some(built())), "/v1/draft/mock", mock).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!((answer["picks"].as_array().unwrap().len(), answer["by_value"].clone()), (6, json!(true)));
+    assert_eq!(answer["engine"]["as_of"], json!(MONDAY));
+}
+
+#[tokio::test]
+async fn without_a_state_a_draft_says_so() {
+    let (status, answer) = call(app(None), "/v1/draft/board", room()).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{answer}");
+    assert!(answer["error"].as_str().unwrap().contains("baseball has no prices"), "{answer}");
 }

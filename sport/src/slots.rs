@@ -214,6 +214,11 @@ impl Slots {
         self.player_kinds.len() > 1
     }
 
+    /// How many kinds of player the sport has.
+    pub fn kinds(&self) -> usize {
+        self.player_kinds.len().max(1)
+    }
+
     /// The kind of player who scores in a starting slot, by its place in `Source::pools`: 1 for baseball's
     /// P, 0 for its UTIL and for every slot of a sport with one kind.
     pub fn player_kind(&self, id: i64) -> usize {

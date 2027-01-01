@@ -30,6 +30,7 @@ use std::collections::BTreeMap;
 use chrono::{Duration, NaiveDate};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use sport::{PositionWeights, Sport};
 
 use crate::valuation::{
     check_categories, check_weights, not_plain, value_pool, Category, Format, LeagueModel, ProjectedPlayer, StatLine,
@@ -666,8 +667,8 @@ fn check_scoring(scoring: &Scoring) -> Result<(), Refused> {
             format!("{} points weights is more than a board reads (at most {MAX_WEIGHTS})", scoring.weights.len()),
         ));
     }
-    check_weights(&scoring.weights)?;
-    check_categories(&scoring.categories)?;
+    check_weights(Sport::Nba, &scoring.weights)?;
+    check_categories(Sport::Nba, &scoring.categories)?;
     if let Some(why) = scoring.categories.iter().find_map(not_plain) {
         return Err(Refused::new(BAD, why));
     }
@@ -683,9 +684,12 @@ fn check_scoring(scoring: &Scoring) -> Result<(), Refused> {
 fn model_of(scoring: &Scoring, weeks: &[Week], playoff: &[i64], playoff_weight: f64, fill_missed: bool) -> LeagueModel {
     let (team_weeks, counted_weeks) = team_weeks(weeks, playoff);
     LeagueModel {
+        sport: Sport::Nba,
         format: Format::Points,
         categories: Vec::new(),
         point_weights: scoring.weights.clone(),
+        position_weights: PositionWeights::new(),
+        spots: Vec::new(),
         league_size: STANDARD_LEAGUE_SIZE,
         roster_size: STANDARD_ROUNDS,
         counted_weeks,
@@ -755,8 +759,8 @@ fn daily_pool(req: &DailyRequest) -> Result<Pool, Refused> {
             p.player_id,
             Row {
                 id: p.player_id,
-                line,
                 fpts_avg: round(points_of(&line, weights), 1),
+                line,
                 team: named(&p.team),
                 source: "projection",
             },
@@ -889,7 +893,9 @@ fn daily_pool(req: &DailyRequest) -> Result<Pool, Refused> {
             let (dd, td) = rates.get(&row.id).map_or((None, None), |(d, t)| (Some(*d), Some(*t)));
             ProjectedPlayer {
                 id: row.id,
-                line: row.line,
+                kind: 0,
+                position: None,
+                line: row.line.clone(),
                 fpts_avg: row.fpts_avg,
                 games,
                 team,
@@ -977,8 +983,10 @@ pub fn standard(req: &StandardRequest) -> Result<StandardAnswer, Refused> {
             p.player_id,
             ProjectedPlayer {
                 id: p.player_id,
-                line,
+                kind: 0,
+                position: None,
                 fpts_avg: round(points_of(&line, weights), 1),
+                line,
                 games: (gp != 0).then_some(gp as f64),
                 team: named(&p.team),
                 dd_rate: rated.then(|| p.dd_rate.unwrap_or(0.0)),

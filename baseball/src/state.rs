@@ -9,11 +9,14 @@ use crate::chance::{His, Said, Standing};
 use crate::coefficients::Coefficients;
 use crate::facts::{Facts, Game, Player as Listed, FINAL, TO_COME};
 use crate::history::{in_order, Did, Form, Job, Past, Record};
-use crate::model::{line, Espn, OPENING};
+use crate::model::{line, season, Espn, OPENING};
 use crate::stats::{Kind, Line, N};
 
 /// A game that isn't over so long after its day won't be played on it, and nobody waits for it.
 const CALLED_OFF: Duration = Duration::days(2);
+
+/// The team of who has none.
+const UNSIGNED: &str = "";
 
 /// Nobody starts two of so many games in a row.
 const REST: usize = 4;
@@ -29,6 +32,8 @@ pub struct Work {
     pub days: Vec<(NaiveDate, [f64; 2])>,
     /// The same of all his games to come, or of the ones behind him when there are none: what he is as a player.
     pub usual: [f64; 2],
+    /// The rest of his season, what he records in it and its games, with ESPN's word on it (`model::season`).
+    pub season: (Line, f64),
 }
 
 impl Work {
@@ -81,6 +86,8 @@ pub struct Built {
     /// How many games each has to come.
     pub games: BTreeMap<String, usize>,
     pub players: HashMap<i64, Player>,
+    /// Who has no team, as if the one with the most games to come had signed him: what a draft needs to know of him.
+    pub unsigned: HashMap<i64, Player>,
 }
 
 /// A player's part in his team's games to come, before the others' is known.
@@ -93,6 +100,7 @@ struct Part<'a> {
     chances: Vec<[f64; 2]>,
     /// What he did before, for one with nothing ahead.
     before: [f64; 2],
+    season: (Line, f64),
 }
 
 /// Everybody's games to come as of `now`. None: the tables hold no season yet.
@@ -132,18 +140,20 @@ pub fn build(facts: &Facts, now: DateTime<Utc>, c: &Coefficients) -> Option<Buil
     };
     let mut teams: BTreeMap<&str, Vec<&Listed>> = BTreeMap::new();
     for player in &facts.players {
-        if let Some(team) = player.team.as_deref() {
-            teams.entry(team).or_default().push(player);
-        }
+        teams.entry(player.team.as_deref().unwrap_or(UNSIGNED)).or_default().push(player);
     }
-    let mut players: HashMap<i64, Player> = HashMap::new();
+    let longest = ahead.values().max_by_key(|games| games.len()).map_or(&[][..], Vec::as_slice);
+    let (mut players, mut unsigned): (HashMap<i64, Player>, HashMap<i64, Player>) = Default::default();
     for (team, his) in &teams {
-        let games = ahead.get(team).map_or(&[][..], Vec::as_slice);
+        let (games, all) = match *team {
+            UNSIGNED => (longest, &mut unsigned),
+            _ => (ahead.get(team).map_or(&[][..], Vec::as_slice), &mut players),
+        };
         for part in known.team(team, his, games) {
             let work = part.over(games);
             let Listed { id, position, .. } = part.him;
             let new = || Player { position: position.clone(), team: team.to_string(), work: [None, None] };
-            players.entry(*id).or_insert_with(new).work[part.kind as usize] = Some(work);
+            all.entry(*id).or_insert_with(new).work[part.kind as usize] = Some(work);
         }
     }
     // a day goes on until 3 AM in New York
@@ -161,6 +171,7 @@ pub fn build(facts: &Facts, now: DateTime<Utc>, c: &Coefficients) -> Option<Buil
         nights: nights.into_iter().map(|(team, days)| (team, days.into_iter().collect())).collect(),
         games: ahead.iter().map(|(team, games)| (team.to_string(), games.len())).collect(),
         players,
+        unsigned,
     })
 }
 
@@ -239,15 +250,17 @@ impl Known<'_> {
             }
         };
         let jobs = Job::ALL.into_iter().filter(|job| job.kind() == kind);
-        let lines = jobs
+        let lines: Vec<(Job, Line)> = jobs
             .clone()
             .map(|job| (job, line(job, gone < OPENING, &record, espn, &self.levels[kind as usize], self.c)))
             .collect();
+        let ahead = std::array::from_fn(|i| chances.iter().map(|by| by[i]).sum());
+        let season = season(&lines, ahead, espn);
         // over the longest of the lives, so that one who has done nothing lately still is what he was
         let past = record[record.len() - 1];
         let mut before = [0.0; 2];
         jobs.zip(&mut before).for_each(|(job, n)| *n = past.games(job) + espn.map_or(0.0, |e| e.games(job)));
-        Some(Part { him, kind, out: standing == Standing::Out, lines, chances, before })
+        Some(Part { him, kind, out: standing == Standing::Out, lines, chances, before, season })
     }
 }
 
@@ -268,7 +281,7 @@ impl Part<'_> {
         if usual.iter().sum::<f64>() <= 0.0 {
             usual = self.before;
         }
-        Work { out: self.out, lines: self.lines.clone(), days, usual }
+        Work { out: self.out, lines: self.lines.clone(), days, usual, season: self.season }
     }
 }
 

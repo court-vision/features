@@ -17,7 +17,10 @@
 //!   empty seats make, and where a run stopped short (`fantasy::mock::simulate`). The draw for a
 //!   pick is the one the backend's Python made, so a room replays pick for pick.
 //!
-//! Before opening night a request carries every fact, so a route answers with the engine off and
+//! Another sport's players are priced here from first to last: a request names the sport (`sport`) and sends
+//! none of them, and it is a 503 while that sport has no prices.
+//!
+//! Before opening night a basketball request carries every fact, so a route answers with the engine off and
 //! `engine: null`. A board held in season (`first_day`) is priced from the engine's state in
 //! process: its lines and each player's chance for every game left. A state that can't price the
 //! day (another season's, or more than two days old) leaves the board on the blend of projection
@@ -26,61 +29,58 @@
 //! sends answers 400 `DRAFT_BAD_REQUEST`. The backend shows either as an error: it has no Python
 //! of its own for these since step 5d.
 
-use std::sync::Arc;
 use std::time::Instant;
 
 use axum::extract::rejection::JsonRejection;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::Json;
-use engine::contract;
 use fantasy::draft::{board, live_from, DraftAnswer, DraftRequest, Live};
 use fantasy::mock::{simulate, MockAnswer, MockRequest};
 use fantasy::recap::{recap, RecapAnswer, RecapRequest};
 use fantasy::Refused;
+use sport::Sport;
 
-use crate::answer::{EngineState, Refusal, WithEngine};
+use crate::answer::{Refusal, WithEngine};
 use crate::server::Config;
+use crate::sources::Model;
 use crate::stream_routes::{MaybePriced, Run};
 
 const BAD: &str = "DRAFT_BAD_REQUEST";
 
-/// The engine's state for a question about `board`: only a board held in season reads it, and it is a
-/// 503 without one, which the backend shows as an error.
-fn state_for(config: &Config, board: Option<&DraftRequest>) -> Result<Option<Arc<contract::State>>, Refusal> {
-    if board.and_then(|b| b.first_day).is_none() {
+/// The state that prices a question about `board`, a 503 when there is none, which the backend shows as an error. In
+/// basketball only a board held in season reads it.
+fn state_for(config: &Config, board: Option<&DraftRequest>) -> Result<Option<Model>, Refusal> {
+    let Some(board) = board.filter(|b| b.sport != Sport::Nba || b.first_day.is_some()) else {
         return Ok(None);
-    }
-    match config.engine.as_ref().and_then(|e| e.current()) {
-        Some(state) => Ok(Some(state)),
-        None => {
-            let why = match config.engine.as_ref() {
-                Some(engine) => engine.problem().unwrap_or_else(|| "no state built yet".into()),
-                None => "no DATABASE_URL on this service".into(),
-            };
-            let why = format!("an in-season board needs the engine's state: {why}");
-            Err(Refusal::coded(StatusCode::SERVICE_UNAVAILABLE, &why, None))
+    };
+    Model::newest(config, board.sport).map(Some).map_err(|why| {
+        let why = match board.sport {
+            Sport::Nba => format!("an in-season board needs the engine's state: {why}"),
+            _ => why,
+        };
+        Refusal::coded(StatusCode::SERVICE_UNAVAILABLE, &why, None)
+    })
+}
+
+/// The state's players as `board` reads them, when the state can price its day.
+fn live_for(state: Option<&Model>, board: Option<&DraftRequest>) -> Option<Live> {
+    let board = board?;
+    match state? {
+        Model::Nba(state) => live_from(state, &board.season, board.first_day?),
+        other => {
+            let seasons = other.source().seasons();
+            Some(Live { as_of: other.state().as_of, version: None, rows: Vec::new(), seasons })
         }
     }
 }
 
-/// The state's rows as `board` reads them, when the state can price its day.
-fn live_for(state: Option<&contract::State>, board: Option<&DraftRequest>) -> Option<Live> {
-    let board = board?;
-    live_from(state?, &board.season, board.first_day?)
-}
-
 /// One draft question worked out on a CPU of its own. `work` reads the state and says whether its
 /// rows priced the answer: a stale one leaves the board on the blend, and its answer names no state.
-async fn worked<A, F>(
-    config: Config,
-    event: &'static str,
-    state: Option<Arc<contract::State>>,
-    work: F,
-) -> Result<Run<A>, Refusal>
+async fn worked<A, F>(config: Config, event: &'static str, state: Option<Model>, work: F) -> Result<Run<A>, Refusal>
 where
     A: Send + 'static,
-    F: FnOnce(Option<&contract::State>) -> Result<(A, bool), Refused> + Send + 'static,
+    F: FnOnce(Option<&Model>) -> Result<(A, bool), Refused> + Send + 'static,
 {
     let queued = Instant::now();
     let Ok(permit) = config.permits.clone().acquire_owned().await else {
@@ -91,13 +91,13 @@ where
     let job = state.clone();
     let result = tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        work(job.as_deref())
+        work(job.as_ref())
     })
     .await;
     let ms = started.elapsed().as_secs_f64() * 1000.0;
     match result {
         Ok(Ok((answer, priced))) => {
-            let engine = state.as_deref().filter(|_| priced).map(EngineState::from);
+            let engine = state.as_ref().filter(|_| priced).map(Model::state);
             Ok(Run { body: WithEngine { answer, engine, ms }, waited_ms })
         }
         Ok(Err(refused)) => {
@@ -119,10 +119,11 @@ pub async fn draft_board(
     let Json(req) = req.map_err(Refusal::unreadable(BAD))?;
     let state = state_for(&config, Some(&req))?;
     let players = req.players.len();
-    let work = move |state: Option<&contract::State>| {
+    let work = move |state: Option<&Model>| {
         let live = live_for(state, Some(&req));
         let answer = board(&req, live.as_ref())?;
-        let priced = answer.in_season.as_ref().is_some_and(|s| s.live_as_of.is_some());
+        let in_season = answer.in_season.as_ref().is_some_and(|s| s.live_as_of.is_some());
+        let priced = in_season || req.sport != Sport::Nba;
         Ok((answer, priced))
     };
     let Run { body, waited_ms } = worked(config, EVENT, state, work).await?;
@@ -146,7 +147,7 @@ pub async fn draft_recap(
     let Json(req) = req.map_err(Refusal::unreadable(BAD))?;
     let state = state_for(&config, Some(&req.board))?;
     let picks = req.picks.len();
-    let work = move |state: Option<&contract::State>| {
+    let work = move |state: Option<&Model>| {
         let live = live_for(state, Some(&req.board));
         let answer = recap(&req, live.as_ref())?;
         let priced = answer.live_as_of.is_some();
@@ -177,7 +178,7 @@ pub async fn draft_mock(
     let own_board = req.candidates.is_none();
     let state = state_for(&config, req.board.as_ref().filter(|_| own_board))?;
     let (session, turns) = (req.session_id, req.turns.len());
-    let work = move |state: Option<&contract::State>| {
+    let work = move |state: Option<&Model>| {
         let live = live_for(state, req.board.as_ref().filter(|_| own_board));
         let answer = simulate(&req, live.as_ref())?;
         let priced = answer.live_as_of.is_some();

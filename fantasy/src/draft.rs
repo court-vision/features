@@ -13,9 +13,12 @@
 //!   off this season alone once he has the games, and over that the live projection: its line and
 //!   its chance for each game left, a missed game played by a replacement. The live projection is
 //!   the pricing engine's own state, read in process by the route (`live_from`).
+//!   **Another sport's** is its own model's, read the same way: a line and the games of it for the rest of the
+//!   season (`sport::Source::seasons`). Nothing is sent of its players but ESPN's market facts.
 //! - **The ladder** (`valuation`): the league's format, its categories or weights, its size, when
 //!   each team plays against the league's playoff weeks (`playoffs`), and the drafter's playoff
-//!   weight.
+//!   weight. Where no slot takes everybody, as in baseball, the board goes by what each player is worth over the last
+//!   starter at his position (`scarcity`), since a season of a catcher and one of a first baseman are not the same.
 //! - **Fit** (`fit`): in a category league, what each player is worth to this roster.
 //! - **The room score**: value over replacement + punts + injury + congestion (`congestion`), one
 //!   currency, each term returned beside the score. It orders the pick cards and the "my team"
@@ -34,7 +37,7 @@ use engine::pyfloat;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sport::Sport;
+use sport::{PositionWeights, SeasonLine, Sport};
 
 use crate::boards::{
     blend, calendar_of, check_line, finite, games_by_week, games_from, named, phase_games, playoff_weight_of,
@@ -46,12 +49,13 @@ use crate::congestion::{self, active_slots};
 use crate::draft_lineup::{self, Drafted, Lineup, Who, ESPN_POSITIONS};
 use crate::fit::{build_fit_model, draftable_tier_size, FitModel, Need, Scores};
 use crate::playoffs::{playoff_schedule, playoff_window, Schedule};
-use crate::scoring::CATEGORY_VALUE_SCALE;
-use crate::stats::category_value;
+use crate::scarcity::{self, Levels, One};
+use crate::scoring::{check_positions, CATEGORY_VALUE_SCALE};
 use crate::valuation::{
-    check_categories, check_weights, value_pool, Category, Format, LeagueModel, ProjectedPlayer, StatLine, Valued,
-    Weights, DEFAULT_GAMES, DEFAULT_LEAGUE_SIZE, DEFAULT_ROSTER_SIZE,
+    category_index, check_categories, check_weights, is_one, one, value_pool, Category, Format, LeagueModel,
+    ProjectedPlayer, Ratio, StatLine, Valued, Weights, DEFAULT_GAMES, DEFAULT_LEAGUE_SIZE, DEFAULT_ROSTER_SIZE,
 };
+use crate::week::source::admits;
 use crate::{round, Refused};
 
 const BAD: &str = "DRAFT_BAD_REQUEST";
@@ -70,6 +74,8 @@ const AVAILABILITY_MIN_THRESHOLD: i64 = 3;
 const AVAILABILITY_GONE_SHARE: i64 = 4;
 /// How old the engine's state may be and still price a board (`live_projection.FRESH_DAYS`).
 pub const FRESH_DAYS: i64 = 2;
+/// What built the values of a sport whose own model says everybody's season.
+pub const MODEL_SEASONS: &str = "season-lines-1";
 /// The most seats a lineup may carry and the most teams a room may seat.
 const MAX_SEATS: i64 = 64;
 pub(crate) const MAX_TEAMS: i64 = 64;
@@ -109,6 +115,12 @@ pub struct CategoryIn {
     pub numerator: Option<String>,
     #[serde(default)]
     pub denominator: Option<String>,
+    /// What a rate is counted per: 27 for an ERA. Basketball's are all 1.
+    #[serde(default = "one")]
+    pub per: f64,
+    /// A second rate that is added to it: slugging, where the category is OPS. Basketball has none.
+    #[serde(default)]
+    pub plus: Option<Ratio>,
 }
 
 /// The league the room drafts for.
@@ -119,6 +131,9 @@ pub struct LeagueIn {
     /// A points league's own weights, in its order.
     #[serde(default)]
     pub weights: Weights,
+    /// What it pays a position in place of those, by the position's name. Basketball pays every position alike.
+    #[serde(default)]
+    pub position_weights: PositionWeights,
     /// ESPN's default points weights: every row's points per game, and the volume a category board
     /// seeds its cohort on.
     pub default_weights: Weights,
@@ -190,7 +205,7 @@ pub struct PersonIn {
     /// Where he plays now (`nba.player_profiles`).
     #[serde(default)]
     pub current_team: Option<String>,
-    /// His coarse position (G, F-C): what a cap falls back to.
+    /// His coarse position in basketball (G, F-C): what a cap falls back to.
     #[serde(default)]
     pub coarse: Option<String>,
     /// ESPN's market snapshot carries him.
@@ -210,7 +225,7 @@ pub struct PersonIn {
     /// ESPN's auction value on the same list as `rank`: what the recap prices a pick on.
     #[serde(default)]
     pub auction: Option<f64>,
-    /// His ESPN primary position (PG ... C).
+    /// His ESPN primary position (PG ... C, or his sport's own).
     #[serde(default)]
     pub primary: Option<String>,
     /// The lineup slots he can start in, by ESPN's names.
@@ -257,6 +272,9 @@ pub struct RoomIn {
 /// `POST /v1/draft/board`.
 #[derive(Clone, Debug, PartialEq, Deserialize, JsonSchema)]
 pub struct DraftRequest {
+    /// The sport the league plays; basketball when it isn't said.
+    #[serde(default)]
+    pub sport: Sport,
     pub season: String,
     /// The day an in-season board counts from (the backend's rule: after opening night, and not an
     /// imported room or one that started before it); None values the preseason.
@@ -266,7 +284,9 @@ pub struct DraftRequest {
     #[serde(default)]
     pub calendar: Vec<CalendarWeek>,
     pub league: LeagueIn,
-    /// The pool before this season's games, in the backend's order.
+    /// The pool before this season's games, in the backend's order. Basketball's only, like `season_rows`: any
+    /// other sport's players are priced here, and sending some is refused.
+    #[serde(default)]
     pub players: Vec<PriorIn>,
     #[serde(default)]
     pub season_rows: Vec<SeasonRowIn>,
@@ -297,14 +317,18 @@ pub struct LiveRow {
     pub parts: Value,
 }
 
-/// The live projection a board is priced on: the engine's state.
+/// The live projection a board is priced on: the engine's state, or another sport's.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct Live {
     pub as_of: NaiveDate,
     /// The coefficients that built it.
     #[serde(default)]
     pub version: Option<String>,
+    /// Basketball's players.
     pub rows: Vec<LiveRow>,
+    /// Another sport's (`sport::Source::seasons`).
+    #[serde(skip)]
+    pub seasons: Vec<SeasonLine>,
 }
 
 /// The engine's rows as a board counting from `first_day` reads them, or None when the state can't
@@ -345,7 +369,7 @@ pub fn live_from(state: &engine::contract::State, season: &str, first_day: Naive
         })
         .collect();
     let version = state.rows.values().map(|r| r.raw.version.as_str()).find(|v| !v.is_empty()).map(str::to_string);
-    Some(Live { as_of: state.as_of, version, rows })
+    Some(Live { as_of: state.as_of, version, rows, seasons: Vec::new() })
 }
 
 // ---- the answer --------------------------------------------------------------------------------
@@ -371,6 +395,11 @@ pub struct PlayerOut {
     /// Points per game under the league's weights, or the category index.
     pub value: f64,
     pub season_value: f64,
+    /// His season's value over that of the last starter the league has at his position, before anybody is drafted:
+    /// what the board is ordered by where no slot takes everybody. Left out in basketball, where it goes by
+    /// `season_value`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub over: Option<f64>,
     /// projection | baseline | season | live
     pub value_source: String,
     pub team: Option<String>,
@@ -389,6 +418,7 @@ pub struct PlayerOut {
     pub room_rank: Option<usize>,
     pub room_score: Option<f64>,
     pub injury_status: Option<String>,
+    /// Per game in basketball, and over his season in baseball.
     pub categories: Option<BTreeMap<String, Option<f64>>>,
     pub category_z: Option<Scores>,
     pub score: Option<f64>,
@@ -551,6 +581,20 @@ pub(crate) struct Pool {
     season_fpts: BTreeMap<i64, f64>,
     blended: usize,
     season_only: usize,
+    /// The slots each scores in as the kind of player he is, and the position he is listed at. Empty in basketball,
+    /// whose players are one kind, and of whom the request says both.
+    slots: BTreeMap<i64, Vec<String>>,
+    listed: BTreeMap<i64, String>,
+    /// What each is worth over the last starter at his position, where the board goes by it.
+    over: BTreeMap<i64, f64>,
+}
+
+impl Pool {
+    /// What a player is worth to somebody who drafts him, which is what a pick is judged by: his value, or how far it
+    /// is over his position's last starter.
+    pub(crate) fn worth(&self, v: &Valued) -> f64 {
+        self.over.get(&v.id).copied().unwrap_or(v.value)
+    }
 }
 
 pub(crate) fn bad(message: impl Into<String>) -> Refused {
@@ -568,6 +612,18 @@ pub(crate) fn format_of(league: &LeagueIn) -> Result<Format, Refused> {
 
 pub(crate) fn check(req: &DraftRequest, live: Option<&Live>) -> Result<(), Refused> {
     let league = &req.league;
+    if !req.sport.is_default() {
+        if !(req.players.is_empty() && req.season_rows.is_empty()) {
+            return Err(bad(format!("the players of {} are priced here: send none", req.sport.key())));
+        }
+        if live.is_none_or(|l| l.seasons.is_empty()) {
+            return Err(bad(format!("nobody's season is projected in {} to draft by", req.sport.key())));
+        }
+    }
+    check_positions(req.sport, &league.position_weights, BAD)?;
+    if league.position_weights.values().flat_map(BTreeMap::values).any(|w| !w.is_finite()) {
+        return Err(bad("a position's weight is not a number"));
+    }
     if league.categories.len() > MAX_CATEGORIES {
         return Err(bad(format!("{} categories is more than a board values", league.categories.len())));
     }
@@ -577,7 +633,7 @@ pub(crate) fn check(req: &DraftRequest, live: Option<&Live>) -> Result<(), Refus
     if league.weights.iter().chain(&league.default_weights).any(|(_, w)| !w.is_finite()) {
         return Err(bad("a points weight is not a number"));
     }
-    let rows = req.players.len() + req.season_rows.len() + live.map_or(0, |l| l.rows.len());
+    let rows = req.players.len() + req.season_rows.len() + live.map_or(0, |l| l.rows.len() + l.seasons.len());
     if rows > MAX_BOARD_PLAYERS * 3 || req.people.len() > MAX_BOARD_PLAYERS * 3 {
         return Err(bad(format!("{rows} rows is more than a board reads")));
     }
@@ -620,6 +676,65 @@ fn number(id: i64, what: &str, value: Option<f64>) -> Result<(), Refused> {
     }
 }
 
+/// The league's lineup, its bench included: its own, or its sport's usual one when it never synced.
+pub(crate) fn lineup_of(sport: Sport, own: &[(String, i64)]) -> Vec<(String, i64)> {
+    if !own.is_empty() {
+        return own.to_vec();
+    }
+    sport.usual_lineup().into_iter().map(|(id, count)| (sport.slots().name(id), count)).collect()
+}
+
+/// How many of a roster's spots go to each kind of player: as many as start, and the bench in the same share.
+fn spots(sport: Sport, lineup: &[(String, i64)], rounds: Option<i64>) -> Vec<i64> {
+    let slots = sport.slots();
+    let mut starting = vec![0; slots.kinds()];
+    for id in active_slots(lineup).iter().filter_map(|name| slots.starting(name)) {
+        starting[slots.player_kind(id)] += 1;
+    }
+    let all: i64 = starting.iter().sum();
+    let bench: i64 = lineup.iter().filter(|(name, _)| name == "BE").map(|(_, n)| (*n).max(0)).sum();
+    let rounds = rounds.filter(|n| *n != 0).unwrap_or(all + bench);
+    let share = |n: &i64| pyfloat::round_int((rounds * n) as f64 / all.max(1) as f64);
+    starting.iter().map(share).collect()
+}
+
+/// The slots a player scores in as a kind of player: the ones he has, or those his position fills.
+fn scores_at(sport: Sport, kind: usize, person: Option<&PersonIn>, position: &str, lineup: &[String]) -> Vec<String> {
+    let slots = sport.slots();
+    let his = |name: &str| slots.starting(name).is_some_and(|id| slots.player_kind(id) == kind);
+    match person.and_then(|p| p.slots.as_ref()).filter(|s| !s.is_empty()) {
+        Some(own) => own.iter().filter(|name| his(name)).cloned().collect(),
+        None => {
+            let names: BTreeSet<&String> = lineup.iter().filter(|name| admits(sport, name, position)).collect();
+            names.into_iter().filter(|name| his(name)).cloned().collect()
+        }
+    }
+}
+
+/// The level of every slot of the league, out of everybody's value, best first (`scarcity`).
+fn levels_of<'a>(starting: &[String], teams: i64, players: impl Iterator<Item = (f64, &'a [String], bool)>) -> Levels {
+    let seats = scarcity::seats(starting, teams);
+    let names: Vec<String> = seats.iter().map(|(name, _)| name.clone()).collect();
+    let one = |(value, his, open): (f64, &[String], bool)| One {
+        value,
+        slots: scarcity::bits(&names, |slot| his.iter().any(|s| s == slot)),
+        open,
+    };
+    let mut players: Vec<One> = players.map(one).collect();
+    players.sort_by(|a, b| descending(a.value, b.value));
+    Levels::of(&seats, &players)
+}
+
+/// The level a player of a sport's slots is measured against, and the slot it is of when that is a scarce one. Nobody
+/// can start one who fills none of them, so he is worth no more than anybody left over.
+fn level_of<'a>(levels: &'a Levels, sport: Sport, his: &[String], value: f64) -> (f64, Option<&'a str>) {
+    let slots = sport.slots();
+    let kind = |name: &str| slots.starting(name).map(|id| slots.player_kind(id));
+    let fills = scarcity::bits(&levels.slots, |slot| his.iter().any(|s| s == slot));
+    let whose = his.iter().find_map(|slot| kind(slot));
+    levels.of_his(fills, |slot| kind(slot) == whose).unwrap_or((value.max(levels.highest()), None))
+}
+
 /// The pool as the Draft lab builds it for this league, valued.
 pub(crate) fn build_pool(
     req: &DraftRequest,
@@ -629,8 +744,8 @@ pub(crate) fn build_pool(
     let league = &req.league;
     let format = format_of(league)?;
     let by_category = format != Format::Points;
-    check_weights(&league.weights).map_err(|e| bad(e.message))?;
-    check_weights(&league.default_weights).map_err(|e| bad(e.message))?;
+    check_weights(req.sport, &league.weights).map_err(|e| bad(e.message))?;
+    check_weights(req.sport, &league.default_weights).map_err(|e| bad(e.message))?;
     let categories: Vec<Category> = league
         .categories
         .iter()
@@ -639,10 +754,14 @@ pub(crate) fn build_pool(
             higher_is_better: c.higher_is_better,
             numerator: c.numerator.clone(),
             denominator: c.denominator.clone(),
-            ..Category::count("", true)
+            per: c.per,
+            plus: c.plus.clone(),
         })
         .collect();
-    check_categories(&categories).map_err(|e| bad(e.message))?;
+    check_categories(req.sport, &categories).map_err(|e| bad(e.message))?;
+    if req.sport.is_default() && categories.iter().any(|c| c.plus.is_some() || !is_one(&c.per)) {
+        return Err(bad("a basketball rate is makes over attempts"));
+    }
     // one column per key: a key sent twice would be summed twice and kept once
     let mut keys: BTreeSet<&str> = BTreeSet::new();
     if let Some(twice) = categories.iter().find(|c| !keys.insert(c.key.as_str())) {
@@ -767,8 +886,12 @@ pub(crate) fn build_pool(
             }
         }
     }
-    let live_ids: BTreeSet<i64> = week_games.keys().copied().collect();
-    if order.len() > MAX_BOARD_PLAYERS {
+    let seasons: &[SeasonLine] = live.filter(|_| !req.sport.is_default()).map_or(&[], |l| &l.seasons);
+    let live_ids: BTreeSet<i64> = week_games.keys().copied().chain(seasons.iter().map(|s| s.player_id)).collect();
+    if let Some(live) = live.filter(|_| !seasons.is_empty()) {
+        live_meta = Some((live.as_of, live.version.clone()));
+    }
+    if order.len() > MAX_BOARD_PLAYERS || seasons.len() > MAX_BOARD_PLAYERS {
         return Err(bad(format!("{} players is more than a board reads", order.len())));
     }
 
@@ -797,13 +920,17 @@ pub(crate) fn build_pool(
     let schedule = (!weeks.is_empty() && !window.weeks.is_empty() && !roto).then(|| playoff_schedule(&window, &weeks));
     let (split, counted_weeks) = team_weeks(&weeks, &playoff_weeks);
     let playoff_weight = playoff_weight_of(league.playoff_weight);
+    let lineup = lineup_of(req.sport, &league.roster_slots);
     let model = LeagueModel {
+        sport: req.sport,
         format,
         categories: if by_category { categories } else { Vec::new() },
         // a category board reads weights only to seed its cohort, on ESPN's defaults
         point_weights: if by_category { house.clone() } else { league.weights.clone() },
+        position_weights: if by_category { PositionWeights::new() } else { league.position_weights.clone() },
         league_size: league.league_size.filter(|n| *n != 0).unwrap_or(DEFAULT_LEAGUE_SIZE),
         roster_size: league.rounds.filter(|n| *n != 0).unwrap_or(DEFAULT_ROSTER_SIZE),
+        spots: spots(req.sport, &lineup, league.rounds),
         counted_weeks,
         team_weeks: split,
         playoff_weight,
@@ -811,7 +938,7 @@ pub(crate) fn build_pool(
         fill_missed: !week_games.is_empty(),
     };
 
-    let players: Vec<ProjectedPlayer> = order
+    let mut players: Vec<ProjectedPlayer> = order
         .iter()
         .map(|id| {
             let row = &pool[id];
@@ -831,7 +958,9 @@ pub(crate) fn build_pool(
             let (dd, td) = rates.get(id).map_or((None, None), |(d, t)| (Some(*d), Some(*t)));
             ProjectedPlayer {
                 id: *id,
-                line: row.line,
+                kind: 0,
+                position: None,
+                line: row.line.clone(),
                 fpts_avg: row.fpts_avg,
                 games,
                 team,
@@ -841,9 +970,58 @@ pub(crate) fn build_pool(
             }
         })
         .collect();
-    let entries = value_pool(&players, &model);
+    let mut listed: BTreeMap<i64, String> = BTreeMap::new();
+    for s in seasons {
+        let id = s.player_id;
+        let position = people.get(&id).and_then(|p| named(&p.primary)).unwrap_or_else(|| s.position.clone());
+        let line = StatLine(s.line.clone());
+        let team = current_team(id).or_else(|| s.team.clone());
+        players.push(ProjectedPlayer {
+            id,
+            kind: s.kind,
+            position: Some(position.clone()),
+            fpts_avg: round(points_of(&line, house), 1),
+            line,
+            games: Some(s.games),
+            team,
+            dd_rate: None,
+            td_rate: None,
+            phase_games: None,
+        });
+        listed.insert(id, position);
+    }
+    let mut entries = value_pool(&players, &model);
     if let Some(v) = entries.iter().find(|v| !finite(v)) {
         return Err(bad(format!("player {}'s value is not a number (lines or weights too large)", v.id)));
+    }
+
+    // another sport's players, each as the kind he is worth the most as, in the order of what he is worth over the last
+    // starter at his position
+    let (mut slots, mut over) = (BTreeMap::new(), BTreeMap::new());
+    if !seasons.is_empty() {
+        let as_kind: BTreeMap<(i64, usize), &ProjectedPlayer> = players.iter().map(|p| ((p.id, p.kind), p)).collect();
+        let starting = active_slots(&lineup);
+        for v in &entries {
+            let p = as_kind[&(v.id, v.kind)];
+            let row =
+                Row { id: v.id, line: p.line.clone(), fpts_avg: p.fpts_avg, team: p.team.clone(), source: "live" };
+            pool.insert(v.id, row);
+            let person = people.get(&v.id).copied();
+            slots.insert(v.id, scores_at(req.sport, v.kind, person, &listed[&v.id], &starting));
+        }
+        if req.sport.anyones_slot().is_none() {
+            let everybody = entries.iter().map(|v| (v.season_value, slots[&v.id].as_slice(), true));
+            let levels = levels_of(&starting, model.league_size, everybody);
+            for v in &entries {
+                let (level, _) = level_of(&levels, req.sport, &slots[&v.id], v.season_value);
+                over.insert(v.id, round(v.season_value - level, VALUE_DECIMALS));
+            }
+            entries.sort_by(|a, b| {
+                let worth = |v: &Valued| (over[&v.id], v.season_value);
+                let ((a_over, a_season), (b_over, b_season)) = (worth(a), worth(b));
+                descending(a_over, b_over).then(descending(a_season, b_season)).then(a.id.cmp(&b.id))
+            });
+        }
     }
     Ok(Pool {
         rows: pool,
@@ -858,6 +1036,9 @@ pub(crate) fn build_pool(
         season_fpts,
         blended,
         season_only,
+        slots,
+        listed,
+        over,
     })
 }
 
@@ -866,6 +1047,8 @@ pub(crate) fn build_pool(
 /// One valued player as the room scores him.
 struct Candidate<'a> {
     id: i64,
+    /// Which kind of player he is valued as (`Slots::player_kind`).
+    kind: usize,
     value: f64,
     team: Option<String>,
     market_rank: Option<i64>,
@@ -887,6 +1070,8 @@ struct Candidate<'a> {
     /// His value in this room: the punted categories left out.
     room_per_game: f64,
     room_value: f64,
+    /// What a game of his that sits on the bench loses.
+    a_game: f64,
 }
 
 impl Candidate<'_> {
@@ -902,7 +1087,7 @@ impl Candidate<'_> {
     fn in_lineup(&self) -> congestion::Player {
         congestion::Player {
             id: self.id,
-            value: pyfloat::max(self.room_per_game, 0.0),
+            value: pyfloat::max(self.a_game, 0.0),
             team: self.team.clone(),
             slots: self.slots.map(|s| s.iter().cloned().collect()),
             position: self.position.map(str::to_string),
@@ -918,7 +1103,7 @@ struct Terms<'a, 'c> {
     bar: f64,
     room_bar: f64,
     /// The short position `bar` came from; None for the league's last starter.
-    bar_position: Option<&'static str>,
+    bar_position: Option<&'c str>,
     vorp: f64,
     punts: f64,
     injury: f64,
@@ -1004,6 +1189,23 @@ fn bar_for(c: &Candidate, overall: f64, short: &[(&'static str, f64)]) -> (f64, 
         }
     }
     (bar, position)
+}
+
+/// What the candidates are measured against.
+enum Bars {
+    /// The league's last starter, and lower ones at the positions that are short of their own: basketball's.
+    Line { overall: f64, short: Vec<(&'static str, f64)> },
+    /// The last starter at each slot, in a sport with no slot that takes everybody.
+    Slots { sport: Sport, levels: Levels },
+}
+
+impl Bars {
+    fn of_his(&self, c: &Candidate, value: f64) -> (f64, Option<&str>) {
+        match self {
+            Bars::Line { overall, short } => bar_for(c, *overall, short),
+            Bars::Slots { sport, levels } => level_of(levels, *sport, c.slots.unwrap_or_default(), value),
+        }
+    }
 }
 
 /// Python's `repr` of a number the board rounded: `12.0`, `-0.5`.
@@ -1333,8 +1535,14 @@ pub fn board(req: &DraftRequest, live: Option<&Live>) -> Result<DraftAnswer, Ref
     let mine: BTreeSet<i64> = room.mine.iter().copied().collect();
     let removed: BTreeSet<i64> = room.picked.iter().copied().chain(mine.iter().copied()).collect();
     let person = |id: i64| people.get(&id).copied();
-    let slots_of = |id: i64| person(id).and_then(|p| p.slots.as_deref()).filter(|s| !s.is_empty());
-    let primary_of = |id: i64| person(id).and_then(|p| p.primary.as_deref()).filter(|p| !p.is_empty());
+    let slots_of = |id: i64| {
+        let his = pool.slots.get(&id).map(Vec::as_slice).or_else(|| person(id).and_then(|p| p.slots.as_deref()));
+        his.filter(|s| !s.is_empty())
+    };
+    let primary_of = |id: i64| {
+        let listed = person(id).and_then(|p| p.primary.as_deref()).filter(|p| !p.is_empty());
+        listed.or_else(|| pool.listed.get(&id).map(String::as_str))
+    };
     let market_injury = |id: i64| person(id).filter(|p| p.in_market).and_then(|p| p.injury.as_deref());
     // his injury flag: today's report in season, the market snapshot's before
     let injury_of = |id: i64| match &req.live_injury {
@@ -1365,7 +1573,7 @@ pub fn board(req: &DraftRequest, live: Option<&Live>) -> Result<DraftAnswer, Ref
     // what this roster is short of and what it has conceded: None in a points league, which has no
     // per-category scores to weigh
     let fit: Option<FitModel> = by_category.then(|| {
-        let ranked: Vec<(i64, Option<&Scores>)> = pool.entries.iter().map(|v| (v.id, v.z.as_ref())).collect();
+        let ranked: Vec<(i64, Option<&Scores>)> = pool.entries.iter().map(|v| (v.id, v.for_a_team())).collect();
         let categories: Vec<(String, String)> = league
             .categories
             .iter()
@@ -1388,14 +1596,19 @@ pub fn board(req: &DraftRequest, live: Option<&Live>) -> Result<DraftAnswer, Ref
     let fit_values: Vec<Option<f64>> = pool
         .entries
         .iter()
-        .map(|v| fit.as_ref().map(|f| category_value(f.fit_z(v.z_sum.unwrap_or(0.0), v.z.as_ref()))))
+        .map(|v| fit.as_ref().map(|f| category_index(req.sport, f.fit_z(v.z_sum.unwrap_or(0.0), v.z.as_ref()))))
         .collect();
-    // by fit among the players still available; ties keep the balanced order
+    // by fit among the players still available, over his position's last starter where the board goes by
+    // that; ties keep the balanced order
+    let past = |i: usize| {
+        let v = &pool.entries[i];
+        pool.over.get(&v.id).map_or(0.0, |over| (over - v.season_value) / DEFAULT_GAMES)
+    };
     let mut by_fit: Vec<(usize, f64)> = fit_values
         .iter()
         .enumerate()
         .filter(|(i, _)| !removed.contains(&pool.entries[*i].id))
-        .filter_map(|(i, v)| v.map(|v| (i, v)))
+        .filter_map(|(i, v)| v.map(|v| (i, v + past(i))))
         .collect();
     by_fit.sort_by(|a, b| descending(a.1, b.1));
     let fit_rank: BTreeMap<usize, usize> = by_fit.iter().enumerate().map(|(place, (i, _))| (*i, place + 1)).collect();
@@ -1413,13 +1626,20 @@ pub fn board(req: &DraftRequest, live: Option<&Live>) -> Result<DraftAnswer, Ref
             let (room_per_game, room_value) = match (&v.z, v.z_sum) {
                 (Some(z), Some(z_sum)) if !punts.is_empty() => {
                     let kept = z_sum - pyfloat::sum(punts.iter().map(|key| z.get(key).copied().unwrap_or(0.0)));
-                    let per_game = category_value(kept);
+                    let per_game = category_index(req.sport, kept);
                     (per_game, round(per_game * DEFAULT_GAMES, VALUE_DECIMALS))
                 }
                 _ => (v.value, v.season_value),
             };
+            // a basketball value is a game's; any other sport's is told of a season
+            let a_game = match req.sport {
+                Sport::Nba => room_per_game,
+                _ if v.games > 0.0 => room_value / v.games,
+                _ => 0.0,
+            };
             Candidate {
                 id: v.id,
+                kind: v.kind,
                 value: v.value,
                 team: shown_team(v.id, row.team.as_ref()),
                 market_rank: person(v.id).and_then(|p| p.rank),
@@ -1440,6 +1660,7 @@ pub fn board(req: &DraftRequest, live: Option<&Live>) -> Result<DraftAnswer, Ref
                 live,
                 room_per_game,
                 room_value,
+                a_game,
             }
         })
         .collect();
@@ -1448,28 +1669,36 @@ pub fn board(req: &DraftRequest, live: Option<&Live>) -> Result<DraftAnswer, Ref
     // scores: a benched night after the fantasy season ends costs nothing
     let last_scored = pool.schedule.as_ref().and_then(|s| s.window.weeks.iter().max().copied());
     let scored: Vec<&Week> = pool.weeks.iter().filter(|w| last_scored.is_none_or(|last| w.number <= last)).collect();
+    let daily = |c: &Candidate| req.sport.plays_daily(c.kind);
     let roster: Vec<congestion::Player> =
-        candidates.iter().filter(|c| mine.contains(&c.id)).map(Candidate::in_lineup).collect();
-    let lineup = congestion::build(Sport::Nba, &roster, &league.roster_slots, &scored, scored.len() as i64);
+        candidates.iter().filter(|c| mine.contains(&c.id) && daily(c)).map(Candidate::in_lineup).collect();
+    let lineup = congestion::build(req.sport, &roster, &league.roster_slots, &scored, scored.len() as i64);
 
     // every player this roster could still draft, scored for this room
     let league_size = league.league_size.unwrap_or(0);
     let open: Vec<&Candidate> = candidates.iter().filter(|c| c.available && !c.blocked).collect();
     let seats = active_slots(&league.roster_slots);
     let lineup_known = !league.roster_slots.is_empty();
-    let (overall, short) =
-        replacement_levels(&candidates, &open, &seats, lineup_known, league_size, |c| c.season_value);
-    // in the room's own values when it punts: the level moves with a punt as surely as he does
-    let (room_overall, room_short) = if punts.is_empty() {
-        (overall, short.clone())
-    } else {
-        replacement_levels(&candidates, &open, &seats, lineup_known, league_size, |c| c.room_value)
+    let bars_by = |key: fn(&Candidate) -> f64| match req.sport.anyones_slot() {
+        Some(_) => {
+            let (overall, short) = replacement_levels(&candidates, &open, &seats, lineup_known, league_size, key);
+            Bars::Line { overall, short }
+        }
+        None => {
+            let starting = active_slots(&lineup_of(req.sport, &league.roster_slots));
+            let teams = league.league_size.filter(|n| *n != 0).unwrap_or(DEFAULT_LEAGUE_SIZE);
+            let all = candidates.iter().map(|c| (key(c), c.slots.unwrap_or_default(), c.available));
+            Bars::Slots { sport: req.sport, levels: levels_of(&starting, teams, all) }
+        }
     };
+    let bars = bars_by(|c| c.season_value);
+    // in the room's own values when it punts: the level moves with a punt as surely as he does
+    let room_bars = (!punts.is_empty()).then(|| bars_by(|c| c.room_value));
     let mut terms: Vec<Terms> = open
         .iter()
         .map(|c| {
-            let (bar, bar_position) = bar_for(c, overall, &short);
-            let (room_bar, _) = bar_for(c, room_overall, &room_short);
+            let (bar, bar_position) = bars.of_his(c, c.season_value);
+            let (room_bar, _) = room_bars.as_ref().unwrap_or(&bars).of_his(c, c.room_value);
             let vorp = round(c.season_value - bar, VALUE_DECIMALS);
             let punted = if punts.is_empty() { 0.0 } else { round((c.room_value - room_bar) - vorp, VALUE_DECIMALS) };
             // injury is priced once: the flat discount is for a player whose games nothing projects
@@ -1486,7 +1715,7 @@ pub fn board(req: &DraftRequest, live: Option<&Live>) -> Result<DraftAnswer, Ref
             };
             let category_fit =
                 c.fit_value.map_or(0.0, |fit| round((fit - c.room_per_game) * DEFAULT_GAMES, VALUE_DECIMALS));
-            let pen = lineup.penalty(&c.in_lineup());
+            let pen = if daily(c) { lineup.penalty(&c.in_lineup()) } else { congestion::Penalty::takes_turns() };
             Terms {
                 c,
                 bar,
@@ -1549,6 +1778,7 @@ pub fn board(req: &DraftRequest, live: Option<&Live>) -> Result<DraftAnswer, Ref
                 available: c.available,
                 value: v.value,
                 season_value: v.season_value,
+                over: pool.over.get(&v.id).copied(),
                 value_source: row.source.to_string(),
                 playoff: playoff_of(c.team.as_ref()),
                 team: c.team.clone(),
@@ -1622,7 +1852,7 @@ pub fn board(req: &DraftRequest, live: Option<&Live>) -> Result<DraftAnswer, Ref
         }))
         .collect();
     Ok(DraftAnswer {
-        lineup: draft_lineup::lineup(&league.roster_slots, &league.position_limits, &drafted),
+        lineup: draft_lineup::lineup(req.sport, &league.roster_slots, &league.position_limits, &drafted),
         market_only,
         recommendations,
         rank_source: rank_source.to_string(),
@@ -1650,7 +1880,11 @@ pub fn board(req: &DraftRequest, live: Option<&Live>) -> Result<DraftAnswer, Ref
         playoff_weight: pool.playoff_weight,
         in_season: req.first_day.map(|games_from| InSeasonOut {
             games_from,
-            model: if pool.live_meta.is_some() { MODEL_LIVE } else { MODEL_IN_SEASON },
+            model: match &pool.live_meta {
+                Some(_) if !req.sport.is_default() => MODEL_SEASONS,
+                Some(_) => MODEL_LIVE,
+                None => MODEL_IN_SEASON,
+            },
             live_as_of: pool.live_meta.as_ref().map(|(as_of, _)| *as_of),
             live_version: pool.live_meta.as_ref().and_then(|(_, version)| version.clone()),
             live: pool.live.len(),

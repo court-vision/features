@@ -734,6 +734,12 @@ It is nearer the mark, not better at the order: among hitters, starters or relie
 and over everybody ESPN's does better (a rank correlation of 0.53 against 0.48). Relievers come out too low because the
 fit doesn't know who will close.
 
+So **a draft goes by the middle of the two** (`model::season`, `Source::seasons`): every stat and the games of the rest of his
+season, half ESPN's word and half ours. Before 2019, 2021, 2022 and 2023, for the 1,572 worth drafting, ESPN's points were 102
+off, ours 97 and the middle 93, the nearest or as near for hitters, starters and relievers alike, and its order is as good as
+ESPN's. A player nobody has signed is given the longest schedule there is, so that he is on a board while he waits for a team.
+One who hits and pitches has a season of each, and hits only on the days he doesn't start.
+
 Two things flatter it. ESPN's is the projection it made before the season, the only one it still has, and in season it has
 a newer one, which is served too. And the last column knows the starters of the first three days, all of whom did start. So
 fit it again once a season of ESPN's daily word is stored.
@@ -1052,6 +1058,21 @@ then scores the room:
   on, and gone from three picks before it, or a quarter of its number: set on a ten-team ESPN draft held
   on 2026-12-31.
 
+**Another sport's draft** (`sport`) asks the same of its own model. Nothing is sent of its players but ESPN's market facts:
+their seasons come from `sport::Source::seasons`, and a sport that has none is refused. What is different in baseball:
+
+- **Hitters and pitchers are valued apart** (`valuation.rs`, `value_kinds`): each kind has its own categories and its own
+  cohort, as many of a league's roster spots as it has of the starting slots. One who is both is measured among the kind that
+  makes him worth more, with what he does as the other on top. A pitcher either starts or saves games, and three rankings swing
+  from a cohort of the one to a cohort of the other (setup men came out as first-round picks), so theirs is everybody who was
+  in it over forty rankings, as often as he was.
+- **Every slot has a level of its own** (`scarcity.rs`): no slot takes everybody, and the eleventh catcher is worth far less
+  than the eleventh first baseman, who can still be somebody's UTIL. The players are seated in all the league's lineups at
+  once, best first, and a slot's level is the best one left over who could play there, himself or by moving others over.
+  A player counts over the lowest level among his slots (`over`), and the big board is in that order.
+- **A pitcher has no congestion**: he takes his turn. A hitter plays every day, so one more than the lineup takes costs his.
+- **A season is told as its totals** in a category league, and the index behind `value` may go below zero.
+
 In season (`first_day`) the route reads the live projection off the engine's state in process
 (`draft::live_from`): its rows when the state is this season's and no more than two days older than
 the board's day, else the board stands on the blend, as it always did on a morning with no projection.
@@ -1059,7 +1080,7 @@ Before opening night the request carries every fact and the route answers with t
 
 | Route | Body | Answer |
 |---|---|---|
-| `POST /v1/draft/board` | `{season, first_day, calendar: [{number, start, days: [[teams]]}], league: {format, weights, default_weights, categories, league_size, rounds, roster_slots, position_limits, provider, matchup_periods, playoff_weight}, players: [{player_id, line, source, projected_gp, fpts_avg, dd_rate, td_rate, team}], season_rows: [{player_id, gp, line, fpts_avg, team}], people: [{player_id, current_team, coarse, in_market, rank, adp, primary, slots, injury}], live_injury, room: {my_slot, punts, rank_source, has_market, front, my_next_pick, picked, mine, seats}}` | `players` in big-board order (`cv_rank`, `available`, `value`, `season_value`, `value_source`, `team`, `season_games`, `playoff`, `fit_value`, `fit_rank`, `availability`, `cap_blocked`, `room_rank`, `room_score`, `injury_status`, the category fields, `live_parts`), `market_only` (ranked players nothing values), `recommendations` (the cards: every term and its sentence, the reason without his name), `fit`, `congestion`, `playoffs`, `in_season`, `counts`; `engine` (null unless its rows priced the board) |
+| `POST /v1/draft/board` | `{sport, season, first_day, calendar: [{number, start, days: [[teams]]}], league: {format, weights, position_weights, default_weights, categories, league_size, rounds, roster_slots, position_limits, provider, matchup_periods, playoff_weight}, players: [{player_id, line, source, projected_gp, fpts_avg, dd_rate, td_rate, team}], season_rows: [{player_id, gp, line, fpts_avg, team}], people: [{player_id, current_team, coarse, in_market, rank, adp, primary, slots, injury}], live_injury, room: {my_slot, punts, rank_source, has_market, front, my_next_pick, picked, mine, seats}}` | `players` in big-board order (`cv_rank`, `available`, `value`, `season_value`, `over` (not in basketball), `value_source`, `team`, `season_games`, `playoff`, `fit_value`, `fit_rank`, `availability`, `cap_blocked`, `room_rank`, `room_score`, `injury_status`, the category fields, `live_parts`), `market_only` (ranked players nothing values), `recommendations` (the cards: every term and its sentence, the reason without his name), `fit`, `congestion`, `playoffs`, `in_season`, `counts`; `engine` (null unless its rows priced the board) |
 
 The backend keeps the reads, names and ESPN ids, ESPN's ranks and the stored boards' moves, the
 reason beside a rank (read from `live_parts`) and the order of the rows. A request it never sends is
@@ -1074,7 +1095,7 @@ board and in the room, every number the same, every card's sentences word for wo
 each fixture is the one the backend's own `request_of` built. `optimizer/tests/draft.rs` runs the
 route against a morning the engine built. **The rules by hand** (`fantasy/tests/draft_rules.rs`): a
 room of six players small enough to work with a pencil, for what the fixtures pin without
-explaining: the league's formula over a line and his games, the replacement level (the first player
+explaining (`baseball_draft.rs` is baseball's): the league's formula over a line and his games, the replacement level (the first player
 past the league's starters, which doesn't fall as they are drafted), the caps (ESPN's primary
 position when the whole roster has one, coarse groups otherwise), the bands at my next pick (in season
 only here: the fixtures' Python read ADP then too), what a pick card adds up to, the injury discount
@@ -1113,12 +1134,15 @@ a recap, a mock and their room can never disagree about what a player is worth.
   backend's rule, sent as `grade_basis`), and projects where the drafted rosters would finish: each
   seat's z-sum by category ranked into roto points with the head-to-head line they imply, or season
   value in a points league. Ties share the average of the positions they occupy. A pick nothing
-  values is carried unscored, never dropped or charged as a loss.
+  values is carried unscored, never dropped or charged as a loss. Where the board goes by `over`, so
+  does a pick's `value`.
 - **The mock seats** (the backend's `draft_mock_service.simulate`). The backend sends the turns to play
   (it owns the draft's geometry: whose pick each number is, which are spent, where my next turn is),
   what each seat holds, the caps, and the queue: the market's (`candidates`, by ADP else ESPN's rank,
   in season by ESPN's rank that morning), or with no market snapshot the room's board facts, which the
   port ranks itself. Each seat takes one of the top five names its caps allow, by one draw per pick.
+  In a sport where no slot takes everybody it passes over whom its lineup (`roster_slots`) and bench
+  have no spot for, while there is anybody else: a baseball team would end without a catcher.
   **The draw is the Python's own**: the first `random()` of CPython's Mersenne Twister seeded with the
   64-bit BLAKE2b digest of `"court-vision/draft-mock/v1:{session}:{pick}"`, the reach weights summed as
   Python sums them. So advancing turn by turn makes the draft one call makes, and a mock drafted before
@@ -1128,7 +1152,7 @@ a recap, a mock and their room can never disagree about what a player is worth.
 | Route | Body | Answer |
 |---|---|---|
 | `POST /v1/draft/recap` | `{board: <the board's request, people[].auction added>, picks: [{overall_pick, slot, by_me, player_id, espn_team_id, bid}], draft_type, grade_basis: cv \| espn}` | `picks` in pick order (`team`, `value`, `cv_rank`, `market_rank`, `adp`, `surplus_cv`, `surplus_market`, `value_over_slot`, `market_value`, `surplus_espn`, `market_value_over_slot`, `market_value_over_bid`), `seats` (totals, `grade`, `position`, best and worst pick), `standings`, `graded_by`, `unscored`, `unattributed`, `live_as_of`; `engine` |
-| `POST /v1/draft/mock` | `{session_id, turns: [{overall_pick, seat}], seats: {seat: [player ids]}, position_limits, drafted, people: [{player_id, primary, coarse}], candidates: [{player_id, order_key}] \| null, board: <the board's request, sent with no candidates>}` | `picks: [{overall_pick, player_id}]`, `stopped: {at, reason: cap_blocked \| pool_exhausted, seat}` (null when every turn was played), `by_value`, `live_as_of`; `engine` |
+| `POST /v1/draft/mock` | `{sport, session_id, turns: [{overall_pick, seat}], seats: {seat: [player ids]}, position_limits, roster_slots, drafted, people: [{player_id, primary, coarse, slots}], candidates: [{player_id, order_key}] \| null, board: <the board's request, sent with no candidates>}` | `picks: [{overall_pick, player_id}]`, `stopped: {at, reason: cap_blocked \| pool_exhausted, seat}` (null when every turn was played), `by_value`, `live_as_of`; `engine` |
 
 The backend keeps the reads, the names, the picks' own columns, the rule about whose board grades a
 room, the draft's geometry and the writes: a mock's picks are decided outside any transaction and

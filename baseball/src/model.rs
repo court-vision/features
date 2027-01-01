@@ -26,6 +26,8 @@ pub struct Espn {
     /// Each stat per game, by `Job`, where all his games are of that job.
     per_game: [Option<Line>; 3],
     games: [f64; 3],
+    /// All of it: what he does in the rest of the season.
+    season: Line,
 }
 
 impl Espn {
@@ -64,7 +66,7 @@ impl Espn {
                 (job.kind() == kind && one_job(job) && games[job as usize] >= SOME_GAMES)
                     .then(|| over(games[job as usize]))
             });
-            Espn { per_chance, unsaid: league.map(|all| all <= 0.0), per_game, games }
+            Espn { per_chance, unsaid: league.map(|all| all <= 0.0), per_game, games, season: *line }
         };
         let per_chance = league.map(|all| all / league[chances].max(1.0));
         (lines.iter().map(|(id, line)| (*id, of(line))).collect(), per_chance)
@@ -73,6 +75,11 @@ impl Espn {
     /// The games it expects of him, in a job.
     pub fn games(&self, job: Job) -> f64 {
         self.games[job as usize]
+    }
+
+    /// A stat over the rest of the season.
+    pub fn season(&self, i: usize) -> Option<f64> {
+        (!self.unsaid[i]).then(|| self.season[i])
     }
 
     /// A stat per chance.
@@ -106,6 +113,21 @@ fn blended(b: &Blend, young: bool, said: Option<[f64; 2]>, sum: f64, of: f64) ->
         None => (&b.alone, b.alone.at),
     };
     ((start.hold * from + sum) / (start.hold + of).max(1e-9)).max(0.0)
+}
+
+/// The rest of his season, what he records in it and its games: halfway between ESPN's word and what the games he is
+/// expected to play (`games`, by job in the order of `lines`) come to.
+///
+/// Held against 2019 and 2021 to 2023 from before opening day, for the 1,572 worth drafting: ESPN's points were 102
+/// off, ours 97 and the middle of the two 93, and it was the closest for hitters, starters and relievers alike. ESPN has
+/// everybody play too much, and we don't know who will close.
+pub fn season(lines: &[(Job, Line)], games: [f64; 2], espn: Option<&Espn>) -> (Line, f64) {
+    let halfway = |ours: f64, espns: Option<f64>| espns.map_or(ours, |espns| (ours + espns) / 2.0);
+    let line = std::array::from_fn(|i| {
+        let ours = lines.iter().zip(games).map(|((_, line), n)| line[i] * n).sum();
+        halfway(ours, espn.and_then(|e| e.season(i)))
+    });
+    (line, halfway(games.iter().sum(), espn.map(|e| e.games.iter().sum())))
 }
 
 /// His line for a game of a job. `level` is what the league does per chance now, and `young` whether the season is.

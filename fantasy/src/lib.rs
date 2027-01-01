@@ -63,6 +63,7 @@ pub mod projection;
 pub mod recap;
 pub mod request;
 pub mod roster_rules;
+pub mod scarcity;
 pub mod scoring;
 pub mod seat;
 pub mod stats;

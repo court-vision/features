@@ -26,11 +26,11 @@ pub mod worth;
 use std::collections::HashMap;
 
 use chrono::NaiveDate;
-use sport::{ByKind, Night, NightLine, Pricer, Projected, Scoring, Source, StatLine};
+use sport::{ByKind, Night, NightLine, Pricer, Projected, Scoring, SeasonLine, Source, StatLine};
 
 use service::State;
 use state::{Player, Work};
-use stats::Kind;
+use stats::{Kind, GS};
 use worth::{stat_line, Weights};
 
 /// A pitcher less likely than this to be in a game isn't in it for anybody: a starter two days after his last
@@ -110,6 +110,38 @@ impl Source for Baseball<'_> {
         let work = self.state.built.players.get(&player_id)?.work[kind as usize].as_ref()?;
         let (line, chance) = on(kind, work, day)?;
         Some(NightLine { line: stat_line(kind, &line), chance })
+    }
+
+    fn seasons(&self) -> Vec<SeasonLine> {
+        let built = &self.state.built;
+        let mut all: Vec<(&i64, &Player)> = built.players.iter().chain(&built.unsigned).collect();
+        // in one order whatever the maps', so that the same build always gives the same board
+        all.sort_unstable_by_key(|(id, _)| **id);
+        let games = |p: &Player| built.games.get(&p.team).or(built.games.values().max()).copied().unwrap_or(0);
+        let of = |(id, p): (&i64, &Player)| {
+            let starts = p.work[Kind::Pitcher as usize].as_ref().map_or(0.0, |work| work.season.0[GS]);
+            let season = |(kind, work): (Kind, &Work)| {
+                let (line, n) = &work.season;
+                if *n <= 0.0 {
+                    return None;
+                }
+                // he can hit or start for a lineup on a day, not both
+                let free = match kind {
+                    Kind::Hitter => 1.0 - (starts / games(p).max(1) as f64).min(1.0),
+                    Kind::Pitcher => 1.0,
+                };
+                Some(SeasonLine {
+                    player_id: *id,
+                    kind: kind as usize,
+                    position: p.position.clone(),
+                    team: Some(p.team.clone()).filter(|team| !team.is_empty()),
+                    line: stat_line(kind, &line.map(|sum| sum / n)),
+                    games: n * free,
+                })
+            };
+            works(p).filter_map(season).collect::<Vec<_>>()
+        };
+        all.into_iter().flat_map(of).collect()
     }
 
     fn knows(&self, player_id: i64, day: NaiveDate) -> bool {

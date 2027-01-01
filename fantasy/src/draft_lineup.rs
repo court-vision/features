@@ -17,22 +17,27 @@ use crate::week::source::admits;
 /// The five ESPN positions a player can be primary at.
 pub(crate) const ESPN_POSITIONS: [&str; 5] = ["PG", "SG", "SF", "PF", "C"];
 
-/// ESPN's lineup slots in the order they are shown: the most specific first, the bench last. IR is
+/// A sport's lineup slots in the order they are shown: the most specific first, the bench last. IR is
 /// filled from the roster, never from the draft.
-const SLOT_ORDER: [&str; 13] = ["PG", "SG", "SF", "PF", "C", "G", "F", "SG/SF", "G/F", "PF/C", "F/C", "UT", "BE"];
-const BENCH: &str = "BE";
-const ANYONE: &str = "UT";
+fn in_order(sport: Sport) -> Vec<String> {
+    let slots = sport.slots();
+    slots.order().iter().filter(|id| **id != slots.ir()).map(|id| slots.name(*id)).collect()
+}
+
+/// The slot anyone can start in, in a sport that has one.
+fn anyones(sport: Sport) -> Option<String> {
+    sport.anyones_slot().map(|id| sport.slots().name(id))
+}
 
 /// The providers' other names for a slot.
-fn canonical(slot: &str) -> String {
-    let name = slot.trim();
+fn canonical(sport: Sport, slot: &str) -> String {
+    let (slots, name) = (sport.slots(), slot.trim());
     match name.to_uppercase().as_str() {
-        "UTIL" => ANYONE,
-        "BN" | "BENCH" => BENCH,
-        "IL" | "IL+" => "IR",
-        _ => name,
+        "UTIL" => anyones(sport).unwrap_or_else(|| name.to_string()),
+        "BN" | "BENCH" => slots.name(slots.bench()),
+        "IL" | "IL+" => slots.name(slots.ir()),
+        _ => name.to_string(),
     }
-    .to_string()
 }
 
 /// One of my drafted players.
@@ -99,11 +104,11 @@ pub struct Lineup {
 
 /// Whether he can start in a slot: by his own slots when they are known, else by his primary
 /// position, else only where anyone can.
-fn starts_at(player: &Drafted, slot: &str) -> bool {
+fn starts_at(sport: Sport, player: &Drafted, slot: &str) -> bool {
     match (player.slots.filter(|s| !s.is_empty()), player.primary) {
-        (Some(slots), _) => slots.iter().any(|s| canonical(s) == slot),
-        (None, Some(position)) if ESPN_POSITIONS.contains(&position) => admits(Sport::Nba, slot, position),
-        (None, _) => slot == ANYONE,
+        (Some(slots), _) => slots.iter().any(|s| canonical(sport, s) == slot),
+        (None, Some(position)) if sport.slots().is_position(position) => admits(sport, slot, position),
+        (None, _) => anyones(sport).is_some_and(|anyones| slot == anyones),
     }
 }
 
@@ -127,18 +132,25 @@ fn place(i: usize, seats: &[Vec<usize>], owner: &mut [Option<usize>], tried: &mu
 }
 
 /// My players over the league's slots.
-pub fn lineup(roster_slots: &[(String, i64)], limits: &BTreeMap<String, i64>, players: &[Drafted]) -> Lineup {
+pub fn lineup(
+    sport: Sport,
+    roster_slots: &[(String, i64)],
+    limits: &BTreeMap<String, i64>,
+    players: &[Drafted],
+) -> Lineup {
     let mut counts: BTreeMap<String, usize> = BTreeMap::new();
     for (slot, count) in roster_slots {
-        *counts.entry(canonical(slot)).or_default() += (*count).clamp(0, 64) as usize;
+        *counts.entry(canonical(sport, slot)).or_default() += (*count).clamp(0, 64) as usize;
     }
-    let slots: Vec<&str> = SLOT_ORDER.iter().flat_map(|s| vec![*s; counts.get(*s).copied().unwrap_or(0)]).collect();
-    let starting = slots.iter().filter(|s| **s != BENCH).count();
+    let slots: Vec<String> =
+        in_order(sport).into_iter().flat_map(|s| vec![s.clone(); counts.get(&s).copied().unwrap_or(0)]).collect();
+    let bench = sport.slots().name(sport.slots().bench());
+    let starting = slots.iter().filter(|s| **s != bench).count();
 
     let mut order: Vec<&Drafted> = players.iter().collect();
     order.sort_by(|a, b| b.value.partial_cmp(&a.value).unwrap_or(std::cmp::Ordering::Equal).then(a.who.cmp(&b.who)));
     let seats: Vec<Vec<usize>> =
-        order.iter().map(|p| (0..starting).filter(|i| starts_at(p, slots[*i])).collect()).collect();
+        order.iter().map(|p| (0..starting).filter(|i| starts_at(sport, p, &slots[*i])).collect()).collect();
     let mut owner: Vec<Option<usize>> = vec![None; slots.len()];
     let mut left = Vec::new();
     for i in 0..order.len() {
@@ -169,14 +181,15 @@ pub fn lineup(roster_slots: &[(String, i64)], limits: &BTreeMap<String, i64>, pl
             .collect(),
         overflow: left.map(|i| order[i].who).collect(),
         open,
-        caps: caps(limits, players),
+        caps: caps(sport, limits, players),
     }
 }
 
 /// My players at each capped position, in position order. ESPN counts a cap by primary position,
 /// not by where a player is eligible.
-fn caps(limits: &BTreeMap<String, i64>, players: &[Drafted]) -> Vec<Cap> {
-    let place = |position: &str| ESPN_POSITIONS.iter().position(|p| *p == position).unwrap_or(ESPN_POSITIONS.len());
+fn caps(sport: Sport, limits: &BTreeMap<String, i64>, players: &[Drafted]) -> Vec<Cap> {
+    let positions = sport.slots().positions();
+    let place = |position: &str| positions.iter().position(|p| *p == position).unwrap_or(positions.len());
     let mut out: Vec<Cap> = limits
         .iter()
         .map(|(position, limit)| Cap {
