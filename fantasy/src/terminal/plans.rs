@@ -30,7 +30,7 @@ use crate::desk::market::FreeAgent;
 use crate::desk::state::{anchor, Desk, DeskFacts};
 use crate::desk::view::schedulable;
 use crate::lineup_rules::{
-    can_occupy, is_injured, moves, occupants, slot_capacity, stage, targets, validate, Move, Role,
+    can_occupy, is_injured, locked_out, moves, occupants, slot_capacity, stage, targets, validate, Move, Role,
 };
 use crate::pickup_timing::pickup_timing;
 use crate::roster_rules::{add_refusal, gone_after, write_blocked, Add, Named};
@@ -317,6 +317,9 @@ impl<'d, 'a> Planner<'d, 'a> {
         let (staged, moved) = op(board)?;
         // Held where ESPN has him, so no plan moves him; this only guards that.
         if let Some(why) = moved.iter().find_map(|m| dropped_already(desk, d, m.player_id)) {
+            return Err(why);
+        }
+        if let Some(why) = desk.ir_waits(d, &moved) {
             return Err(why);
         }
         let (Some(scoring_period_id), Some(roster_version)) = (board.scoring_period_id, board.roster_version.clone())
@@ -741,7 +744,7 @@ fn plan_ir(board: &LineupState, p: &Named) -> LineupPlan {
     let staged = Staged::from([(lp.player_id, ir)]);
     let holders = occupants(board, &Staged::new(), ir);
     // His own refusals (healthy, locked) come before the spot's.
-    let allowed = can_occupy(board, lp, ir) && !lp.locked;
+    let allowed = can_occupy(board, lp, ir) && !locked_out(board, lp, ir);
     if allowed && !holders.is_empty() && holders.len() as i64 >= slot_capacity(board, ir) {
         let names: Vec<&str> = holders.iter().map(|h| h.name.as_str()).collect();
         let first = last(&holders[0].name);

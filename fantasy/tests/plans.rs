@@ -175,8 +175,9 @@ fn benched(board: &LineupState) -> Option<(i64, i64)> {
 fn ir_takes_an_injured_player_while_a_spot_is_open() {
     let injured =
         |p: &LineupPlayer| p.injury_status.as_deref() == Some("OUT") && p.eligible_slot_ids.contains(&IR) && !p.locked;
-    let (mut moved, mut full, mut healthy, mut back) = (0, 0, 0, 0);
+    let (mut moved, mut waits, mut full, mut healthy, mut back) = (0, 0, 0, 0, 0);
     for req in weeks() {
+        let desk = Desk::new(&req.week, &req.desk, Choices::default());
         for (day, board) in boards(&req).filter(|(_, b)| b.can_write) {
             let spots = board.slots.iter().find(|s| s.slot_id == IR).map_or(0, |s| s.count);
             let held = board.players.iter().filter(|p| p.lineup_slot_id == IR).count() as i64;
@@ -185,6 +186,10 @@ fn ir_takes_an_injured_player_while_a_spot_is_open() {
                 if p.lineup_slot_id == IR {
                     assert!(got.unwrap_err().contains("is on IR already: start "));
                     back += 1;
+                } else if injured(p) && held < spots && got.as_ref().is_err_and(|why| why.starts_with("ESPN takes ")) {
+                    // Made for today, or for tomorrow once today's games have started (`tests/desk.rs`).
+                    assert!(desk.source.days[day].kind == DayKind::Future && desk.adds_from != Some(day), "{got:?}");
+                    waits += 1;
                 } else if injured(p) && held < spots {
                     let Ok((plan, Write::Lineup { moves, .. })) = got else { panic!("{got:?}") };
                     let m = moves.iter().map(|m| (m.player_id, m.to_slot_id)).collect::<Vec<_>>();
@@ -201,7 +206,8 @@ fn ir_takes_an_injured_player_while_a_spot_is_open() {
             }
         }
     }
-    assert!(moved > 0 && full > 0 && healthy > 0 && back > 0, "{moved} {full} {healthy} {back}");
+    let all = [moved, waits, full, healthy, back];
+    assert!(all.iter().all(|&n| n > 0), "{all:?}");
 }
 
 #[test]

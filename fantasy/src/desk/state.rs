@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use chrono::{NaiveDate, NaiveDateTime};
+use chrono::{Duration, NaiveDate, NaiveDateTime};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
@@ -18,7 +18,7 @@ use super::race::Snapshot;
 use super::today::Row;
 use crate::adds::Acquisitions;
 use crate::lineup_rules::{moves, Move};
-use crate::pickup_timing::{adds_count_from, first_tip};
+use crate::pickup_timing::{adds_count_from, first_tip, without_games};
 use crate::roster_rules::{drop_refusal, roster_room, Drop, Holds, Named, Pending};
 use crate::valuation::Category;
 use crate::week::board::{normalize, LineupState, Staged};
@@ -250,11 +250,16 @@ impl<'a> Desk<'a> {
     }
 
     /// The moves a day has to send. A held day's are made on the lineup carried into it, so it can have
-    /// some with nothing staged.
+    /// some with nothing staged. Who an earlier day puts on IR, or takes off it, stays so: that move
+    /// reaches every day after it, and a lineup planned before it doesn't take it back.
     pub fn day_moves(&self, day: usize) -> Vec<Move> {
         let Some(b) = self.board(day) else { return Vec::new() };
         if self.choices.held.contains(&day) {
-            held_moves(b, self.before(day), &self.staging[day])
+            let here = moves(b, &self.staging[day]);
+            let own = |m: &Move| here.iter().any(|h| h.player_id == m.player_id && h.is_of_ir(b.sport));
+            let mut all = held_moves(b, self.before(day), &self.staging[day]);
+            all.retain(|m| !m.is_of_ir(b.sport) || own(m));
+            all
         } else {
             moves(b, &self.staging[day])
         }
@@ -433,6 +438,32 @@ impl<'a> Desk<'a> {
             sample: self.facts.sample,
         };
         drop_refusal(&ask, &self.holds())
+    }
+
+    /// Why ESPN doesn't take a day's moves yet, when one of them is to or from IR: it takes none in a later
+    /// day's lineup. Made once a day's games have started, it counts from the next day, which is as early as
+    /// one can be made. None for a day it can be made for now, and for the sample.
+    pub fn ir_waits(&self, day: usize, moves: &[Move]) -> Option<String> {
+        let WeekDay { dow, date, kind, .. } = self.source.days.get(day)?;
+        let sport = self.source.sport;
+        let open = *kind != DayKind::Future || self.adds_from == Some(day) || self.facts.sample;
+        if open || sport.days_per_period() > 1 || !moves.iter().any(|m| m.is_of_ir(sport)) {
+            return None;
+        }
+        let eve = date.parse::<NaiveDate>().ok()?.pred_opt()?;
+        // A week to come starts tomorrow or later, and has no board of today's to say whether its games have
+        // started. The server looks before it sends.
+        let espn_day = |now: NaiveDateTime| (now - Duration::hours(3)).date();
+        if self.today.is_none() && self.facts.now.is_none_or(|now| espn_day(now) == eve) {
+            return None;
+        }
+        let before = day.checked_sub(1);
+        if before.and_then(|d| self.raw.get(d)?.as_ref()).is_some_and(|b| without_games(b, &eve.to_string())) {
+            return Some(format!("ESPN takes an IR move for {dow} only on that day"));
+        }
+        let whose =
+            if self.today.is_some() && before == self.today { "today".into() } else { eve.format("%a").to_string() };
+        Some(format!("ESPN takes no IR move for {dow} until {whose}'s games have started"))
     }
 
     /// The players a drop would be refused for whatever the day: a stream lane's holder, and one leaving

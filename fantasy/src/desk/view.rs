@@ -22,10 +22,10 @@ use super::race::{race, Race};
 use super::state::{anchor, Desk, DeskFacts};
 use super::today::stage_all;
 use crate::adds::{matchup_adds, MatchupAdds};
-use crate::lineup_rules::{can_occupy, occupants, slot_capacity, stage_moves, validate, Role};
+use crate::lineup_rules::{can_occupy, locked_out, occupants, slot_capacity, stage_moves, validate, Move, Role};
 use crate::pickup_timing::{first_tip, pickup_timing};
 use crate::roster_rules::{add_refusal, unstage_from, write_blocked, Add, Named};
-use crate::week::board::{slot_of, LineupState, Staged};
+use crate::week::board::{slot_of, LineupPlayer, LineupState, Staged};
 use crate::week::expected::{CategoryFinish, Expected};
 use crate::week::facts::Facts;
 use crate::week::grid::{round1, week_roster, Incoming, Leave, Mode, WeekGrid};
@@ -335,8 +335,8 @@ fn moves_left(desk: &Desk, base: &WeekGrid) -> BTreeMap<usize, BTreeMap<i64, Vec
             let targets = places(board, &shown, id).into_iter();
             targets.map(|t| Target { gain: gain(&t.moves), ..t }).collect()
         };
-        let free = board.players.iter().filter(|p| !p.locked);
-        Some((day, free.map(|p| (p.player_id, player(p.player_id))).filter(|(_, t)| !t.is_empty()).collect()))
+        let all = board.players.iter().map(|p| (p.player_id, player(p.player_id)));
+        Some((day, all.filter(|(_, t)| !t.is_empty()).collect()))
     };
     (0..desk.boards.len()).filter(open).filter_map(day).collect()
 }
@@ -351,13 +351,14 @@ fn places(board: &LineupState, staged: &Staged, id: i64) -> Vec<Target> {
     if !slots.touches(own) {
         return out;
     }
-    for &slot in slots.order().iter().filter(|&&s| s != own && can_occupy(board, mover, s)) {
+    let can = |p: &LineupPlayer, slot: i64| !locked_out(board, p, slot) && can_occupy(board, p, slot);
+    for &slot in slots.order().iter().filter(|&&s| s != own && can(mover, s)) {
         let capacity = slot_capacity(board, slot);
         let holders = occupants(board, staged, slot);
         if capacity > holders.len() as i64 {
             out.push(Target { slot, with: None, moves: vec![(id, slot)], gain: 0.0 });
         } else if capacity > 0 {
-            let trades = holders.iter().filter(|h| !h.locked && can_occupy(board, h, own)).map(|h| h.player_id);
+            let trades = holders.iter().filter(|h| can(h, own)).map(|h| h.player_id);
             let trade = |with| Target { slot, with: Some(with), moves: vec![(id, slot), (with, own)], gain: 0.0 };
             out.extend(trades.map(trade));
         }
@@ -407,6 +408,8 @@ fn stream_refusal(desk: &Desk, id: i64) -> Option<String> {
 /// Everything staged, by the day it is sent on: the lineup moves, the drops made now, the add.
 fn tray(desk: &Desk, now: f64) -> Vec<TrayDay> {
     let mut columns: BTreeMap<Option<usize>, TrayDay> = BTreeMap::new();
+    // Who an earlier day's send puts on IR, or takes off it: ESPN does so for every day after it too.
+    let mut ir_done: HashSet<(i64, bool)> = HashSet::new();
     for day in 0..desk.boards.len() {
         let Some(board) = desk.board(day) else { continue };
         let staged = desk.day_moves(day);
@@ -423,12 +426,21 @@ fn tray(desk: &Desk, now: f64) -> Vec<TrayDay> {
             to: m.to_slot_id,
             role: m.role(board.sport),
         });
+        let mut problems: Vec<String> = validate(board, desk.staging(day)).into_iter().map(|e| e.message).collect();
+        let to_ir = |m: &Move| m.to_slot_id == board.sport.slots().ir();
+        let mut of_ir: Vec<Move> = staged.iter().copied().filter(|m| m.is_of_ir(board.sport)).collect();
+        of_ir.retain(|m| !ir_done.contains(&(m.player_id, to_ir(m))));
+        match desk.ir_waits(day, &of_ir) {
+            Some(why) => problems.push(why),
+            None if problems.is_empty() => ir_done.extend(of_ir.iter().map(|m| (m.player_id, to_ir(m)))),
+            None => {}
+        }
         let others: HashSet<usize> = desk.held().into_iter().filter(|&d| d != day).collect();
         let column = TrayDay {
             day: Some(day),
             moves: moves.collect(),
             gain: now - desk.week_with_day(day, &Staged::new(), &others),
-            problems: validate(board, desk.staging(day)).into_iter().map(|e| e.message).collect(),
+            problems,
             ..TrayDay::default()
         };
         columns.insert(Some(day), column);

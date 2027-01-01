@@ -415,6 +415,90 @@ mod a_later_day {
         assert_eq!(tray(&desk)[1], (LATER, vec![(X, G, BE), (Y, BE, G), (Z, UT, BE), (W, BE, UT)]));
     }
 
+    /// The same week with X out on the bench and Y well on IR; `now` is a time of the first day.
+    fn ir_week(now: (u32, u32), own: &[usize]) -> (Facts, DeskFacts) {
+        let mut week = facts();
+        for (day, b) in week.boards.iter_mut().flatten().enumerate() {
+            let b = b.as_mut().expect("a board");
+            b.first_game_time_et = Some("19:00".into());
+            b.slot_counts.insert(IR.to_string(), 1);
+            for p in &mut b.players {
+                p.eligible_slot_ids.push(IR);
+                p.injured = p.player_id == X;
+                match p.player_id {
+                    Y => p.lineup_slot_id = IR,
+                    // A lineup of the day's own
+                    Z if own.contains(&day) => p.lineup_slot_id = BE,
+                    _ => {}
+                }
+            }
+        }
+        let at = chrono::NaiveDate::from_ymd_opt(2026, 11, 9).unwrap().and_hms_opt(now.0, now.1, 0);
+        (week, DeskFacts { now: at, ..Default::default() })
+    }
+
+    const TIP: (u32, u32) = (19, 0);
+
+    /// What the tray says of each day after these presses.
+    fn said((week, desk): (Facts, DeskFacts), acts: &[Act]) -> Vec<(usize, Vec<Sent>, Vec<String>)> {
+        let choices = acts.iter().fold(Choices::default(), |c, act| apply(&Desk::new(&week, &desk, c), act).choices);
+        let view = view(&DeskRequest { week, desk, choices, act: None, look: Look::default() }, None).expect("a desk");
+        let problems: Vec<_> = view.tray.iter().map(|t| t.problems.clone()).collect();
+        tray(&view).into_iter().zip(problems).map(|((day, moves), why)| (day, moves, why)).collect()
+    }
+
+    fn x_to_ir(day: usize) -> Act {
+        Move { day, moves: vec![(X, IR), (Y, BE)] }
+    }
+
+    #[test]
+    fn a_move_to_ir_waits_for_the_games_of_the_day_before() {
+        let swap = vec![(X, BE, IR), (Y, IR, BE)];
+        let say = |now, day| said(ir_week(now, &[]), &[x_to_ir(day)]).remove(0);
+        assert_eq!(say((12, 0), TODAY), (TODAY, swap.clone(), vec![]));
+        let waits = |dow, whose| vec![format!("ESPN takes no IR move for {dow} until {whose}'s games have started")];
+        assert_eq!(say((12, 0), 1), (1, swap.clone(), waits("Tue", "today")));
+        assert_eq!(say(TIP, 1), (1, swap.clone(), vec![]));
+        assert_eq!(say(TIP, LATER), (LATER, swap.clone(), waits("Wed", "Tue")));
+
+        let (mut week, desk) = ir_week(TIP, &[]);
+        week.boards.as_mut().unwrap()[1].as_mut().unwrap().first_game_time_et = None;
+        let why = said((week, desk), &[x_to_ir(LATER)]).remove(0).2;
+        assert_eq!(why, vec!["ESPN takes an IR move for Wed only on that day"]);
+    }
+
+    #[test]
+    fn a_week_to_come_asks_for_its_first_day_only_when_that_isnt_tomorrow() {
+        let ask = |day: (u32, u32), on: usize| {
+            let (mut week, _) = ir_week(TIP, &[]);
+            week.today_day = None;
+            let at = chrono::NaiveDate::from_ymd_opt(2026, 11, day.0).unwrap().and_hms_opt(day.1, 0, 0);
+            said((week, DeskFacts { now: at, ..Default::default() }), &[x_to_ir(on)]).remove(0).2
+        };
+        // Tuesday's lineup, asked on Monday (and at 2 AM, ESPN's Monday still) and on Sunday.
+        assert_eq!((ask((9, 20), 1), ask((10, 2), 1)), (vec![], vec![]));
+        assert_eq!(ask((8, 20), 1), vec!["ESPN takes no IR move for Tue until Mon's games have started"]);
+    }
+
+    #[test]
+    fn a_move_to_ir_reaches_the_days_after_it() {
+        // Wednesday has a lineup of its own, with Z on the bench; its plan, made first, has X there and Y on IR.
+        let start_z = Move { day: LATER, moves: vec![(Z, UT)] };
+        let week = || ir_week(TIP, &[LATER]);
+        let swap = vec![(X, BE, IR), (Y, IR, BE)];
+        let both = said(week(), &[start_z.clone(), x_to_ir(1)]);
+        assert_eq!(both, vec![(1, swap.clone(), vec![]), (LATER, vec![(Z, BE, UT)], vec![])]);
+        // The same swap staged there too asks nothing of ESPN that Tuesday's doesn't.
+        let twice = said(week(), &[x_to_ir(1), x_to_ir(LATER)]);
+        assert_eq!(twice, vec![(1, swap.clone(), vec![]), (LATER, swap.clone(), vec![])]);
+        // But Tuesday's has to be one it takes.
+        let early = said(ir_week((12, 0), &[LATER]), &[x_to_ir(1), x_to_ir(LATER)]);
+        assert!(early.iter().all(|(_, _, why)| why.len() == 1), "{early:?}");
+        // A day held whole keeps to its plan, but for IR.
+        let held = said(ir_week(TIP, &[]), &[Move { day: LATER, moves: vec![(W, G)] }, x_to_ir(1)]);
+        assert_eq!(held, vec![(1, swap, vec![]), (LATER, vec![(W, BE, G)], vec![])]);
+    }
+
     #[test]
     fn an_unknown_free_agent_leaves_the_add_in_the_tray_alone() {
         let week = facts();
