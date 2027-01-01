@@ -34,39 +34,67 @@ pub fn normalize(state: &LineupState, staged: &Staged) -> Staged {
         .collect()
 }
 
-/// What the IR moves of the days before change in a day's lineup (player, slot). ESPN has one reach every day
-/// after it, those with a lineup of their own too: who goes on IR is there from then on, and who comes off it
-/// keeps his new spot where this lineup has it free, and else sits on the bench. An IR move the day makes
-/// itself stands. `lineup` is the day's without them, `was` the day before's on ESPN and `now` as it will be.
-pub fn ir_carried(
-    board: &LineupState,
-    lineup: impl Fn(i64) -> Option<i64>,
-    was: impl Fn(i64) -> Option<i64>,
-    now: impl Fn(i64) -> Option<i64>,
-) -> Vec<(i64, i64)> {
-    let slots = board.sport.slots();
-    let on_ir = |slot: i64| slot == slots.ir();
-    // Seen with a lineup of one day only
-    if board.sport.days_per_period() > 1 {
-        return Vec::new();
-    }
-    let carried = |p: &LineupPlayer| {
-        let (before, after, here) = (was(p.player_id)?, now(p.player_id)?, lineup(p.player_id)?);
-        let own = on_ir(p.lineup_slot_id);
-        let reaches = on_ir(before) != on_ir(after) && on_ir(after) != own && on_ir(here) == own;
-        reaches.then_some((p.player_id, after))
-    };
-    let mut out: Vec<(i64, i64)> = board.players.iter().filter_map(carried).collect();
-    let stays = |p: &&LineupPlayer| !out.iter().any(|(id, _)| *id == p.player_id);
-    let mut taken: Vec<i64> = board.players.iter().filter(stays).filter_map(|p| lineup(p.player_id)).collect();
-    for (_, slot) in out.iter_mut().filter(|(_, slot)| !on_ir(*slot)) {
-        let room = board.slots.iter().filter(|s| s.slot_id == *slot).map(|s| s.count).sum::<i64>();
-        if taken.iter().filter(|t| *t == slot).count() as i64 >= room {
-            *slot = slots.bench();
+/// The moves to and from IR of the days so far: who they have on IR or off it, and the slot he is in on a later
+/// day with a lineup of its own. ESPN has one reach every day after it, those days too.
+#[derive(Clone, Debug, Default)]
+pub struct IrMoves(HashMap<i64, i64>);
+
+impl IrMoves {
+    /// Takes in a day: `was` is its lineup on ESPN, and `now` as the days after get it. Who comes off IR on a
+    /// day still to come (`later`) does so the evening before and on his own, which leaves him on the bench. His
+    /// seat is in that day's own lineup, and only a day without one of its own gets that.
+    pub fn add(
+        &mut self,
+        board: &LineupState,
+        later: bool,
+        was: impl Fn(i64) -> Option<i64>,
+        now: impl Fn(i64) -> Option<i64>,
+    ) {
+        // Seen with a lineup of one day only
+        if board.sport.days_per_period() > 1 {
+            return;
         }
-        taken.push(*slot);
+        let slots = board.sport.slots();
+        for id in board.players.iter().map(|p| p.player_id) {
+            let (Some(was), Some(now)) = (was(id), now(id)) else { continue };
+            let on_ir = now == slots.ir();
+            if (was == slots.ir()) == on_ir {
+                self.0.remove(&id);
+            } else if self.0.get(&id).is_none_or(|slot| (*slot == slots.ir()) != on_ir) {
+                self.0.insert(id, if later && !on_ir { slots.bench() } else { now });
+            }
+        }
     }
-    out
+
+    /// What they change in a later day's lineup (player, slot). `lineup` is the day's without them, and `carried`
+    /// the one the day before hands it, if it has none of its own. Who goes on IR is there from then on, and who
+    /// comes off it is on the bench where his spot is taken. An IR move the day makes itself stands.
+    pub fn lay(
+        &self,
+        board: &LineupState,
+        lineup: impl Fn(i64) -> Option<i64>,
+        carried: impl Fn(i64) -> Option<i64>,
+    ) -> Vec<(i64, i64)> {
+        let slots = board.sport.slots();
+        let on_ir = |slot: i64| slot == slots.ir();
+        let moved = |p: &LineupPlayer| {
+            let (after, here) = (*self.0.get(&p.player_id)?, lineup(p.player_id)?);
+            let after = carried(p.player_id).filter(|slot| on_ir(*slot) == on_ir(after)).unwrap_or(after);
+            let own = on_ir(p.lineup_slot_id);
+            (on_ir(after) != own && on_ir(here) == own).then_some((p.player_id, after))
+        };
+        let mut out: Vec<(i64, i64)> = board.players.iter().filter_map(moved).collect();
+        let stays = |p: &&LineupPlayer| !out.iter().any(|(id, _)| *id == p.player_id);
+        let mut taken: Vec<i64> = board.players.iter().filter(stays).filter_map(|p| lineup(p.player_id)).collect();
+        for (_, slot) in out.iter_mut().filter(|(_, slot)| !on_ir(*slot)) {
+            let room = board.slots.iter().filter(|s| s.slot_id == *slot).map(|s| s.count).sum::<i64>();
+            if taken.iter().filter(|t| *t == slot).count() as i64 >= room {
+                *slot = slots.bench();
+            }
+            taken.push(*slot);
+        }
+        out
+    }
 }
 
 /// One row per slot instance (`UT` has three, told apart by `ordinal`).

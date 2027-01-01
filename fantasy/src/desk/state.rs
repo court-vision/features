@@ -17,11 +17,11 @@ use super::market::{incoming, FreeAgent, TeamGame};
 use super::race::Snapshot;
 use super::today::Row;
 use crate::adds::Acquisitions;
-use crate::lineup_rules::{moves, Move};
+use crate::lineup_rules::{moves, slot_capacity, Move};
 use crate::pickup_timing::{adds_count_from, first_tip, without_games};
 use crate::roster_rules::{drop_refusal, roster_room, Drop, Holds, Named, Pending};
 use crate::valuation::Category;
-use crate::week::board::{normalize, slot_of, LineupState, Staged};
+use crate::week::board::{normalize, slot_of, LineupPlayer, LineupState, Staged};
 use crate::week::facts::Facts;
 use crate::week::grid::{
     build_week_grid, default_view_day, week_finish, week_roster, DailyLineups, DayBoard, Finish, GridInput, Incoming,
@@ -166,6 +166,7 @@ impl<'a> Desk<'a> {
     /// Which days are held, once the boards or the choices are new.
     fn settle(&mut self) {
         self.sent = lineups_sent(&self.carry());
+        self.give_back();
         self.release_held();
         for day in self.first_open..self.boards.len() {
             self.hold_shown(day);
@@ -173,18 +174,41 @@ impl<'a> Desk<'a> {
         self.keep_ir();
     }
 
-    /// Writes the IR moves of the days before into the plan of each held day after them. Once those moves are
-    /// sent nothing else says that the plan was made before them, and it would take them back.
+    /// Writes the IR moves of the days before into the plan of each held day after them, and remembers the places
+    /// it had. Once those moves are sent nothing else says that the plan was made before them, and it would take
+    /// them back.
     fn keep_ir(&mut self) {
         for &day in &self.choices.held {
             let (Some(b), Some(Some((_, sent)))) = (self.boards[day].as_ref(), self.sent.get(day)) else { continue };
             let plan = self.choices.staged.entry(day).or_default();
             for p in &b.players {
-                if slot_of(p, plan) != slot_of(p, sent) {
-                    plan.insert(p.player_id, slot_of(p, sent));
+                let (planned, slot) = (slot_of(p, plan), slot_of(p, sent));
+                if planned != slot {
+                    self.choices.before_ir.entry(day).or_default().insert(p.player_id, planned);
+                    plan.insert(p.player_id, slot);
                 }
             }
             self.staging[day] = normalize(b, plan);
+        }
+    }
+
+    /// Whom an earlier day's IR move no longer puts on IR, or off it, has the place back that a held day's plan had
+    /// for him. Where that is taken by now he has his own on ESPN, else the bench. Once ESPN has the move there is
+    /// nothing to give back.
+    fn give_back(&mut self) {
+        let held = &self.choices.held;
+        self.choices.before_ir.retain(|day, _| held.contains(day));
+        for day in self.choices.before_ir.keys().copied().collect::<Vec<_>>() {
+            let (Some(b), set) = (self.boards[day].as_ref(), self.ir_set_before(day)) else { continue };
+            let Some(mut places) = self.choices.before_ir.remove(&day) else { continue };
+            let Some(plan) = self.choices.staged.get_mut(&day) else { continue };
+            if places_back(b, plan, &mut places, &set) {
+                self.staging[day] = normalize(b, plan);
+                self.sent = lineups_sent(&self.carry());
+            }
+            if !places.is_empty() {
+                self.choices.before_ir.insert(day, places);
+            }
         }
     }
 
@@ -208,8 +232,7 @@ impl<'a> Desk<'a> {
         let done: Vec<usize> =
             self.choices.held.iter().copied().filter(|&d| d < first && self.staging[d].is_empty()).collect();
         for day in done {
-            self.choices.held.remove(&day);
-            self.choices.staged.remove(&day);
+            self.choices.let_go(day);
         }
     }
 
@@ -241,6 +264,7 @@ impl<'a> Desk<'a> {
             boards: &self.boards,
             staged: &self.choices.staged,
             held: &self.choices.held,
+            today: self.today,
             first_open: self.first_open,
             leaves: &self.leaves,
         }
@@ -519,6 +543,42 @@ impl<'a> Desk<'a> {
         b.players.retain(|p| !self.choices.drops.contains(&p.player_id));
         roster_room(&b)
     }
+}
+
+/// Gives the players in `places` theirs back in a day's plan, but for those in `set`, whom an IR move still puts
+/// elsewhere. Whether that changed the plan; `places` keeps who waits for his.
+fn places_back(b: &LineupState, plan: &mut Staged, places: &mut Staged, set: &HashSet<i64>) -> bool {
+    let (ir, bench) = (b.sport.slots().ir(), b.sport.slots().bench());
+    let mut changed = false;
+    let mut back: Vec<(&LineupPlayer, i64)> = Vec::new();
+    for p in b.players.iter().filter(|p| !set.contains(&p.player_id)) {
+        back.extend(places.remove(&p.player_id).map(|place| (p, place)));
+    }
+    places.retain(|id, _| set.contains(id));
+    // Who goes back to IR leaves his spot to another
+    back.sort_by_key(|(_, place)| *place != ir);
+    for (p, place) in back {
+        let (own, at) = (p.lineup_slot_id, slot_of(p, plan));
+        // He waited for it, and the user has found him another
+        let moved_on = (at == ir) == (own == ir) && at != own && at != bench;
+        // On ESPN by now, where it was an IR move of his
+        if (place == ir) != (own == ir) || moved_on {
+            continue;
+        }
+        let holders = |slot: i64| {
+            let in_it = |h: &&LineupPlayer| h.player_id != p.player_id && slot_of(h, plan) == slot;
+            b.players.iter().filter(in_it).map(|h| h.player_id).collect::<Vec<_>>()
+        };
+        let free = |slot: i64| slot == ir || (holders(slot).len() as i64) < slot_capacity(b, slot);
+        let to = [place, own].into_iter().find(|slot| free(*slot)).unwrap_or(bench);
+        if to != place && holders(place).iter().any(|id| places.contains_key(id)) {
+            // Its holder is there by an IR move that can still be taken back
+            places.insert(p.player_id, place);
+        }
+        changed |= to != at;
+        plan.insert(p.player_id, to);
+    }
+    changed
 }
 
 /// Today's board as ESPN holds it.
