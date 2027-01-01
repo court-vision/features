@@ -255,6 +255,10 @@ fn whom_espn_names_starts() {
     let of = |state: &Built, n: usize| chances(state, id(1, ROTATION[n]), Kind::Pitcher)[1].clone();
     assert!((of(&state, 1)[0] - NAMED).abs() < 1e-9 && of(&state, 0)[1] > 0.9, "{:?}", of(&state, 1));
     assert!(of(&state, 0)[0] <= 1.0 - NAMED + 1e-9 && of(&state, 1)[1] < 0.05);
+    // named for the second game, and nobody for the first: he doesn't start both
+    facts.starters = vec![word(next[1], ROTATION[0], "PROBABLE")];
+    let second = of(&built(&facts), 0);
+    assert!(second[0] <= 1.0 - NAMED + 1e-9 && second[1] > 0.9, "{second:?}");
     // named, and then scratched: it isn't his, whoever's it is, and he hasn't had his turn yet on the day after
     facts.starters = vec![];
     let turn = of(&built(&facts), 0);
@@ -344,6 +348,24 @@ fn a_day_can_have_two_games() {
     let (_, both) = work(&state, id(1, REGULAR), Kind::Hitter).on(third).unwrap();
     assert!((1.7..2.0).contains(&both), "{both}");
     assert!(work(&state, id(1, REGULAR), Kind::Hitter).on(fourth).is_none());
+}
+
+#[test]
+fn a_day_whose_game_is_over_is_still_one_of_the_teams_days() {
+    let mut facts = facts();
+    let today = day(2026, PLAYED);
+    let over = |g: &&mut Game| g.day == today && g.home_team == "LAD";
+    for game in facts.games.iter_mut().filter(over) {
+        game.status = 3;
+    }
+    let state = built(&facts);
+    // SF played there, and BOS plays tonight
+    assert_eq!((state.nights["SF"][0], state.games["SF"]), (today, GAMES - PLAYED - 1));
+    assert_eq!((state.nights["BOS"][0], state.games["BOS"]), (today, GAMES - PLAYED));
+    // nothing of his is left of it
+    assert!(work(&state, id(1, REGULAR), Kind::Hitter).on(today).is_none());
+    // yesterday's are over for good
+    assert_eq!(state.nights["SF"].len(), GAMES - PLAYED);
 }
 
 #[test]

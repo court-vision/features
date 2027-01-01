@@ -1,19 +1,22 @@
 //! Every player's games ahead, priced from what the tables hold: what a question is answered from.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use chrono::{DateTime, Duration, NaiveDate, Utc};
 use chrono_tz::US::Eastern;
 
 use crate::chance::{His, Said, Standing};
 use crate::coefficients::Coefficients;
-use crate::facts::{Facts, Game, Player as Listed, TO_COME};
+use crate::facts::{Facts, Game, Player as Listed, FINAL, TO_COME};
 use crate::history::{in_order, Did, Form, Job, Past, Record};
 use crate::model::{line, Espn, OPENING};
 use crate::stats::{Kind, Line, N};
 
 /// A game that isn't over so long after its day won't be played on it, and nobody waits for it.
 const CALLED_OFF: Duration = Duration::days(2);
+
+/// Nobody starts two of so many games in a row.
+const REST: usize = 4;
 
 /// What he does when he plays, and how likely he is to on each day of his team's.
 #[derive(Clone, Debug, PartialEq)]
@@ -72,9 +75,10 @@ pub struct Built {
     pub season: i16,
     /// The first lineup day with a game still to be played.
     pub as_of: NaiveDate,
-    /// The days of each team's games to come, each once.
+    /// The days of each team's games from today's on, each once. Today is one of them when its game is over too:
+    /// who asks for the rest of a week asks for today, and a day nobody has is refused.
     pub nights: BTreeMap<String, Vec<NaiveDate>>,
-    /// How many games those are.
+    /// How many games each has to come.
     pub games: BTreeMap<String, usize>,
     pub players: HashMap<i64, Player>,
 }
@@ -142,15 +146,19 @@ pub fn build(facts: &Facts, now: DateTime<Utc>, c: &Coefficients) -> Option<Buil
             players.entry(*id).or_insert_with(new).work[part.kind as usize] = Some(work);
         }
     }
-    let days = |games: &[&Game]| {
-        let mut days: Vec<NaiveDate> = games.iter().map(|g| g.day).collect();
-        days.dedup();
-        days
-    };
+    // a day goes on until 3 AM in New York
+    let lineup_day = (now.with_timezone(&Eastern).naive_local() - Duration::hours(3)).date();
+    let played = facts.games.iter().filter(|g| g.season == season && g.status == FINAL && g.day >= lineup_day);
+    let mut nights: BTreeMap<String, BTreeSet<NaiveDate>> = BTreeMap::new();
+    for game in to_come.iter().copied().chain(played) {
+        for team in [&game.home_team, &game.away_team] {
+            nights.entry(team.clone()).or_default().insert(game.day);
+        }
+    }
     Some(Built {
         season,
         as_of,
-        nights: ahead.iter().map(|(team, games)| (team.to_string(), days(games))).collect(),
+        nights: nights.into_iter().map(|(team, days)| (team, days.into_iter().collect())).collect(),
         games: ahead.iter().map(|(team, games)| (team.to_string(), games.len())).collect(),
         players,
     })
@@ -216,13 +224,15 @@ impl Known<'_> {
             Kind::Hitter => one.plays(Job::Hit, &days, &self.c.chances.hit).into_iter().map(|c| [c, 0.0]).collect(),
             Kind::Pitcher => {
                 let relieves = one.plays(Job::Relieve, &days, &self.c.chances.relieve);
-                let said = |(game, named): (&&Game, &Option<i64>)| match named {
-                    Some(id) if *id == him.id => Said::Him,
+                let said = |(k, game): (usize, &&Game)| match named[k] {
+                    Some(id) if id == him.id => Said::Him,
                     _ if self.scratched.contains(&(game.id, him.id)) => Said::NotHim,
                     Some(_) => Said::Another,
+                    // nobody is named for it, and he is for one so soon after it that he can't start both
+                    None if named[k..].iter().take(REST).any(|one| *one == Some(him.id)) => Said::Another,
                     None => Said::Nothing,
                 };
-                let said: Vec<Said> = games.iter().zip(named).map(said).collect();
+                let said: Vec<Said> = games.iter().enumerate().map(said).collect();
                 let starts = one.starts(&days, &said, &self.c.chances);
                 // who starts it doesn't come in later
                 relieves.into_iter().zip(starts).map(|(relieves, starts)| [relieves * (1.0 - starts), starts]).collect()

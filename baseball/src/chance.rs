@@ -226,6 +226,7 @@ pub enum Said {
     Him,
     /// It had said that he does.
     NotHim,
+    /// Somebody else does, or he starts another one too soon after it.
     Another,
 }
 

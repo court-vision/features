@@ -706,9 +706,9 @@ Two questions, each with its own numbers:
    he has missed and ESPN's share, and a reliever by the pitches he threw in the last three days. A starter by his turn: how
    many games and days ago he last started, laid from one start to the next. Who ESPN names starts (4,825 of the 5,003 it
    named in 2026 did), on the injured list or not, and one it calls out plays nothing else until the games it still expects
-   of him are all that is left. Each pitcher is counted by himself, so a game's starters may add up to a little more or less
-   than one: holding them to one put the starters further off. What a day-to-day player keeps isn't fitted: ESPN keeps no
-   old word on who was hurt.
+   of him are all that is left. Each pitcher is counted by himself, so a game's starters may not add up to one: about one in
+   the week ahead and up to 1.2 further on, which puts the starters' later weeks 0.4 to 1.4 points high. Holding them to one
+   put them further off. What a day-to-day player keeps isn't fitted: ESPN keeps no old word on who was hurt.
 
 **How good it is.** Points of ESPN's default league over a week, on every Monday of 2022 and 2023, each by a fit on the
 seasons before it alone, for everybody whom either expected 7 points of. The typical miss (and the root of the mean square):
