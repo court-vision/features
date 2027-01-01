@@ -2,8 +2,12 @@
 
 #![allow(dead_code)] // each test file uses its own part of this
 
+use std::collections::BTreeMap;
 use std::io::Read;
 
+use fantasy::lineup_rules::moves;
+use fantasy::week::board::Staged;
+use fantasy::week::facts::Facts;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
@@ -58,6 +62,21 @@ pub fn diff(path: &str, want: &Value, got: &Value, out: &mut Vec<String>) {
         _ if want == got => {}
         _ => out.push(format!("{path}: {want}, got {got}")),
     }
+}
+
+/// The cases without a staged move to or from IR. The browser had one end where a later day had a lineup of its
+/// own, and didn't know when ESPN takes one (`tests/desk.rs` has those). Most have to be left.
+pub fn without_ir_moves<T>(cases: Vec<T>, week: impl Fn(&T) -> (&Facts, &BTreeMap<usize, Staged>)) -> Vec<T> {
+    let recorded = cases.len();
+    let of_ir = |case: &T| {
+        let (facts, staged) = week(case);
+        let boards = facts.boards.as_deref().unwrap_or_default();
+        let mut days = staged.iter().filter_map(|(day, staged)| Some((boards.get(*day)?.as_ref()?, staged)));
+        days.any(|(b, staged)| moves(b, staged).iter().any(|m| m.is_of_ir(b.sport)))
+    };
+    let kept: Vec<T> = cases.into_iter().filter(|c| !of_ir(c)).collect();
+    assert!(kept.len() * 2 > recorded, "{} of {recorded} weeks left", kept.len());
+    kept
 }
 
 /// The browser had a pickup wait for the game of the player it drops, which the server never did: it goes at

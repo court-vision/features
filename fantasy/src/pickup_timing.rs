@@ -74,7 +74,7 @@ pub fn pickup_timing(
 
 /// Whether the board is that date's (around ESPN's rollover it can be the next one's) and nobody in the
 /// league plays on it.
-fn without_games(board: &LineupState, date: &str) -> bool {
+pub(crate) fn without_games(board: &LineupState, date: &str) -> bool {
     board.nba_date.as_deref() == Some(date)
         && board.first_game_time_et.is_none()
         && !board.players.iter().any(|p| p.has_game_today)

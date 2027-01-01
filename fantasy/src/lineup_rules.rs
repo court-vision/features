@@ -13,6 +13,9 @@
 //! - ESPN lists IR for every player and refuses it when the move lands unless he is injured
 //!   (`TRAN_ROSTER_INELIGIBLE_IR_NOT_INJURED`). A suspension is not an injury.
 //! - Coming off IR takes a roster spot.
+//! - Once a day's games have started, a move to or from IR counts from the next day. So a player's own game
+//!   doesn't hold him back from IR, nor on it ([`locked_out`]; seen on 2026-12-31). A later day's lineup takes no
+//!   such move (`Desk::ir_waits`).
 //! - ESPN's own slots (basketball's 14 and 15) are never edited.
 //!
 //! The backend checks every send again before it asks ESPN (`services/lineup_planner.py`,
@@ -49,6 +52,12 @@ impl Move {
         } else {
             Role::Shift
         }
+    }
+
+    /// Whether it puts him on IR or takes him off it.
+    pub fn is_of_ir(&self, sport: Sport) -> bool {
+        let ir = sport.slots().ir();
+        (self.from_slot_id == ir) != (self.to_slot_id == ir)
     }
 }
 
@@ -111,6 +120,15 @@ fn player(board: &LineupState, id: i64) -> Option<&LineupPlayer> {
     board.players.iter().find(|p| p.player_id == id)
 }
 
+/// Whether ESPN's lock keeps him from ending up in a slot. A game that has begun keeps him out of every
+/// one but IR, and the bench when he comes off IR: that move is the next day's. In a sport whose lineup
+/// covers more than a day nobody has seen it, so there the lock holds.
+pub fn locked_out(board: &LineupState, p: &LineupPlayer, slot: i64) -> bool {
+    let slots = board.sport.slots();
+    let next_day = slot == slots.ir() || (p.lineup_slot_id == slots.ir() && slot == slots.bench());
+    p.locked && slot != p.lineup_slot_id && !(next_day && p.game_started && board.sport.days_per_period() == 1)
+}
+
 /// Who sits in a slot after the staging, in the board's order.
 pub fn occupants<'a>(board: &'a LineupState, staged: &Staged, slot: i64) -> Vec<&'a LineupPlayer> {
     board.players.iter().filter(|p| slot_of(p, staged) == slot).collect()
@@ -123,20 +141,21 @@ fn partner<'a>(
     mover: i64,
     slot_back: i64,
 ) -> Option<&'a LineupPlayer> {
-    holders.iter().copied().find(|h| h.player_id != mover && !h.locked && can_occupy(board, h, slot_back))
+    let can = |h: &LineupPlayer| !locked_out(board, h, slot_back) && can_occupy(board, h, slot_back);
+    holders.iter().copied().find(|h| h.player_id != mover && can(h))
 }
 
 /// The slots a player may move to right now: one with a spare place, or a full one with a holder who
-/// can swap into the player's own slot. None for a locked player.
+/// can swap into the player's own slot.
 pub fn targets(board: &LineupState, staged: &Staged, id: i64) -> Vec<i64> {
-    let Some(mover) = player(board, id).filter(|p| !p.locked) else { return Vec::new() };
+    let Some(mover) = player(board, id) else { return Vec::new() };
     let current = slot_of(mover, staged);
     let slots = board.sport.slots();
     if !slots.touches(current) {
         return Vec::new();
     }
     let open = |&slot: &i64| {
-        if slot == current || !can_occupy(board, mover, slot) {
+        if slot == current || locked_out(board, mover, slot) || !can_occupy(board, mover, slot) {
             return false;
         }
         let capacity = slot_capacity(board, slot);
@@ -160,7 +179,8 @@ pub fn swap_partner<'a>(board: &'a LineupState, staged: &Staged, id: i64, target
 /// The staging with a player moved into a slot: into a spare place when there is one, else swapped
 /// with the first holder who can take his. The same staging when the move can't be made.
 pub fn stage(board: &LineupState, staged: &Staged, id: i64, target: i64) -> Staged {
-    let Some(mover) = player(board, id).filter(|p| !p.locked && can_occupy(board, p, target)) else {
+    let Some(mover) = player(board, id).filter(|p| !locked_out(board, p, target) && can_occupy(board, p, target))
+    else {
         return staged.clone();
     };
     let current = slot_of(mover, staged);
@@ -288,7 +308,7 @@ fn move_error(board: &LineupState, p: &LineupPlayer, m: &Move) -> Option<MoveErr
     let slots = board.sport.slots();
     if !slots.touches(m.from_slot_id) || !slots.touches(m.to_slot_id) {
         refused("UNTOUCHABLE_SLOT", "That slot cannot be edited".to_string())
-    } else if p.locked {
+    } else if locked_out(board, p, m.to_slot_id) {
         let why = if p.game_started { " (game started)" } else { "" };
         refused("LOCKED", format!("{} is locked{why}", p.name))
     } else if !can_occupy(board, p, m.to_slot_id) {

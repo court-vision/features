@@ -39,7 +39,9 @@ struct Asked {
 }
 
 fn cases() -> Vec<Case> {
-    answers::cases("DESK_PARITY", "desk_parity.json.gz")
+    answers::without_ir_moves(answers::cases("DESK_PARITY", "desk_parity.json.gz"), |c: &Case| {
+        (&c.facts, &c.choices.staged)
+    })
 }
 
 #[test]

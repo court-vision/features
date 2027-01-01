@@ -15,7 +15,7 @@ use super::state::Desk;
 use super::today::{stage_all, stage_row, unstage_row};
 use crate::lineup_rules::stage_moves;
 use crate::roster_rules::unstage_from;
-use crate::week::board::{normalize, Staged};
+use crate::week::board::{normalize, slot_of, Staged};
 use crate::week::grid::Mode;
 
 /// Everything staged on the desk, none of it on ESPN yet.
@@ -26,6 +26,10 @@ pub struct Choices {
     pub staged: BTreeMap<usize, Staged>,
     /// The days autoslot planned whole: each keeps its plan, whatever an earlier day's edit carries in.
     pub held: BTreeSet<usize>,
+    /// The places held days' plans had for the players whom an earlier day's IR move puts elsewhere (day index ->
+    /// player -> slot). They have them back once that move is taken back.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub before_ir: BTreeMap<usize, Staged>,
     /// The players staged to drop now, in the order they were.
     pub drops: Vec<i64>,
     /// The add (and the drop it makes) kept in the tray.
@@ -41,6 +45,13 @@ impl Choices {
     pub fn days(&self) -> impl Iterator<Item = usize> + '_ {
         let from = self.add.and_then(|a| a.from);
         self.staged.keys().chain(&self.held).copied().chain(from).chain(self.view_day)
+    }
+
+    /// Nothing is staged on a day any more.
+    pub fn let_go(&mut self, day: usize) {
+        self.staged.remove(&day);
+        self.held.remove(&day);
+        self.before_ir.remove(&day);
     }
 }
 
@@ -126,7 +137,7 @@ pub fn apply(desk: &Desk, act: &Act) -> Acted {
                 set_day(desk, &mut next, *day, &unstage_held(b, desk.before(*day), &desk.shown(*day), *player));
             }
         }
-        Act::Clear { day } => clear(&mut next, *day),
+        Act::Clear { day } => next.let_go(*day),
         Act::Row { id } | Act::Unrow { id } => {
             let on = matches!(act, Act::Row { .. });
             if let (Some((day, b)), Some(row)) = (desk.today_board(), desk.facts.moves.iter().find(|r| r.id == *id)) {
@@ -170,7 +181,7 @@ pub fn apply(desk: &Desk, act: &Act) -> Acted {
             }
         }
         Act::Sent { days, drops, add } => {
-            days.iter().for_each(|&day| clear(&mut next, day));
+            days.iter().for_each(|&day| made(desk, &mut next, day));
             // The drop an add rode on is among them: the boards read since the send no longer say which it was.
             next.drops.retain(|id| !drops.contains(id));
             if *add {
@@ -182,13 +193,48 @@ pub fn apply(desk: &Desk, act: &Act) -> Acted {
             next = Choices { mode, view_day, ..Choices::default() };
         }
     }
+    remember(desk, &mut next);
     Acted { choices: next, changed }
+}
+
+/// A day that is held from this press on was planned on the lineup carried into it. Whom an IR move has in that
+/// one goes back to his own place with the move. And who waited for his place waits no more once the press has
+/// found him another.
+fn remember(desk: &Desk, next: &mut Choices) {
+    for (day, places) in &mut next.before_ir {
+        let (was, is, set) = (desk.choices.staged.get(day), next.staged.get(day), desk.ir_set_before(*day));
+        let at = |plan: Option<&Staged>, id: &i64| plan.and_then(|plan| plan.get(id).copied());
+        places.retain(|id, _| set.contains(id) || at(was, id) == at(is, id));
+    }
+    for &day in next.held.difference(&desk.choices.held) {
+        let (Some(b), Some(plan)) = (desk.board(day), next.staged.get(&day)) else { continue };
+        let (ir, set) = (b.sport.slots().ir(), desk.ir_set_before(day));
+        for p in b.players.iter().filter(|p| set.contains(&p.player_id)) {
+            if (slot_of(p, plan) == ir) != (p.lineup_slot_id == ir) {
+                next.before_ir.entry(day).or_default().insert(p.player_id, p.lineup_slot_id);
+            }
+        }
+    }
+}
+
+/// A day was sent. The plans of the days after it keep what its IR moves put in them: those are on ESPN.
+fn made(desk: &Desk, next: &mut Choices, day: usize) {
+    if let (Some(sent), Some(b)) = (next.staged.get(&day), desk.board(day)) {
+        let ir = b.sport.slots().ir();
+        for (later, places) in next.before_ir.range_mut(day + 1..) {
+            let plan = next.staged.get(later);
+            let has_it = |id: &i64| plan.and_then(|plan| Some((plan.get(id)? == &ir) == (sent.get(id)? == &ir)));
+            places.retain(|id, _| has_it(id) != Some(true));
+        }
+    }
+    next.let_go(day);
 }
 
 /// A day's new lineup, as staging on its board. One an earlier day's edit carries into is held, so the
 /// edit doesn't come back over it; left as that edit has it, it has nothing of its own and follows it.
 fn set_day(desk: &Desk, choices: &mut Choices, day: usize, staged: &Staged) {
-    clear(choices, day);
+    let places = choices.before_ir.remove(&day);
+    choices.let_go(day);
     let Some(board) = desk.board(day) else { return };
     let whole = whole_lineup(board, staged);
     if desk.before(day) == Some(&whole) {
@@ -197,14 +243,10 @@ fn set_day(desk: &Desk, choices: &mut Choices, day: usize, staged: &Staged) {
     if desk.choices.held.contains(&day) || desk.carried_into(day) {
         choices.held.insert(day);
         choices.staged.insert(day, whole);
+        choices.before_ir.extend(places.map(|places| (day, places)));
     } else {
         choices.staged.insert(day, normalize(board, staged));
     }
-}
-
-fn clear(choices: &mut Choices, day: usize) {
-    choices.staged.remove(&day);
-    choices.held.remove(&day);
 }
 
 /// A player's staged moves taken back from the day a drop made now takes him, swaps and all.

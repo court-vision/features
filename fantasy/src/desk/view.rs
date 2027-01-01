@@ -22,10 +22,10 @@ use super::race::{race, Race};
 use super::state::{anchor, Desk, DeskFacts};
 use super::today::stage_all;
 use crate::adds::{matchup_adds, MatchupAdds};
-use crate::lineup_rules::{can_occupy, occupants, slot_capacity, stage_moves, validate, Role};
+use crate::lineup_rules::{self, can_occupy, locked_out, occupants, slot_capacity, stage_moves, validate, Role};
 use crate::pickup_timing::{first_tip, pickup_timing};
 use crate::roster_rules::{add_refusal, unstage_from, write_blocked, Add, Named};
-use crate::week::board::{slot_of, LineupState, Staged};
+use crate::week::board::{slot_of, LineupPlayer, LineupState, Staged};
 use crate::week::expected::{CategoryFinish, Expected};
 use crate::week::facts::Facts;
 use crate::week::grid::{round1, week_roster, Incoming, Leave, Mode, WeekGrid};
@@ -323,6 +323,7 @@ fn moves_left(desk: &Desk, base: &WeekGrid) -> BTreeMap<usize, BTreeMap<i64, Vec
         let board = desk.board(day)?;
         // From the lineup on screen, to one that is the day's own.
         let (shown, mut held) = (desk.shown(day), desk.held());
+        let ir = IrRules { set: desk.ir_set_before(day), from_tomorrow: desk.ir_from_tomorrow(day) };
         held.insert(day);
         // Two players trading places is one lineup, whichever of them is moved.
         let mut gains: HashMap<Staged, f64> = HashMap::new();
@@ -332,18 +333,50 @@ fn moves_left(desk: &Desk, base: &WeekGrid) -> BTreeMap<usize, BTreeMap<i64, Vec
             *gains.entry(staged).or_insert_with_key(week)
         };
         let mut player = |id: i64| -> Vec<Target> {
-            let targets = places(board, &shown, id).into_iter();
+            let targets = places(board, &shown, &ir, id).into_iter();
             targets.map(|t| Target { gain: gain(&t.moves), ..t }).collect()
         };
-        let free = board.players.iter().filter(|p| !p.locked);
-        Some((day, free.map(|p| (p.player_id, player(p.player_id))).filter(|(_, t)| !t.is_empty()).collect()))
+        let all = board.players.iter().map(|p| (p.player_id, player(p.player_id)));
+        Some((day, all.filter(|(_, t)| !t.is_empty()).collect()))
     };
     (0..desk.boards.len()).filter(open).filter_map(day).collect()
 }
 
+/// What of a day's lineup was settled by a move to or from IR.
+struct IrRules {
+    /// Who is on IR, or off it, whatever the day does (`Desk::ir_set_before`).
+    set: HashSet<i64>,
+    /// A move made on this day counts from the next (`Desk::ir_from_tomorrow`).
+    from_tomorrow: bool,
+}
+
+impl IrRules {
+    /// Who is staged to IR from tomorrow and has his seat in `slot` tonight.
+    fn seated_tonight<'b>(&self, board: &'b LineupState, staged: &Staged, slot: i64) -> Vec<&'b LineupPlayer> {
+        let slots = board.sport.slots();
+        if !self.from_tomorrow || !slots.is_active(slot) {
+            return Vec::new();
+        }
+        let goes = |p: &&LineupPlayer| p.lineup_slot_id == slot && slot_of(p, staged) == slots.ir();
+        board.players.iter().filter(goes).collect()
+    }
+
+    /// Whether he may end up in a slot. Nobody goes to IR from tomorrow with another staged into the seat he
+    /// has tonight.
+    fn lets(&self, board: &LineupState, staged: &Staged, p: &LineupPlayer, slot: i64) -> bool {
+        let (ir, seat) = (board.sport.slots().ir(), p.lineup_slot_id);
+        if self.set.contains(&p.player_id) && (slot == ir) != (slot_of(p, staged) == ir) {
+            return false;
+        }
+        let others = || occupants(board, staged, seat).iter().filter(|h| h.player_id != p.player_id).count() as i64;
+        let leaves_seat = self.from_tomorrow && slot == ir && board.sport.slots().is_active(seat);
+        !leaves_seat || others() < slot_capacity(board, seat)
+    }
+}
+
 /// Where a player may go: into a slot with a spare spot, or in place of each holder of a full one who
 /// can take his. Each with the moves it makes, its gain still to be worked out.
-fn places(board: &LineupState, staged: &Staged, id: i64) -> Vec<Target> {
+fn places(board: &LineupState, staged: &Staged, ir: &IrRules, id: i64) -> Vec<Target> {
     let Some(mover) = board.players.iter().find(|p| p.player_id == id) else { return Vec::new() };
     let own = slot_of(mover, staged);
     let slots = board.sport.slots();
@@ -351,13 +384,17 @@ fn places(board: &LineupState, staged: &Staged, id: i64) -> Vec<Target> {
     if !slots.touches(own) {
         return out;
     }
-    for &slot in slots.order().iter().filter(|&&s| s != own && can_occupy(board, mover, s)) {
+    let can = |p: &LineupPlayer, slot: i64| {
+        !locked_out(board, p, slot) && can_occupy(board, p, slot) && ir.lets(board, staged, p, slot)
+    };
+    for &slot in slots.order().iter().filter(|&&s| s != own && can(mover, s)) {
         let capacity = slot_capacity(board, slot);
         let holders = occupants(board, staged, slot);
-        if capacity > holders.len() as i64 {
+        let tonight = ir.seated_tonight(board, staged, slot).iter().filter(|p| p.player_id != id).count();
+        if capacity > (holders.len() + tonight) as i64 {
             out.push(Target { slot, with: None, moves: vec![(id, slot)], gain: 0.0 });
         } else if capacity > 0 {
-            let trades = holders.iter().filter(|h| !h.locked && can_occupy(board, h, own)).map(|h| h.player_id);
+            let trades = holders.iter().filter(|h| can(h, own)).map(|h| h.player_id);
             let trade = |with| Target { slot, with: Some(with), moves: vec![(id, slot), (with, own)], gain: 0.0 };
             out.extend(trades.map(trade));
         }
@@ -404,9 +441,28 @@ fn stream_refusal(desk: &Desk, id: i64) -> Option<String> {
     })
 }
 
+/// Why ESPN refuses a day whose moves to IR count from tomorrow: somebody else is staged into the seat one of
+/// them has until then.
+fn seats_kept(desk: &Desk, day: usize, board: &LineupState) -> Vec<String> {
+    let (staged, slots) = (desk.staging(day), board.sport.slots());
+    let ir = IrRules { set: HashSet::new(), from_tomorrow: desk.ir_from_tomorrow(day) };
+    let mut out = Vec::new();
+    for &slot in slots.order() {
+        let seated = ir.seated_tonight(board, staged, slot);
+        if (seated.len() + occupants(board, staged, slot).len()) as i64 > slot_capacity(board, slot) {
+            let why =
+                |name| format!("{name} goes to IR from tomorrow and has the {} spot until then", slots.name(slot));
+            out.extend(seated.first().map(|p| why(&p.name)));
+        }
+    }
+    out
+}
+
 /// Everything staged, by the day it is sent on: the lineup moves, the drops made now, the add.
 fn tray(desk: &Desk, now: f64) -> Vec<TrayDay> {
     let mut columns: BTreeMap<Option<usize>, TrayDay> = BTreeMap::new();
+    // Whose IR move can't be sent yet, and the day it is staged on.
+    let mut waiting: HashMap<i64, &str> = HashMap::new();
     for day in 0..desk.boards.len() {
         let Some(board) = desk.board(day) else { continue };
         let staged = desk.day_moves(day);
@@ -423,12 +479,24 @@ fn tray(desk: &Desk, now: f64) -> Vec<TrayDay> {
             to: m.to_slot_id,
             role: m.role(board.sport),
         });
+        let mut problems: Vec<String> = validate(board, desk.staging(day)).into_iter().map(|e| e.message).collect();
+        problems.extend(seats_kept(desk, day, board));
+        let of_ir = |m: &&lineup_rules::Move| m.is_of_ir(board.sport);
+        let on_espn = lineup_rules::moves(board, desk.staging(day));
+        let needs = on_espn.iter().filter(of_ir).find_map(|m| waiting.get(&m.player_id));
+        problems.extend(desk.ir_waits(day, &staged).or_else(|| {
+            let why = |dow| format!("This lineup has {dow}'s IR move in it, which can't be sent yet");
+            needs.map(why)
+        }));
+        if !problems.is_empty() {
+            waiting.extend(staged.iter().filter(of_ir).map(|m| (m.player_id, desk.source.days[day].dow.as_str())));
+        }
         let others: HashSet<usize> = desk.held().into_iter().filter(|&d| d != day).collect();
         let column = TrayDay {
             day: Some(day),
             moves: moves.collect(),
             gain: now - desk.week_with_day(day, &Staged::new(), &others),
-            problems: validate(board, desk.staging(day)).into_iter().map(|e| e.message).collect(),
+            problems,
             ..TrayDay::default()
         };
         columns.insert(Some(day), column);

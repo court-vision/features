@@ -259,6 +259,42 @@ mod sending {
         assert_eq!(of("INELIGIBLE").message, "P1 isn't eligible at SG (eligible: PG, G, UT)");
     }
 
+    /// 2 and 7 as if their games were on, 6 as if his weren't.
+    fn evening() -> LineupState {
+        let mut b = board(roster());
+        for p in b.players.iter_mut().filter(|p| [2, 7].contains(&p.player_id)) {
+            (p.injured, p.locked, p.game_started) = (true, true, true);
+            p.eligible_slot_ids.push(IR);
+        }
+        b
+    }
+
+    #[test]
+    fn a_game_under_way_keeps_nobody_off_ir_nor_on_it() {
+        let b = evening();
+        assert!(targets(&b, &nothing(), 2).is_empty()); // IR is full, and its holder can't start tonight
+        assert_eq!(targets(&b, &nothing(), 7), vec![BE]);
+        let off = stage(&b, &nothing(), 7, BE);
+        assert_eq!(targets(&b, &off, 2), vec![IR]);
+        let both = stage(&b, &off, 2, IR);
+        assert_eq!(both, staged([(7, BE), (2, IR)]));
+        assert_eq!(targets(&b, &both, 2), vec![SG]); // back to where he is, and nowhere else
+        assert_eq!(codes(&b, &both), Vec::<&str>::new());
+        // A seat or the bench still counts tonight, and so does an ordinary lock.
+        assert_eq!(codes(&b, &staged([(2, BE)])), vec!["LOCKED"]);
+        assert_eq!(codes(&b, &staged([(7, UT), (4, BE)])), vec!["LOCKED"]);
+        let mut closed = b.clone();
+        closed.players.iter_mut().for_each(|p| p.game_started = false);
+        assert_eq!(codes(&closed, &both), vec!["LOCKED", "LOCKED"]);
+    }
+
+    #[test]
+    fn a_bench_player_trades_with_one_on_ir_whose_game_is_on() {
+        let b = evening();
+        assert_eq!(swap_partner(&b, &nothing(), 6, IR).map(|p| p.player_id), Some(7));
+        assert_eq!(stage(&b, &nothing(), 6, IR), staged([(6, IR), (7, BE)]));
+    }
+
     #[test]
     fn coming_off_ir_takes_a_roster_spot() {
         assert!(validate(&board(roster()), &staged([(7, BE)])).is_empty());

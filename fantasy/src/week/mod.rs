@@ -164,7 +164,8 @@ pub fn answer(req: &WeekRequest) -> Result<WeekAnswer, Refused> {
         .iter()
         .enumerate()
         .map(|(i, b)| {
-            b.as_ref().map(|board| DayBoard { board, staged: normalize(board, ask.staged.get(&i).unwrap_or(&none)) })
+            let staged = |board| normalize(board, ask.staged.get(&i).unwrap_or(&none));
+            b.as_ref().map(|board| DayBoard { board, staged: staged(board), carries: None })
         })
         .collect();
     let board = anchor(&boards, facts.today_day);

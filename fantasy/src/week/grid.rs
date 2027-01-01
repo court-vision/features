@@ -15,7 +15,7 @@ use sport::Sport;
 
 use crate::day::{off_the_bench, DayPlayer};
 
-use super::board::{assignment, normalize, slot_rows, LineupPlayer, LineupState, Staged};
+use super::board::{assignment, normalize, slot_rows, IrMoves, LineupPlayer, LineupState, Staged};
 use super::plan::{active_slots, assign_min, plan_day, recorded_slots, PlanCandidate, PlanSlot};
 use super::source::{
     avg_on, costs_on, in_columns, DayGame, DayKind, GameStatus, MatchupCategory, PerSide, Ruling, SourceOpponent,
@@ -78,6 +78,9 @@ pub struct Leave {
 pub struct DayBoard<'a> {
     pub board: &'a LineupState,
     pub staged: Staged,
+    /// What the days after it get, when that isn't `staged`: a move to or from IR made once the day's games
+    /// have started counts from the next day.
+    pub carries: Option<Staged>,
 }
 
 /// Everything the grid is built from (`GridInput`).
@@ -737,6 +740,7 @@ fn build(input: &GridInput, part: Part) -> WeekGrid {
     {
         let mut prev_raw: Option<Assign> = None;
         let mut prev_eff: Option<Assign> = None;
+        let mut of_ir = IrMoves::default();
         for d in days {
             if d.kind == DayKind::Past {
                 as_set_by_day.push(None);
@@ -753,11 +757,16 @@ fn build(input: &GridInput, part: Part) -> WeekGrid {
                         }
                         _ => None,
                     };
-                    let eff = carried.unwrap_or_else(|| assignment(b, st));
+                    let on = |lineup: &Assign, id: i64| lineup.get(&id).copied();
+                    let mut eff = carried.clone().unwrap_or_else(|| assignment(b, st));
+                    let moved = of_ir.lay(b, |id| on(&eff, id), |id| on(carried.as_ref()?, id));
+                    eff.extend(moved);
                     as_set_by_day.push(Some(eff.clone()));
                     raw_by_day.push(Some(raw.clone()));
-                    prev_raw = Some(raw);
-                    prev_eff = Some(eff);
+                    let carries = day_boards_in.get(d.index).and_then(|own| own.as_ref()?.carries.as_ref());
+                    let after = carries.map_or(eff, |carries| assignment(b, carries));
+                    of_ir.add(b, d.kind == DayKind::Future, |id| on(&raw, id), |id| on(&after, id));
+                    (prev_raw, prev_eff) = (Some(raw), Some(after));
                 }
                 None => {
                     as_set_by_day.push(match (&prev_eff, &today_assign) {

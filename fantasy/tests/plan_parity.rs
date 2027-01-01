@@ -50,7 +50,7 @@ fn desks_own(error: &str, after_tip: bool) -> bool {
 
 #[test]
 fn the_plans_match_the_panes() {
-    let (mut planned, mut own, mut dropped, mut scheduled) = (0, 0, 0, 0);
+    let (mut planned, mut own, mut dropped, mut waits, mut scheduled) = (0, 0, 0, 0, 0);
     answers::check(
         "weeks",
         cases().into_iter().map(|c| {
@@ -78,6 +78,13 @@ fn the_plans_match_the_panes() {
                     dropped += 1;
                     continue;
                 }
+                // The pane didn't know when ESPN takes a move to or from IR.
+                let of_ir = |m: &Value| m["from"] == "IR" || m["to"] == "IR";
+                let wanted_ir = a.answer["plan"]["moves"].as_array().is_some_and(|all| all.iter().any(of_ir));
+                if wanted_ir && got_error.is_some_and(|e| e.starts_with("ESPN takes ") && e.contains(" IR move for ")) {
+                    waits += 1;
+                    continue;
+                }
                 planned += usize::from(got_error.is_none());
                 answers::without_the_choice(got.get_mut("plan"));
                 if add && got["plan"]["scheduled"] == json!(true) {
@@ -91,8 +98,8 @@ fn the_plans_match_the_panes() {
             out
         }),
     );
-    eprintln!("{planned} planned, {own} refused by the desk's own add rule, {dropped} for a player dropped already, {scheduled} scheduled");
-    assert!(planned > 0 && dropped > 0 && scheduled > 0);
+    eprintln!("{planned} planned, {own} refused by the desk's own add rule, {dropped} for a player dropped already, {waits} for an IR move ESPN doesn't take yet, {scheduled} scheduled");
+    assert!(planned > 0 && dropped > 0 && waits > 0 && scheduled > 0);
 }
 
 fn week_where(fits: impl Fn(&PlanRequest) -> bool) -> PlanRequest {
