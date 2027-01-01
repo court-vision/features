@@ -159,6 +159,8 @@ pub struct MatchupOutlook {
     pub rank: Option<usize>,
     pub opponent_score: Option<f64>,
     pub win_chance: Option<f64>,
+    /// The projected score of the team you trade with, whoever it plays; null without a trade.
+    pub partner: Option<f64>,
 }
 
 fn refuse<T>(code: &str, message: impl Into<String>) -> Result<T, Refused> {
@@ -415,12 +417,13 @@ fn side(before: &TeamProjection, after: &TeamProjection) -> MovedTeam {
     }
 }
 
-fn matchup_view(row: &MatchupProjection) -> MatchupOutlook {
+fn matchup_view(row: &MatchupProjection, partner: Option<i64>) -> MatchupOutlook {
     MatchupOutlook {
         you: row.benchmark.you,
         rank: row.benchmark.rank,
         opponent_score: row.opponent_score,
         win_chance: row.win_chance,
+        partner: partner.and_then(|id| row.scores.iter().find(|s| s.league_team_id == id)).map(|s| s.score),
     }
 }
 
@@ -447,6 +450,7 @@ pub fn move_test(req: &LeagueRequest, priced: &Priced, mv: &MoveIn) -> Result<Mo
     let them = trade
         .then(|| side_of(mv.partner.expect("apply_move checked it")).expect("apply_move found the partner's roster"));
 
+    let partner = them.as_ref().map(|t| t.league_team_id);
     let after_m: HashMap<i64, &MatchupProjection> = after.matchups.iter().map(|m| (m.matchup, m)).collect();
     let matchups = before
         .matchups
@@ -463,8 +467,8 @@ pub fn move_test(req: &LeagueRequest, priced: &Priced, mv: &MoveIn) -> Result<Mo
             schedule_incomplete: m.schedule_incomplete,
             opponent: m.opponent.clone(),
             opponent_league_team_id: m.opponent_league_team_id,
-            before: matchup_view(m),
-            after: matchup_view(a),
+            before: matchup_view(m, partner),
+            after: matchup_view(a, partner),
         })
         .collect();
     let rows = |ps: &[Player]| ps.iter().map(|p| player_row(req.sport, p, &value)).collect::<Vec<_>>();

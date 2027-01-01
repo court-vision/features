@@ -210,3 +210,37 @@ fn every_rosters_scores_are_what_its_benchmarks_are_of() {
         assert!(values.lineup_tiers.windows(2).all(|t| t[0].average >= t[1].average || t[1].teams < t[0].teams));
     }
 }
+
+/// A trade tested on the app's Team screen has both sides' points in every matchup left, not only yours.
+#[test]
+fn a_trade_says_what_it_does_for_the_partner_in_each_matchup() {
+    let fx: Value = one("league_a.json.gz");
+    let req: LeagueRequest = serde_json::from_value(fx["request"].clone()).unwrap();
+    let source: FixtureSource = serde_json::from_value(fx["source"].clone()).unwrap();
+    let priced = price(&req, &source).unwrap();
+    let projected = project(&req, &priced, None);
+    let (mut trades, mut met) = (0, 0);
+    for case in fx["moves"].as_array().unwrap() {
+        let mv: MoveIn = serde_json::from_value(case["move"].clone()).unwrap();
+        let Ok(tested) = move_test(&req, &priced, &mv) else { continue };
+        let Some(partner) = tested.partner.map(|t| t.league_team_id) else {
+            assert!(tested.matchups.iter().all(|m| m.before.partner.is_none() && m.after.partner.is_none()));
+            continue;
+        };
+        trades += 1;
+        for m in &tested.matchups {
+            let whole = projected.matchups.iter().find(|p| p.matchup == m.matchup).unwrap();
+            let score = whole.scores.iter().find(|s| s.league_team_id == partner).map(|s| s.score);
+            assert_eq!(m.before.partner, score, "{}", m.matchup);
+            assert_eq!(m.after.partner.is_some(), score.is_some(), "{}", m.matchup);
+            if m.opponent_league_team_id == Some(partner) {
+                met += 1;
+                assert_eq!(m.before.partner, m.before.opponent_score, "{}", m.matchup);
+                assert_eq!(m.after.partner, m.after.opponent_score, "{}", m.matchup);
+            }
+        }
+        // somebody changed teams, so some week of theirs did too
+        assert!(tested.matchups.iter().any(|m| m.before.partner != m.after.partner));
+    }
+    assert!(trades > 0 && met > 0, "{trades} trades, {met} against the partner");
+}
