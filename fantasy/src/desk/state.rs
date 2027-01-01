@@ -111,6 +111,7 @@ impl<'a> Desk<'a> {
     pub fn new(week: &'a Facts, facts: &'a DeskFacts, choices: Choices) -> Desk<'a> {
         let raw = week.boards.as_deref().unwrap_or_default();
         let source = source_from_facts(week, anchor(raw, week.today_day), week.boards.as_deref());
+        let source = source.with_rates(&facts.categories);
         Desk::on(source, raw, week.today_day, facts, choices)
     }
 

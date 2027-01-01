@@ -5,7 +5,7 @@
 //! to nothing. So there each game to come carries the line the sport's model expects of him, times the chance he
 //! plays, as his price has it, and what a day or the week comes to is those lines added up.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use chrono::NaiveDate;
 use schemars::JsonSchema;
@@ -61,12 +61,16 @@ impl<'a> Expected<'a> {
         }
     }
 
-    /// Lays a player's lines over his games, a game a day. One the model doesn't project keeps none.
+    /// Lays a player's lines over his games, a game a day: one for each kind of slot he is projected in. One the
+    /// model doesn't project keeps none.
     pub fn lay_over(&self, nba_id: Option<i64>, games: &mut [Option<DayGame>]) {
         let Some(id) = nba_id else { return };
         for (game, day) in games.iter_mut().zip(&self.days) {
             if let (Some(game), Some(day)) = (game, day) {
-                game.expected = self.line_on(id, *day, game);
+                let line = |kind| Some((kind, self.line_on(id, *day, game, kind)?));
+                let mut lines: VecDeque<_> = (0..KINDS).filter_map(line).collect();
+                game.expected = lines.pop_front().map(|(_, line)| line);
+                game.expected_else = lines.pop_front();
             }
         }
     }
@@ -159,11 +163,11 @@ impl<'a> Expected<'a> {
         Base { totals, raw: Some(raw) }
     }
 
-    fn line_on(&self, id: i64, day: NaiveDate, game: &DayGame) -> Option<StatLine> {
+    fn line_on(&self, id: i64, day: NaiveDate, game: &DayGame, kind: usize) -> Option<StatLine> {
         if game.out || game.status == GameStatus::Final {
             return None;
         }
-        let night = (0..KINDS).find_map(|kind| self.model.line_on(id, day, kind))?;
+        let night = self.model.line_on(id, day, kind)?;
         // A game under way is one he plays in.
         let chance = if game.status == GameStatus::Live { 1.0 } else { night.chance };
         Some(self.box_score(&night.line, chance))

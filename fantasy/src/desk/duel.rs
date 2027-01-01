@@ -16,7 +16,8 @@ use sport::Sport;
 
 use crate::week::grid::{round1, DayTotal, Seat, SeatGroup, WeekGrid};
 use crate::week::source::{
-    avg_on, DayGame, DayKind, GameStatus, MatchupCategory, PerSide, SourceOpponent, SourcePlayer, StatLine, WeekSource,
+    avg_on, in_columns, DayGame, DayKind, GameStatus, MatchupCategory, PerSide, SourceOpponent, SourcePlayer, StatLine,
+    WeekSource,
 };
 
 /// One player in a day's duel.
@@ -143,7 +144,13 @@ fn game_on(games: &[Option<DayGame>], day: usize) -> Option<&DayGame> {
     games.get(day).and_then(Option::as_ref)
 }
 
-fn your_fighter(p: &SourcePlayer, seat: &Seat, day: usize) -> Fighter {
+/// His game, with what is expected of him in a slot for a kind of player (`Slots::player_kind`).
+fn in_slot(game: Option<&DayGame>, kind: usize) -> Option<DayGame> {
+    game.map(|g| DayGame { expected: g.expected_in(kind).cloned(), ..g.clone() })
+}
+
+/// `kind`: the kind of player his slot is for.
+fn your_fighter(p: &SourcePlayer, seat: &Seat, day: usize, kind: usize) -> Fighter {
     let game = game_on(&p.games, day);
     let outgoing = seat.outgoing.unwrap_or(false);
     Fighter {
@@ -152,7 +159,7 @@ fn your_fighter(p: &SourcePlayer, seat: &Seat, day: usize) -> Fighter {
         team: p.team.clone(),
         nba_id: p.nba_id,
         injury: p.injury.clone(),
-        game: game.cloned(),
+        game: in_slot(game, kind),
         counts: !outgoing && seat.cell.counts && game.is_some_and(|g| !g.out),
         fpts: points(game, avg_on(p, day)),
         projected: scored(game).is_none(),
@@ -164,7 +171,7 @@ fn your_fighter(p: &SourcePlayer, seat: &Seat, day: usize) -> Fighter {
     }
 }
 
-fn their_fighter(o: &SourceOpponent, day: usize, active: bool) -> Fighter {
+fn their_fighter(o: &SourceOpponent, day: usize, active: bool, kind: usize) -> Fighter {
     let game = game_on(&o.games, day);
     Fighter {
         id: o.id,
@@ -172,7 +179,7 @@ fn their_fighter(o: &SourceOpponent, day: usize, active: bool) -> Fighter {
         team: o.team.clone(),
         nba_id: o.nba_id,
         injury: o.injury.clone(),
-        game: game.cloned(),
+        game: in_slot(game, kind),
         counts: active && game.is_some_and(|g| !g.out),
         fpts: points(game, o.avg),
         projected: scored(game).is_none(),
@@ -261,22 +268,25 @@ fn duel_day(source: &WeekSource, grid: &WeekGrid, players: &HashMap<i64, &Source
         None => source.opponents.iter().for_each(|o| wait(slot_word(&o.slot), o)),
     }
 
+    let table = source.sport.slots();
     let none = Vec::new();
     let seats = grid.lineups.seats.get(day).unwrap_or(&none);
     let mut rows: Vec<DuelRow> = Vec::with_capacity(grid.lineups.slots.len());
     for (i, def) in grid.lineups.slots.iter().enumerate() {
         let seat = seats.get(i).and_then(Option::as_ref);
-        let you = seat.and_then(|s| Some(your_fighter(players.get(&s.player_id)?, s, day)));
+        let kind = table.player_kind(def.slot_id);
+        let you = seat.and_then(|s| Some(your_fighter(players.get(&s.player_id)?, s, day, kind)));
         let slot = slot_word(&def.slot);
         let opp = waiting.iter_mut().find(|(s, _)| *s == slot).and_then(|(_, list)| list.pop_front());
-        let opp = opp.map(|o| their_fighter(o, day, def.group == SeatGroup::Active));
+        let opp = opp.map(|o| their_fighter(o, day, def.group == SeatGroup::Active, kind));
         rows.push(DuelRow { key: def.key.clone(), slot: def.slot.clone(), group: def.group, you, opp, edge: None });
     }
     // Opponents in slots your lineup has no row for: rows of their own, after yours.
     for (slot, list) in &waiting {
         let group = group_of(slot);
         for o in list {
-            let opp = Some(their_fighter(o, day, group == SeatGroup::Active));
+            let kind = table.starting(&o.slot).map_or(0, |s| table.player_kind(s));
+            let opp = Some(their_fighter(o, day, group == SeatGroup::Active, kind));
             rows.push(DuelRow { key: format!("opp-{}", o.id), slot: slot.clone(), group, you: None, opp, edge: None });
         }
     }
@@ -317,6 +327,10 @@ pub struct StatBar {
     pub headline: bool,
     /// A projection, not a result.
     pub projected: bool,
+    /// The sides with no number in it, which is sent as a 0: an ERA before the first out. Nobody leads it. Left out
+    /// where both have one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub without: Option<PerSide<bool>>,
 }
 
 /// What a points league's days are compared on, after the points themselves.
@@ -326,6 +340,7 @@ fn points_stats(sport: Sport) -> Vec<MatchupCategory> {
         label: label.to_string(),
         higher_is_better: !["tov", "pass_int", "fum_lost", "er", "p_h"].contains(&key),
         is_rate: key.ends_with("_pct"),
+        made_of: None,
     };
     let stats: &[(&str, &str)] = match sport {
         Sport::Nba => &[
@@ -384,11 +399,22 @@ fn bar(c: &MatchupCategory, you: f64, opp: f64) -> StatBar {
         leader,
         headline: false,
         projected: false,
+        without: None,
     }
 }
 
+/// A stat's bar where a side may have no number in it.
+fn known_bar(c: &MatchupCategory, you: Option<f64>, opp: Option<f64>) -> StatBar {
+    let whole = bar(c, you.unwrap_or(0.0), opp.unwrap_or(0.0));
+    if you.is_some() && opp.is_some() {
+        return whole;
+    }
+    StatBar { leader: None, without: Some(PerSide { you: you.is_none(), opp: opp.is_none() }), ..whole }
+}
+
 fn points_bar(you: f64, opp: f64, projected: bool) -> StatBar {
-    let fpts = MatchupCategory { key: "fpts".into(), label: "FPTS".into(), higher_is_better: true, is_rate: false };
+    let (key, label) = ("fpts".into(), "FPTS".into());
+    let fpts = MatchupCategory { key, label, higher_is_better: true, is_rate: false, made_of: None };
     StatBar { headline: true, projected, ..bar(&fpts, you, opp) }
 }
 
@@ -402,6 +428,18 @@ fn stat_bars(stats: &[MatchupCategory], you: &StatLine, opp: &StatLine) -> Vec<S
     stats.iter().filter_map(|c| stat_bar(c, you, opp)).collect()
 }
 
+/// A category's bar off both sides' lines. Where those hold counts, every category of the league has one.
+fn category_bar(c: &MatchupCategory, you: &StatLine, opp: &StatLine, sport: Sport) -> Option<StatBar> {
+    if in_columns(sport) {
+        return stat_bar(c, you, opp);
+    }
+    Some(known_bar(c, c.of_counts(you), c.of_counts(opp)))
+}
+
+fn category_bars(source: &WeekSource, you: &StatLine, opp: &StatLine) -> Vec<StatBar> {
+    source.categories.iter().filter_map(|c| category_bar(c, you, opp, source.sport)).collect()
+}
+
 /// The day's bars: fantasy points first in a points league, then each stat of the players who count. A category
 /// league's day ahead has what is expected of them.
 fn day_bars(source: &WeekSource, kind: DayKind, you: &SideDay, opp: &SideDay) -> Vec<StatBar> {
@@ -413,10 +451,13 @@ fn day_bars(source: &WeekSource, kind: DayKind, you: &SideDay, opp: &SideDay) ->
         out.push(points_bar(points(you), points(opp), ahead));
     }
     if you.has_line || opp.has_line {
-        let stats = if categories { source.categories.clone() } else { points_stats(source.sport) };
-        out.extend(stat_bars(&stats, &you.line, &opp.line));
+        out.extend(if categories {
+            category_bars(source, &you.line, &opp.line)
+        } else {
+            stat_bars(&points_stats(source.sport), &you.line, &opp.line)
+        });
     } else if let (DayKind::Future, Some(you), Some(opp)) = (kind, &you.expected, &opp.expected) {
-        let bars = stat_bars(&source.categories, you, opp);
+        let bars = category_bars(source, you, opp);
         out.extend(bars.into_iter().map(|b| StatBar { projected: true, ..b }));
     }
     out
@@ -433,8 +474,11 @@ pub fn week_bars(source: &WeekSource, grid: &WeekGrid, days: &[DuelDay]) -> Vec<
     if source.scores_categories() {
         let official = |key: &str| source.week_categories.iter().flatten().rev().find(|c| c.key == key);
         let of = |c: &MatchupCategory| match official(&c.key) {
-            Some(espn) => Some(bar(c, espn.you, espn.opp)),
-            None => stat_bar(c, &you, &opp),
+            Some(espn) => {
+                let without = source.without(c);
+                Some(known_bar(c, (!without.you).then_some(espn.you), (!without.opp).then_some(espn.opp)))
+            }
+            None => category_bar(c, &you, &opp, source.sport),
         };
         return source.categories.iter().filter_map(of).collect();
     }

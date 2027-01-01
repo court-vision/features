@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use super::duel::Leader;
 use crate::week::grid::{round1, DayTotal, WeekGrid};
-use crate::week::source::{DayKind, MatchupCategory, WeekCategory, WeekDay, WeekSource};
+use crate::week::source::{DayKind, MatchupCategory, WeekDay, WeekSource};
 
 /// One morning's stored score (`DailyScorePoint`).
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, JsonSchema)]
@@ -122,11 +122,10 @@ pub fn race(source: &WeekSource, grid: &WeekGrid, history: &[Snapshot], finished
         let score = source.you.current.zip(source.opp.current).filter(|_| finished);
         return points_race(grid, history, score);
     }
-    let now = source.week_categories.as_deref().unwrap_or_default();
     let columns = if finished {
-        final_column(&source.categories, &grid.days, now).into_iter().collect()
+        final_column(source, &grid.days).into_iter().collect()
     } else {
-        category_columns(&source.categories, &grid.days, history, now)
+        category_columns(source, &grid.days, history)
     };
     let mut points = vec![START];
     points.extend(columns.iter().map(|c| RacePoint {
@@ -286,20 +285,22 @@ fn column(
     CategoryColumn { day, x, kind, won, lost, tied, cells: cells.into_iter().collect() }
 }
 
+/// Whether the live comparison was read.
+fn is_compared(source: &WeekSource) -> bool {
+    source.week_categories.as_ref().is_some_and(|c| !c.is_empty())
+}
+
 /// Both sides' standing in a category, from the live comparison.
-fn standing(now: &[WeekCategory], key: &str) -> (Option<f64>, Option<f64>) {
-    let c = now.iter().rev().find(|c| c.key == key);
-    (c.map(|c| c.you), c.map(|c| c.opp))
+fn standing(source: &WeekSource, key: &str) -> (Option<f64>, Option<f64>) {
+    let now = source.week_categories.iter().flatten().rev().find(|c| c.key == key);
+    let without = source.categories.iter().find(|c| c.key == key).map(|c| source.without(c)).unwrap_or_default();
+    (now.map(|c| c.you).filter(|_| !without.you), now.map(|c| c.opp).filter(|_| !without.opp))
 }
 
 /// Each finished day's standing from ESPN's snapshots (a day without one is left out: the week has no
 /// day totals by category to fall back on), and today's from the live week so far.
-fn category_columns(
-    categories: &[MatchupCategory],
-    days: &[WeekDay],
-    history: &[Snapshot],
-    now: &[WeekCategory],
-) -> Vec<CategoryColumn> {
+fn category_columns(source: &WeekSource, days: &[WeekDay], history: &[Snapshot]) -> Vec<CategoryColumn> {
+    let categories = &source.categories;
     let day = |d: &WeekDay| {
         let at = d.index as f64;
         match d.kind {
@@ -309,8 +310,8 @@ fn category_columns(
                 let of = |key: &str| (you.get(key).copied(), opp.get(key).copied());
                 Some(column(categories, (d.index, at + 1.0, PointKind::Final), of))
             }
-            DayKind::Today if !now.is_empty() => {
-                Some(column(categories, (d.index, at + 0.5, PointKind::Now), |key| standing(now, key)))
+            DayKind::Today if is_compared(source) => {
+                Some(column(categories, (d.index, at + 0.5, PointKind::Now), |key| standing(source, key)))
             }
             _ => None,
         }
@@ -319,7 +320,8 @@ fn category_columns(
 }
 
 /// A finished category week's one column: its final comparison, on its last day.
-fn final_column(categories: &[MatchupCategory], days: &[WeekDay], last: &[WeekCategory]) -> Option<CategoryColumn> {
-    let day = days.last().filter(|_| !last.is_empty())?;
-    Some(column(categories, (day.index, day.index as f64 + 1.0, PointKind::Final), |key| standing(last, key)))
+fn final_column(source: &WeekSource, days: &[WeekDay]) -> Option<CategoryColumn> {
+    let day = days.last().filter(|_| is_compared(source))?;
+    let at = (day.index, day.index as f64 + 1.0, PointKind::Final);
+    Some(column(&source.categories, at, |key| standing(source, key)))
 }
