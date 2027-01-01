@@ -5,7 +5,9 @@
 //! Each seat takes the best available by where the market expects a player to go (`order_key`:
 //! his ADP, else ESPN's rank; in season ESPN's rank that morning), with a small preference for
 //! reaching a few names down the board, and never past a hard position cap. There is no
-//! roster-need model: the seats are a clock, not opponents. With no market snapshot the queue is
+//! roster-need model: the seats are a clock, not opponents. Only in a sport where no slot takes
+//! everybody, as in baseball, does a seat leave a player its lineup and bench have no spot for, since
+//! it would end with no catcher. With no market snapshot the queue is
 //! our own board, in `cv_rank` order (`draft::build_pool`).
 //!
 //! Two promises the room's copy makes, kept here:
@@ -26,8 +28,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use engine::pyfloat;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use sport::Sport;
 
-use crate::draft::{bad, build_pool, check, Caps, DraftRequest, Live, PersonIn, MAX_PICKS, MAX_TEAMS};
+use crate::congestion::active_slots;
+use crate::draft::{
+    bad, build_pool, check, check_slots, lineup_of, Caps, DraftRequest, Live, PersonIn, MAX_PICKS, MAX_TEAMS,
+};
+use crate::seat::seat;
+use crate::week::source::admits;
 use crate::Refused;
 
 /// Reseeding namespace: bumping it reseeds every mock, on purpose ("the autopicker changed, old
@@ -225,6 +233,9 @@ pub struct CandidateIn {
 /// `POST /v1/draft/mock`.
 #[derive(Clone, Debug, PartialEq, Deserialize, JsonSchema)]
 pub struct MockRequest {
+    /// The sport the league plays; basketball when it isn't said.
+    #[serde(default)]
+    pub sport: Sport,
     pub session_id: i64,
     /// The picks to make, in order: from the front to where the run should stop, the spent ones
     /// (keepers, picks already recorded) left out.
@@ -235,7 +246,11 @@ pub struct MockRequest {
     /// Hard caps by primary position.
     #[serde(default)]
     pub position_limits: BTreeMap<String, i64>,
-    /// Each player's primary and coarse position: what a cap counts.
+    /// The league's lineup, its bench included. Read only in a sport where no slot takes everybody, for a seat to draft
+    /// a team that can fill it; the sport's usual one when it isn't sent.
+    #[serde(default)]
+    pub roster_slots: Vec<(String, i64)>,
+    /// Each player's primary and coarse position: what a cap counts. And his slots, where `roster_slots` is read.
     #[serde(default)]
     pub people: Vec<PersonIn>,
     /// The market's queue, everyone already drafted left out. None with no market snapshot: the
@@ -281,6 +296,76 @@ pub struct MockAnswer {
     pub live_as_of: Option<chrono::NaiveDate>,
 }
 
+/// The lineup a seat drafts for, where a team could be drafted that can't fill it.
+///
+/// Anybody can start somewhere in basketball, so a seat there just takes the best. In baseball the best left are as
+/// likely the twelfth pitcher as the first catcher, and a seat that took them would be no draft to practise against.
+struct Needs<'a> {
+    sport: Sport,
+    starting: Vec<String>,
+    bench: usize,
+    people: &'a BTreeMap<i64, &'a PersonIn>,
+}
+
+impl Needs<'_> {
+    fn of<'a>(
+        sport: Sport,
+        roster_slots: &[(String, i64)],
+        people: &'a BTreeMap<i64, &'a PersonIn>,
+    ) -> Option<Needs<'a>> {
+        if sport.anyones_slot().is_some() {
+            return None;
+        }
+        let lineup = lineup_of(sport, roster_slots);
+        let bench = sport.slots().name(sport.slots().bench());
+        let spots = lineup.iter().filter(|(slot, _)| *slot == bench).map(|(_, n)| (*n).clamp(0, 64) as usize).sum();
+        Some(Needs { sport, starting: active_slots(&lineup), bench: spots, people })
+    }
+
+    /// The seats he can start in.
+    fn seats(&self, id: i64) -> Vec<usize> {
+        let person = self.people.get(&id);
+        let (own, position) = (person.and_then(|p| p.slots.as_ref()), person.and_then(|p| p.primary.as_ref()));
+        let his = |slot: &String| match own.filter(|slots| !slots.is_empty()) {
+            Some(slots) => slots.contains(slot),
+            None => position.is_some_and(|position| admits(self.sport, slot, position)),
+        };
+        (0..self.starting.len()).filter(|i| his(&self.starting[*i])).collect()
+    }
+
+    /// Who on the seat on the clock's roster starts where, and whether its bench has a spot yet.
+    fn on(&self, roster: &BTreeSet<i64>) -> Spots {
+        let mut seats: Vec<Vec<usize>> = roster.iter().map(|id| self.seats(*id)).collect();
+        let mut owner = vec![None; self.starting.len()];
+        let all = owner.len();
+        let started = (0..seats.len()).filter(|i| seat(*i, &seats, &mut owner, &mut vec![false; all])).count();
+        let benched = roster.len() - started;
+        // his own place among them, whoever he is
+        seats.push(Vec::new());
+        Spots { anybody: benched < self.bench || roster.len() >= all + self.bench, seats, owner }
+    }
+}
+
+/// What a seat's roster leaves open.
+struct Spots {
+    /// There is a spot for whoever comes: on the bench, or past it, in a draft of more rounds than the league has spots.
+    anybody: bool,
+    seats: Vec<Vec<usize>>,
+    owner: Vec<Option<usize>>,
+}
+
+impl Spots {
+    /// Whether one who can start in `his` seats has a spot.
+    fn take(&mut self, his: Vec<usize>) -> bool {
+        if self.anybody {
+            return true;
+        }
+        let i = self.seats.len() - 1;
+        self.seats[i] = his;
+        seat(i, &self.seats, &mut self.owner.clone(), &mut vec![false; self.owner.len()])
+    }
+}
+
 /// Play the turns. `live` is the engine's rows when its state can price `board` (only read with no
 /// market queue).
 pub fn simulate(req: &MockRequest, live: Option<&Live>) -> Result<MockAnswer, Refused> {
@@ -293,6 +378,7 @@ pub fn simulate(req: &MockRequest, live: Option<&Live>) -> Result<MockAnswer, Re
     if req.people.len() > MAX_CANDIDATES || req.candidates.as_ref().is_some_and(|c| c.len() > MAX_CANDIDATES) {
         return Err(bad("more players than a queue holds"));
     }
+    check_slots(&req.roster_slots)?;
     if req.turns.windows(2).any(|pair| pair[0].overall_pick >= pair[1].overall_pick) {
         return Err(bad("the turns are not in pick order"));
     }
@@ -322,6 +408,7 @@ pub fn simulate(req: &MockRequest, live: Option<&Live>) -> Result<MockAnswer, Re
         (None, None) => return Err(bad("a mock needs the market's queue or the room's board")),
     };
 
+    let needs = Needs::of(req.sport, &req.roster_slots, &people);
     let mut rosters: BTreeMap<i64, BTreeSet<i64>> =
         req.seats.iter().map(|(seat, ids)| (*seat, ids.iter().copied().collect())).collect();
     let nobody = BTreeSet::new();
@@ -335,6 +422,9 @@ pub fn simulate(req: &MockRequest, live: Option<&Live>) -> Result<MockAnswer, Re
         // the window is the top eligible names, so a reach never lands on a player this seat
         // can't draft
         let mut eligible: Vec<i64> = Vec::with_capacity(REACH_DEPTH);
+        let mut spots = needs.as_ref().map(|needs| (needs, needs.on(roster)));
+        // those its caps allow and its lineup has no spot for: taken only when there is nobody else
+        let mut spare: Vec<i64> = Vec::new();
         let mut any_left = false;
         for id in &queue[head..] {
             if taken.contains(id) {
@@ -344,10 +434,18 @@ pub fn simulate(req: &MockRequest, live: Option<&Live>) -> Result<MockAnswer, Re
             if caps.blocked(people.get(id).copied()) {
                 continue;
             }
+            if spots.as_mut().is_some_and(|(needs, spots)| !spots.take(needs.seats(*id))) {
+                spare.push(*id);
+                continue;
+            }
             eligible.push(*id);
             if eligible.len() == REACH_DEPTH {
                 break;
             }
+        }
+        if eligible.is_empty() {
+            spare.truncate(REACH_DEPTH);
+            eligible = spare;
         }
         if eligible.is_empty() {
             stopped = Some(Stopped {

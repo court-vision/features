@@ -31,6 +31,20 @@ pub enum RateSpread {
 }
 
 impl RateSpread {
+    /// The variance one more try (or at bat, or out) brings to what the rate is made of, counted in
+    /// units of the rate: a player's makes beyond an average one's on the same tries. Nothing for a rate
+    /// that is only known to stray by the week.
+    pub fn of_one(self, rate: f64) -> f64 {
+        match self {
+            RateSpread::Tries { spread, .. } => {
+                let rate = rate.clamp(0.0, 1.0);
+                spread * rate * (1.0 - rate)
+            }
+            RateSpread::Over { spread, .. } => spread * rate.max(0.0),
+            RateSpread::Week(_) => 0.0,
+        }
+    }
+
     /// The variance of a side's final rate, projected at `rate` with `share` of the week still to come.
     /// `taken` is what it is counted over so far (attempts, outs), when the read says.
     pub fn variance(self, rate: f64, share: f64, taken: Option<f64>) -> f64 {
@@ -176,6 +190,23 @@ mod tests {
                 "{stat}: {got:.3} for {seen}"
             );
         }
+    }
+
+    #[test]
+    fn a_weeks_tries_one_by_one_make_the_weeks_variance() {
+        for (stat, rate, tries) in [
+            ("avg", 0.254, 260.0),
+            ("era", 4.085, 225.0),
+            ("ops", 0.751, 290.0),
+        ] {
+            let spread = Sport::Mlb.rate_spread(stat);
+            let week = spread.variance(rate, 1.0, None);
+            assert!(
+                (spread.of_one(rate) * tries / (tries * tries) / week - 1.0).abs() < 1e-12,
+                "{stat}"
+            );
+        }
+        assert_eq!(RateSpread::Week(0.12).of_one(2.0), 0.0);
     }
 
     #[test]

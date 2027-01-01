@@ -87,7 +87,8 @@ pub struct PickOut {
     pub player_id: Option<i64>,
     /// The team the pool valued him on.
     pub team: Option<String>,
-    /// What our board says he is worth; None when nothing values him.
+    /// What our board says he is worth: a game of his in basketball, and in baseball his season over that of the last
+    /// starter at his position. None when nothing values him.
     pub value: Option<f64>,
     pub cv_rank: Option<i64>,
     /// ESPN's rank, on the list the room is priced on (`rank` as it was sent).
@@ -276,12 +277,12 @@ pub fn recap(req: &RecapRequest, live: Option<&Live>) -> Result<RecapAnswer, Ref
         .iter()
         .map(|pick| {
             let valued = pick.player_id.and_then(|id| cv_rank.get(&id)).map(|rank| (*rank, &pool.entries[rank - 1]));
-            let value = valued.map(|(_, v)| v.value);
+            let value = valued.map(|(_, v)| pool.worth(v));
             let market = pick.player_id.and_then(|id| people.get(&id));
             let market_rank = market.and_then(|p| p.rank);
             let adp = market.and_then(|p| p.adp);
             let market_value = market.and_then(|p| p.auction);
-            let slot_value = rung(pick.overall_pick, pool.entries.len()).map(|i| pool.entries[i].value);
+            let slot_value = rung(pick.overall_pick, pool.entries.len()).map(|i| pool.worth(&pool.entries[i]));
             let espn_slot_value = rung(pick.overall_pick, espn_ladder.len()).and_then(|i| espn_ladder[i].2);
             PickOut {
                 overall_pick: pick.overall_pick,
@@ -397,14 +398,14 @@ pub fn recap(req: &RecapRequest, live: Option<&Live>) -> Result<RecapAnswer, Ref
             .collect()
     } else {
         let keys: Vec<&str> = board.league.categories.iter().map(|c| c.key.as_str()).collect();
-        // a seat's strength in a category: the sum of its players' z, the number the room's need
-        // bars are built from all draft
+        // a seat's strength in a category: the sum of what its players bring, the number the room's
+        // need bars are built from all draft
         let held: BTreeMap<i64, Vec<f64>> = slots
             .iter()
             .map(|slot| {
                 let rosters: Vec<&BTreeMap<String, f64>> = held_by(slot)
                     .into_iter()
-                    .filter_map(|rank| pool.entries[rank - 1].z.as_ref())
+                    .filter_map(|rank| pool.entries[rank - 1].for_a_team())
                     .filter(|z| !z.is_empty())
                     .collect();
                 let sums = keys

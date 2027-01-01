@@ -30,6 +30,7 @@ use std::collections::BTreeMap;
 use chrono::{Duration, NaiveDate};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use sport::{PositionWeights, Sport};
 
 use crate::valuation::{
     check_categories, check_weights, not_plain, value_pool, Category, Format, LeagueModel, ProjectedPlayer, StatLine,
@@ -67,8 +68,8 @@ const BAD: &str = "BOARD_BAD_REQUEST";
 
 // ---- the request -------------------------------------------------------------------------------
 
-/// One fantasy week of the season calendar: its number, its first day, and the NBA teams that play
-/// on each of its days (the All-Star week is two weeks long).
+/// One fantasy week of the season calendar: its number, its first day, and the teams that play on each of its days
+/// (the All-Star week is two weeks long). In baseball a team with two games on a day is named twice.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct CalendarWeek {
     pub number: i64,
@@ -284,7 +285,8 @@ pub(crate) struct Week {
     pub(crate) days: Vec<Vec<String>>,
 }
 
-pub(crate) fn calendar_of(weeks: &[CalendarWeek]) -> Result<Vec<Week>, Refused> {
+/// The calendar as it was sent, in order. A team named twice on a day plays twice, in a sport that has such days.
+pub(crate) fn calendar_of(weeks: &[CalendarWeek], sport: Sport) -> Result<Vec<Week>, Refused> {
     if weeks.len() > MAX_WEEKS {
         return Err(Refused::new(BAD, format!("a calendar of {} weeks is more than a season", weeks.len())));
     }
@@ -299,7 +301,9 @@ pub(crate) fn calendar_of(weeks: &[CalendarWeek]) -> Result<Vec<Week>, Refused> 
                 .map(|teams| {
                     let mut day: Vec<String> = teams.iter().filter(|t| !t.is_empty()).cloned().collect();
                     day.sort();
-                    day.dedup();
+                    if sport.is_default() {
+                        day.dedup();
+                    }
                     day
                 })
                 .collect(),
@@ -666,8 +670,8 @@ fn check_scoring(scoring: &Scoring) -> Result<(), Refused> {
             format!("{} points weights is more than a board reads (at most {MAX_WEIGHTS})", scoring.weights.len()),
         ));
     }
-    check_weights(&scoring.weights)?;
-    check_categories(&scoring.categories)?;
+    check_weights(Sport::Nba, &scoring.weights)?;
+    check_categories(Sport::Nba, &scoring.categories)?;
     if let Some(why) = scoring.categories.iter().find_map(not_plain) {
         return Err(Refused::new(BAD, why));
     }
@@ -683,9 +687,12 @@ fn check_scoring(scoring: &Scoring) -> Result<(), Refused> {
 fn model_of(scoring: &Scoring, weeks: &[Week], playoff: &[i64], playoff_weight: f64, fill_missed: bool) -> LeagueModel {
     let (team_weeks, counted_weeks) = team_weeks(weeks, playoff);
     LeagueModel {
+        sport: Sport::Nba,
         format: Format::Points,
         categories: Vec::new(),
         point_weights: scoring.weights.clone(),
+        position_weights: PositionWeights::new(),
+        spots: Vec::new(),
         league_size: STANDARD_LEAGUE_SIZE,
         roster_size: STANDARD_ROUNDS,
         counted_weeks,
@@ -735,7 +742,7 @@ fn daily_pool(req: &DailyRequest) -> Result<Pool, Refused> {
     if total > MAX_BOARD_PLAYERS * 2 {
         return Err(Refused::new(BAD, format!("{total} rows is more than a board reads")));
     }
-    let calendar = calendar_of(&req.calendar)?;
+    let calendar = calendar_of(&req.calendar, Sport::Nba)?;
     let weights = &req.scoring.weights;
     let current_team: BTreeMap<i64, String> =
         req.current_team.iter().filter_map(|(id, t)| named(t).map(|t| (*id, t))).collect();
@@ -755,8 +762,8 @@ fn daily_pool(req: &DailyRequest) -> Result<Pool, Refused> {
             p.player_id,
             Row {
                 id: p.player_id,
-                line,
                 fpts_avg: round(points_of(&line, weights), 1),
+                line,
                 team: named(&p.team),
                 source: "projection",
             },
@@ -889,7 +896,9 @@ fn daily_pool(req: &DailyRequest) -> Result<Pool, Refused> {
             let (dd, td) = rates.get(&row.id).map_or((None, None), |(d, t)| (Some(*d), Some(*t)));
             ProjectedPlayer {
                 id: row.id,
-                line: row.line,
+                kind: 0,
+                position: None,
+                line: row.line.clone(),
                 fpts_avg: row.fpts_avg,
                 games,
                 team,
@@ -957,7 +966,7 @@ pub fn standard(req: &StandardRequest) -> Result<StandardAnswer, Refused> {
     if req.players.len() > MAX_BOARD_PLAYERS {
         return Err(Refused::new(BAD, format!("{} players is more than a board reads", req.players.len())));
     }
-    let calendar = calendar_of(&req.calendar)?;
+    let calendar = calendar_of(&req.calendar, Sport::Nba)?;
     let weights = &req.scoring.weights;
     let mut order: Vec<i64> = Vec::new();
     let mut by_id: BTreeMap<i64, ProjectedPlayer> = BTreeMap::new();
@@ -977,8 +986,10 @@ pub fn standard(req: &StandardRequest) -> Result<StandardAnswer, Refused> {
             p.player_id,
             ProjectedPlayer {
                 id: p.player_id,
-                line,
+                kind: 0,
+                position: None,
                 fpts_avg: round(points_of(&line, weights), 1),
+                line,
                 games: (gp != 0).then_some(gp as f64),
                 team: named(&p.team),
                 dd_rate: rated.then(|| p.dd_rate.unwrap_or(0.0)),
@@ -1151,12 +1162,12 @@ mod tests {
 
     #[test]
     fn a_team_with_no_games_left_counts_none() {
-        let weeks = calendar_of(&[CalendarWeek {
+        let week = CalendarWeek {
             number: 1,
             start: d("2026-12-07"),
             days: vec![vec!["AAA".into(), "BBB".into()], vec!["BBB".into()]],
-        }])
-        .unwrap();
+        };
+        let weeks = calendar_of(&[week], Sport::Nba).unwrap();
         let days = team_days(&weeks, d("2026-12-08"));
         // AAA played on the 7th only: it stays on the calendar with nothing left
         assert_eq!(days.get("AAA"), Some(&Vec::new()));

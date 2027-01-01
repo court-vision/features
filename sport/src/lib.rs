@@ -77,6 +77,21 @@ impl Sport {
         from.checked_add_signed(days)
     }
 
+    /// How many games a team plays in a season.
+    pub fn season_games(self) -> f64 {
+        match self {
+            Sport::Nba => 82.0,
+            Sport::Nfl => 17.0,
+            Sport::Mlb => 162.0,
+        }
+    }
+
+    /// Whether a player of a kind (`Slots::player_kind`) can play whenever his team does. A baseball
+    /// pitcher takes his turn.
+    pub fn plays_daily(self, kind: usize) -> bool {
+        !(self == Sport::Mlb && kind == 1)
+    }
+
     /// How many periods a game has, and how many minutes each lasts. An inning has no clock: it counts
     /// as one, and nobody says how much of it is left.
     pub fn periods(self) -> (i64, f64) {
@@ -262,6 +277,22 @@ pub struct NightLine {
     pub chance: f64,
 }
 
+/// What a player is expected to do over the rest of the season, in the slots of one kind (`ByKind`): one
+/// who hits and pitches has two.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SeasonLine {
+    pub player_id: i64,
+    pub kind: usize,
+    /// The one he is listed at first.
+    pub position: String,
+    /// None for one nobody has signed.
+    pub team: Option<String>,
+    /// Of a game he plays.
+    pub line: StatLine,
+    /// How many of those are expected of him.
+    pub games: f64,
+}
+
 /// How far a team's score strays from what it was projected at, as shares (standard deviations).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Noise {
@@ -297,6 +328,12 @@ pub trait Source {
     /// doesn't project him in it.
     fn line_on(&self, _player_id: i64, _day: NaiveDate, _kind: usize) -> Option<NightLine> {
         None
+    }
+    /// What everybody has still to do in a season, by the name its league gives it: the pool a draft board values.
+    /// Empty for another season than its own, for basketball, whose board is sent its players, and in a sport that
+    /// has no draft board yet.
+    fn seasons(&self, _season: &str) -> Vec<SeasonLine> {
+        Vec::new()
     }
     /// Whether it has that day of his, and no line (`line_on`) is its answer: most days aren't a starting pitcher's.
     /// False in a sport that has a line of everybody it projects on every day his team plays.

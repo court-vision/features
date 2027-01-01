@@ -40,6 +40,7 @@ const STACK_MIN: usize = 2;
 pub const NO_SLOTS: &str = "no lineup slots known";
 pub const NO_SCHEDULE: &str = "no schedule sampled";
 pub const NO_TEAM: &str = "no team on file";
+pub const TAKES_TURNS: &str = "pitchers take turns in the lineup, so he benches nobody";
 
 /// What the matching knows about one player.
 #[derive(Clone, Debug, PartialEq)]
@@ -267,6 +268,18 @@ pub(crate) fn build(
     }
 }
 
+impl Penalty {
+    /// Of one who isn't measured, for a reason.
+    fn unmeasured(reason: &'static str) -> Penalty {
+        Penalty { value: 0.0, per_week: 0.0, games: 0, stack: 0, team: None, weeks: 0, reason: Some(reason) }
+    }
+
+    /// Of a kind of player who doesn't play whenever his team does (`Sport::plays_daily`).
+    pub(crate) fn takes_turns() -> Penalty {
+        Penalty::unmeasured(TAKES_TURNS)
+    }
+}
+
 impl Model {
     /// Whether there is anything to measure: seats to fill and nights to fill them.
     pub fn active(&self) -> bool {
@@ -323,23 +336,14 @@ impl Model {
             Some(t) => self.roster.iter().filter(|p| p.team.as_ref() == Some(t)).count(),
             None => 0,
         };
-        let unmeasured = |stack: usize, team: Option<String>, weeks: usize, reason: &'static str| Penalty {
-            value: 0.0,
-            per_week: 0.0,
-            games: 0,
-            stack,
-            team,
-            weeks,
-            reason: Some(reason),
-        };
         if self.slots.is_empty() {
-            return unmeasured(stack, team, weeks, NO_SLOTS);
+            return Penalty { stack, team, weeks, ..Penalty::unmeasured(NO_SLOTS) };
         }
         if weeks == 0 {
-            return unmeasured(stack, team, 0, NO_SCHEDULE);
+            return Penalty { stack, team, ..Penalty::unmeasured(NO_SCHEDULE) };
         }
         let Some(team) = team else {
-            return unmeasured(0, None, weeks, NO_TEAM);
+            return Penalty { weeks, ..Penalty::unmeasured(NO_TEAM) };
         };
         // only the nights his team plays can change: on every other the lineup is the roster's own
         let seats = seat_indices(self.sport, candidate, &self.slots);

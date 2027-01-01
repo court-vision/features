@@ -16,6 +16,9 @@ const SOME_GAMES: f64 = 3.0;
 /// A pitcher ESPN has starting this much of his games is a starter to it.
 const A_STARTER: f64 = 0.8;
 
+/// Plate appearances of a game of one who plays every day, as ESPN projects them (4.19 over those with 550 or more).
+const A_GAME: f64 = 4.2;
+
 /// ESPN's projection of one player, of one kind.
 #[derive(Clone, Copy, Debug)]
 pub struct Espn {
@@ -26,6 +29,16 @@ pub struct Espn {
     /// Each stat per game, by `Job`, where all his games are of that job.
     per_game: [Option<Line>; 3],
     games: [f64; 3],
+    /// All of it: what he does in the rest of the season.
+    season: Line,
+}
+
+/// A projection with the games it comes to. Of one who pitches too ESPN gives all he does at bat, and no games of it.
+fn with_games(kind: Kind, mut line: Line) -> Line {
+    if kind == Kind::Hitter && line[G] <= 0.0 {
+        line[G] = line[kind.chances()] / A_GAME;
+    }
+    line
 }
 
 impl Espn {
@@ -33,7 +46,7 @@ impl Espn {
     pub fn all(projections: &[Projection], kind: Kind) -> (HashMap<i64, Espn>, Line) {
         let lines: Vec<(i64, Line)> = projections
             .iter()
-            .filter_map(|p| Some((p.player_id, p.line.of(kind)?.map(f64::from))))
+            .filter_map(|p| Some((p.player_id, with_games(kind, p.line.of(kind)?.map(f64::from)))))
             .filter(|(_, line)| line.iter().any(|n| *n > 0.0))
             .collect();
         let chances = kind.chances();
@@ -64,7 +77,7 @@ impl Espn {
                 (job.kind() == kind && one_job(job) && games[job as usize] >= SOME_GAMES)
                     .then(|| over(games[job as usize]))
             });
-            Espn { per_chance, unsaid: league.map(|all| all <= 0.0), per_game, games }
+            Espn { per_chance, unsaid: league.map(|all| all <= 0.0), per_game, games, season: *line }
         };
         let per_chance = league.map(|all| all / league[chances].max(1.0));
         (lines.iter().map(|(id, line)| (*id, of(line))).collect(), per_chance)
@@ -73,6 +86,11 @@ impl Espn {
     /// The games it expects of him, in a job.
     pub fn games(&self, job: Job) -> f64 {
         self.games[job as usize]
+    }
+
+    /// A stat over the rest of the season.
+    pub fn season(&self, i: usize) -> Option<f64> {
+        (!self.unsaid[i]).then(|| self.season[i])
     }
 
     /// A stat per chance.
@@ -106,6 +124,22 @@ fn blended(b: &Blend, young: bool, said: Option<[f64; 2]>, sum: f64, of: f64) ->
         None => (&b.alone, b.alone.at),
     };
     ((start.hold * from + sum) / (start.hold + of).max(1e-9)).max(0.0)
+}
+
+/// The rest of his season, what he records in it and its games: halfway between ESPN's word and what the games he is
+/// expected to play (`games`, by job in the order of `lines`) come to. He plays no more than the `left` games of his team:
+/// ESPN has had 170 and more for a few hitters.
+///
+/// Held against 2019 and 2021 to 2023 from before opening day, for the 1,572 worth drafting: ESPN's points were 102
+/// off, ours 97 and the middle of the two 93, and it was the closest for hitters, starters and relievers alike. ESPN has
+/// everybody play too much, and we don't know who will close.
+pub fn season(lines: &[(Job, Line)], games: [f64; 2], espn: Option<&Espn>, left: usize) -> (Line, f64) {
+    let halfway = |ours: f64, espns: Option<f64>| espns.map_or(ours, |espns| (ours + espns) / 2.0);
+    let line = std::array::from_fn(|i| {
+        let ours = lines.iter().zip(games).map(|((_, line), n)| line[i] * n).sum();
+        halfway(ours, espn.and_then(|e| e.season(i)))
+    });
+    (line, halfway(games.iter().sum(), espn.map(|e| e.games.iter().sum::<f64>().min(left as f64))))
 }
 
 /// His line for a game of a job. `level` is what the league does per chance now, and `young` whether the season is.

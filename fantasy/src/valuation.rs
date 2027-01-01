@@ -26,28 +26,36 @@
 //! the replacement gains nothing by sitting; one with no game left that the league scores holds no
 //! seat.
 //!
+//! **Two kinds of player** (baseball's hitters and pitchers) are two pools: each has its own categories, its own
+//! share of a roster's spots and its own cohort. One who does both is measured among one kind, and what he does as the
+//! other comes on top, whole: it takes no second spot.
+//!
 //! Every number is Python's to the rounding the boards show; sums that Python takes exactly
 //! (`statistics.fmean`, `pvariance`) are taken exactly rounded here too.
 
 use std::cmp::Ordering;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use basketball::spread::{DEFAULT_PHI_COUNTING, DEFAULT_PHI_RATE, PHI};
 use engine::pyfloat;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use sport::{PositionWeights, Sport};
 
+use crate::scoring::{CATEGORY_VALUE_OFFSET, CATEGORY_VALUE_SCALE};
 use crate::stats::category_value;
 use crate::Refused;
 
 const COHORT_ITERATIONS: usize = 3;
+/// The same of a sport with more than one kind of player. A pitcher starts or he saves games: three rankings go back and
+/// forth between the two, and the cohort is then everybody who was in it in any, as often as he was.
+const MIXED_ITERATIONS: usize = 40;
 pub const DEFAULT_LEAGUE_SIZE: i64 = 12;
 pub const DEFAULT_ROSTER_SIZE: i64 = 13;
 /// A healthy rotation season, when nothing projects one.
 pub const DEFAULT_GAMES: f64 = 65.0;
 /// ESPN's default head-to-head season, weeks 1-23.
 const DEFAULT_COUNTED_WEEKS: f64 = 23.0;
-pub const NBA_SEASON_GAMES: f64 = 82.0;
 pub const DEFAULT_PLAYOFF_WEIGHT: f64 = 2.0;
 /// Fewer expected games than this in the scored season and he is not coming back.
 const FILL_MIN_GAMES: f64 = 0.5;
@@ -57,58 +65,58 @@ const Z_DECIMALS: usize = 3;
 const RATE_DECIMALS: usize = 4;
 const CAT_VALUE_DECIMALS: usize = 2;
 
-/// The stats a line carries, in the backend's `StatLine` order.
+/// The stats a basketball line carries, in the backend's `StatLine` order.
 pub const LINE_FIELDS: [&str; 19] = [
     "pts", "reb", "ast", "stl", "blk", "tov", "fgm", "fga", "fg3m", "fg3a", "ftm", "fta", "min", "oreb", "dreb", "pf",
     "dd", "td", "gp",
 ];
 
-fn field(key: &str) -> Option<usize> {
-    LINE_FIELDS.iter().position(|k| *k == key)
+/// A basketball line's own name for a key; None for a key it doesn't carry.
+fn field(key: &str) -> Option<&'static str> {
+    LINE_FIELDS.iter().find(|k| **k == key).copied()
 }
 
-/// A stat line: per game, or totals. Rate stats are never stored; a category's makes and attempts
-/// make its rate.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct StatLine(pub [f64; 19]);
+/// Whether a line of a sport can hold a stat.
+fn holds(sport: Sport, key: &str) -> bool {
+    match sport {
+        Sport::Nba => field(key).is_some(),
+        _ => sport.is_rate(key) == Some(false),
+    }
+}
+
+/// A stat line: per game, or totals, by its sport's stat keys. Rate stats are never stored; a category's makes and
+/// attempts make its rate.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct StatLine(pub sport::StatLine);
 
 impl StatLine {
-    /// From canonical keys; a key it doesn't carry is left out (Python's `StatLine.from_dict`).
+    /// A basketball line from canonical keys; a key it doesn't carry is left out (Python's `StatLine.from_dict`).
     pub fn from_map(map: &BTreeMap<String, f64>) -> StatLine {
-        let mut v = [0.0; 19];
-        for (k, x) in map {
-            if let Some(i) = field(k) {
-                v[i] = *x;
-            }
-        }
-        StatLine(v)
+        StatLine(map.iter().filter_map(|(k, x)| Some((field(k)?, *x))).collect())
     }
 
     /// A counting stat, or 0 for a key the line doesn't carry.
     pub fn get(&self, key: &str) -> f64 {
-        field(key).map_or(0.0, |i| self.0[i])
+        self.0.get(key).copied().unwrap_or(0.0)
     }
 
+    /// Of a basketball line.
     pub fn set(&mut self, key: &str, value: f64) {
-        if let Some(i) = field(key) {
-            self.0[i] = value;
+        if let Some(k) = field(key) {
+            self.0.insert(k, value);
         }
     }
 
     pub fn scaled(&self, factor: f64) -> StatLine {
-        let mut v = self.0;
-        for x in v.iter_mut() {
-            *x *= factor;
-        }
-        StatLine(v)
+        StatLine(self.0.iter().map(|(k, x)| (*k, x * factor)).collect())
     }
 
     pub fn plus(&self, other: &StatLine) -> StatLine {
-        let mut v = self.0;
-        for (x, y) in v.iter_mut().zip(other.0.iter()) {
-            *x += y;
+        let mut sum = self.clone();
+        for (k, y) in &other.0 {
+            *sum.0.entry(k).or_insert(0.0) += y;
         }
-        StatLine(v)
+        sum
     }
 }
 
@@ -211,9 +219,17 @@ impl Category {
         }
     }
 
-    fn phi(&self) -> f64 {
-        let default = if self.is_rate() { DEFAULT_PHI_RATE } else { DEFAULT_PHI_COUNTING };
-        PHI.iter().find(|(k, _)| *k == self.key).map_or(default, |(_, v)| *v)
+    /// How far a week strays from what is expected, as a variance for each one of a count, or for each try of a rate
+    /// whose cohort makes `rate` of them.
+    fn phi(&self, sport: Sport, rate: f64) -> f64 {
+        match sport {
+            Sport::Nba => {
+                let default = if self.is_rate() { DEFAULT_PHI_RATE } else { DEFAULT_PHI_COUNTING };
+                PHI.iter().find(|(k, _)| *k == self.key).map_or(default, |(_, v)| *v)
+            }
+            _ if self.is_rate() => sport.rate_spread(&self.key).of_one(rate),
+            _ => sport.count_spread(&self.key),
+        }
     }
 }
 
@@ -221,9 +237,9 @@ impl Category {
 pub type Weights = Vec<(String, f64)>;
 
 /// Refuse weights on a stat a line can't carry.
-pub fn check_weights(weights: &Weights) -> Result<(), Refused> {
+pub fn check_weights(sport: Sport, weights: &Weights) -> Result<(), Refused> {
     for (key, _) in weights {
-        if field(key).is_none() {
+        if !holds(sport, key) {
             return Err(Refused::new("BOARD_BAD_REQUEST", format!("no stat line carries the weight {key:?}")));
         }
     }
@@ -244,28 +260,28 @@ pub(crate) fn malformed(c: &Category) -> Option<String> {
 }
 
 /// Refuse a category a line can't make.
-pub fn check_categories(categories: &[Category]) -> Result<(), Refused> {
+pub fn check_categories(sport: Sport, categories: &[Category]) -> Result<(), Refused> {
     for c in categories {
         if let Some(why) = malformed(c) {
             return Err(Refused::new("BOARD_BAD_REQUEST", why));
         }
         let parts: Vec<&str> =
             if c.is_rate() { c.parts().flat_map(|p| [p.numerator, p.denominator]).collect() } else { vec![&c.key] };
-        if let Some(bad) = parts.iter().find(|k| field(k).is_none()) {
+        if let Some(bad) = parts.iter().find(|k| !holds(sport, k)) {
             return Err(Refused::new("BOARD_BAD_REQUEST", format!("no stat line carries {bad:?} ({:?})", c.key)));
         }
     }
     Ok(())
 }
 
-/// What is wrong with a rate for a reader that knows only makes over attempts: a board's values and a
-/// pool's z-scores, which are basketball's and leave what it is counted per, or a second ratio, out.
+/// What is wrong with a rate for a reader that knows only makes over attempts: basketball's boards and a
+/// pool's z-scores, which leave what it is counted per, or a second ratio, out.
 pub(crate) fn not_plain(c: &Category) -> Option<String> {
     let plain = c.plus.is_none() && is_one(&c.per);
     (!plain).then(|| format!("{:?} is more than makes over attempts, which is all this can value", c.key))
 }
 
-/// How one NBA team's games fall across a league's fantasy calendar.
+/// How one team's games fall across a league's fantasy calendar.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct TeamWeeks {
     pub regular: i64,
@@ -290,11 +306,16 @@ pub enum Format {
 /// average; an empty map degrades to plain expected games.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LeagueModel {
+    pub sport: Sport,
     pub format: Format,
     pub categories: Vec<Category>,
     pub point_weights: Weights,
+    /// What a points league pays a position in place of `point_weights`' own.
+    pub position_weights: PositionWeights,
     pub league_size: i64,
     pub roster_size: i64,
+    /// How many of a roster's spots are each kind of player's, where the sport has more than one.
+    pub spots: Vec<i64>,
     /// The scored season's length in 7-day weeks.
     pub counted_weeks: f64,
     /// In first-appearance order (it changes no sum here: those are taken exactly).
@@ -313,6 +334,10 @@ impl LeagueModel {
 #[derive(Clone, Debug, PartialEq)]
 pub struct ProjectedPlayer {
     pub id: i64,
+    /// Which kind of player he is here (`Slots::player_kind`): one who is both is two of these.
+    pub kind: usize,
+    /// The position he is paid at, where a league pays one its own.
+    pub position: Option<String>,
     pub line: StatLine,
     /// Points per game under the house weights: the categories' tie-break.
     pub fpts_avg: f64,
@@ -344,6 +369,23 @@ pub struct Valued {
     pub share: f64,
     #[serde(skip)]
     pub fpts_avg: f64,
+    /// The kind of player he is measured among.
+    #[serde(skip)]
+    pub kind: usize,
+    /// What he brings a team in each category: `z` from nothing, where `z` is from the average of his kind. None with one
+    /// kind, where every player is measured in all of them and the two tell the same.
+    #[serde(skip)]
+    pub brings: Option<BTreeMap<String, f64>>,
+    /// The same player measured as the other kind he is, which may leave him further over its last starter.
+    #[serde(skip)]
+    pub otherwise: Option<Box<Valued>>,
+}
+
+impl Valued {
+    /// What a team's sum in each category takes from him.
+    pub fn for_a_team(&self) -> Option<&BTreeMap<String, f64>> {
+        self.brings.as_ref().or(self.z.as_ref())
+    }
 }
 
 // ---- exact means -------------------------------------------------------------------------------
@@ -457,7 +499,7 @@ pub fn games_share(p: &ProjectedPlayer, model: &LeagueModel) -> f64 {
     let games = games_of(p);
     let total = match split_of(p, model) {
         Some(s) if s.total() > 0 => s.total() as f64,
-        _ => NBA_SEASON_GAMES,
+        _ => model.sport.season_games(),
     };
     pyfloat::min(games / total, 1.0)
 }
@@ -540,17 +582,21 @@ fn order(a: f64, b: f64) -> Ordering {
     a.partial_cmp(&b).unwrap_or_else(|| a.is_nan().cmp(&b.is_nan()))
 }
 
-/// Points per game under `weights`, added in their order.
-pub fn points_per_game(p: &ProjectedPlayer, weights: &Weights) -> f64 {
+/// Points per game under `weights`, added in their order, and the ones of his position in place of theirs.
+pub fn points_per_game(p: &ProjectedPlayer, weights: &Weights, position_weights: &PositionWeights) -> f64 {
+    let own = p.position.as_ref().and_then(|position| position_weights.get(position));
     let mut total = 0.0;
     for (key, w) in weights {
+        let w = own.and_then(|own| own.get(key)).unwrap_or(w);
         total += w * match key.as_str() {
             "dd" => p.dd_rate.unwrap_or(0.0),
             "td" => p.td_rate.unwrap_or(0.0),
             _ => p.line.get(key),
         };
     }
-    total
+    // what only his position is paid for
+    let only = own.into_iter().flatten().filter(|(key, _)| weights.iter().all(|(k, _)| k != *key));
+    only.fold(total, |total, (key, w)| total + w * p.line.get(key))
 }
 
 /// The per-game value of the first player past a cohort of `size`, among those who play again.
@@ -563,7 +609,8 @@ fn replacement_level(per_game: &[f64], players: &[ProjectedPlayer], size: usize,
 fn value_points(players: &[ProjectedPlayer], model: &LeagueModel) -> Vec<Valued> {
     let scale = norm(model);
     let games: Vec<f64> = players.iter().map(|p| effective_games(p, model, scale)).collect();
-    let per_game: Vec<f64> = players.iter().map(|p| points_per_game(p, &model.point_weights)).collect();
+    let per_game: Vec<f64> =
+        players.iter().map(|p| points_per_game(p, &model.point_weights, &model.position_weights)).collect();
     let gone = missed(players, &games, model, scale);
     let level = if model.fill_missed { replacement_level(&per_game, players, model.cohort_size(), model) } else { 0.0 };
     let mut out: Vec<Valued> = players
@@ -583,6 +630,9 @@ fn value_points(players: &[ProjectedPlayer], model: &LeagueModel) -> Vec<Valued>
             expected_games: p.games.unwrap_or(DEFAULT_GAMES),
             share: games_share(p, model),
             fpts_avg: p.fpts_avg,
+            kind: p.kind,
+            brings: None,
+            otherwise: None,
         })
         .collect();
     out.sort_by(|a, b| order(b.season_value, a.season_value).then(order(b.value, a.value)).then(a.id.cmp(&b.id)));
@@ -591,31 +641,58 @@ fn value_points(players: &[ProjectedPlayer], model: &LeagueModel) -> Vec<Valued>
 
 // ---- categories --------------------------------------------------------------------------------
 
-/// One category's scale on the board: its sign, its denominator and the cohort's rate.
+/// One ratio of a rate as a total: his makes beyond a cohort-average player's on the same tries, `by` times.
 #[derive(Clone, Copy, Debug)]
-struct Scale {
+struct Impact<'a> {
+    made: &'a str,
+    tried: &'a str,
+    by: f64,
+    /// What the cohort makes of a try.
+    pbar: f64,
+}
+
+impl Impact<'_> {
+    fn of(&self, made: f64, tried: f64) -> f64 {
+        self.by * (made - self.pbar * tried)
+    }
+}
+
+/// One category's scale on the board: its sign, the cohort's mean, its denominator, and a rate's ratios.
+#[derive(Clone, Debug)]
+struct Scale<'a> {
     sign: f64,
+    mean: f64,
     denom: f64,
-    pbar: Option<f64>,
+    impacts: Vec<Impact<'a>>,
+}
+
+impl Scale<'_> {
+    fn z(&self, total: f64) -> f64 {
+        if self.denom > 1e-12 {
+            self.sign * (total - self.mean) / self.denom
+        } else {
+            0.0
+        }
+    }
 }
 
 /// Who plays the rest of a seat's period: the games, and whose line.
 type Fill = Option<(f64, StatLine)>;
 
-struct Scores {
+struct Scores<'a> {
     zs: Vec<Vec<f64>>,
     sums: Vec<f64>,
-    scale: Vec<Scale>,
+    scale: Vec<Scale<'a>>,
 }
 
-fn category_scores(
+fn category_scores<'a>(
     players: &[ProjectedPlayer],
-    model: &LeagueModel,
+    model: &'a LeagueModel,
     per_period: &[f64],
     cohort: &[usize],
     with_noise: bool,
     fill: Option<&[Fill]>,
-) -> Scores {
+) -> Scores<'a> {
     let totals_of = |key: &str| -> Vec<f64> {
         players
             .iter()
@@ -635,23 +712,40 @@ fn category_scores(
     let mut scale = Vec::with_capacity(model.categories.len());
     for cat in &model.categories {
         let sign = if cat.higher_is_better { 1.0 } else { -1.0 };
-        let (totals, noise, pbar) = match (&cat.numerator, &cat.denominator) {
-            (Some(num), Some(den)) => {
-                let makes = totals_of(num);
-                let attempts = totals_of(den);
-                let c_makes = pyfloat::sum(cohort.iter().map(|&i| makes[i]));
-                let c_att = pyfloat::sum(cohort.iter().map(|&i| attempts[i]));
-                let pbar = if c_att > 0.0 { c_makes / c_att } else { 0.0 };
-                let totals: Vec<f64> = makes.iter().zip(&attempts).map(|(m, a)| m - pbar * a).collect();
-                let noise: Vec<f64> = attempts.iter().map(|a| cat.phi() * a).collect();
-                (totals, noise, Some(pbar))
+        let (mut impacts, mut totals, mut noise): (Vec<Impact>, Vec<f64>, Vec<f64>) = Default::default();
+        let mut first = 0.0;
+        for part in cat.parts() {
+            let makes = totals_of(part.numerator);
+            let attempts = totals_of(part.denominator);
+            let c_makes = pyfloat::sum(cohort.iter().map(|&i| makes[i]));
+            let c_att = pyfloat::sum(cohort.iter().map(|&i| attempts[i]));
+            let pbar = if c_att > 0.0 { c_makes / c_att } else { 0.0 };
+            let second = !impacts.is_empty();
+            // a second ratio's makes count for as much more or less as its tries are fewer or more
+            let by = if !second {
+                part.per
+            } else if c_att > 0.0 {
+                part.per * first / c_att
+            } else {
+                0.0
+            };
+            let impact = Impact { made: part.numerator, tried: part.denominator, by, pbar };
+            let own = makes.iter().zip(&attempts).map(|(m, a)| impact.of(*m, *a));
+            if second {
+                totals.iter_mut().zip(own).for_each(|(sum, more)| *sum += more);
+            } else {
+                (totals, noise, first) = (own.collect(), attempts, c_att);
             }
-            _ => {
-                let totals = totals_of(&cat.key);
-                let noise: Vec<f64> = totals.iter().map(|t| cat.phi() * t.max(0.0)).collect();
-                (totals, noise, None)
-            }
-        };
+            impacts.push(impact);
+        }
+        if impacts.is_empty() {
+            totals = totals_of(&cat.key);
+            noise = totals.iter().map(|t| t.max(0.0)).collect();
+        }
+        // what the cohort's rate comes to
+        let rate = cat.parts().zip(&impacts).map(|(part, i)| part.per * i.pbar).sum();
+        let phi = cat.phi(model.sport, rate);
+        noise.iter_mut().for_each(|n| *n *= phi);
         let c_vals: Vec<f64> = cohort.iter().map(|&i| totals[i]).collect();
         let mean = if c_vals.is_empty() { 0.0 } else { fmean(&c_vals) };
         let var = if c_vals.len() > 1 { pvariance(&c_vals, mean) } else { 0.0 };
@@ -660,13 +754,13 @@ fn category_scores(
         } else {
             0.0
         };
-        let denom = pyfloat::pow(var + tau2, 0.5);
-        scale.push(Scale { sign, denom, pbar });
+        let on = Scale { sign, mean, denom: pyfloat::pow(var + tau2, 0.5), impacts };
         for (i, t) in totals.iter().enumerate() {
-            let z = if denom > 1e-12 { sign * (t - mean) / denom } else { 0.0 };
+            let z = on.z(*t);
             zs[i].push(z);
             sums[i] += z;
         }
+        scale.push(on);
     }
     Scores { zs, sums, scale }
 }
@@ -678,9 +772,12 @@ fn worth(line: &StatLine, model: &LeagueModel, scale: &[Scale]) -> f64 {
         if s.denom <= 1e-12 {
             continue;
         }
-        let amount = match (&cat.numerator, &cat.denominator) {
-            (Some(n), Some(d)) => line.get(n) - s.pbar.unwrap_or(0.0) * line.get(d),
-            _ => line.get(&cat.key),
+        let amount = match s.impacts.as_slice() {
+            [] => line.get(&cat.key),
+            [first, more @ ..] => {
+                let of = |i: &Impact| i.of(line.get(i.made), line.get(i.tried));
+                more.iter().fold(of(first), |sum, i| sum + of(i))
+            }
         };
         total += s.sign * amount / s.denom;
     }
@@ -714,15 +811,13 @@ fn fills(players: &[ProjectedPlayer], model: &LeagueModel, missed: &[f64], scale
             .iter()
             .zip(missed)
             .enumerate()
-            .map(
-                |(i, (p, &gone))| {
-                    if gone > 0.0 {
-                        Some((gone, if worths[i] > level { replacement } else { p.line }))
-                    } else {
-                        None
-                    }
-                },
-            )
+            .map(|(i, (p, &gone))| {
+                if gone > 0.0 {
+                    Some((gone, if worths[i] > level { replacement.clone() } else { p.line.clone() }))
+                } else {
+                    None
+                }
+            })
             .collect(),
     )
 }
@@ -758,9 +853,19 @@ fn top(n: usize, key: &[f64]) -> Vec<usize> {
     best
 }
 
-fn value_categories(players: &[ProjectedPlayer], model: &LeagueModel) -> Vec<Valued> {
+/// A z-sum as the number a category board shows. Basketball's never goes below zero, as the backend's never did; where
+/// positions differ in what their last starter is worth (`scarcity`), what is below it has to be told apart too.
+pub fn category_index(sport: Sport, z_sum: f64) -> f64 {
+    match sport {
+        Sport::Nba => category_value(z_sum),
+        _ => clean(CATEGORY_VALUE_OFFSET + CATEGORY_VALUE_SCALE * z_sum, VALUE_DECIMALS),
+    }
+}
+
+/// The pool valued by the league's categories, best first, and what a player with an empty line would score in each.
+fn value_categories(players: &[ProjectedPlayer], model: &LeagueModel) -> (Vec<Valued>, BTreeMap<String, f64>) {
     if players.is_empty() {
-        return Vec::new();
+        return Default::default();
     }
     let roto = model.format == Format::Roto;
     let scale = norm(model);
@@ -774,16 +879,25 @@ fn value_categories(players: &[ProjectedPlayer], model: &LeagueModel) -> Vec<Val
     let filling = model.fill_missed && gone.iter().any(|m| *m > 0.0);
 
     // seed the cohort on volume under the house weights (a category league's `point_weights` are ESPN's
-    // defaults, as Python seeds on), then let the category score choose its own
-    let seed: Vec<f64> =
-        players.iter().zip(&games).map(|(p, g)| points_per_game(p, &model.point_weights) * g).collect();
+    // defaults, as Python seeds on), then let the category score choose its own. Of two kinds of player the seed is
+    // everybody: among starters alone a save would be worth nothing, and no closer would ever get in
     let n = model.cohort_size().min(players.len());
-    let mut cohort = top(n, &seed);
+    let mixed = model.sport.slots().split();
+    let mut cohort = if mixed {
+        (0..players.len()).collect()
+    } else {
+        let volume = |(p, g): (&ProjectedPlayer, &f64)| points_per_game(p, &model.point_weights, &BTreeMap::new()) * g;
+        top(n, &players.iter().zip(&games).map(volume).collect::<Vec<_>>())
+    };
     let mut fill: Option<Vec<Fill>> = None;
     let mut scores = None;
-    for _ in 0..COHORT_ITERATIONS + usize::from(filling) {
+    let passes = if mixed { MIXED_ITERATIONS } else { COHORT_ITERATIONS } + usize::from(filling);
+    for pass in 0..passes {
         let s = category_scores(players, model, &per_period, &cohort, !roto, fill.as_deref());
-        cohort = top(n, &s.sums);
+        if !mixed || pass == 0 {
+            cohort.clear();
+        }
+        cohort.extend(top(n, &s.sums));
         if filling {
             fill = fills(players, model, &gone, &s.scale);
         }
@@ -802,11 +916,13 @@ fn value_categories(players: &[ProjectedPlayer], model: &LeagueModel) -> Vec<Val
                 .map(|(c, v)| (c.key.clone(), clean(*v, Z_DECIMALS)))
                 .collect();
             let z_sum = clean(scores.sums[i], Z_DECIMALS);
-            let index = category_value(z_sum);
+            let index = category_index(model.sport, z_sum);
+            // a season of baseball is told as its totals, and a rate is the same either way
+            let shown = if model.sport == Sport::Mlb { p.line.scaled(p.games.unwrap_or(1.0)) } else { p.line.clone() };
             Valued {
                 id: p.id,
                 value: index,
-                cats: Some(model.categories.iter().map(|c| (c.key.clone(), display(&p.line, c))).collect()),
+                cats: Some(model.categories.iter().map(|c| (c.key.clone(), display(&shown, c))).collect()),
                 z: Some(z),
                 z_sum: Some(z_sum),
                 // the z-sum already carries volume: the season number is the index at a fixed length
@@ -815,22 +931,99 @@ fn value_categories(players: &[ProjectedPlayer], model: &LeagueModel) -> Vec<Val
                 expected_games: p.games.unwrap_or(DEFAULT_GAMES),
                 share: games_share(p, model),
                 fpts_avg: p.fpts_avg,
+                kind: p.kind,
+                brings: None,
+                otherwise: None,
             }
         })
         .collect();
     out.sort_by(|a, b| {
         order(b.z_sum.unwrap_or(0.0), a.z_sum.unwrap_or(0.0)).then(order(b.fpts_avg, a.fpts_avg)).then(a.id.cmp(&b.id))
     });
-    out
+    let nothing = |(c, on): (&Category, &Scale)| (c.key.clone(), on.z(0.0));
+    let empty = model.categories.iter().zip(&scores.scale).map(nothing).collect();
+    (out, empty)
 }
 
 /// The pool valued for `model`, best first.
 pub fn value_pool(players: &[ProjectedPlayer], model: &LeagueModel) -> Vec<Valued> {
+    if model.sport.slots().split() {
+        value_kinds(players, model)
+    } else {
+        value_kind(players, model).0
+    }
+}
+
+fn value_kind(players: &[ProjectedPlayer], model: &LeagueModel) -> (Vec<Valued>, BTreeMap<String, f64>) {
     if model.format != Format::Points && !model.categories.is_empty() {
         value_categories(players, model)
     } else {
-        value_points(players, model)
+        (value_points(players, model), BTreeMap::new())
     }
+}
+
+/// Each kind of player among his own, and one who is both as the one that makes him worth more, with what he does as the
+/// other on top.
+fn value_kinds(players: &[ProjectedPlayer], model: &LeagueModel) -> Vec<Valued> {
+    let by_category = model.format != Format::Points;
+    let mut all: HashMap<i64, Vec<Valued>> = HashMap::new();
+    for (kind, &spots) in model.spots.iter().enumerate() {
+        let its: Vec<ProjectedPlayer> = players.iter().filter(|p| p.kind == kind).cloned().collect();
+        let line_holds = |key: &str| its.iter().any(|p| p.line.0.contains_key(key));
+        let about = |c: &&Category| match c.is_rate() {
+            true => c.parts().all(|part| line_holds(part.numerator) && line_holds(part.denominator)),
+            false => line_holds(&c.key),
+        };
+        let categories: Vec<Category> = model.categories.iter().filter(about).cloned().collect();
+        if by_category && categories.is_empty() {
+            continue;
+        }
+        let (valued, empty) = value_kind(&its, &LeagueModel { categories, roster_size: spots, ..model.clone() });
+        for mut v in valued {
+            let from_nothing = |(key, z): (&String, &f64)| (key.clone(), clean(z - empty[key], Z_DECIMALS));
+            v.brings = v.z.as_ref().map(|z| z.iter().map(from_nothing).collect());
+            all.entry(v.id).or_default().push(v);
+        }
+    }
+    let mut out: Vec<Valued> = all.into_values().map(|his| both(his, model)).collect();
+    out.sort_by(|a, b| order(b.season_value, a.season_value).then(order(b.value, a.value)).then(a.id.cmp(&b.id)));
+    out
+}
+
+/// One player out of what he is among each kind.
+fn both(mut his: Vec<Valued>, model: &LeagueModel) -> Valued {
+    // whatever he is measured as, what he brings as the other comes on top whole, so what tells is how far that leaves
+    // him from average
+    let among = |v: &Valued| v.z_sum.map_or(v.season_value, |z_sum| z_sum - brought(v));
+    his.sort_by(|a, b| order(among(b), among(a)).then(a.kind.cmp(&b.kind)));
+    let mut main = with(his[0].clone(), &his[1..], model);
+    main.otherwise = (his.len() > 1).then(|| Box::new(with(his[1].clone(), &[his[0].clone()], model)));
+    main
+}
+
+/// What he brings in all his categories.
+fn brought(v: &Valued) -> f64 {
+    pyfloat::sum(v.brings.iter().flat_map(BTreeMap::values).copied())
+}
+
+/// A player measured as one kind, with what he brings as the others on top.
+fn with(mut main: Valued, others: &[Valued], model: &LeagueModel) -> Valued {
+    for other in others {
+        let Some(z_sum) = main.z_sum else {
+            main.season_value = pyfloat::round(main.season_value + other.season_value, VALUE_DECIMALS);
+            continue;
+        };
+        let z_sum = clean(z_sum + brought(other), Z_DECIMALS);
+        (main.z_sum, main.value) = (Some(z_sum), category_index(model.sport, z_sum));
+        main.season_value = pyfloat::round(main.value * DEFAULT_GAMES, VALUE_DECIMALS);
+        let add = |to: &mut Option<BTreeMap<String, f64>>| {
+            to.iter_mut().for_each(|to| to.extend(other.brings.iter().flatten().map(|(key, z)| (key.clone(), *z))))
+        };
+        add(&mut main.z);
+        add(&mut main.brings);
+        main.cats.iter_mut().for_each(|cats| cats.extend(other.cats.clone().into_iter().flatten()));
+    }
+    main
 }
 
 #[cfg(test)]
@@ -858,22 +1051,41 @@ mod tests {
     fn player(id: i64, pts: f64, games: Option<f64>) -> ProjectedPlayer {
         let mut line = StatLine::default();
         line.set("pts", pts);
-        ProjectedPlayer { id, line, fpts_avg: pts, games, team: None, dd_rate: None, td_rate: None, phase_games: None }
+        ProjectedPlayer {
+            id,
+            kind: 0,
+            position: None,
+            line,
+            fpts_avg: pts,
+            games,
+            team: None,
+            dd_rate: None,
+            td_rate: None,
+            phase_games: None,
+        }
     }
 
-    #[test]
-    fn points_rank_by_season_then_per_game_then_id() {
-        let model = LeagueModel {
+    /// A points league of one team, whose roster's spots of each kind are `spots`.
+    fn league(sport: Sport, weights: &[(&str, f64)], spots: &[i64]) -> LeagueModel {
+        LeagueModel {
+            sport,
             format: Format::Points,
             categories: vec![],
-            point_weights: vec![("pts".into(), 1.0)],
+            point_weights: weights.iter().map(|(key, w)| (key.to_string(), *w)).collect(),
+            position_weights: PositionWeights::new(),
             league_size: 1,
             roster_size: 1,
+            spots: spots.to_vec(),
             counted_weeks: 0.0,
             team_weeks: BTreeMap::new(),
             playoff_weight: 2.0,
             fill_missed: false,
-        };
+        }
+    }
+
+    #[test]
+    fn points_rank_by_season_then_per_game_then_id() {
+        let model = league(Sport::Nba, &[("pts", 1.0)], &[1]);
         let out =
             value_pool(&[player(3, 20.0, Some(50.0)), player(1, 10.0, Some(100.0)), player(2, 25.0, None)], &model);
         let ids: Vec<i64> = out.iter().map(|v| v.id).collect();
