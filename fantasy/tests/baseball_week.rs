@@ -51,6 +51,9 @@ impl Source for Model {
         let (line, chance) = self.0.get(&(player_id, kind))?;
         Some(NightLine { line: line.clone().into_iter().collect(), chance: *chance })
     }
+    fn knows(&self, player_id: i64, _day: NaiveDate) -> bool {
+        (BOTH..=THEIR_ARM).contains(&player_id)
+    }
 }
 
 fn model() -> Model {
@@ -142,8 +145,25 @@ fn request(slot: i64) -> Value {
 }
 
 fn drawn(req: &Value) -> DeskView {
+    drawn_by(&model(), req)
+}
+
+fn drawn_by(model: &Model, req: &Value) -> DeskView {
     let req: DeskRequest = serde_json::from_value(req.clone()).expect("a request");
-    view(&req, Some(&model())).expect("a desk")
+    view(&req, Some(model)).expect("a desk")
+}
+
+/// The same week when neither pitcher's turn comes.
+fn nobody_pitches() -> Model {
+    let mut model = model();
+    model.0.retain(|(_, kind), _| *kind == HITTER);
+    model
+}
+
+/// What the week is projected to end at in a category: yours, theirs.
+fn ends(desk: &DeskView, key: &str) -> (f64, f64) {
+    let finish = matchup(desk).finish.as_ref().expect("the week's end");
+    finish.categories.iter().find(|c| c.key == key).map(|c| (c.you, c.opp)).expect("the category")
 }
 
 fn matchup(desk: &DeskView) -> &MatchupView {
@@ -177,6 +197,34 @@ fn one_who_hits_and_pitches_has_the_line_of_his_slot() {
             assert_eq!((&stats(&cell), &stats(&beside)), (own, own), "slot {slot}, day {day}");
         }
     }
+}
+
+#[test]
+fn on_a_day_he_does_not_pitch_his_bat_counts_for_nothing_on_the_mound() {
+    let [mound, bench, bat] = [P, BE, UTIL].map(|slot| drawn_by(&nobody_pitches(), &request(slot)));
+    for day in [TODAY, 2] {
+        let seat = mound.grid.lineups.seats[day].iter().flatten().find(|s| s.player_id == BOTH).expect("his seat");
+        let beside = matchup(&mound).days[day].rows.iter().filter_map(|r| r.you.as_ref()).find(|f| f.id == BOTH);
+        assert_eq!(
+            (&seat.cell.expected, &beside.and_then(|f| f.game.clone()).expect("his game").expected),
+            (&None, &None)
+        );
+        // On the bench he is still shown with what he does.
+        assert_eq!(stats(&expected(&bench, day).0)[0], ("ab", 4.0));
+    }
+    assert_eq!([&mound, &bench, &bat].map(|desk| ends(desk, "hr").0), [1.1, 1.1, 1.7]);
+}
+
+#[test]
+fn a_week_still_has_its_end_when_only_pitchers_who_are_not_up_have_a_game_left_today() {
+    let mut req = request(P);
+    let over = json!({"game_status": 3, "live_fpts": 0.0, "stats": {"ab": 4.0, "h": 1.0}});
+    let live = &mut req["week"]["live"];
+    live["your_team"]["roster"][1]["live"] = over.clone();
+    live["opponent_team"]["roster"][0]["live"] = over;
+    let desk = drawn_by(&nobody_pitches(), &req);
+    // Tomorrow's bats are all that is left.
+    assert_eq!(ends(&desk, "hr"), (1.05, 0.2));
 }
 
 #[test]

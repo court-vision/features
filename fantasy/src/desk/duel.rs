@@ -150,13 +150,13 @@ fn game_on(games: &[Option<DayGame>], day: usize) -> Option<&DayGame> {
     games.get(day).and_then(Option::as_ref)
 }
 
-/// His game, with what is expected of him in a slot for a kind of player (`Slots::player_kind`).
-fn in_slot(game: Option<&DayGame>, kind: usize) -> Option<DayGame> {
+/// His game, with what is expected of him in his slot (`DayGame::expected_in`).
+fn in_slot(game: Option<&DayGame>, kind: Option<usize>) -> Option<DayGame> {
     game.map(|g| DayGame { expected: g.expected_in(kind).cloned(), ..g.clone() })
 }
 
-/// `kind`: the kind of player his slot is for.
-fn your_fighter(p: &SourcePlayer, seat: &Seat, day: usize, kind: usize, sport: Sport) -> Fighter {
+/// `kind`: the kind of player his slot is for, if it is a starting one.
+fn your_fighter(p: &SourcePlayer, seat: &Seat, day: usize, kind: Option<usize>, sport: Sport) -> Fighter {
     let game = game_on(&p.games, day);
     let sat = sat_out(game, sport);
     let outgoing = seat.outgoing.unwrap_or(false);
@@ -178,7 +178,7 @@ fn your_fighter(p: &SourcePlayer, seat: &Seat, day: usize, kind: usize, sport: S
     }
 }
 
-fn their_fighter(o: &SourceOpponent, day: usize, active: bool, kind: usize, sport: Sport) -> Fighter {
+fn their_fighter(o: &SourceOpponent, day: usize, active: bool, kind: Option<usize>, sport: Sport) -> Fighter {
     let game = game_on(&o.games, day);
     let sat = sat_out(game, sport);
     Fighter {
@@ -282,7 +282,7 @@ fn duel_day(source: &WeekSource, grid: &WeekGrid, players: &HashMap<i64, &Source
     let mut rows: Vec<DuelRow> = Vec::with_capacity(grid.lineups.slots.len());
     for (i, def) in grid.lineups.slots.iter().enumerate() {
         let seat = seats.get(i).and_then(Option::as_ref);
-        let kind = table.player_kind(def.slot_id);
+        let kind = table.is_active(def.slot_id).then(|| table.player_kind(def.slot_id));
         let you = seat.and_then(|s| Some(your_fighter(players.get(&s.player_id)?, s, day, kind, source.sport)));
         let slot = slot_word(&def.slot);
         let opp = waiting.iter_mut().find(|(s, _)| *s == slot).and_then(|(_, list)| list.pop_front());
@@ -293,7 +293,7 @@ fn duel_day(source: &WeekSource, grid: &WeekGrid, players: &HashMap<i64, &Source
     for (slot, list) in &waiting {
         let group = group_of(slot);
         for o in list {
-            let kind = table.starting(&o.slot).map_or(0, |s| table.player_kind(s));
+            let kind = table.starting(&o.slot).map(|s| table.player_kind(s));
             let opp = Some(their_fighter(o, day, group == SeatGroup::Active, kind, source.sport));
             rows.push(DuelRow { key: format!("opp-{}", o.id), slot: slot.clone(), group, you: None, opp, edge: None });
         }

@@ -49,7 +49,7 @@ fn game(status: GameStatus, fpts: Option<f64>) -> DayGame {
         out: false,
         line: None,
         expected: None,
-        expected_else: None,
+        expected_by: None,
         ruling: None,
     }
 }

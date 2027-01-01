@@ -244,6 +244,21 @@ fn he_may_have_missed_the_second_game_of_a_day() {
 }
 
 #[test]
+fn a_starter_has_no_line_on_a_day_that_is_not_his_and_that_is_an_answer() {
+    let mut facts = facts();
+    let (arm, next) = (id(1, ROTATION[0]), day(2026, PLAYED));
+    let game = facts.games.iter().find(|g| g.status == 1 && g.home_team == "LAD").map(|g| g.id).unwrap();
+    facts.starters = vec![Word { game_id: game, player_id: arm, status: Some("NOTSTARTING".into()) }];
+    let model = std::sync::Arc::new(Model::bundled().unwrap());
+    let state = State { version: 1, built_at: now().naive_utc(), built: built(&facts), model };
+    let baseball = Baseball { state: &state };
+    let known = |who: i64, on: NaiveDate| (baseball.line_on(who, on, 1).is_some(), baseball.knows(who, on));
+    assert_eq!((known(arm, next), known(arm, day(2026, PLAYED + 1))), ((false, true), (true, true)));
+    // nothing is known of a day his team doesn't play, nor of somebody it has never seen
+    assert_eq!((known(arm, day(2026, 0)), known(-1, next)), ((false, false), (false, false)));
+}
+
+#[test]
 fn whom_espn_names_starts() {
     let mut facts = facts();
     let next: Vec<i64> = facts.games.iter().filter(|g| g.status == 1 && g.home_team == "LAD").map(|g| g.id).collect();

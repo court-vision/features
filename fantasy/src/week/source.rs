@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use chrono::NaiveDate;
 use schemars::{json_schema, JsonSchema, Schema, SchemaGenerator};
 use serde::{Deserialize, Serialize};
-use sport::Sport;
+use sport::{Sport, KINDS};
 
 use super::board::{LineupPlayer, LineupState};
 use super::facts::{DailyMatchup, DailyTeam, DayEntry, Facts, Matchup, MatchupPlayer, Verdict, WeeklyMatchup};
@@ -211,19 +211,23 @@ pub struct DayGame {
     /// A category league, a game that isn't over: what he is expected to record in all of it (`week::expected`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected: Option<StatLine>,
-    /// The same in the slots of the other kind of player, by that kind, where he can fill both: baseball has
-    /// hitters who pitch. A lineup puts the one for his slot in `expected` (`expected_in`).
+    /// The same by the kind of player a slot is for (`Slots::player_kind`), once the sport's model was asked and has
+    /// that day of his: nothing for a kind is a slot he adds nothing in. Baseball has hitters who pitch, one day in
+    /// five. A lineup puts the one for his slot in `expected` (`expected_in`).
     #[serde(skip)]
-    pub expected_else: Option<(usize, StatLine)>,
+    pub expected_by: Option<[Option<StatLine>; KINDS]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ruling: Option<Ruling>,
 }
 
 impl DayGame {
-    /// What he is expected to record in a slot for a kind of player (`Slots::player_kind`).
-    pub fn expected_in(&self, kind: usize) -> Option<&StatLine> {
-        let there = self.expected_else.as_ref().filter(|(other, _)| *other == kind);
-        there.map(|(_, line)| line).or(self.expected.as_ref())
+    /// What he is expected to record in a starting slot for a kind of player, and nothing else he does that day. With
+    /// no kind, as on the bench: what he does first.
+    pub fn expected_in(&self, kind: Option<usize>) -> Option<&StatLine> {
+        match (&self.expected_by, kind) {
+            (Some(by), Some(kind)) => by[kind].as_ref(),
+            _ => self.expected.as_ref(),
+        }
     }
 
     /// Nothing was recorded of him: once the day is over, he didn't play in it.
@@ -245,7 +249,7 @@ impl DayGame {
             out,
             line: None,
             expected: None,
-            expected_else: None,
+            expected_by: None,
             ruling: None,
         }
     }
@@ -911,7 +915,7 @@ pub fn source_from_facts(
                             out: false,
                             line: past_line(e, threes),
                             expected: None,
-                            expected_else: None,
+                            expected_by: None,
                             ruling: None,
                         });
                     }
