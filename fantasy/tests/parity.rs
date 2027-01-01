@@ -173,6 +173,12 @@ fn every_rosters_scores_are_what_its_benchmarks_are_of() {
         let priced = price(&req, &source).unwrap();
         let projected = project(&req, &priced, None);
         let mine = req.mine.unwrap();
+        // what ESPN says a team has in a matchup, to a tenth
+        let had = |matchup: i64, team: i64| {
+            let p = req.schedule.iter().find(|p| p.matchup == matchup && (p.home == team || p.away == Some(team)));
+            let score = p.and_then(|p| if p.home == team { p.home_score } else { p.away_score });
+            (score.unwrap_or(0.0) * 10.0).round() / 10.0
+        };
         for m in &projected.matchups {
             let of = |team: i64| m.scores.iter().find(|s| s.league_team_id == team);
             let n = m.scores.len();
@@ -189,7 +195,7 @@ fn every_rosters_scores_are_what_its_benchmarks_are_of() {
             for s in &m.scores {
                 match m.status {
                     MatchupStatus::Final => assert_eq!(s.so_far, s.score),
-                    MatchupStatus::Current => assert!(0.0 <= s.so_far && s.so_far <= s.score, "{s:?}"),
+                    MatchupStatus::Current => assert_eq!(s.so_far, had(m.matchup, s.league_team_id), "{name}"),
                     MatchupStatus::Upcoming => assert_eq!(s.so_far, 0.0),
                 }
             }
