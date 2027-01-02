@@ -29,8 +29,7 @@ use crate::week::board::{slot_of, LineupPlayer, LineupState, Staged};
 use crate::week::expected::{CategoryFinish, Expected};
 use crate::week::facts::Facts;
 use crate::week::grid::{round1, week_roster, Incoming, Leave, Mode, WeekGrid};
-use crate::week::source::{DayGame, DayKind, PerSide, SourcePlayer, WeekSource};
-use crate::week::worth::DayWorth;
+use crate::week::source::{DayKind, PerSide, SourcePlayer, WeekSource};
 use crate::Refused;
 
 /// One press on the Week desk: what the backend read, what is staged so far, and what to change.
@@ -222,12 +221,12 @@ pub struct MatchupView {
 pub fn view(req: &DeskRequest, model: Option<&dyn Source>) -> Result<DeskView, Refused> {
     let acted = req.act.iter().flat_map(Act::days);
     check_days(&req.week, req.choices.days().chain(acted).chain(req.look.add.and_then(|a| a.from)))?;
-    let mut desk = Desk::new(&req.week, &req.desk, req.choices.clone());
-    let model = model.map_or_else(Modeled::default, |m| Modeled {
-        worth: DayWorth::of(&desk.source, || req.desk.scoring(desk.source.sport, m), m),
-        expected: Expected::of(&desk.source, &req.desk.categories, m),
-    });
-    model.lay_over_week(&mut desk.source);
+    let mut desk = Desk::modeled(&req.week, &req.desk, req.choices.clone(), model);
+    // What each day holds for him, then the line that goes with it.
+    let expected = model.and_then(|m| Expected::of(&desk.source, &req.desk.categories, m));
+    if let Some(expected) = &expected {
+        desk.source.each_games(|id, games| expected.lay_over(id, games));
+    }
     let (desk, changed) = match &req.act {
         Some(act) => {
             let Acted { choices, changed } = apply(&desk, act);
@@ -235,36 +234,15 @@ pub fn view(req: &DeskRequest, model: Option<&dyn Source>) -> Result<DeskView, R
         }
         None => (desk, Vec::new()),
     };
-    Ok(draw(desk, &req.look, changed, &model))
+    Ok(draw(desk, &req.look, changed, expected.as_ref()))
 }
 
-/// What the sport's model says of the games still to play.
-#[derive(Default)]
-struct Modeled<'a> {
-    worth: Option<DayWorth<'a>>,
-    expected: Option<Expected<'a>>,
-}
-
-impl Modeled<'_> {
-    /// Over both rosters' games.
-    fn lay_over_week(&self, source: &mut WeekSource) {
-        source.mine.iter_mut().chain(&mut source.arriving).for_each(|p| self.lay_over(p.nba_id, &mut p.games));
-        source.opponents.iter_mut().for_each(|o| self.lay_over(o.nba_id, &mut o.games));
-    }
-
-    /// Over one player's: what each day holds for him, then the line that goes with it.
-    fn lay_over(&self, id: Option<i64>, games: &mut [Option<DayGame>]) {
-        self.worth.iter().for_each(|w| w.lay_over(id, games));
-        self.expected.iter().for_each(|e| e.lay_over(id, games));
-    }
-}
-
-fn draw(desk: Desk, look: &Look, changed: Vec<usize>, model: &Modeled) -> DeskView {
+fn draw(desk: Desk, look: &Look, changed: Vec<usize>, expected: Option<&Expected>) -> DeskView {
     let with_lines = |mut p: SourcePlayer| {
-        model.lay_over(p.nba_id, &mut p.games);
+        expected.iter().for_each(|e| e.lay_over(p.nba_id, &mut p.games));
         p
     };
-    let finish = |grid: &WeekGrid| model.expected.as_ref().and_then(|e| e.finish(&desk.source, grid));
+    let finish = |grid: &WeekGrid| expected.and_then(|e| e.finish(&desk.source, grid));
     let days = &desk.source.days;
     let base = desk.base();
     let unstaged = desk.unstaged();
@@ -333,9 +311,11 @@ fn previewed(desk: &Desk, look: &Look, lanes: &[LaneDays]) -> Vec<Incoming> {
     };
     let Some(projection) = &lane.projection else { return Vec::new() };
     let (days, sport) = (&desk.source.days, desk.source.sport);
-    lane_stretches(lane, &shown.cells, days, |p, from| match desk.free_agent(p.player_id) {
-        Some(fa) => fa.on_grid(sport, days, &[], Some(from)),
-        None => projected_player(p, projection, sport, days),
+    lane_stretches(lane, &shown.cells, days, |p, from| {
+        desk.joining(match desk.free_agent(p.player_id) {
+            Some(fa) => fa.on_grid(sport, days, &[], Some(from)),
+            None => projected_player(p, projection, sport, days),
+        })
     })
 }
 

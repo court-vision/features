@@ -158,7 +158,7 @@ pub fn apply(desk: &Desk, act: &Act) -> Acted {
         }
         Act::Autoslot { days, today } => {
             let filled: Option<Staged> = today.as_ref().map(|slots| slots.iter().copied().collect());
-            let kept = desk.starts_kept(filled.as_ref().filter(|_| desk.today.is_some_and(|t| days.contains(&t))));
+            let kept = desk.starts_kept(days, filled.as_ref());
             let plan = plan_days(&desk.carry(), days, |day, b| {
                 if Some(day) != desk.today {
                     return Some(best_day_staging(b, &desk.source, day, &kept));

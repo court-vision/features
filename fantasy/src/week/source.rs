@@ -254,12 +254,15 @@ impl DayGame {
 
     /// Whether he isn't expected to play in a slot for a kind of player.
     pub fn rests_in(&self, kind: Option<usize>) -> bool {
-        !self.appeared() && self.holds.is_some_and(|holds| holds.night(kind).is_none())
+        self.holds.is_some_and(|holds| holds.rests(kind))
     }
 
-    /// The chance that he starts the game in a slot for a kind of player.
+    /// The chance that he starts the game in a slot for a kind of player, before it has begun.
     pub fn starts_in(&self, kind: Option<usize>) -> Option<f64> {
-        self.holds?.start(kind).map(|part| crate::round(part.chance, 2))
+        self.holds
+            .filter(|_| self.status == GameStatus::Scheduled)?
+            .start(kind)
+            .map(|part| crate::round(part.chance, 2))
     }
 
     /// The same game as one in a slot for a kind of player has it.
@@ -543,6 +546,12 @@ pub struct WeekSource {
 }
 
 impl WeekSource {
+    /// Each player's games of the week, on both rosters, by his id in the sport's tables.
+    pub fn each_games(&mut self, mut with: impl FnMut(Option<i64>, &mut [Option<DayGame>])) {
+        self.mine.iter_mut().chain(&mut self.arriving).for_each(|p| with(p.nba_id, &mut p.games));
+        self.opponents.iter_mut().for_each(|o| with(o.nba_id, &mut o.games));
+    }
+
     /// Whether the week is won by categories.
     pub fn scores_categories(&self) -> bool {
         self.format == "categories" && !self.categories.is_empty()

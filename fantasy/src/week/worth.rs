@@ -20,8 +20,8 @@ use chrono::NaiveDate;
 use sport::{ByKind, Night, Scoring, Source, Sport, KINDS};
 
 use super::facts::DayHeld;
-use super::plan::{PlanCandidate, PlanSlot};
-use super::source::{avg_on, costs_on, DayGame, GameStatus, SourcePlayer, WeekSource};
+use super::plan::{plan_day, PlanCandidate, PlanSlot};
+use super::source::{avg_on, costs_on, DayGame, GameStatus, SourcePlayer, StatLine, WeekSource};
 use crate::limits::{best_use, with_room, Limit, Part, Start, StartDay};
 use crate::price::Prices;
 
@@ -42,6 +42,8 @@ pub struct Holds {
     nights: ByKind,
     /// The kind of slot he would start the game in, and how much of that night is the start.
     start: Option<(usize, Part)>,
+    /// The kinds of player he is in the game as, once it is under way: one who bats isn't pitching for that.
+    seen: [bool; KINDS],
 }
 
 impl Holds {
@@ -51,17 +53,21 @@ impl Holds {
             return None;
         }
         // a game under way that he is in is one he plays
-        let in_it = game.status == GameStatus::Live && game.appeared();
+        let line = game.line.as_ref().filter(|_| game.status == GameStatus::Live && game.appeared());
+        let seen = std::array::from_fn(|kind| {
+            let first = sport.first_stats(kind);
+            let has = |stat: &&str| line.is_some_and(|line| line.stats.get(*stat).is_some_and(|n| *n > 0.0));
+            line.is_some() && (first.is_empty() || first.iter().any(has))
+        });
         let sure = |night: Night| Night { chance: night.chance.max(1.0), ..night };
-        let nights = if in_it {
-            nights.kinds().fold(ByKind::default(), |all, (kind, night)| all.and(kind, sure(night)))
-        } else {
-            his_own(nights, sport)
-        };
-        let to_start = |(kind, part): &(usize, Part)| {
-            game.status == GameStatus::Scheduled && part.chance >= HIS && nights.in_kind(*kind).is_some()
-        };
-        Some(Holds { nights, start: start.filter(to_start) })
+        let in_it = nights.kinds().filter(|(kind, _)| seen[*kind]);
+        let nights = in_it.fold(his_own(nights, sport), |all, (kind, night)| all.and(kind, sure(night)));
+        // and once he pitches in it, his line says whether he started it
+        let took = (0..KINDS).find(|&kind| seen[kind] && !sport.plays_daily(kind)).zip(line);
+        let started = |line: &StatLine| sport.turn_stat().and_then(|stat| line.stats.get(stat).copied());
+        let start = took.map(|(kind, line)| (kind, Part::of(started(line), 1.0))).or(start);
+        let his = |(kind, part): &(usize, Part)| part.chance >= HIS && nights.in_kind(*kind).is_some();
+        Some(Holds { nights, start: start.filter(his), seen })
     }
 
     /// What an asker says of it.
@@ -79,6 +85,12 @@ impl Holds {
         kind.map_or_else(|| self.nights.night(), |kind| self.nights.in_kind(kind))
     }
 
+    /// Whether he isn't expected to play there, and hasn't.
+    pub fn rests(&self, kind: Option<usize>) -> bool {
+        let in_it = kind.map_or_else(|| self.seen.contains(&true), |kind| self.seen[kind]);
+        !in_it && self.night(kind).is_none()
+    }
+
     /// The kind of player he is worth the most as, on a day of his.
     pub fn kind(&self) -> Option<usize> {
         self.nights.best().map(|(kind, _)| kind)
@@ -89,7 +101,7 @@ impl Holds {
         self.night(kind).map_or(0.0, |night| night.chance)
     }
 
-    /// The start he may make there.
+    /// The start he may make there, or is making.
     pub fn start(&self, kind: Option<usize>) -> Option<Part> {
         self.start.filter(|(his, _)| kind.is_none_or(|kind| kind == *his)).map(|(_, part)| part)
     }
@@ -150,8 +162,16 @@ pub struct Turn {
 impl Turn {
     /// What a day's game has of one; none when it has begun or he is out of it. `seat`: the kind of player his slot in
     /// that day's lineup is for, and there he makes it whatever comes. One who isn't lined up yet makes it only where
-    /// it adds something, in one of `slots`.
-    pub fn of(id: i64, day: usize, on: NaiveDate, game: &DayGame, seat: Option<usize>, slots: &[i64]) -> Option<Turn> {
+    /// it adds something, in one of `slots` that is for who starts.
+    pub fn of(
+        id: i64,
+        day: usize,
+        on: NaiveDate,
+        game: &DayGame,
+        seat: Option<usize>,
+        slots: &[i64],
+        sport: Sport,
+    ) -> Option<Turn> {
         let holds = game.holds.filter(|_| game.status == GameStatus::Scheduled && !game.out)?;
         let (kind, part) = holds.start.filter(|(kind, _)| seat.is_none_or(|seat| seat == *kind))?;
         let lined_up = seat.is_some();
@@ -159,7 +179,7 @@ impl Turn {
         let instead = holds.nights.kinds().find(|(k, n)| *k != kind && n.expected() > 0.0);
         let value = if lined_up { part.share * night } else { StartDay { part, instead }.gain(night) };
         let start = Start { day: on, value, chance: part.chance, fixed: lined_up };
-        let slots = slots.iter().copied().collect();
+        let slots = slots.iter().copied().filter(|slot| sport.slots().player_kind(*slot) == kind).collect();
         (lined_up || value >= 0.0).then(|| Turn { id, day, start, mostly: part.mostly(), slots })
     }
 }
@@ -189,25 +209,36 @@ pub fn counted(turns: &[Turn], slots: &[PlanSlot], limit: &Limit, today: NaiveDa
 pub struct Lined {
     turns: Vec<Turn>,
     made: HashMap<(i64, usize), f64>,
+    /// The limit was used up before today: a start under way counts for nothing either.
+    shut: bool,
 }
 
 impl Lined {
     /// `turns` are all lined up. `limit`: the league's, if it has one, and the day what was used today counts on.
     pub fn of(turns: Vec<Turn>, limit: Option<(&Limit, NaiveDate)>) -> Lined {
         let made = limit.map(|(limit, today)| counted(&turns, &[], limit, today)).unwrap_or_default();
-        Lined { turns, made }
+        Lined { turns, made, shut: limit.is_some_and(|(limit, _)| !limit.open_today()) }
     }
 
     /// How much of what he adds that day in a slot for a kind of player still counts.
     pub fn share(&self, id: i64, day: usize, game: &DayGame, kind: Option<usize>) -> f64 {
+        let made = match game.status {
+            GameStatus::Live => self.shut.then_some(0.0),
+            _ => self.made.get(&(id, day)).copied(),
+        };
         let part = game.holds.and_then(|holds| holds.start(kind));
-        part.zip(self.made.get(&(id, day))).map_or(1.0, |(part, made)| part.counted(*made))
+        part.zip(made).map_or(1.0, |(part, made)| part.counted(made))
     }
 
     /// He is there to start, and the limit is used up by then, more likely than not.
     pub fn too_late(&self, id: i64, day: usize) -> bool {
-        let here = |t: &&Turn| t.id == id && t.day == day && t.mostly;
-        self.made.get(&(id, day)).is_some_and(|made| *made < KEPT) && self.turns.iter().any(|t| here(&t))
+        self.late().any(|turn| turn == (id, day))
+    }
+
+    /// Every start that comes too late: whose and when.
+    pub fn late(&self) -> impl Iterator<Item = (i64, usize)> + '_ {
+        let shut_by_then = |t: &(i64, usize)| self.made.get(t).is_some_and(|made| *made < KEPT);
+        self.turns.iter().filter(|t| t.mostly).map(|t| (t.id, t.day)).filter(shut_by_then)
     }
 
     /// How many starts they are expected to be.
@@ -234,23 +265,54 @@ pub struct Stands {
     pub saved: bool,
 }
 
-/// He, for a day's best lineup: what he is worth as the kind of player he is worth the most as, in that kind's slots.
-/// None when he rests or would cost his team points.
-pub fn candidate(
+/// He, for a day's best lineup: what he is worth as each kind of player he is, in that kind's slots, the one he is worth
+/// the most as first. Empty when he rests or would cost his team points.
+pub fn candidates(
     p: &SourcePlayer,
     day: usize,
     eligible: Vec<i64>,
     stands: Stands,
     sport: Sport,
-) -> Option<PlanCandidate> {
+) -> Vec<PlanCandidate> {
     let Some(holds) = p.games.get(day).and_then(Option::as_ref).and_then(|g| g.holds) else {
-        return (!costs_on(p, day)).then(|| PlanCandidate { id: p.id, avg: avg_on(p, day), eligible });
+        let plays = !costs_on(p, day);
+        return plays.then(|| PlanCandidate { id: p.id, avg: avg_on(p, day), eligible }).into_iter().collect();
     };
     let starts = holds.start.filter(|(_, part)| stands.saved && part.mostly()).map(|(kind, _)| kind);
-    let kinds = holds.nights.kinds().filter(|(kind, _)| Some(*kind) != starts);
-    let (kind, night) = kinds.fold(ByKind::default(), |all, (kind, night)| all.and(kind, night)).best()?;
+    let kinds = holds.nights.kinds().filter(|(kind, night)| Some(*kind) != starts && night.expected() >= 0.0);
     let table = sport.slots();
-    let eligible = eligible.into_iter().filter(|slot| table.player_kind(*slot) == kind).collect();
     let stays = if stands.starts { SWAP } else { 0.0 };
-    (night.expected() >= 0.0).then(|| PlanCandidate { id: p.id, avg: night.expected() + stays, eligible })
+    let mut out: Vec<PlanCandidate> = kinds
+        .map(|(kind, night)| {
+            let eligible = eligible.iter().copied().filter(|slot| table.player_kind(*slot) == kind).collect();
+            PlanCandidate { id: p.id, avg: night.expected() + stays, eligible }
+        })
+        .collect();
+    out.sort_by(|a, b| b.avg.total_cmp(&a.avg));
+    out
+}
+
+/// Of those who are two kinds of player on a day, how many are tried as either. Baseball has one or two in all.
+const TRIED: usize = 4;
+
+/// The best lineup of a day (`plan_day`) where a player may be seated as either of the kinds he is (`candidates`): one
+/// whose own start finds no free spot still bats.
+pub fn plan_either(players: &[Vec<PlanCandidate>], slots: &[PlanSlot], sport: Sport) -> HashMap<i64, i64> {
+    let torn: Vec<usize> = (0..players.len()).filter(|&i| players[i].len() > 1).take(TRIED).collect();
+    let as_other = |way: usize, i: usize| torn.iter().position(|&t| t == i).is_some_and(|bit| way >> bit & 1 == 1);
+    let planned = |way: usize| {
+        let of = |(i, his): (usize, &Vec<PlanCandidate>)| his.get(usize::from(as_other(way, i))).cloned();
+        let cands: Vec<PlanCandidate> = players.iter().enumerate().filter_map(of).collect();
+        let plan = plan_day(&cands, slots, sport);
+        let adds: f64 = cands.iter().filter(|c| plan.contains_key(&c.id)).map(|c| c.avg).sum();
+        (plan, adds)
+    };
+    let mut best = planned(0);
+    for way in 1..1 << torn.len() {
+        let other = planned(way);
+        if other.1 > best.1 + 1e-9 {
+            best = other;
+        }
+    }
+    best.0
 }

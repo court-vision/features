@@ -149,6 +149,7 @@ fn grid(days: Vec<WeekDay>, seats: Vec<[Option<Seat>; 4]>) -> WeekGrid {
         starts_left: PerSide { you: 0, opp: 0 },
         limit: None,
         minimum: None,
+        their_late: HashSet::new(),
     }
 }
 

@@ -98,6 +98,16 @@ impl Sport {
         (self == Sport::Mlb).then_some("gs")
     }
 
+    /// What a kind of player has in his line as soon as he is in a game as one, where he may be in it as another: a
+    /// pitcher's batters, a hitter's times at bat. Empty in a sport with one kind.
+    pub fn first_stats(self, kind: usize) -> &'static [&'static str] {
+        match (self, kind) {
+            (Sport::Mlb, 0) => &["g", "pa", "ab", "r", "sb"],
+            (Sport::Mlb, _) => &["p_g", "gs", "tbf", "outs"],
+            _ => &[],
+        }
+    }
+
     /// How many periods a game has, and how many minutes each lasts. An inning has no clock: it counts
     /// as one, and nobody says how much of it is left.
     pub fn periods(self) -> (i64, f64) {

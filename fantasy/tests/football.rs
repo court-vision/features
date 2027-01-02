@@ -738,7 +738,7 @@ fn nobody_whose_game_has_begun_is_given_up_for_a_free_agent() {
     };
     let ask = PoolAsk::Drops { player: 90, day: None, from: None };
     let mut req = PoolRequest { week: this_week(players), pool: vec![back], ask, ..Default::default() };
-    let answer = pool::answer(&req).expect("an answer");
+    let answer = pool::answer(&req, None).expect("an answer");
     let offered: Vec<i64> = answer.drops.iter().filter_map(|gain| gain.drop).collect();
     assert!(!offered.is_empty() && !offered.contains(&8) && !offered.contains(&9), "{offered:?}");
 
@@ -747,12 +747,12 @@ fn nobody_whose_game_has_begun_is_given_up_for_a_free_agent() {
     let week = |answer: &pool::PoolAnswer| answer.rows[0].best.as_ref().map(|gain| gain.week);
     for (player, stays) in [(8, true), (9, true), (offered[0], false)] {
         req.ask = PoolAsk::Replace { player, from: None };
-        let gain = week(&pool::answer(&req).expect("an answer")).expect("a gain");
+        let gain = week(&pool::answer(&req, None).expect("an answer")).expect("a gain");
         assert_eq!(gain == 0.0, stays, "{player}: {gain}");
     }
     req.ask = PoolAsk::Drops { player: 90, day: None, from: None };
     req.choices.add = Some(AddPick { player: 90, drop: Some(8), ..AddPick::default() });
-    let drops = pool::answer(&req).expect("an answer").drops;
+    let drops = pool::answer(&req, None).expect("an answer").drops;
     let staged = drops.iter().find(|gain| gain.drop == Some(8)).expect("the one picked");
     assert_eq!(staged.week, 0.0);
 }

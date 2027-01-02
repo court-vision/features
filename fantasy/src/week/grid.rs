@@ -17,12 +17,12 @@ use sport::Sport;
 use crate::day::{off_the_bench, DayPlayer};
 
 use super::board::{assignment, normalize, slot_rows, IrMoves, LineupPlayer, LineupState, Staged};
-use super::plan::{active_slots, assign_min, plan_day, recorded_slots, PlanCandidate, PlanSlot};
+use super::plan::{active_slots, assign_min, recorded_slots, PlanCandidate, PlanSlot};
 use super::source::{
     avg_on, costs_on, in_columns, worth_on, DayGame, DayKind, GameStatus, MatchupCategory, PerSide, Ruling,
     SourceOpponent, SourcePlayer, StatLine, WeekDay, WeekSource,
 };
-use super::worth::{candidate, counted, saved, Lined, Stands, Turn};
+use super::worth::{candidates, counted, plan_either, saved, Lined, Stands, Turn};
 
 /// How days ahead are lined up: as set on ESPN (carried forward) or the best fit for each day's games.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -364,6 +364,9 @@ pub struct WeekGrid {
     pub limit: Option<LimitUse>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub minimum: Option<MinimumUse>,
+    /// The opponent's starts that count for nothing, as the limit is used up by then: whose and when.
+    #[serde(skip)]
+    pub their_late: HashSet<(i64, usize)>,
 }
 
 /// The daily lineups' row id for a player leaving the roster.
@@ -944,7 +947,7 @@ fn build(input: &GridInput, part: Part) -> WeekGrid {
                 if set.is_some() && seat.is_none() {
                     continue;
                 }
-                let turn = |on, game| Turn::of(p.id, d, on, game, seat, &eligible_of(p));
+                let turn = |on, game| Turn::of(p.id, d, on, game, seat, &eligible_of(p), source.sport);
                 turns.extend(dates[d].zip(game_on(p, d)).and_then(|(on, game)| turn(on, game)));
             }
         }
@@ -985,13 +988,13 @@ fn build(input: &GridInput, part: Part) -> WeekGrid {
             starts: home.and_then(|home| home.get(&id)).is_some_and(|slot| table.is_active(*slot)),
             saved: kept.contains(&(id, d.index)),
         };
-        let cands: Vec<PlanCandidate> = players
+        let cands: Vec<Vec<PlanCandidate>> = players
             .iter()
             .filter(|p| Some(p.id) != out && !ir_on(p.id, d.index))
             .filter(|p| game_on(p, d.index).is_some_and(|g| !g.out && g.status != GameStatus::Final))
-            .filter_map(|p| candidate(p, d.index, eligible_of(p), stands(p.id), source.sport))
+            .map(|p| candidates(p, d.index, eligible_of(p), stands(p.id), source.sport))
             .collect();
-        let mut plan = plan_day(&cands, &slots, source.sport);
+        let mut plan = plan_either(&cands, &slots, source.sport);
         // Players who don't play keep their own spot (as set on ESPN for the day) while nobody who
         // plays needs it, as autoslot leaves them; the rest sit.
         let mut used: HashMap<i64, i64> = HashMap::new();
@@ -1035,7 +1038,7 @@ fn build(input: &GridInput, part: Part) -> WeekGrid {
 
     // The starts lined up from here, and how likely each is to count when its day comes.
     let in_line = |id: i64, d: usize, game: Option<&DayGame>, seat: Option<usize>| {
-        seat.and_then(|seat| Turn::of(id, d, dates[d]?, game?, Some(seat), &[]))
+        seat.and_then(|seat| Turn::of(id, d, dates[d]?, game?, Some(seat), &[], source.sport))
     };
     let of_mine = |d: &WeekDay| {
         let players = pool_on(d.index).into_iter().filter(|p| !left_on(p.id, d.index));
@@ -1401,14 +1404,15 @@ fn build(input: &GridInput, part: Part) -> WeekGrid {
         healthy.into_iter().zip(seats).filter_map(|(o, seat)| Some((o, seat?))).collect()
     };
     let their_turns = |lined_up: bool, kept: &HashSet<(i64, usize)>| -> Vec<Turn> {
-        let pitch: Vec<i64> = slots.iter().map(|s| s.slot_id).collect();
+        let spots: Vec<i64> = slots.iter().map(|s| s.slot_id).collect();
         let of_day = |d: &WeekDay| -> Vec<Turn> {
             if lined_up || as_set || d.kind == DayKind::Today {
                 let lineup = their_lineup(d.index, kept).into_iter();
                 return lineup.filter_map(|(o, seat)| in_line(o.id, d.index, their_game(o, d.index), seat)).collect();
             }
-            let turn =
-                |o: &SourceOpponent| Turn::of(o.id, d.index, dates[d.index]?, their_game(o, d.index)?, None, &pitch);
+            let turn = |o: &SourceOpponent| {
+                Turn::of(o.id, d.index, dates[d.index]?, their_game(o, d.index)?, None, &spots, source.sport)
+            };
             source.opponents.iter().filter_map(turn).collect()
         };
         days.iter().filter(open).flat_map(of_day).collect()
@@ -1663,6 +1667,7 @@ fn build(input: &GridInput, part: Part) -> WeekGrid {
                 to_come: PerSide { you: to_come(&you), opp: to_come(&opp) },
             }
         }),
+        their_late: theirs.late().chain(they_keep.iter().copied()).collect(),
         you,
         opp,
     }

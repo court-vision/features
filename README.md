@@ -1249,8 +1249,11 @@ In baseball the desk knows **who pitches** (`week/worth.rs`). A league there sen
   him). Under one in twenty it isn't his day: his cell `rests`, and a better use of the spot is free to take it.
 - Starts over the league's limit count for nothing: `best_use` says which are made, and the others are tagged `LIMIT`.
   The grid carries where each side is headed (`limit`), and the innings a league asks for (`minimum`).
-- Autoslot fills each day with the best of who plays it, hitters and pitchers each in their own slots. Whoever is in the
-  lineup stays unless the change adds 0.05: a dozen hitters are worth about the same.
+- Autoslot fills each day with the best of who plays it, hitters and pitchers each in their own slots, and one who is both
+  in the slot where the lineup gets the most from it. Whoever is in the lineup stays unless the change adds 0.05: a dozen
+  hitters are worth about the same. A later day you set yourself stands as you left it when it saves a start for another.
+- What a pickup adds goes by the same days, on the desk, in the tray and in the market (`Desk::modeled`). How many games
+  he has left is still counted in games.
 
 Over a real week of 2026 (14 teams of a public league, July 1 to 5), those it called 50 to 80% likely to start did 65% of
 the time, those at 20 to 50% did 29%, and 2 of the 289 it had resting did.

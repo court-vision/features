@@ -23,9 +23,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use crate::lineup_rules::{moves, unstage, Move};
 use crate::week::board::{normalize, slot_of, IrMoves, LineupPlayer, LineupState, Staged};
 use crate::week::grid::{week_roster, Leave};
-use crate::week::plan::{active_slots, plan_day, PlanCandidate, PlanSlot};
-use crate::week::source::{is_out_status, WeekSource};
-use crate::week::worth::{candidate, counted, saved, Stands, Turn};
+use crate::week::plan::{active_slots, PlanCandidate, PlanSlot};
+use crate::week::source::{is_out_status, DayGame, WeekSource};
+use crate::week::worth::{candidates, counted, plan_either, saved, Stands, Turn};
 
 /// Where everyone sits on a day: a slot for each player.
 pub type Lineup = BTreeMap<i64, i64>;
@@ -260,13 +260,20 @@ pub fn idle_today(p: &LineupPlayer) -> bool {
     !p.has_game_today || is_out_status(p.injury_status.as_deref())
 }
 
-/// The starts of the days left that are better left to others, under the league's limit: whose and when. `today`:
-/// today's lineup as it will be, whose starts are made whatever comes.
-pub fn starts_kept(
+/// Whether he can play a game: one who is out now plays a later one only when that game's own ruling says he can.
+fn can_play(p: &LineupPlayer, game: &DayGame) -> bool {
+    !game.out && (game.ruling.is_some() || !is_out_status(p.injury_status.as_deref()))
+}
+
+/// The starts of the days left that are better left to others, under the league's limit: whose and when. `set`: the days
+/// whose lineup is settled, as it will be. Their starts are made whatever comes, and there are no others on them. On
+/// the other days whoever isn't on IR by then may start: `carried` is the lineup the days before bring into one.
+pub fn starts_kept<'a>(
     boards: &[Option<LineupState>],
     source: &WeekSource,
     first_open: usize,
-    today: Option<(usize, &Staged)>,
+    carried: impl Fn(usize) -> Option<&'a Lineup>,
+    set: &HashMap<usize, Staged>,
 ) -> HashSet<(i64, usize)> {
     let limited = source.limit.as_ref().zip(source.used_on());
     let Some(((limit, used_on), slots)) = limited.zip(boards.iter().flatten().next().map(starting_slots)) else {
@@ -277,15 +284,19 @@ pub fn starts_kept(
     let mut turns = Vec::new();
     for (day, board) in boards.iter().enumerate().skip(first_open) {
         let (Some(board), Some(on)) = (board, source.days.get(day).and_then(|d| d.on())) else { continue };
-        let lined_up = today.filter(|(t, _)| *t == day).map(|(_, staged)| staged);
+        let lined_up = set.get(&day);
         for p in &board.players {
-            let slot = lined_up.map_or(p.lineup_slot_id, |staged| slot_of(p, staged));
+            let into = || carried(day).and_then(|lineup| lineup.get(&p.player_id).copied()).unwrap_or(p.lineup_slot_id);
+            let slot = lined_up.map_or_else(into, |staged| slot_of(p, staged));
             let seat = lined_up.and_then(|_| table.is_active(slot).then(|| table.player_kind(slot)));
             if slot == table.ir() || (lined_up.is_some() && seat.is_none()) {
                 continue;
             }
             let game = everyone.iter().find(|m| m.id == p.player_id).and_then(|m| m.games.get(day)?.as_ref());
-            turns.extend(game.and_then(|game| Turn::of(p.player_id, day, on, game, seat, &p.eligible_slot_ids)));
+            let game = game.filter(|game| can_play(p, game));
+            turns.extend(
+                game.and_then(|game| Turn::of(p.player_id, day, on, game, seat, &p.eligible_slot_ids, board.sport)),
+            );
         }
     }
     saved(&counted(&turns, &slots, &limit.you, used_on))
@@ -309,11 +320,10 @@ pub fn best_day_staging(board: &LineupState, source: &WeekSource, day: usize, ke
     let on_ir = |p: &LineupPlayer| p.lineup_slot_id == table.ir();
     let plays = |p: &LineupPlayer| {
         let game = of(p.player_id).and_then(|m| m.games.get(day)).and_then(Option::as_ref);
-        let out_now = is_out_status(p.injury_status.as_deref());
-        !on_ir(p) && game.is_some_and(|g| !g.out && !g.rests && (g.ruling.is_some() || !out_now))
+        !on_ir(p) && game.is_some_and(|g| !g.rests && can_play(p, g))
     };
     let slots = starting_slots(board);
-    let playing: Vec<(i64, Option<PlanCandidate>)> = board
+    let playing: Vec<(i64, Vec<PlanCandidate>)> = board
         .players
         .iter()
         .filter(|p| plays(p))
@@ -321,14 +331,16 @@ pub fn best_day_staging(board: &LineupState, source: &WeekSource, day: usize, ke
             let eligible = p.eligible_slot_ids.iter().copied().filter(|&s| table.is_active(s)).collect();
             let stands =
                 Stands { starts: table.is_active(p.lineup_slot_id), saved: kept.contains(&(p.player_id, day)) };
-            (p.player_id, of(p.player_id).and_then(|m| candidate(m, day, eligible, stands, board.sport)))
+            let his = of(p.player_id).map(|m| candidates(m, day, eligible, stands, board.sport));
+            (p.player_id, his.unwrap_or_default())
         })
         .collect();
     // Who would cost points, or whose start is kept.
-    let sits: HashSet<i64> = playing.iter().filter(|(_, c)| c.is_none()).map(|(id, _)| *id).collect();
+    let sits: HashSet<i64> = playing.iter().filter(|(_, c)| c.is_empty()).map(|(id, _)| *id).collect();
     let costs = |p: &LineupPlayer| sits.contains(&p.player_id);
-    let playing: Vec<PlanCandidate> = playing.into_iter().filter_map(|(_, c)| c).collect();
-    let plan = plan_day(&playing, &slots, board.sport);
+    let (playing, as_what): (Vec<i64>, Vec<Vec<PlanCandidate>>) =
+        playing.into_iter().filter(|(_, c)| !c.is_empty()).unzip();
+    let plan = plan_either(&as_what, &slots, board.sport);
     let mut used: HashMap<i64, i64> = HashMap::new();
     for &slot in plan.values() {
         *used.entry(slot).or_insert(0) += 1;
@@ -343,6 +355,6 @@ pub fn best_day_staging(board: &LineupState, source: &WeekSource, day: usize, ke
         target.insert(p.player_id, slot);
         *used.entry(slot).or_insert(0) += 1;
     }
-    let playing: HashSet<i64> = playing.iter().map(|c| c.id).collect();
+    let playing: HashSet<i64> = playing.into_iter().collect();
     fill_open_spots(board, &normalize(board, &target), |p| !playing.contains(&p.player_id) && !costs(p))
 }

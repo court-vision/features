@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 
 use chrono::NaiveDate;
+use fantasy::desk::pool::{answer, PoolRequest};
 use fantasy::desk::view::{view, DeskRequest, DeskView};
 use fantasy::price::{ByKind, Night, NightLine, Pricer, Projected, Scoring, Source};
 use fantasy::week::grid::{CellState, CellTag, GridCell};
@@ -25,6 +26,8 @@ const SECOND: i64 = 4;
 const THIRD: i64 = 5;
 const THEIR_BAT: i64 = 11;
 const THEIR_ACE: i64 = 12;
+/// Who bats every day and pitches too; in a week only where a test adds him.
+const BOTH: i64 = 6;
 
 /// Monday 7 June 2027, and today: Tuesday.
 const TODAY: usize = 1;
@@ -44,6 +47,10 @@ impl Turns {
         match id {
             BAT | THEIR_BAT => night(HITTER, 4.0, 0.5),
             CLOSER => night(PITCHER, 4.0, 0.5),
+            BOTH => {
+                let bats = night(HITTER, 6.0, 0.9);
+                turn().map_or(bats, |&(value, chance)| bats.and(PITCHER, Night { value, chance }))
+            }
             _ => turn().map_or_else(ByKind::default, |&(value, chance)| night(PITCHER, value, chance)),
         }
     }
@@ -70,6 +77,7 @@ impl Source for Turns {
         let line = match id {
             BAT | THEIR_BAT => [("h", 1.0), ("gs", 0.0)],
             CLOSER => [("outs", 3.0), ("gs", 0.0)],
+            BOTH if kind == HITTER => [("h", 1.0), ("gs", 0.0)],
             _ => [("outs", 18.0), ("gs", 1.0)],
         };
         let line = line.into_iter().chain([("k", night.value)]).collect();
@@ -173,8 +181,35 @@ fn limited(mut req: Value, most: f64, before: f64) -> Value {
 }
 
 fn drawn(req: &Value) -> DeskView {
+    drawn_with(req, &turns())
+}
+
+fn drawn_with(req: &Value, turns: &Turns) -> DeskView {
     let req: DeskRequest = serde_json::from_value(req.clone()).expect("a request");
-    view(&req, Some(&turns())).expect("a desk")
+    view(&req, Some(turns)).expect("a desk")
+}
+
+/// One more player on a side, all week, in `slot`: like `like`, and able to play in `eligible`.
+fn joined(mut req: Value, side: &str, like: i64, id: i64, (slot, eligible): (i64, &[i64])) -> Value {
+    let add = |roster: &mut Value| {
+        let roster = roster.as_array_mut().unwrap();
+        let mut one = roster.iter().find(|p| p["player_id"] == like).expect("one like him").clone();
+        let called =
+            json!({"player_id": id, "nba_player_id": id, "name": format!("Player {id}"), "lineup_slot_id": slot});
+        one.as_object_mut().unwrap().extend(called.as_object().unwrap().clone());
+        one.as_object_mut().unwrap().remove("lineup_slot");
+        if one.get("eligible_slot_ids").is_some() {
+            one["eligible_slot_ids"] = json!(eligible);
+        }
+        roster.push(one);
+    };
+    let week = &mut req["week"];
+    week["week"]["days"].as_array_mut().unwrap().iter_mut().for_each(|day| add(&mut day[side]["roster"]));
+    add(&mut week["live"][side]["roster"]);
+    if side == "your_team" {
+        week["boards"].as_array_mut().unwrap().iter_mut().for_each(|board| add(&mut board["players"]));
+    }
+    req
 }
 
 /// Autoslot pressed for the days after today.
@@ -338,4 +373,189 @@ fn a_better_one_sits_while_the_desk_would_call_the_swap_nothing() {
     };
     assert_eq!(pitch_on_thursday(10.04), [ACE, SECOND]);
     assert_eq!(pitch_on_thursday(10.1), [ACE, THIRD]);
+}
+
+#[test]
+fn the_opponents_starts_are_made_in_pitchers_slots_alone() {
+    // Three of theirs start on Wednesday, for two spots, and a hitter's spot is no third: with four starts left and
+    // one on Saturday, all that fit are made.
+    let (second, third) = (13, 14);
+    let turns = [(THEIR_ACE, 2, 18.0), (second, 2, 16.0), (third, 2, 14.0), (second, 5, 12.0)];
+    let turns = Turns(turns.map(|(id, day, worth)| ((id, day), (worth, 1.0))).into());
+    let mut req = limited(week(&AS_SET), 3.0, 0.0);
+    req["choices"] = json!({"mode": "best"});
+    for id in [second, third] {
+        req = joined(req, "opponent_team", THEIR_ACE, id, (P, &[P, BE]));
+    }
+    let desk = drawn_with(&req, &turns);
+    let ahead = |day: usize| desk.grid.opp[day].projected.unwrap();
+    assert_eq!((ahead(2), ahead(5)), (36.0, 14.0));
+}
+
+#[test]
+fn a_day_you_set_yourself_stands_as_you_left_it() {
+    // One start is left after today's. Sunday's ace would be the best of them, but you have sat him.
+    let req = |sunday: Value| {
+        let mut req = limited(week(&AS_SET), 5.0, 3.0);
+        req["choices"] = json!({"staged": {"6": sunday}, "held": [6]});
+        req["act"] = json!({"do": "autoslot", "days": [3, 5]});
+        req
+    };
+    let as_it_was = json!({ACE.to_string(): P, SECOND.to_string(): P, CLOSER.to_string(): BE});
+    let days = pitching(&drawn(&req(as_it_was)));
+    assert!(days[5].contains(&ACE) && !days[2].contains(&SECOND) && !days[4].contains(&THIRD), "{days:?}");
+    let sat = json!({ACE.to_string(): BE, CLOSER.to_string(): P, SECOND.to_string(): P});
+    let days = pitching(&drawn(&req(sat)));
+    assert!(!days[5].contains(&ACE) && !days[2].contains(&SECOND) && days[4].contains(&THIRD), "{days:?}");
+}
+
+/// A week with one more of yours, who bats and pitches, on the bench. He may start on Thursday.
+fn with_both() -> (Value, Turns) {
+    let mut turns = turns();
+    turns.0.insert((BOTH, 3), (8.0, 0.9));
+    (joined(week(&AS_SET), "your_team", BAT, BOTH, (BE, &[SS, P, BE])), turns)
+}
+
+#[test]
+fn one_who_pitches_and_bats_bats_where_the_pitchers_are_better() {
+    let (mut req, mut turns) = with_both();
+    // His start is worth more than his bat, and two others start that day for more.
+    for (id, worth) in [(SECOND, 10.0), (THIRD, 15.0)] {
+        turns.0.insert((id, 3), (worth, 0.9));
+    }
+    req["act"] = json!({"do": "autoslot", "days": [3, 4]});
+    let desk = drawn_with(&req, &turns);
+    assert_eq!(pitching(&desk)[3 - TODAY], [SECOND, THIRD]);
+    let seat = |day: usize| cell(&desk, BOTH, day);
+    let bats: Vec<i64> = (3..5)
+        .flat_map(|day| {
+            let rows = desk.grid.lineups.slots.iter().zip(&desk.grid.lineups.seats[day]);
+            rows.filter(|(slot, _)| slot.slot_id == SS).filter_map(|(_, seat)| Some(seat.as_ref()?.player_id))
+        })
+        .collect();
+    assert_eq!(bats, [BOTH, BOTH]);
+    assert_eq!((seat(3).value, seat(3).starts), (Some(5.4), None));
+}
+
+#[test]
+fn one_who_has_batted_isnt_pitching_for_that() {
+    // He is in a pitcher's slot today, and it is hardly likely that he pitches.
+    let (mut req, mut turns) = with_both();
+    turns.0.insert((BOTH, TODAY), (20.0, 0.02));
+    let week = &mut req["week"];
+    for roster in ["/week/days/1/your_team/roster", "/live/your_team/roster", "/boards/1/players"] {
+        for p in week.pointer_mut(roster).unwrap().as_array_mut().unwrap() {
+            if p["player_id"] == BOTH {
+                p["lineup_slot_id"] = json!(P);
+                p["lineup_slot"] = json!("P");
+            } else if p["player_id"] == SECOND {
+                p["lineup_slot_id"] = json!(BE);
+                p["lineup_slot"] = json!("BE");
+            }
+        }
+    }
+    let mut projected = |line: Value| {
+        let roster = req["week"]["live"]["your_team"]["roster"].as_array_mut().unwrap();
+        let him = roster.iter_mut().find(|p| p["player_id"] == BOTH).unwrap();
+        him["live"] = json!({"game_status": 2, "period": 1, "live_fpts": 0.0, "stats": line});
+        drawn_with(&req, &turns).grid.you[TODAY].projected
+    };
+    // the ace's start and the bat; then, once he faces a batter, what is left of his own too
+    assert_eq!(projected(json!({"pa": 1.0, "ab": 1.0})), Some(22.0));
+    assert_eq!(projected(json!({"tbf": 3.0, "outs": 3.0, "p_g": 1.0})), Some(40.9));
+}
+
+#[test]
+fn one_who_is_out_saves_nobody_a_start() {
+    // One start is left after today's, and Sunday's ace would be the best of them. He is out, and nothing says he
+    // is back by then.
+    let mut req = limited(week(&AS_SET), 5.0, 3.0);
+    for day in 2..DAYS {
+        req["week"]["boards"][day]["players"][2]["injury_status"] = json!("OUT");
+    }
+    let days = pitching(&autoslotted(req));
+    assert!(days[4].contains(&THIRD) && !days[2].contains(&SECOND) && !days[5].contains(&ACE), "{days:?}");
+}
+
+#[test]
+fn one_back_from_the_injured_list_takes_his_part_of_the_limit() {
+    // The ace is on the injured list as ESPN has the days ahead, and is taken off it tomorrow: the one start that is
+    // left after today's is still best kept for him.
+    let il = 17;
+    let mut req = limited(week(&AS_SET), 5.0, 3.0);
+    for day in 2..DAYS {
+        let board = &mut req["week"]["boards"][day];
+        board["players"][2]["lineup_slot_id"] = json!(il);
+        board["slots"].as_array_mut().unwrap().push(json!({"slot_id": il, "slot": "IL", "count": 1}));
+    }
+    req["choices"] = json!({"staged": {"2": {ACE.to_string(): BE}}});
+    req["act"] = json!({"do": "autoslot", "days": [3, 4, 5, 6]});
+    let days = pitching(&drawn(&req));
+    assert!(days[5].contains(&ACE) && !days[2].contains(&SECOND) && !days[4].contains(&THIRD), "{days:?}");
+}
+
+/// The opponent, or you, with the whole limit used up before today.
+fn used_up(mut req: Value) -> Value {
+    for side in ["you", "opponent"] {
+        req["week"]["live"]["limit"][side]["before"] = json!(5.0);
+    }
+    req
+}
+
+#[test]
+fn the_duel_leaves_out_the_opponents_starts_past_the_limit() {
+    let counts = |req: &Value| {
+        let desk = drawn(req);
+        let rows = &desk.matchup.as_ref().unwrap().days[2].rows;
+        let theirs = rows.iter().filter_map(|row| row.opp.as_ref());
+        theirs.map(|f| (f.id, f.counts)).collect::<HashMap<_, _>>()
+    };
+    let req = limited(week(&AS_SET), 5.0, 0.0);
+    assert_eq!(counts(&req), HashMap::from([(THEIR_BAT, true), (THEIR_ACE, true)]));
+    assert_eq!(counts(&used_up(req)), HashMap::from([(THEIR_BAT, true), (THEIR_ACE, false)]));
+}
+
+#[test]
+fn a_start_past_the_limit_adds_nothing_once_it_is_under_way() {
+    // Your ace has pitched three of nine innings: a start worth 20 has two thirds of it to come, or nothing.
+    let projected = |mut req: Value| {
+        req["week"]["live"]["your_team"]["roster"][2]["live"] = json!({
+            "game_status": 2, "period": 4, "live_fpts": 0.0, "stats": {"tbf": 12.0, "outs": 9.0, "p_g": 1.0, "gs": 1.0}});
+        drawn(&req).grid.you[TODAY].projected.unwrap()
+    };
+    let req = limited(week(&AS_SET), 5.0, 0.0);
+    let whole = projected(req.clone());
+    assert!(whole > 10.0, "{whole}");
+    assert_eq!(projected(used_up(req)), 2.0);
+}
+
+#[test]
+fn a_pickup_is_worth_the_same_on_the_desk_in_the_tray_and_in_the_market() {
+    // A free agent who is priced at 9 a game and starts on Saturday alone, for more.
+    let arm = 21;
+    let mut turns = turns();
+    turns.0.insert((arm, 5), (30.0, 0.9));
+    let mut req = week(&AS_SET);
+    let him = json!({"player_id": arm, "nba_player_id": arm, "name": "Player 21", "team": "LAD", "valid_positions": ["SP"],
+                     "avg_points_season": 9.0, "game_days": [2, 3, 4, 5, 6]});
+    req["desk"]["free_agents"] = json!([him]);
+    req["choices"] = json!({"add": {"player": arm, "drop": THIRD}});
+    let desk = drawn_with(&req, &turns);
+    let tray = desk.tray.iter().find_map(|t| t.add.as_ref()).expect("the pickup").gain;
+    assert_eq!(Some(tray), desk.gains.preview);
+
+    let mut ask = req.clone();
+    ask["pool"] = json!([him]);
+    ask["choices"] = json!({});
+    ask["ask"] = json!({"ask": "drops", "player": arm});
+    let ask: PoolRequest = serde_json::from_value(ask).expect("an ask");
+    let market = |turns: Option<&Turns>| {
+        let drops = answer(&ask, turns.map(|t| t as &dyn Source)).expect("the market").drops;
+        drops.into_iter().find(|g| g.drop == Some(THIRD)).expect("the third's place")
+    };
+    let his = market(Some(&turns));
+    assert_eq!((his.week, his.by_day[5]), (tray, 27.0));
+    assert!(his.by_day[2] <= 0.0, "{:?}", his.by_day);
+    // without the model he would pitch every day he could be seated on
+    assert_ne!(market(None).by_day, his.by_day);
 }

@@ -29,7 +29,8 @@ use crate::week::grid::{
     build_week_grid, default_view_day, week_finish, week_roster, DailyLineups, DayBoard, Finish, GridInput, Incoming,
     Leave, Mode, SeatGroup, Takes, WeekGrid,
 };
-use crate::week::source::{source_from_facts, DayGame, DayKind, GameStatus, WeekDay, WeekSource};
+use crate::week::source::{source_from_facts, DayGame, DayKind, GameStatus, SourcePlayer, WeekDay, WeekSource};
+use crate::week::worth::DayWorth;
 use crate::week::{without_dropped, BAD};
 
 /// What the desk reads beside the week's own facts.
@@ -81,6 +82,8 @@ impl DeskFacts {
 pub struct Desk<'a> {
     pub facts: &'a DeskFacts,
     pub source: WeekSource,
+    /// What the days hold for whoever joins, where that is laid over the roster's too.
+    worth: Option<DayWorth<'a>>,
     pub choices: Choices,
     /// Each day's board as ESPN holds it.
     pub raw: &'a [Option<LineupState>],
@@ -126,19 +129,30 @@ struct Version<'v> {
 
 impl<'a> Desk<'a> {
     pub fn new(week: &'a Facts, facts: &'a DeskFacts, choices: Choices) -> Desk<'a> {
+        Desk::modeled(week, facts, choices, None)
+    }
+
+    /// With the sport's `model`, each game to come holds what it says (`week::worth`): both rosters' and a pickup's,
+    /// so that the desk, a pickup's gain and the market go by the same.
+    pub fn modeled(week: &'a Facts, facts: &'a DeskFacts, choices: Choices, model: Option<&'a dyn Source>) -> Desk<'a> {
         let raw = week.boards.as_deref().unwrap_or_default();
         let source = source_from_facts(week, anchor(raw, week.today_day), week.boards.as_deref());
-        let source = source.with_rates(&facts.categories);
-        Desk::on(source, raw, week.today_day, facts, choices)
+        let mut source = source.with_rates(&facts.categories);
+        let worth = model.and_then(|m| DayWorth::of(&source, || facts.scoring(source.sport, m), m));
+        if let Some(worth) = &worth {
+            source.each_games(|id, games| worth.lay_over(id, games));
+        }
+        Desk::on(source, worth, raw, week.today_day, facts, choices)
     }
 
     /// The same week with other choices.
     pub fn with(self, choices: Choices) -> Desk<'a> {
-        Desk::on(self.source, self.raw, self.today, self.facts, choices)
+        Desk::on(self.source, self.worth, self.raw, self.today, self.facts, choices)
     }
 
     fn on(
         source: WeekSource,
+        worth: Option<DayWorth<'a>>,
         raw: &'a [Option<LineupState>],
         today: Option<usize>,
         facts: &'a DeskFacts,
@@ -164,6 +178,7 @@ impl<'a> Desk<'a> {
         let mut desk = Desk {
             facts,
             source,
+            worth,
             choices,
             raw,
             today,
@@ -333,12 +348,18 @@ impl<'a> Desk<'a> {
         }
     }
 
-    /// The starts of the days left that are better left to others, under the league's limit. `filled`: today's lineup
-    /// as it is about to be, where that isn't as the desk shows it.
-    pub fn starts_kept(&self, filled: Option<&Staged>) -> HashSet<(i64, usize)> {
-        let shown = self.today_board().map(|(t, _)| (t, self.shown(t)));
-        let today = shown.as_ref().map(|(t, shown)| (*t, filled.unwrap_or(shown)));
-        starts_kept(&self.boards, &self.source, self.first_open, today)
+    /// The starts of the days left that are better left to others, under the league's limit, for a press that plans
+    /// `days`. `filled`: today's lineup as that press leaves it. Today and the days you have set yourself stand as they
+    /// are; a day nobody has touched is still to be planned, so its starts are there to be made.
+    pub fn starts_kept(&self, days: &[usize], filled: Option<&Staged>) -> HashSet<(i64, usize)> {
+        let yours = |day: &usize| self.choices.held.contains(day) || !self.staging[*day].is_empty();
+        let stands = |day: &usize| Some(*day) == self.today || (yours(day) && !days.contains(day));
+        let mut set: HashMap<usize, Staged> =
+            (self.first_open..self.boards.len()).filter(stands).map(|day| (day, self.shown(day))).collect();
+        if let Some((today, filled)) = self.today.filter(|today| days.contains(today)).zip(filled) {
+            set.insert(today, filled.clone());
+        }
+        starts_kept(&self.boards, &self.source, self.first_open, |day| self.before(day), &set)
     }
 
     pub fn name(&self, id: i64) -> String {
@@ -431,7 +452,13 @@ impl<'a> Desk<'a> {
         let takes = if from.is_some() { Takes::Idle } else { Takes::Best };
         let from = from.or(self.adds_from).max(free);
         let games = self.facts.schedules.get(&fa.team).map(Vec::as_slice).unwrap_or_default();
-        incoming(fa.on_grid(self.source.sport, &self.source.days, games, from), drop, from, takes)
+        incoming(self.joining(fa.on_grid(self.source.sport, &self.source.days, games, from)), drop, from, takes)
+    }
+
+    /// Whoever joins, with what each day holds for him as the roster has it.
+    pub fn joining(&self, mut player: SourcePlayer) -> SourcePlayer {
+        self.worth.iter().for_each(|worth| worth.lay_over(player.nba_id, &mut player.games));
+        player
     }
 
     /// A picked free agent as the grid seats him: `coming`, or kept to the bench.
