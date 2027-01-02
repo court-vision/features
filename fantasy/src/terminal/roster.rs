@@ -208,7 +208,7 @@ fn theirs(read: &Read) -> Vec<Row> {
             };
             let opp = Some(opp_short(g.opp.as_deref())).filter(|o| !o.is_empty());
             let points = match state {
-                CellState::Upcoming => Some(o.avg),
+                CellState::Upcoming => Some(o.worth_in(g, None)),
                 CellState::Final | CellState::Live => g.fpts,
                 _ => None,
             };

@@ -31,6 +31,7 @@ use fantasy::week::{check_facts, BAD};
 use crate::answer::{Answer, Refusal, WithMs};
 use crate::board_routes::respond;
 use crate::server::Config;
+use crate::sources::Model;
 
 /// Who one of the terminal's macros names on a team's week as ESPN holds it, each with a note, or why it
 /// names nobody.
@@ -57,7 +58,12 @@ pub async fn read(
         return Err(Refusal::coded(StatusCode::BAD_REQUEST, &refused.message, Some(&refused.code)));
     }
     let players = req.pool.len();
-    respond(config, "terminal_read", players, move || read::answer(&req)).await
+    let model = Model::newest(&config, req.week.sport()).ok();
+    respond(config, "terminal_read", players, move || {
+        let source = model.as_ref().map(Model::source);
+        read::answer(&req, source.as_deref())
+    })
+    .await
 }
 
 /// What a write would do on a team's week as ESPN holds it, and the write that makes it; or why it

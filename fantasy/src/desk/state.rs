@@ -21,7 +21,6 @@ use crate::adds::Acquisitions;
 use crate::lineup_rules::{moves, slot_capacity, Move};
 use crate::pickup_timing::{adds_count_from, first_tip, without_games};
 use crate::roster_rules::{drop_refusal, roster_room, Drop, Holds, Named, Pending};
-use crate::scoring::scoring_for;
 use crate::valuation::Category;
 use crate::week::board::{normalize, slot_of, LineupPlayer, LineupState, Staged};
 use crate::week::facts::Facts;
@@ -31,7 +30,7 @@ use crate::week::grid::{
 };
 use crate::week::source::{source_from_facts, DayGame, DayKind, GameStatus, SourcePlayer, WeekDay, WeekSource};
 use crate::week::worth::DayWorth;
-use crate::week::{without_dropped, BAD};
+use crate::week::{scoring_said, without_dropped};
 
 /// What the desk reads beside the week's own facts.
 #[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
@@ -62,7 +61,7 @@ pub struct DeskFacts {
     /// worked out stat by stat from them. Without them only his value is shown.
     pub categories: Vec<Category>,
     /// A points league's weights by the sport's stat keys, and those of one position only: what a day holds for a
-    /// player is priced with them, in a sport whose players take turns (`week::worth`).
+    /// player is priced with them (`week::worth`).
     pub weights: BTreeMap<String, f64>,
     pub position_weights: PositionWeights,
 }
@@ -70,11 +69,7 @@ pub struct DeskFacts {
 impl DeskFacts {
     /// The league's scoring as the sport's model prices it; None when it isn't said, or is one no league has.
     pub fn scoring(&self, sport: Sport, model: &dyn Source) -> Option<Scoring> {
-        let categories = Some(self.categories.as_slice()).filter(|c| !c.is_empty());
-        if categories.is_none() && self.weights.is_empty() && self.position_weights.is_empty() {
-            return None;
-        }
-        scoring_for(sport, &self.weights, &self.position_weights, categories, Some(model), BAD).ok()
+        scoring_said(sport, &self.weights, &self.position_weights, &self.categories, model)
     }
 }
 

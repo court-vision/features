@@ -21,14 +21,18 @@ use std::collections::{BTreeMap, HashSet};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use sport::{PositionWeights, Scoring, Source, Sport};
 
 use crate::desk::market::FreeAgent;
+use crate::scoring::scoring_for;
+use crate::valuation::Category;
 use crate::Refused;
 use board::{normalize, LineupState, Staged};
 use facts::Facts;
 use grid::{build_week_grid, default_view_day, DayBoard, GridInput, Incoming, Leave, Mode, WeekGrid};
 use source::{source_from_facts, WeekSource};
 use terminal::{market_player, team_week, TeamWeek, TerminalAsk};
+use worth::DayWorth;
 
 /// The code a request the backend never sends is refused with.
 pub const BAD: &str = "WEEK_BAD_REQUEST";
@@ -67,6 +71,26 @@ pub struct WeekRequest {
     /// players (`marketReady`), for an `add` to name.
     pub pool: Vec<FreeAgent>,
     pub market: bool,
+    /// What the league scores, as `DeskFacts` has it: by it a game to come is what the sport's model says of it.
+    pub categories: Vec<Category>,
+    pub weights: BTreeMap<String, f64>,
+    pub position_weights: PositionWeights,
+}
+
+/// A league's scoring as the sport's model prices it, from what a request says of it: a category league's categories,
+/// or a points league's weights. None when it says nothing, or what no league has.
+pub(crate) fn scoring_said(
+    sport: Sport,
+    weights: &BTreeMap<String, f64>,
+    position_weights: &PositionWeights,
+    categories: &[Category],
+    model: &dyn Source,
+) -> Option<Scoring> {
+    let categories = Some(categories).filter(|c| !c.is_empty());
+    if categories.is_none() && weights.is_empty() && position_weights.is_empty() {
+        return None;
+    }
+    scoring_for(sport, weights, position_weights, categories, Some(model), BAD).ok()
 }
 
 /// The most free agents a week names: the market's search lists 150.
@@ -152,13 +176,20 @@ pub fn check(req: &WeekRequest) -> Result<(), Refused> {
     Ok(())
 }
 
-/// The week from the facts and the what-ifs.
-pub fn answer(req: &WeekRequest) -> Result<WeekAnswer, Refused> {
+/// The week from the facts and the what-ifs. `model`: the sport's model as it stands, for what each game to come holds.
+pub fn answer(req: &WeekRequest, model: Option<&dyn Source>) -> Result<WeekAnswer, Refused> {
     check(req)?;
     let facts = &req.facts;
     let ask = &req.ask;
     let raw: Vec<Option<LineupState>> = facts.boards.clone().unwrap_or_default();
-    let source = source_from_facts(facts, anchor(&raw, facts.today_day), facts.boards.as_deref());
+    let mut source = source_from_facts(facts, anchor(&raw, facts.today_day), facts.boards.as_deref());
+    let worth = model.and_then(|m| {
+        let scoring = || scoring_said(source.sport, &req.weights, &req.position_weights, &req.categories, m);
+        DayWorth::of(&source, scoring, m)
+    });
+    if let Some(worth) = &worth {
+        source.each_games(|id, games| worth.lay_over(id, games));
+    }
     let boards = without_dropped(&raw, &ask.dropping);
     let none = Staged::new();
     let day_boards: Vec<Option<DayBoard>> = boards
