@@ -1,6 +1,8 @@
 //! Baseball's facts as the model reads them: the rows of the `mlb` tables, which data-platform fills from ESPN, and
 //! the same rows of past seasons from the files a fit reads (`history.sh`).
 
+use std::collections::HashMap;
+
 use chrono::{DateTime, NaiveDate, Utc};
 use serde::Deserialize;
 
@@ -27,7 +29,7 @@ pub struct Player {
 }
 
 impl Player {
-    /// What he scores as. Most are one of the two; a pitcher who came to bat before 2022 is no hitter, and a
+    /// What he scores as by his slots. Most are one of the two; a pitcher who came to bat before 2022 is no hitter, and a
     /// shortstop who threw the last inning of a lost game no pitcher.
     pub fn kinds(&self) -> impl Iterator<Item = Kind> + '_ {
         Kind::ALL.into_iter().filter(|kind| self.eligible_slots.iter().any(|slot| kind.takes(*slot)))
@@ -79,6 +81,19 @@ pub struct Facts {
     pub player_games: Vec<PlayerGame>,
     pub starters: Vec<Word>,
     pub projections: Vec<Projection>,
+}
+
+impl Facts {
+    /// What each player scores as: by his slots, and by what ESPN projects of him. It lists some who changed trades under
+    /// the old one, such as a hitter who once pitched as a pitcher alone.
+    pub fn kinds(&self) -> HashMap<i64, Vec<Kind>> {
+        let projected: HashMap<i64, &Stored> = self.projections.iter().map(|p| (p.player_id, &p.line)).collect();
+        let does = |p: &Player, kind: Kind| {
+            let expected = projected.get(&p.id).and_then(|line| line.of(kind));
+            p.kinds().any(|his| his == kind) || expected.is_some_and(|line| line.iter().any(|n| *n > 0.0))
+        };
+        self.players.iter().map(|p| (p.id, Kind::ALL.into_iter().filter(|kind| does(p, *kind)).collect())).collect()
+    }
 }
 
 pub mod files {

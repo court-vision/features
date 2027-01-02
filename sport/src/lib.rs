@@ -92,6 +92,12 @@ impl Sport {
         !(self == Sport::Mlb && kind == 1)
     }
 
+    /// The stat that says he started, for the kind of player who takes turns (`plays_daily`): a pitcher's. None in a
+    /// sport where everybody plays whenever his team does.
+    pub fn turn_stat(self) -> Option<&'static str> {
+        (self == Sport::Mlb).then_some("gs")
+    }
+
     /// How many periods a game has, and how many minutes each lasts. An inning has no clock: it counts
     /// as one, and nobody says how much of it is left.
     pub fn periods(self) -> (i64, f64) {

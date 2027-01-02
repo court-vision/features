@@ -13,7 +13,9 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize};
 use sport::Sport;
 
+use super::source::PerSide;
 use crate::categories::Base;
+use crate::limits::{Limit, Minimum};
 
 /// The backend's answers write every field they have, so a player without a box score comes with a null.
 fn null_is_none<'de, D: Deserializer<'de>>(from: D) -> Result<BTreeMap<String, f64>, D::Error> {
@@ -144,6 +146,23 @@ pub struct DayEntry {
     /// YYYY-MM-DD: the date his game is on, where a day covers more than one. None: the day's own.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub game_date: Option<String>,
+    /// What the day holds for him in a slot for each kind of player, from an asker whose players no model knows: the
+    /// sample week's. Empty: the sport's model is asked.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub holds: Vec<DayHeld>,
+}
+
+/// What a day holds for a player in a slot for one kind of player.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(default)]
+pub struct DayHeld {
+    /// The kind of player the slot is for, by its place among his sport's: 0 a hitter, 1 a pitcher.
+    pub kind: usize,
+    /// What a game of his is worth there, and how many he is expected to play.
+    pub value: f64,
+    pub chance: f64,
+    /// The chance that he starts, for a pitcher.
+    pub starts: f64,
 }
 
 impl DayEntry {
@@ -168,6 +187,65 @@ pub struct Matchup {
     pub game_date: Option<String>,
     pub scoring_format: Option<String>,
     pub category_comparison: Option<CategoryComparison>,
+    /// The most of a stat a side may use in it, and the least of one it has to reach: a baseball league's starts and
+    /// innings. None where the league has none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limit: Option<MatchupLimit>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub minimum: Option<MatchupMinimum>,
+}
+
+/// What a side has used of a stat its league limits.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, JsonSchema)]
+#[serde(default)]
+pub struct StatUse {
+    /// On the matchup's days before today.
+    pub before: f64,
+    pub today: f64,
+}
+
+/// The most of a stat each side may use in the matchup (`limits::Limit`).
+#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
+#[serde(default)]
+pub struct MatchupLimit {
+    pub stat: String,
+    pub label: String,
+    pub most: f64,
+    pub you: StatUse,
+    pub opponent: StatUse,
+}
+
+impl MatchupLimit {
+    pub fn both_sides(&self) -> PerSide<Limit> {
+        let of =
+            |used: StatUse| Limit { stat: self.stat.clone(), most: self.most, before: used.before, today: used.today };
+        PerSide { you: of(self.you), opp: of(self.opponent) }
+    }
+}
+
+/// The least of a stat each side has to reach in the matchup (`limits::Minimum`).
+#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
+#[serde(default)]
+pub struct MatchupMinimum {
+    pub stat: String,
+    pub label: String,
+    pub least: f64,
+    /// What each side has so far.
+    pub you: f64,
+    pub opponent: f64,
+    /// The categories a side that ends short of it loses.
+    pub loses: Vec<String>,
+}
+
+impl MatchupMinimum {
+    pub fn both_sides(&self) -> Minimum {
+        Minimum {
+            stat: self.stat.clone(),
+            least: self.least,
+            so_far: [self.you, self.opponent],
+            loses: self.loses.clone(),
+        }
+    }
 }
 
 /// One side of the matchup.

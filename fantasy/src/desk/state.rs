@@ -9,8 +9,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use chrono::{Duration, NaiveDate, NaiveDateTime};
 use schemars::JsonSchema;
 use serde::Deserialize;
+use sport::{PositionWeights, Scoring, Source, Sport};
 
-use super::autoslot::{held_moves, lineups_sent, whole_lineup, Carry, Lineup};
+use super::autoslot::{held_moves, lineups_sent, starts_kept, whole_lineup, Carry, Lineup};
 use super::choices::{AddPick, Choices};
 use super::lanes::Lane;
 use super::market::{incoming, FreeAgent, TeamGame};
@@ -20,6 +21,7 @@ use crate::adds::Acquisitions;
 use crate::lineup_rules::{moves, slot_capacity, Move};
 use crate::pickup_timing::{adds_count_from, first_tip, without_games};
 use crate::roster_rules::{drop_refusal, roster_room, Drop, Holds, Named, Pending};
+use crate::scoring::scoring_for;
 use crate::valuation::Category;
 use crate::week::board::{normalize, slot_of, LineupPlayer, LineupState, Staged};
 use crate::week::facts::Facts;
@@ -28,7 +30,7 @@ use crate::week::grid::{
     Leave, Mode, SeatGroup, Takes, WeekGrid,
 };
 use crate::week::source::{source_from_facts, DayGame, DayKind, GameStatus, WeekDay, WeekSource};
-use crate::week::without_dropped;
+use crate::week::{without_dropped, BAD};
 
 /// What the desk reads beside the week's own facts.
 #[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
@@ -58,6 +60,21 @@ pub struct DeskFacts {
     /// A category league's categories, with what each rate is made of: what a day and the week come to is
     /// worked out stat by stat from them. Without them only his value is shown.
     pub categories: Vec<Category>,
+    /// A points league's weights by the sport's stat keys, and those of one position only: what a day holds for a
+    /// player is priced with them, in a sport whose players take turns (`week::worth`).
+    pub weights: BTreeMap<String, f64>,
+    pub position_weights: PositionWeights,
+}
+
+impl DeskFacts {
+    /// The league's scoring as the sport's model prices it; None when it isn't said, or is one no league has.
+    pub fn scoring(&self, sport: Sport, model: &dyn Source) -> Option<Scoring> {
+        let categories = Some(self.categories.as_slice()).filter(|c| !c.is_empty());
+        if categories.is_none() && self.weights.is_empty() && self.position_weights.is_empty() {
+            return None;
+        }
+        scoring_for(sport, &self.weights, &self.position_weights, categories, Some(model), BAD).ok()
+    }
 }
 
 /// One team's week with the user's choices on it.
@@ -314,6 +331,14 @@ impl<'a> Desk<'a> {
         } else {
             moves(b, &self.staging[day])
         }
+    }
+
+    /// The starts of the days left that are better left to others, under the league's limit. `filled`: today's lineup
+    /// as it is about to be, where that isn't as the desk shows it.
+    pub fn starts_kept(&self, filled: Option<&Staged>) -> HashSet<(i64, usize)> {
+        let shown = self.today_board().map(|(t, _)| (t, self.shown(t)));
+        let today = shown.as_ref().map(|(t, shown)| (*t, filled.unwrap_or(shown)));
+        starts_kept(&self.boards, &self.source, self.first_open, today)
     }
 
     pub fn name(&self, id: i64) -> String {

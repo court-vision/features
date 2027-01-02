@@ -235,6 +235,7 @@ pub(crate) fn game_of(cell: &GridCell, day: &str, tz: Tz) -> Game {
         CellState::None => ("none", "no game".to_string()),
         CellState::Out => ("out", format!("{opp} OUT")),
         CellState::Dnp => ("dnp", format!("{opp} DNP")),
+        CellState::Rests => ("rests", format!("{opp} off")),
         CellState::Live => ("live", format!("{opp} {}", cell.note.as_deref().unwrap_or("live"))),
         CellState::Final => ("final", format!("{opp} final")),
         CellState::Upcoming => {

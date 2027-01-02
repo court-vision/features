@@ -21,13 +21,14 @@
 //! **The least** ([`Minimum`]) is a category league's: a side that ends a matchup short of it loses the
 //! categories the request names, whatever it has in them. Where both sides end short, those are level.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::NaiveDate;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::price::{ByKind, Night, Prices};
+use crate::seat::seat;
 use crate::Refused;
 
 /// A pitcher whose night is a start by more than this share of it is there to start.
@@ -77,6 +78,11 @@ impl Limit {
             return Err(Refused::new(code, "a limit and what is used of it are numbers from 0 up"));
         }
         Ok(())
+    }
+
+    /// What is used so far, today's with it.
+    pub fn used(&self) -> f64 {
+        self.before + self.today
     }
 
     /// Whether what happens today still counts.
@@ -259,6 +265,23 @@ pub fn best_use(starts: &[Start], limit: &Limit, today: NaiveDate) -> Use {
         so_far = next;
     }
     Use { made, value: ahead[0] }
+}
+
+/// Which of one day's starts there is room for together, those worth the most first. Each comes with the
+/// slots its pitcher could make it in, and `room` is how many of each slot are open.
+pub(crate) fn with_room(starts: &[(Start, BTreeSet<i64>)], room: &BTreeMap<i64, i64>) -> Vec<bool> {
+    let seats: Vec<i64> = room.iter().flat_map(|(&slot, &n)| vec![slot; n.max(0) as usize]).collect();
+    let fits: Vec<Vec<usize>> =
+        starts.iter().map(|(_, slots)| (0..seats.len()).filter(|&j| slots.contains(&seats[j])).collect()).collect();
+    let mut order: Vec<usize> = (0..starts.len()).collect();
+    // by the chance they happen too: a spot is taken whether his start is made or not
+    order.sort_by(|&a, &b| starts[b].0.value.total_cmp(&starts[a].0.value));
+    let mut owner = vec![None; seats.len()];
+    let mut out = vec![false; starts.len()];
+    for i in order {
+        out[i] = seat(i, &fits, &mut owner, &mut vec![false; seats.len()]);
+    }
+    out
 }
 
 /// A player's starts from `from` to `last`, as his sport's model has them, each with the kind of slot it counts

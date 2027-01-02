@@ -19,9 +19,7 @@ use sport::Sport;
 
 use crate::week::board::LineupState;
 use crate::week::grid::{round1, CellState, DayTotal, Finish, Incoming, SeatGroup, Takes, WeekGrid};
-use crate::week::source::{
-    is_out_status, slots_from_positions, DayGame, DayKind, GameStatus, SourcePlayer, WeekDay, WeekSource,
-};
+use crate::week::source::{is_out_status, slots_from_positions, DayGame, DayKind, SourcePlayer, WeekDay, WeekSource};
 
 /// How many of the pool a list ranks, one grid for each free agent and candidate drop: every one the
 /// backend reads, since a free agent about to break out can be the last of them.
@@ -94,21 +92,9 @@ impl FreeAgent {
             if d.kind == DayKind::Today && game.is_some_and(|g| g.status != "scheduled") {
                 return None;
             }
-            Some(DayGame {
-                opp: game.map(|g| format!("{} {}", if g.home { "vs" } else { "@" }, g.opponent)),
-                time: None,
-                date: game.and_then(TeamGame::day).filter(|on| *on != d.date).map(str::to_string),
-                status: GameStatus::Scheduled,
-                fpts: None,
-                clock: None,
-                on_court: false,
-                remaining: 1.0,
-                out,
-                line: None,
-                expected: None,
-                expected_by: None,
-                ruling: None,
-            })
+            let opp = game.map(|g| format!("{} {}", if g.home { "vs" } else { "@" }, g.opponent));
+            let date = game.and_then(TeamGame::day).filter(|on| *on != d.date).map(str::to_string);
+            Some(DayGame::scheduled(opp, None, date, out))
         };
         SourcePlayer {
             id: self.player_id,

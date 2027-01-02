@@ -1,7 +1,7 @@
 //! The lineup rules, the week and the terminal's commands on a football league: ESPN's football slot
 //! ids, a week that is one lineup day, and box scores in football's own stats.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use fantasy::desk::autoslot::best_day_staging;
 use fantasy::desk::duel::{duel_days, week_bars, DuelDay};
@@ -468,7 +468,7 @@ mod the_week {
         let facts = this_week(players);
         let source = week(facts.clone()).source;
         let b = facts.boards.as_ref().unwrap()[0].as_ref().unwrap();
-        let after = |id| best_day_staging(b, &source, 0).get(&id).copied();
+        let after = |id| best_day_staging(b, &source, 0, &HashSet::new()).get(&id).copied();
         // Three backs and two spots of their own: one of them starts at FLEX, in the receiver's place.
         let backs: Vec<i64> = [2, 3, 11].into_iter().filter(|&id| after(id) == Some(FLEX)).collect();
         assert_eq!((backs.len(), after(7), after(13)), (1, Some(BE), None));

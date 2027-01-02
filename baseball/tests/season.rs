@@ -451,6 +451,20 @@ fn one_nobody_has_signed_has_a_season_and_no_nights() {
     assert!(Baseball { state: &state }.seasons("2027").is_empty());
 }
 
+/// ESPN lists a few who changed trades under the old one.
+#[test]
+fn one_listed_only_as_a_pitcher_hits_when_espn_projects_that_he_does() {
+    let (mut facts, one) = (facts(), id(0, REGULAR));
+    let before = work(&built(&facts), one, Kind::Hitter).clone();
+    facts.players.iter_mut().find(|p| p.id == one).unwrap().eligible_slots = vec![13, 14, 16, 17];
+    let now = built(&facts);
+    assert_eq!(work(&now, one, Kind::Hitter).days, before.days);
+    assert!(now.players[&one].work[Kind::Pitcher as usize].is_none(), "he has never pitched");
+
+    facts.projections.retain(|p| p.player_id != one);
+    assert!(!built(&facts).players.contains_key(&one), "only his slots say what he does then");
+}
+
 #[test]
 fn a_two_way_players_games_at_bat_are_told_by_his_plate_appearances() {
     let mut facts = facts();
