@@ -338,8 +338,8 @@ impl DayGame {
         match (&self.expected_by, kind) {
             (Some(by), Some(kind)) => by[kind].as_ref(),
             (Some(by), None) => best().and_then(|kind| by[kind].as_ref()).or_else(|| by.iter().flatten().next()),
-            // a line that came with the request is all there is to go by
-            (None, _) => return self.expected.as_ref().map(|line| (line, 1.0)),
+            // what came with the request is all there is to go by
+            (None, _) => return self.expected.as_ref().map(|line| (line, self.chance.unwrap_or(1.0))),
         }
         .map(|likely| (&likely.line, likely.chance))
     }

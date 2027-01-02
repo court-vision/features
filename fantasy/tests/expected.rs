@@ -475,6 +475,14 @@ fn a_previewed_player_has_his_odds_in_the_week_asked_by_itself() {
 }
 
 #[test]
+fn a_line_sent_back_counts_at_the_chance_beside_it() {
+    let desk = drawn(&request(), Some(&engine()));
+    let sent = serde_json::to_value(game(&desk, GUARD, 3)).unwrap();
+    let back: DayGame = serde_json::from_value(sent).expect("the same game");
+    assert_eq!(back.likely(None).map(|(line, chance)| (line.pts, chance)), Some((20.0, 0.5)));
+}
+
+#[test]
 fn the_opponents_games_count_at_the_chance_they_are_played() {
     let mut req = in_points();
     req["look"] = json!({"matchup": true});
