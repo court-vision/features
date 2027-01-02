@@ -8,13 +8,13 @@
 /// Points closer than this are equal.
 pub const EPS: f64 = 1e-9;
 
-/// ESPN's active lineup slots: 0 to 11 (12 is the bench, 13 IR).
+/// ESPN's active lineup slots in basketball: 0 to 11 (12 is the bench, 13 IR).
 pub fn is_active(slot: i64) -> bool {
     (0..12).contains(&slot)
 }
 
-/// The slots a player may fill, as a bit set over ESPN slot ids 0 to 63. Only active slots (0 to 11)
-/// are ever seated, so ids past 63 are never needed.
+/// The slots a player may fill, as a bit set over ESPN slot ids 0 to 63. No slot that scores has an id past 63, in
+/// any sport.
 pub fn slot_mask(slots: &[i64]) -> u64 {
     slots.iter().filter(|&&s| (0..64).contains(&s)).fold(0u64, |m, &s| m | (1u64 << s))
 }
@@ -28,19 +28,11 @@ pub struct DayPlayer {
     pub eligible: u64,
 }
 
-/// The lineup's seats: one per slot per count, active slots only, in slot id order.
+/// The lineup's seats, from the slots that score: one per slot per count, in slot id order.
 pub fn seat_list(slot_counts: &[(i64, i64)]) -> Vec<i64> {
     let mut slots: Vec<(i64, i64)> = slot_counts.to_vec();
     slots.sort_by_key(|&(s, _)| s);
-    let mut seats = Vec::new();
-    for (slot, count) in slots {
-        if is_active(slot) {
-            for _ in 0..count.max(0) {
-                seats.push(slot);
-            }
-        }
-    }
-    seats
+    slots.into_iter().flat_map(|(slot, count)| std::iter::repeat_n(slot, count.max(0) as usize)).collect()
 }
 
 /// The most a day's starters can score, seats as `seat_list` gives them.
@@ -90,7 +82,7 @@ mod tests {
     #[test]
     fn seats_the_best_players_through_augmenting_paths() {
         // PG, SG and a UT seat; the guard who can only play PG is moved aside by re-seating
-        let seats = seat_list(&[(11, 1), (0, 1), (1, 1), (12, 3)]);
+        let seats = seat_list(&[(11, 1), (0, 1), (1, 1)]);
         assert_eq!(seats, vec![0, 1, 11]);
         let players = [p(1, 30.0, &[0, 11]), p(2, 25.0, &[0]), p(3, 20.0, &[1, 11]), p(4, 10.0, &[11])];
         assert_eq!(best_lineup_value(&players, &seats), 75.0);

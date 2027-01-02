@@ -142,7 +142,9 @@ mod tests {
             state % below
         };
         // PG, SG, SF, PF, C, G, F and three UT; the slots players of nine positions may fill
-        let seats = [1i64, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 3];
+        let mut seats = [0i64; SLOTS];
+        seats[..7].fill(1);
+        seats[11] = 3;
         let slot_counts: Vec<(i64, i64)> = seats.iter().enumerate().map(|(s, &n)| (s as i64, n)).collect();
         let list = seat_list(&slot_counts);
         let kinds = [2081u16, 2082, 2083, 2116, 2120, 2124, 2064, 2136, 2150];

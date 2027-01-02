@@ -57,6 +57,7 @@ pub mod server;
 pub mod shared_lines;
 pub mod sources;
 pub mod stats_routes;
+pub mod stream_limit;
 pub mod stream_line;
 pub mod stream_plan;
 pub mod stream_routes;

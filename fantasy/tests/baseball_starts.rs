@@ -2,11 +2,14 @@
 //! league limits how many starts a side makes in it.
 
 use std::collections::HashMap;
+use std::sync::LazyLock;
 
 use chrono::NaiveDate;
-use fantasy::desk::pool::{answer, PoolRequest};
-use fantasy::desk::view::{view, DeskRequest, DeskView};
+use fantasy::desk::market::Strip;
+use fantasy::desk::pool::{answer, PoolAnswer, PoolRequest};
+use fantasy::desk::view::{view, DeskRequest, DeskView, TrayAdd};
 use fantasy::price::{ByKind, Night, NightLine, Pricer, Projected, Scoring, Source};
+use fantasy::stream::{season_prices, NightAs, SeasonRequest};
 use fantasy::week::grid::{CellState, CellTag, GridCell};
 use fantasy::week::source::PerSide;
 use serde_json::{json, Value};
@@ -64,7 +67,8 @@ impl Source for Turns {
         on(0)
     }
     fn team_nights(&self, _team: &str) -> &[NaiveDate] {
-        &[]
+        static WEEK: LazyLock<Vec<NaiveDate>> = LazyLock::new(|| (0..DAYS).map(on).collect());
+        &WEEK
     }
     fn teams(&self) -> Vec<&str> {
         Vec::new()
@@ -95,7 +99,7 @@ struct Worth<'a>(&'a Turns);
 
 impl Pricer for Worth<'_> {
     fn player(&self, id: i64) -> Option<Projected<'_>> {
-        Some(Projected { team: None, on: Box::new(move |day| self.0.day(id, day)), per_game: 0.0 })
+        Some(Projected { team: Some("LAD".into()), on: Box::new(move |day| self.0.day(id, day)), per_game: 0.0 })
     }
 }
 
@@ -593,6 +597,101 @@ fn a_start_past_the_limit_adds_nothing_once_it_is_under_way() {
     assert_eq!(projected(used_up(req)), 2.0);
 }
 
+/// A free agent whose team plays every day from tomorrow.
+fn free_agent(id: i64, position: &str) -> Value {
+    json!({"player_id": id, "nba_player_id": id, "name": format!("Player {id}"), "team": "LAD",
+           "valid_positions": [position], "avg_points_season": 9.0, "game_days": [2, 3, 4, 5, 6]})
+}
+
+/// The market's answer on a week, for some free agents.
+fn market(mut req: Value, pool: &[Value], ask: Value, turns: &Turns) -> PoolAnswer {
+    (req["pool"], req["ask"]) = (json!(pool), ask);
+    let req: PoolRequest = serde_json::from_value(req).expect("an ask");
+    answer(&req, Some(turns)).expect("the market")
+}
+
+/// Who starts on Thursday and, less likely, on Sunday.
+const ARM: i64 = 21;
+
+fn with_arm() -> Turns {
+    let mut turns = turns();
+    turns.0.extend([((ARM, 3), (30.0, 0.8)), ((ARM, 4), (30.0, 0.01)), ((ARM, 6), (20.0, 0.4))]);
+    turns
+}
+
+#[test]
+fn a_free_agent_is_counted_in_starts_and_not_in_his_teams_games() {
+    let pool = [free_agent(ARM, "SP"), free_agent(SLUGGER, "SS")];
+    let list = |ask: Value| market(week(&AS_SET), &pool, ask, &with_arm());
+    let all = list(json!({"ask": "week"}));
+    let row = |all: &PoolAnswer, id: i64| all.rows.iter().find(|r| r.player == id).cloned();
+    let (arm, bat) = (row(&all, ARM).unwrap(), row(&all, SLUGGER).unwrap());
+
+    let his = arm.turns.expect("his turns");
+    assert!((his.games - 1.2).abs() < 1e-9 && (his.starts - 1.2).abs() < 1e-9, "{his:?}");
+    assert_eq!(his.days, [0.0, 0.0, 0.0, 0.8, 0.0, 0.0, 0.4]);
+    // (30 x 0.8 + 20 x 0.4) / 1.2: what a start of his is worth
+    assert!((arm.worth.value - 32.0 / 1.2).abs() < 1e-9 && arm.worth.live, "{:?}", arm.worth);
+    // the second has Thursday, and Sunday is the ace's with a spot beside him
+    use Strip::{Busy, None as Rests, Open};
+    assert_eq!(arm.strip, [Rests, Rests, Rests, Open, Rests, Rests, Open]);
+
+    let his = bat.turns.expect("his games");
+    assert_eq!((his.games, his.starts), (5.0, 0.0));
+    assert_eq!(bat.worth.value, 8.0);
+    // the shortstop plays every day, and an open spot for a pitcher is none for him
+    assert_eq!(bat.strip, [Rests, Rests, Busy, Busy, Busy, Busy, Busy]);
+    assert_eq!(all.open_by_kind[2..], [[0, 2], [0, 1], [0, 2], [0, 2], [0, 1]]);
+    assert_eq!(all.open[2..], [2, 1, 2, 2, 1]);
+
+    // a day's list has who plays that day
+    let on = |day: usize| list(json!({"ask": "day", "day": day}));
+    assert_eq!(row(&on(3), ARM).map(|r| r.worth.value), Some(30.0));
+    assert!(row(&on(5), ARM).is_none() && row(&on(5), SLUGGER).is_some());
+}
+
+#[test]
+fn what_the_asker_says_of_a_free_agents_days_stands() {
+    let mut arm = free_agent(ARM, "SP");
+    let days = arm["game_days"].as_array().unwrap().len();
+    let start = |chance: f64| json!([{"kind": PITCHER, "value": 24.0, "chance": chance, "starts": chance}]);
+    arm["holds"] = (0..days).map(|i| start(if i == 1 { 0.5 } else { 0.0 })).collect();
+    let day = arm["game_days"][1].as_u64().unwrap() as usize;
+    let row = market(week(&AS_SET), &[arm], json!({"ask": "week"}), &with_arm()).rows.remove(0);
+    let his = row.turns.expect("his turns");
+    assert_eq!((his.games, his.starts, his.days[day]), (0.5, 0.5, 0.5));
+    assert_eq!(row.worth.value, 24.0);
+}
+
+/// The tray's line for a pickup in the third's place, made for a day or now.
+fn in_the_tray(slots: &[(i64, i64)], from: Option<usize>, turns: &Turns) -> TrayAdd {
+    let mut req = week(slots);
+    req["desk"]["free_agents"] = json!([free_agent(ARM, "SP")]);
+    req["choices"] = json!({"add": {"player": ARM, "drop": THIRD, "from": from}});
+    drawn_with(&req, turns).tray.into_iter().find_map(|t| t.add).expect("the pickup")
+}
+
+#[test]
+fn a_pickup_can_be_scheduled_for_the_days_he_pitches() {
+    let tray = in_the_tray(&AS_SET, None, &with_arm());
+    assert_eq!(tray.timings.iter().map(|t| t.day).collect::<Vec<_>>(), [None, Some(3), Some(6)]);
+    assert_eq!(tray.games, 2);
+    assert_eq!(tray.turns.map(|t| (t.starts * 10.0).round()), Some(12.0));
+    let sunday = in_the_tray(&AS_SET, Some(6), &with_arm());
+    assert_eq!((sunday.games, sunday.turns.map(|t| t.games)), (1, Some(0.4)));
+}
+
+#[test]
+fn a_scheduled_starter_starts_over_a_pitcher_who_rests() {
+    // Both pitchers' slots are taken on Thursday: by the second, who starts, and the ace, who doesn't.
+    let tray = in_the_tray(&AS_SET, Some(3), &with_arm());
+    assert!(tray.choice && !tray.benched, "{tray:?}");
+    assert_eq!(tray.over.map(|p| p.id), Some(ACE));
+    // on a day that isn't his he joins the bench, and nobody sits for him
+    let tray = in_the_tray(&AS_SET, Some(5), &with_arm());
+    assert!(!tray.choice && tray.benched && tray.over.is_none(), "{tray:?}");
+}
+
 #[test]
 fn a_pickup_is_worth_the_same_on_the_desk_in_the_tray_and_in_the_market() {
     // A free agent who is priced at 9 a game and starts on Saturday alone, for more.
@@ -622,4 +721,26 @@ fn a_pickup_is_worth_the_same_on_the_desk_in_the_tray_and_in_the_market() {
     assert!(his.by_day[2] <= 0.0, "{:?}", his.by_day);
     // without the model he would pitch every day he could be seated on
     assert_ne!(market(None).by_day, his.by_day);
+}
+
+#[test]
+fn a_players_nights_say_what_he_is_on_each() {
+    let mut turns = turns();
+    turns.0.insert((BOTH, 5), (20.0, 0.9));
+    let days: Vec<String> = [0, 1, 3, 5].iter().map(|&d| on(d).to_string()).collect();
+    let req: SeasonRequest = serde_json::from_value(json!({
+        "sport": "mlb", "today": on(TODAY).to_string(), "weights": {"k": 1.0},
+        "players": [BAT, CLOSER, SECOND, BOTH], "days": days,
+    }))
+    .unwrap();
+    let found = season_prices(&req, Some(&turns)).unwrap().players;
+    let of = |i: usize| (found[i].nights.clone().unwrap(), found[i].nights_as.clone().unwrap());
+    let said = |kind: usize, starts: f64| Some(NightAs { kind: kind as i64, starts });
+    let (bats, relieves) = (said(HITTER, 0.0), said(PITCHER, 0.0));
+    // yesterday isn't asked of him, nor is a day he rests on
+    assert_eq!(of(0), (vec![None, Some(2.0), Some(2.0), Some(2.0)], vec![None, bats, bats, bats]));
+    assert_eq!(of(1), (vec![None, Some(2.0), Some(2.0), Some(2.0)], vec![None, relieves, relieves, relieves]));
+    assert_eq!(of(2), (vec![None, None, Some(9.0), None], vec![None, None, said(PITCHER, 0.9), None]));
+    // who does both is a pitcher on the day he is worth more as one
+    assert_eq!(of(3).1, [None, bats, bats, said(PITCHER, 0.9)]);
 }

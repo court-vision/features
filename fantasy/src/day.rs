@@ -63,7 +63,7 @@ use crate::limits::{best_use, start_on, starts_of, with_room, LimitAhead, Start}
 use crate::price::{Prices, Source};
 use crate::scoring::{check_categories, scoring_for};
 use crate::valuation::Category;
-use crate::week::worth::his_own;
+use crate::week::worth::{his_own, Holds};
 use crate::Refused;
 
 pub const BAD: &str = "DAY_BAD_REQUEST";
@@ -833,8 +833,13 @@ fn plan_reaction(players: &[P], b: &Board, trigger_id: i64) -> Plan {
 /// Where everybody goes for `him`, on the bench of a day still ahead, to start: each player moved and his new
 /// slot, or nobody when the day's fill leaves him there. It is the reaction the backend asks for once a pickup
 /// scheduled ahead is made (`ScheduledPickupService._start_for_idle`), when no injury tag counts yet, on the
-/// values the players come with.
-pub(crate) fn off_the_bench(sport: Sport, slots: &[(i64, i64)], players: &[DayPlayer], him: i64) -> Vec<(i64, i64)> {
+/// values the players come with, or on what the day holds for them where their sport's model says it.
+pub(crate) fn off_the_bench(
+    sport: Sport,
+    slots: &[(i64, i64)],
+    players: &[(DayPlayer, Option<Holds>)],
+    him: i64,
+) -> Vec<(i64, i64)> {
     let (table, none) = (sport.slots(), BTreeSet::new);
     let v = Vocab {
         active: slots.iter().map(|(slot, _)| *slot).collect(),
@@ -845,7 +850,13 @@ pub(crate) fn off_the_bench(sport: Sport, slots: &[(i64, i64)], players: &[DayPl
         doubtful: none(),
     };
     let counts = slots.iter().copied().collect();
-    let board: Vec<P> = players.iter().map(|p| on_board(p, sport, None, &v)).collect();
+    let worth = |holds: Holds| Worth {
+        today: Some(holds.nights()),
+        ahead: 0.0,
+        start: None,
+        starts: holds.start(None).is_some_and(|start| start.chance >= STARTS),
+    };
+    let board: Vec<P> = players.iter().map(|(p, holds)| on_board(p, sport, holds.map(worth).as_ref(), &v)).collect();
     let moves = plan_reaction(&board, &Board::new(&v, &counts), him).moves;
     moves.into_iter().map(|m| (m.player_id, m.to_slot_id)).collect()
 }

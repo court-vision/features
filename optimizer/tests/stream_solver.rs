@@ -3,6 +3,7 @@
 //! best, level on points, adds and adds today, and break no rule.
 
 use optimizer::stream_plan::{plan_streams_by, Plan, PlanRequest, RestPlayer, Solvers, Streamer, UNIT};
+use sport::Sport;
 
 /// The same numbers on every run (xorshift).
 struct Random(u64);
@@ -41,6 +42,7 @@ fn made_up(r: &mut Random) -> PlanRequest {
             position: Some(position),
             no_add: if r.one_in(5) { some_days(r) } else { vec![] },
             kept: if holds && r.one_in(5) { some_days(r) } else { vec![] },
+            starts: vec![],
         }
     };
     let holders: Vec<Streamer> = (0..spots).map(|_| player(r, true)).collect();
@@ -50,6 +52,7 @@ fn made_up(r: &mut Random) -> PlanRequest {
         player_id: 1000 + id,
         value: if r.one_in(2) { 0.0 } else { (15 + r.below(30)) as f64 },
         eligible: SLOTS[r.below(5) as usize].to_vec(),
+        starts: 0.0,
     };
     let rest_by_day = (0..days).map(|_| (0..6).map(|id| rest(r, id)).collect()).collect();
     let day_limits = r.one_in(3).then(|| (0..days).map(|_| (!r.one_in(3)).then(|| r.below(3))).collect());
@@ -61,8 +64,10 @@ fn made_up(r: &mut Random) -> PlanRequest {
         holders,
         candidates,
         rest_by_day,
+        sport: Sport::Nba,
         slot_counts: vec![(0, 1), (1, 1), (2, 1), (4, 1), (5, 1), (6, 1), (11, 2), (12, 4)],
         adds: (!r.one_in(5)).then(|| r.below(8)),
+        starts_left: None,
         day_limits,
         rehold_after: 1 + r.below(5),
         position_room,

@@ -153,7 +153,7 @@ pub(super) fn free_agents(read: &Read, pool: &[FreeAgent], ask: &FreeAgentsAsk) 
         day: day.and_then(|d| read.day(d)),
         adds_from: desk.adds_from.and_then(|d| read.day(d)),
         scheduled: from.is_some(),
-        open: day.and_then(|d| open_spots(&grid).get(d).copied()),
+        open: day.and_then(|d| open_spots(&grid).get(d).map(Vec::len)),
         room,
         drop: if same { named(first) } else { None },
         adds: adds(desk, None),

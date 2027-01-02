@@ -51,6 +51,7 @@ use crate::limits::{best_use, start_on, starts_of, LimitAhead, Start};
 use crate::price::{Night, Prices, Source};
 use crate::scoring::{check_categories, scoring_for};
 use crate::valuation::Category;
+use crate::week::worth::his_own;
 use crate::{round, Refused};
 
 pub const BAD: &str = "STREAM_BAD_REQUEST";
@@ -264,6 +265,19 @@ pub struct SeasonPrice {
     /// were asked or the engine doesn't price him.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nights: Option<Vec<Option<f64>>>,
+    /// In a sport whose players take turns: what he is on each of `nights`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nights_as: Option<Vec<Option<NightAs>>>,
+}
+
+/// What a player is on a night, in a sport whose players take turns.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct NightAs {
+    /// The kind of player whose slots he is worth it in (`sport::slots::Slots::player_kind`): of baseball's, 0 for the
+    /// hitters' and 1 for the pitchers'.
+    pub kind: i64,
+    /// The chance that he starts the game, for a pitcher who is there to start.
+    pub starts: f64,
 }
 
 /// What each player is worth over the rest of the season.
@@ -637,23 +651,24 @@ pub fn answer(req: &StreamRequest, source: Option<&dyn Source>) -> Result<Stream
 /// under the weights times the chance he plays, to 2 decimals, as `game_day_prices` prices a game.
 /// A day is None when no game of it is his, or it is before `today` or past `REACH_DAYS` from it. Below
 /// 0 on a day he would cost points, so that nobody starts him.
-/// None when the engine doesn't price him.
-fn nights_on(nba_id: i64, days: &[NaiveDate], today: NaiveDate, prices: &Prices) -> Option<Vec<Option<f64>>> {
+/// None when the engine doesn't price him. Each with what he is on it.
+fn nights_on(nba_id: i64, req: &SeasonRequest, prices: &Prices) -> Option<Vec<Option<(f64, NightAs)>>> {
     let x = prices.player(Some(nba_id))?;
     let nights = prices.source.team_nights(x.team.as_deref()?);
     // checked: a date past the calendar's end prices nothing rather than panic
-    let reach = today.checked_add_signed(Duration::days(REACH_DAYS));
-    Some(
-        days.iter()
-            .map(|&day| {
-                if day < today || reach.is_none_or(|r| day > r) || nights.binary_search(&day).is_err() {
-                    return None;
-                }
-                let v = round((x.on)(day).night()?.expected(), 2);
-                v.is_finite().then_some(v)
-            })
-            .collect(),
-    )
+    let reach = req.today.checked_add_signed(Duration::days(REACH_DAYS));
+    let on = |&day: &NaiveDate| {
+        if day < req.today || reach.is_none_or(|r| day > r) || nights.binary_search(&day).is_err() {
+            return None;
+        }
+        let his = his_own((x.on)(day), req.sport);
+        let (kind, night) = his.best()?;
+        let start = req.sport.turn_stat().and_then(|stat| start_on(prices, nba_id, stat, day, &his, kind));
+        let v = round(night.expected(), 2);
+        let starts = round(start.filter(|s| s.part.mostly()).map_or(0.0, |s| s.part.chance), 3);
+        v.is_finite().then_some((v, NightAs { kind: kind as i64, starts }))
+    };
+    Some(req.days.iter().map(on).collect())
 }
 
 /// Each board player's rest-of-season price (see the module docstring); none without an engine.
@@ -681,14 +696,17 @@ pub fn season_prices(req: &SeasonRequest, source: Option<&dyn Source>) -> Result
         .iter()
         .map(|&id| {
             let per_game = prices.and_then(|s| season(Some(id), req.today, s));
+            // only a priced player's: one with no night left this season is unpriced, nights too
+            let nights = match prices {
+                Some(s) if per_game.is_some() && !req.days.is_empty() => nights_on(id, req, s),
+                _ => None,
+            };
+            let turns = nights.as_ref().filter(|_| req.sport.turn_stat().is_some());
             SeasonPrice {
                 nba_id: id,
                 per_game,
-                // only a priced player's: one with no night left this season is unpriced, nights too
-                nights: match prices {
-                    Some(s) if per_game.is_some() && !req.days.is_empty() => nights_on(id, &req.days, req.today, s),
-                    _ => None,
-                },
+                nights_as: turns.map(|nights| nights.iter().map(|n| n.map(|(_, his)| his)).collect()),
+                nights: nights.map(|nights| nights.iter().map(|n| n.map(|(v, _)| v)).collect()),
             }
         })
         .collect();

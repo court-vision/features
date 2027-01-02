@@ -38,8 +38,8 @@ use day::DayLineup;
 pub(crate) const MAX_SPOTS: usize = 8;
 /// The most days, one bit each.
 const MAX_DAYS: usize = 63;
-/// ESPN's active slots, 0 to 11 (`lineup::is_active`).
-pub(crate) const SLOTS: usize = 12;
+/// The most types of slot a lineup has here, 0 to 15 (`stream_plan::placed`).
+pub(crate) const SLOTS: usize = 16;
 /// The most adds shared out among the spots when they can run out.
 const MOST_ADDS: usize = 32;
 /// The most cells in the largest table, by player, day and adds left: 16 MB. A wide league's whole

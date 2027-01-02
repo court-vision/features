@@ -24,9 +24,11 @@ use std::time::Instant;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use sport::Sport;
 
-use crate::lineup::{best_lineup_value, is_active, seat_list, slot_mask, DayPlayer, EPS};
+use crate::lineup::{best_lineup_value, seat_list, slot_mask, DayPlayer, EPS};
 use crate::milp::{self, Options, Rows, INF};
+use crate::stream_limit;
 use crate::stream_solver::{self, Held, Player, Problem, SLOTS};
 
 /// Points are compared to the nearest this: the objective's weights are whole numbers.
@@ -61,6 +63,10 @@ pub struct Streamer {
     /// The days he may not leave his spot; a free agent's are ignored.
     #[serde(default)]
     pub kept: Vec<i64>,
+    /// The chance that he starts on each day, for a pitcher in a league that limits starts (`starts_left`); none
+    /// without.
+    #[serde(default)]
+    pub starts: Vec<f64>,
 }
 
 /// A player in the rest of the roster on one day.
@@ -69,6 +75,9 @@ pub struct RestPlayer {
     pub player_id: i64,
     pub value: f64,
     pub eligible: Vec<i64>,
+    /// The chance that he starts that day, as a spot's player has it (`PlanStreamer`).
+    #[serde(default)]
+    pub starts: f64,
 }
 
 /// Several streamed roster spots to plan together over the days left. Mappings travel as lists of
@@ -81,10 +90,16 @@ pub struct PlanRequest {
     pub candidates: Vec<Streamer>,
     /// The rest of the roster on each day.
     pub rest_by_day: Vec<Vec<RestPlayer>>,
+    /// The sport whose slots these are; basketball when it isn't said.
+    #[serde(default)]
+    pub sport: Sport,
     /// Each lineup slot and how many the league has.
     pub slot_counts: Vec<(i64, i64)>,
     /// The adds left; None: no limit.
     pub adds: Option<i64>,
+    /// How many more starts the league's limit has room for when the first day begins (`stream_limit`); None: no limit.
+    #[serde(default)]
+    pub starts_left: Option<f64>,
     /// The adds each day allows; None: no limit.
     #[serde(default)]
     pub day_limits: Option<Vec<Option<i64>>>,
@@ -168,7 +183,7 @@ fn units(value: f64) -> f64 {
     (value / UNIT).round_ties_even()
 }
 
-fn day_player(id: i64, value: f64, eligible: &[i64]) -> DayPlayer {
+pub(crate) fn day_player(id: i64, value: f64, eligible: &[i64]) -> DayPlayer {
     DayPlayer { player_id: id, value, eligible: slot_mask(eligible) }
 }
 
@@ -188,6 +203,50 @@ pub fn plan_streams(req: &PlanRequest) -> Result<Plan, PlanError> {
 }
 
 pub fn plan_streams_by(req: &PlanRequest, solvers: Solvers) -> Result<Plan, PlanError> {
+    let req = placed(req)?;
+    match req.starts_left {
+        Some(left) => stream_limit::plan(&req, left, solvers),
+        None => solve(&req, solvers),
+    }
+}
+
+/// The request with only the slots that score and the league has, each at its place from 0 to `SLOTS` that the
+/// solvers know it by: its ESPN id, or where an id is past the last place, its order among the league's.
+fn placed(req: &PlanRequest) -> Result<PlanRequest, PlanError> {
+    let table = req.sport.slots();
+    let scores = |&&(slot, n): &&(i64, i64)| table.is_active(slot) && n > 0;
+    let chance = |c: &f64| (0.0..=1.0).contains(c);
+    let of_days = |p: &&Streamer| p.starts.is_empty() || p.starts.len() == req.rest_by_day.len();
+    let streamers = || req.holders.iter().chain(&req.candidates);
+    if !streamers().all(|p| of_days(&p) && p.starts.iter().all(chance))
+        || !req.rest_by_day.iter().flatten().all(|r| chance(&r.starts))
+        || req.starts_left.is_some_and(|left| !left.is_finite())
+    {
+        return Err(PlanError("starts are a chance from 0 to 1 for each day of the horizon, and a number left".into()));
+    }
+    let own: BTreeSet<i64> = req.slot_counts.iter().filter(scores).map(|&(slot, _)| slot).collect();
+    if own.len() > SLOTS {
+        return Err(PlanError(format!("a lineup can have at most {SLOTS} types of slot")));
+    }
+    let as_is = own.iter().all(|&slot| slot < SLOTS as i64);
+    let place = |slot: i64| {
+        let at = own.iter().position(|&s| s == slot)?;
+        Some(if as_is { slot } else { at as i64 })
+    };
+    let slots = |eligible: &[i64]| eligible.iter().filter_map(|&slot| place(slot)).collect();
+    let streamer = |p: &Streamer| Streamer { eligible: slots(&p.eligible), ..p.clone() };
+    let rest = |r: &RestPlayer| RestPlayer { eligible: slots(&r.eligible), ..r.clone() };
+    Ok(PlanRequest {
+        holders: req.holders.iter().map(streamer).collect(),
+        candidates: req.candidates.iter().map(streamer).collect(),
+        rest_by_day: req.rest_by_day.iter().map(|day| day.iter().map(rest).collect()).collect(),
+        slot_counts: req.slot_counts.iter().filter_map(|&(slot, n)| Some((place(slot)?, n))).collect(),
+        ..req.clone()
+    })
+}
+
+/// The plan, whatever a league's limit says.
+pub(crate) fn solve(req: &PlanRequest, solvers: Solvers) -> Result<Plan, PlanError> {
     let horizon = req.rest_by_day.len();
     let spots = req.holders.len();
     if spots == 0 {
@@ -227,7 +286,7 @@ pub fn plan_streams_by(req: &PlanRequest, solvers: Solvers) -> Result<Plan, Plan
         return Err(PlanError("a slot can be listed only once".into()));
     }
     // the seats, in the order the backend's dict holds them (it orders the capacity rows)
-    let seats: Vec<(i64, i64)> = req.slot_counts.iter().copied().filter(|&(s, n)| is_active(s) && n > 0).collect();
+    let seats: Vec<(i64, i64)> = req.slot_counts.iter().copied().filter(|&(_, n)| n > 0).collect();
     if seats.iter().fold(0i64, |total, &(_, n)| total.saturating_add(n)) > MAX_SEATS {
         return Err(PlanError(format!("a lineup can have at most {MAX_SEATS} seats")));
     }
@@ -523,7 +582,7 @@ fn problem(
     let mut seats_of = [0i64; SLOTS];
     seats.iter().for_each(|&(slot, n)| seats_of[slot as usize] = n);
     let slots = |eligible: &[i64]| {
-        let there = eligible.iter().filter(|&&s| is_active(s) && seats_of[s as usize] > 0);
+        let there = eligible.iter().filter(|&&s| seats_of[s as usize] > 0);
         there.fold(0u16, |set, &s| set | 1 << s)
     };
     let bits = |of: &[i64]| of.iter().filter(|&&d| (0..64).contains(&d)).fold(0u64, |set, &d| set | 1 << d);

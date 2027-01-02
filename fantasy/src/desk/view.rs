@@ -17,7 +17,7 @@ use super::check_days;
 use super::choices::{apply, Act, Acted, AddPick, Choices};
 use super::duel::{duel_days, week_bars, week_summary, DuelDay, StatBar, WeekSummary};
 use super::lanes::{lane_cells, lane_stretches, projected_player, room_refusal, LaneCell};
-use super::market::FreeAgent;
+use super::market::{FreeAgent, Turns};
 use super::race::{race, Race};
 use super::state::{anchor, Desk, DeskFacts};
 use super::today::stage_all;
@@ -162,6 +162,9 @@ pub struct TrayAdd {
     /// The day he joins, when that isn't today, and the games of his left from then.
     pub lands: Option<usize>,
     pub games: usize,
+    /// How often he is expected to play from then, in a sport whose players take turns.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub turns: Option<Turns>,
     /// When a scheduled one is made, in words.
     pub timing: Option<String>,
     /// The lineup is full on a scheduled one's day, and he can start all the same: `AddPick::bench` says
@@ -557,8 +560,11 @@ fn staged_add(desk: &Desk) -> Option<TrayAdd> {
     let timing = pick.from.map(|day| pickup_timing(days, &desk.boards, day, desk.source.today_index, desk.adds_from));
     let gain = |from: Option<usize>| add_gain(desk, fa, AddPick { from, ..pick });
     let seat = desk.seated(fa, pick);
-    let mut later: Vec<usize> =
-        fa.game_days.iter().copied().filter(|&d| schedulable(desk, d)).chain(pick.from).collect();
+    let turns = |from: Option<usize>| Turns::of(&desk.coming(fa, None, from).player);
+    let now = turns(None);
+    let plays = |d: &usize| now.as_ref().is_none_or(|t| t.plays(*d));
+    let his = || fa.game_days.iter().copied().filter(plays);
+    let mut later: Vec<usize> = his().filter(|&d| schedulable(desk, d)).chain(pick.from).collect();
     later.sort_unstable();
     later.dedup();
     let timings = std::iter::once(None).chain(later.into_iter().map(Some));
@@ -568,7 +574,8 @@ fn staged_add(desk: &Desk) -> Option<TrayAdd> {
         rides: pick.drop.is_none() && desk.paired.is_some(),
         from: pick.from,
         lands,
-        games: fa.game_days.iter().filter(|&&d| lands.is_none_or(|l| d >= l)).count(),
+        games: his().filter(|&d| lands.is_none_or(|l| d >= l)).count(),
+        turns: turns(pick.from),
         timing,
         choice: seat.choice,
         over: seat.over.map(|id| desk.named(id)),
