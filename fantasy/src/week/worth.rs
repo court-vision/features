@@ -87,6 +87,11 @@ impl Holds {
         kind.map_or_else(|| self.nights.night(), |kind| self.nights.in_kind(kind))
     }
 
+    /// The kind of slot he is worth the most in; None when the day isn't his.
+    pub fn best(&self) -> Option<usize> {
+        self.nights.best().map(|(kind, _)| kind)
+    }
+
     /// Whether he isn't expected to play there, and hasn't.
     pub fn rests(&self, kind: Option<usize>) -> bool {
         let in_it = kind.map_or_else(|| self.seen.contains(&true), |kind| self.seen[kind]);

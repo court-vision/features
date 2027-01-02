@@ -327,16 +327,17 @@ impl DayGame {
     }
 
     /// What he is expected to record in a starting slot for a kind of player if he plays, and nothing else he does that
-    /// day. With no kind, as on the bench: what he does first.
+    /// day. With no kind, as on the bench: as what he is worth the most, which is how his odds go (`odds_in`).
     pub fn expected_in(&self, kind: Option<usize>) -> Option<&StatLine> {
         self.likely(kind).map(|(line, _)| line)
     }
 
     /// The same with the chance that he plays, which is what a total counts it at.
     pub fn likely(&self, kind: Option<usize>) -> Option<(&StatLine, f64)> {
+        let best = || self.holds.and_then(|holds| holds.best());
         match (&self.expected_by, kind) {
             (Some(by), Some(kind)) => by[kind].as_ref(),
-            (Some(by), None) => by.iter().flatten().next(),
+            (Some(by), None) => best().and_then(|kind| by[kind].as_ref()).or_else(|| by.iter().flatten().next()),
             // a line that came with the request is all there is to go by
             (None, _) => return self.expected.as_ref().map(|line| (line, 1.0)),
         }

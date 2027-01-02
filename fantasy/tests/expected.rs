@@ -11,6 +11,7 @@ use fantasy::desk::view::{view, DeskRequest, DeskView};
 use fantasy::price::{ByKind, Night, NightLine, Pricer, Projected, Scoring, Source};
 use fantasy::week::grid::GridCell;
 use fantasy::week::source::{DayGame, StatLine};
+use fantasy::week::{self, WeekRequest};
 use serde_json::{json, Value};
 
 const WEMBY: i64 = 1;
@@ -450,6 +451,27 @@ fn a_points_league_has_his_points_if_he_plays_beside_what_the_lineup_counts() {
     let mut unpaid = in_points();
     unpaid["desk"] = json!({});
     assert_eq!(of(cell(&drawn(&unpaid, Some(&engine())), GUARD, 3)), (Some(12.0), None, None));
+}
+
+#[test]
+fn a_previewed_player_has_his_odds_in_the_week_asked_by_itself() {
+    let facts = in_points()["week"].clone();
+    let joins = |nba_id: i64| {
+        let game = json!({"opp": "vs LAL", "status": "scheduled", "remaining": 1.0, "out": false});
+        let games: Vec<Value> = (0..7).map(|day| if day == 5 { game.clone() } else { Value::Null }).collect();
+        json!({"id": 9, "nbaId": nba_id, "name": "Free Agent", "team": "LAL", "eligible": [G, UT], "avg": 20.0,
+               "games": games})
+    };
+    let of = |nba_id: i64| {
+        let ask = json!({"incoming": [{"player": joins(nba_id), "replaces": GUARD, "from": 4}]});
+        let req = json!({"facts": facts, "ask": ask, "weights": {"pts": 1.0, "reb": 1.0}});
+        let req: WeekRequest = serde_json::from_value(req).expect("a request");
+        let grid = week::answer(&req, Some(&engine())).expect("a week").grid;
+        let cell = &grid.rows.iter().find(|r| r.player_id == Some(9)).expect("his row").cells[5];
+        (cell.chance, cell.if_plays)
+    };
+    assert_eq!(of(nba(GUARD)), (Some(0.5), Some(24.0)));
+    assert_eq!(of(999), (None, None));
 }
 
 #[test]

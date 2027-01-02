@@ -187,8 +187,10 @@ pub fn answer(req: &WeekRequest, model: Option<&dyn Source>) -> Result<WeekAnswe
         let scoring = || scoring_said(source.sport, &req.weights, &req.position_weights, &req.categories, m);
         DayWorth::of(&source, scoring, m)
     });
+    let mut incoming = ask.incoming.clone();
     if let Some(worth) = &worth {
         source.each_games(|id, games| worth.lay_over(id, games));
+        incoming.iter_mut().for_each(|x| worth.lay_over(x.player.nba_id, &mut x.player.games));
     }
     let boards = without_dropped(&raw, &ask.dropping);
     let none = Staged::new();
@@ -213,14 +215,14 @@ pub fn answer(req: &WeekRequest, model: Option<&dyn Source>) -> Result<WeekAnswe
         board,
         staged: &staged,
         day_boards: &day_boards,
-        incoming: &ask.incoming,
+        incoming: &incoming,
         dropping: &ask.dropping,
         view_day: ask.view_day.unwrap_or_else(|| default_view_day(&source)),
         mode: ask.mode,
         held: &held,
     });
     let terminal = req.terminal.as_ref().map(|t| {
-        let mut week = team_week(&source, &grid, &ask.incoming, t);
+        let mut week = team_week(&source, &grid, &incoming, t);
         if req.market {
             week.players.extend(req.pool.iter().map(|fa| market_player(source.sport, fa)));
             week.market_ready = true;

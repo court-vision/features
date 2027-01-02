@@ -59,8 +59,9 @@ impl<'a> Expected<'a> {
         for (game, day) in games.iter_mut().zip(&self.days) {
             if let (Some(game), Some(day)) = (game.as_mut().filter(|g| g.status != GameStatus::Final), day) {
                 let lines: [_; KINDS] = std::array::from_fn(|kind| self.line_on(id, *day, game, kind));
-                game.expected = lines.iter().flatten().next().map(|likely| likely.line.clone());
-                game.expected_by = (game.expected.is_some() || self.model.knows(id, *day)).then_some(lines);
+                let known = lines.iter().any(Option::is_some) || self.model.knows(id, *day);
+                game.expected_by = known.then_some(lines);
+                game.expected = game.expected_in(None).filter(|_| known).cloned();
             }
         }
     }
