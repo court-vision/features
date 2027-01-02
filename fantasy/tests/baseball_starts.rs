@@ -10,6 +10,7 @@ use fantasy::desk::pool::{answer, PoolAnswer, PoolRequest};
 use fantasy::desk::view::{view, DeskRequest, DeskView, TrayAdd};
 use fantasy::price::{ByKind, Night, NightLine, Pricer, Projected, Scoring, Source};
 use fantasy::stream::{season_prices, NightAs, SeasonRequest};
+use fantasy::terminal::read::{answer as read, ReadAnswer, ReadRequest};
 use fantasy::week::grid::{CellState, CellTag, GridCell};
 use fantasy::week::source::PerSide;
 use serde_json::{json, Value};
@@ -661,6 +662,44 @@ fn what_the_asker_says_of_a_free_agents_days_stands() {
     let his = row.turns.expect("his turns");
     assert_eq!((his.games, his.starts, his.days[day]), (0.5, 0.5, 0.5));
     assert_eq!(row.worth.value, 24.0);
+}
+
+#[test]
+fn the_terminals_list_goes_by_his_starts_too() {
+    let mut arm = free_agent(ARM, "SP");
+    let start = json!([{"kind": PITCHER, "value": 24.0, "chance": 0.5, "starts": 0.5}]);
+    arm["holds"] = json!([[], start, [], [], []]);
+    let list = |ask: Value| {
+        let mut req = week(&AS_SET);
+        (req["pool"], req["ask"]) = (json!([arm]), ask);
+        let req: ReadRequest = serde_json::from_value(req).expect("an ask");
+        let ReadAnswer::FreeAgents(found) = read(&req).expect("the list") else { panic!("free agents") };
+        found.rows.iter().map(|r| (r.worth, r.plays.clone())).collect::<Vec<_>>()
+    };
+    assert_eq!(list(json!({"what": "free_agents"})), [(24.0, vec![3])]);
+    assert_eq!(list(json!({"what": "free_agents", "day": 3})), [(24.0, vec![3])]);
+    assert!(list(json!({"what": "free_agents", "day": 5})).is_empty());
+}
+
+#[test]
+fn a_day_nobody_knows_isnt_one_he_rests() {
+    // The asker knows his first two days, and there is no model to ask for the rest.
+    let mut arm = free_agent(ARM, "SP");
+    arm["live_values"] = json!([12.0, 0.0, 7.0, 7.0, 7.0]);
+    arm["holds"] = json!([[{"kind": PITCHER, "value": 24.0, "chance": 0.5, "starts": 0.5}], []]);
+    let list = |arm: &Value, ask: Value| {
+        let mut req = week(&AS_SET);
+        (req["pool"], req["ask"]) = (json!([arm]), ask);
+        let req: PoolRequest = serde_json::from_value(req).expect("an ask");
+        answer(&req, None).expect("the market").rows
+    };
+    let on = |arm: &Value, day: usize| list(arm, json!({"ask": "day", "day": day}));
+    let his = on(&arm, 5).remove(0);
+    assert_eq!((his.worth.value, his.turns.map(|t| t.days)), (7.0, Some(vec![0.0, 0.0, 0.5, 0.0, 1.0, 1.0, 1.0])));
+    // once all of them are spoken for, an empty one is a day he rests
+    arm["holds"] = json!([arm["holds"][0], [], [], [], []]);
+    assert!(on(&arm, 5).is_empty());
+    assert_eq!(list(&arm, json!({"ask": "week"})).first().and_then(|r| r.turns.clone()).map(|t| t.games), Some(0.5));
 }
 
 /// The tray's line for a pickup in the third's place, made for a day or now.

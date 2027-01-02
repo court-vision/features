@@ -67,6 +67,26 @@ pub struct Streamer {
     /// without.
     #[serde(default)]
     pub starts: Vec<f64>,
+    /// In a sport with more than one kind of player, which of them he is on each day
+    /// (`sport::slots::Slots::player_kind`): of his slots he fills only that kind's. Any of them on a day without one,
+    /// and on every day when this is left out.
+    #[serde(default)]
+    pub kinds: Vec<Option<i64>>,
+    /// His slots on each day by `kinds`, once the request is read (`placed`).
+    #[serde(skip)]
+    pub by_day: Vec<Vec<i64>>,
+}
+
+impl Streamer {
+    /// The slots he may fill on a day.
+    fn fills(&self, day: usize) -> &[i64] {
+        self.by_day.get(day).unwrap_or(&self.eligible)
+    }
+
+    /// Him in a day's lineup, at what he is worth there.
+    pub(crate) fn on(&self, day: usize, value: f64) -> DayPlayer {
+        day_player(self.player_id, value, self.fills(day))
+    }
 }
 
 /// A player in the rest of the roster on one day.
@@ -210,19 +230,25 @@ pub fn plan_streams_by(req: &PlanRequest, solvers: Solvers) -> Result<Plan, Plan
     }
 }
 
-/// The request with only the slots that score and the league has, each at its place from 0 to `SLOTS` that the
-/// solvers know it by: its ESPN id, or where an id is past the last place, its order among the league's.
+/// The request as the solvers read it. Its slots are only those that score and the league has, each at its place from 0
+/// to `SLOTS` that they know it by: its ESPN id, or where an id is past the last place, its order among the league's.
 fn placed(req: &PlanRequest) -> Result<PlanRequest, PlanError> {
     let table = req.sport.slots();
     let scores = |&&(slot, n): &&(i64, i64)| table.is_active(slot) && n > 0;
     let chance = |c: &f64| (0.0..=1.0).contains(c);
-    let of_days = |p: &&Streamer| p.starts.is_empty() || p.starts.len() == req.rest_by_day.len();
+    let days = req.rest_by_day.len();
+    let of_days = |p: &&Streamer| p.starts.is_empty() || p.starts.len() == days;
+    let held = |p: &&Streamer| req.holders.iter().any(|h| h.player_id == p.player_id);
     let streamers = || req.holders.iter().chain(&req.candidates);
     if !streamers().all(|p| of_days(&p) && p.starts.iter().all(chance))
         || !req.rest_by_day.iter().flatten().all(|r| chance(&r.starts))
         || req.starts_left.is_some_and(|left| !left.is_finite())
     {
         return Err(PlanError("starts are a chance from 0 to 1 for each day of the horizon, and a number left".into()));
+    }
+    let known = |kind: &i64| (0..table.kinds() as i64).contains(kind);
+    if !streamers().all(|p| (p.kinds.is_empty() || p.kinds.len() == days) && p.kinds.iter().flatten().all(known)) {
+        return Err(PlanError("kinds are one of the sport's for each day of the horizon".into()));
     }
     let own: BTreeSet<i64> = req.slot_counts.iter().filter(scores).map(|&(slot, _)| slot).collect();
     if own.len() > SLOTS {
@@ -234,11 +260,20 @@ fn placed(req: &PlanRequest) -> Result<PlanRequest, PlanError> {
         Some(if as_is { slot } else { at as i64 })
     };
     let slots = |eligible: &[i64]| eligible.iter().filter_map(|&slot| place(slot)).collect();
-    let streamer = |p: &Streamer| Streamer { eligible: slots(&p.eligible), ..p.clone() };
+    let as_one = |p: &Streamer, kind: Option<i64>| {
+        let his = |slot: &&i64| kind.is_none_or(|kind| table.player_kind(**slot) as i64 == kind);
+        p.eligible.iter().filter(his).filter_map(|&slot| place(slot)).collect()
+    };
+    let streamer = |p: &Streamer| Streamer {
+        by_day: p.kinds.iter().map(|&kind| as_one(p, kind)).collect(),
+        eligible: slots(&p.eligible),
+        ..p.clone()
+    };
     let rest = |r: &RestPlayer| RestPlayer { eligible: slots(&r.eligible), ..r.clone() };
     Ok(PlanRequest {
         holders: req.holders.iter().map(streamer).collect(),
-        candidates: req.candidates.iter().map(streamer).collect(),
+        // whoever holds a spot is no candidate for one
+        candidates: req.candidates.iter().filter(|p| !held(p)).map(streamer).collect(),
         rest_by_day: req.rest_by_day.iter().map(|day| day.iter().map(rest).collect()).collect(),
         slot_counts: req.slot_counts.iter().filter_map(|&(slot, n)| Some((place(slot)?, n))).collect(),
         ..req.clone()
@@ -258,7 +293,7 @@ pub(crate) fn solve(req: &PlanRequest, solvers: Solvers) -> Result<Plan, PlanErr
         return Err(PlanError("a player can hold only one spot".into()));
     }
     let mut players: Vec<&Streamer> = req.holders.iter().collect();
-    players.extend(req.candidates.iter().filter(|c| !holder_set.contains(&c.player_id)));
+    players.extend(&req.candidates);
     if players.iter().map(|p| p.player_id).collect::<HashSet<_>>().len() != players.len() {
         return Err(PlanError("a player can be a candidate only once".into()));
     }
@@ -320,11 +355,11 @@ pub(crate) fn solve(req: &PlanRequest, solvers: Solvers) -> Result<Plan, PlanErr
         }
     };
     let adds_to = |p: &Streamer, d: usize| -> bool {
-        if p.values[d] <= EPS || !p.eligible.iter().any(|s| seat_of.contains_key(s)) {
+        if p.values[d] <= EPS || !p.fills(d).iter().any(|s| seat_of.contains_key(s)) {
             return false;
         }
         let mut day = rest[d].clone();
-        day.push(day_player(p.player_id, p.values[d], &p.eligible));
+        day.push(p.on(d, p.values[d]));
         best_lineup_value(&day, &lineup_seats) - bases[d] > EPS
     };
 
@@ -468,7 +503,7 @@ pub(crate) fn solve(req: &PlanRequest, solvers: Solvers) -> Result<Plan, PlanErr
         }
         for (j, p) in players.iter().enumerate() {
             if j < spots || d as i64 >= p.available_from {
-                seat(&mut m, p.values[d], &p.eligible, d, Some(x[j][d]));
+                seat(&mut m, p.values[d], p.fills(d), d, Some(x[j][d]));
             }
         }
         let xs: Vec<usize> = (0..n).map(|j| x[j][d]).collect();
@@ -588,9 +623,9 @@ fn problem(
     let bits = |of: &[i64]| of.iter().filter(|&&d| (0..64).contains(&d)).fold(0u64, |set, &d| set | 1 << d);
     let whole = |value: f64, slots: u16| if slots == 0 { 0 } else { units(value).max(0.0) as i64 };
     let players = players.iter().enumerate().map(|(j, p)| {
-        let (slots, holds) = (slots(&p.eligible), j < spots);
+        let (slots, holds) = ((0..days).map(|d| slots(p.fills(d))).collect::<Vec<u16>>(), j < spots);
         Player {
-            units: p.values.iter().map(|&v| whole(v, slots)).collect(),
+            units: p.values.iter().zip(&slots).map(|(&v, &slots)| whole(v, slots)).collect(),
             slots,
             from: if holds { 0 } else { p.available_from as usize },
             no_add: bits(&p.no_add),
@@ -640,7 +675,7 @@ fn read_plan(
         let mut day = rest[d].clone();
         for pid in ids {
             let p = by_id[pid];
-            day.push(day_player(*pid, p.values[d], &p.eligible));
+            day.push(p.on(d, p.values[d]));
         }
         (best_lineup_value(&day, seats) - bases[d]).max(0.0)
     };

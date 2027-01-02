@@ -274,6 +274,8 @@ fn holders(who: &[&LinePlayer], days: std::ops::Range<usize>) -> Vec<Streamer> {
             no_add: vec![],
             kept: vec![],
             starts: vec![],
+            kinds: vec![],
+            by_day: vec![],
         })
         .collect()
 }
@@ -467,6 +469,8 @@ pub fn start(req: &LineRequest, m: usize) -> Stage {
             no_add: vec![],
             kept: vec![],
             starts: vec![],
+            kinds: vec![],
+            by_day: vec![],
         });
     }
     if mu.pool.is_empty() {

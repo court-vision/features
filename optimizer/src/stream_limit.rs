@@ -68,11 +68,10 @@ impl Priced<'_> {
         let day = |d: usize| {
             let holds = |p: &&Streamer| plan.spots.iter().any(|spot| spot[d] == p.player_id);
             let spots = self.req.holders.iter().chain(&self.req.candidates).filter(holds);
-            let spots =
-                spots.map(|p| (p.player_id, p.values[d], p.starts.get(d).copied().unwrap_or(0.0), &p.eligible[..]));
-            let rest = self.req.rest_by_day[d].iter().map(|r| (r.player_id, r.value, r.starts, &r.eligible[..]));
-            let net = |(id, value, starts, eligible)| day_player(id, self.net(d, value, starts), eligible);
-            best_lineup_value(&spots.chain(rest).map(net).collect::<Vec<DayPlayer>>(), &seats)
+            let spots = spots.map(|p| p.on(d, self.net(d, p.values[d], p.starts.get(d).copied().unwrap_or(0.0))));
+            let net = |r: &RestPlayer| day_player(r.player_id, self.net(d, r.value, r.starts), &r.eligible);
+            let rest = self.req.rest_by_day[d].iter().map(net);
+            best_lineup_value(&spots.chain(rest).collect::<Vec<DayPlayer>>(), &seats)
         };
         days.map(day).fold(0.0, |all, day| all + day)
     }
@@ -97,9 +96,9 @@ pub(crate) fn plan(req: &PlanRequest, left: f64, solvers: Solvers) -> Result<Pla
         return at(days, f64::MAX).map(|(_, plan)| plan);
     }
     let most = (left - 1.0).max(0.0) + ROUNDED;
-    // no start is worth more than the best there is
+    // no start is worth more than the best there is, and one that all but never happens takes nobody's place
     let spots = req.holders.iter().chain(&req.candidates);
-    let worth = |(value, starts): (f64, f64)| if starts > 0.0 { value / starts } else { 0.0 };
+    let worth = |(value, starts): (f64, f64)| if starts > ROUNDED { value / starts } else { 0.0 };
     let best = spots
         .flat_map(|p| p.values.iter().copied().zip(p.starts.iter().copied()))
         .chain(req.rest_by_day.iter().flatten().map(|r| (r.value, r.starts)))
@@ -109,6 +108,9 @@ pub(crate) fn plan(req: &PlanRequest, left: f64, solvers: Solvers) -> Result<Pla
     let mut found: Option<(f64, Plan)> = None;
     for last in (0..days).rev() {
         let (made, mut plan) = at(last, 0.0)?;
+        if made <= most && last + 1 == days {
+            return Ok(plan); // the plan without a limit, and it keeps to it
+        }
         let mut price = 0.0;
         if made > most {
             let (mut low, mut high) = (0.0, best);
@@ -129,9 +131,9 @@ pub(crate) fn plan(req: &PlanRequest, left: f64, solvers: Solvers) -> Result<Pla
         if found.as_ref().is_none_or(|(most, _)| worth > *most + ROUNDED) {
             found = Some((worth, plan));
         }
-        if made <= most && last + 1 == days {
-            break;
-        }
     }
-    found.map(|(_, plan)| plan).ok_or_else(|| PlanError("there must be at least one day".into()))
+    // each was the best at its price, which doesn't prove that no other keeps to the limit with more
+    found
+        .map(|(_, plan)| Plan { optimal: false, ..plan })
+        .ok_or_else(|| PlanError("there must be at least one day".into()))
 }

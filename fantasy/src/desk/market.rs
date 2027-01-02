@@ -24,7 +24,9 @@ use sport::Sport;
 use crate::week::board::LineupState;
 use crate::week::facts::DayHeld;
 use crate::week::grid::{round1, CellState, DayTotal, Finish, Incoming, SeatGroup, Takes, WeekGrid};
-use crate::week::source::{is_out_status, slots_from_positions, DayGame, DayKind, SourcePlayer, WeekDay, WeekSource};
+use crate::week::source::{
+    avg_on, is_out_status, slots_from_positions, DayGame, DayKind, SourcePlayer, WeekDay, WeekSource,
+};
 use crate::week::worth::Holds;
 
 /// How many of the pool a list ranks, one grid for each free agent and candidate drop: every one the
@@ -181,12 +183,14 @@ pub struct Turns {
 
 impl Turns {
     /// His, as the desk has his week (`Desk::coming`). None in a sport with one kind of player, and for one its model
-    /// doesn't know.
+    /// doesn't know. A day of his it can't tell of isn't one he rests: the grid plays him in his team's game there, and
+    /// so does this.
     pub fn of(player: &SourcePlayer) -> Option<Turns> {
-        let holds = |g: &Option<DayGame>| g.as_ref().filter(|g| !g.out).and_then(|g| g.holds);
         let known = player.games.iter().flatten().any(|g| g.holds.is_some());
-        let days: Vec<f64> = player.games.iter().map(|g| holds(g).map_or(0.0, |h| h.games(None))).collect();
-        let start = |g| holds(g).and_then(|h| h.start(None));
+        let open = |g: &Option<DayGame>| g.as_ref().filter(|g| !g.out).map(|g| g.holds);
+        let chance = |g| open(g).map_or(0.0, |holds| holds.map_or(1.0, |h| h.games(None)));
+        let days: Vec<f64> = player.games.iter().map(chance).collect();
+        let start = |g| open(g).flatten().and_then(|h| h.start(None));
         let starts = player.games.iter().filter_map(start).map(|part| part.chance).fold(0.0, |all, c| all + c);
         known.then(|| Turns { games: days.iter().fold(0.0, |all, c| all + c), starts, days })
     }
@@ -205,11 +209,10 @@ impl Turns {
 
     /// What he is worth a game he plays: on `day` when it is one of his, else over all of them. None when he has none.
     fn worth(&self, player: &SourcePlayer, day: Option<usize>) -> Option<Worth> {
-        let on = |d: usize| player.games[d].as_ref().and_then(|g| g.worth_in(None)).unwrap_or(0.0);
         let his = |d: &usize| self.plays(*d) && day.is_none_or(|day| day == *d || !self.plays(day));
         let (points, games) = (0..self.days.len())
             .filter(his)
-            .fold((0.0, 0.0), |(points, games), d| (points + on(d), games + self.days[d]));
+            .fold((0.0, 0.0), |(points, games), d| (points + avg_on(player, d), games + self.days[d]));
         (games > 0.0).then(|| Worth { value: points / games, live: true })
     }
 }

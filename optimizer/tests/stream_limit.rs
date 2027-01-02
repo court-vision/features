@@ -32,6 +32,8 @@ fn streamer(player_id: i64, slot: i64, values: [f64; DAYS], starts: bool) -> Str
         no_add: vec![],
         kept: vec![],
         starts,
+        kinds: vec![],
+        by_day: vec![],
     }
 }
 
@@ -164,6 +166,33 @@ fn the_day_that_reaches_the_limit_is_filled() {
     let free = vec![starter(2, [0.0, 0.0, 7.0, 0.0]), starter(3, [0.0, 9.0, 0.0, 0.0])];
     let plan = plan_streams(&week(hitter(1, [1.0; 4]), free, &rest, 1, Some(1.0))).unwrap();
     assert_eq!(spot(&plan)[2], 2);
+}
+
+#[test]
+fn a_plan_says_it_is_the_best_only_where_the_limit_isnt_in_its_way() {
+    let rest = [starter(20, [0.0, 0.0, 12.0, 0.0]), starter(21, [0.0, 0.0, 0.0, 11.0])];
+    let free = vec![starter(2, [10.0, 0.0, 0.0, 0.0]), hitter(3, [2.0, 2.0, 2.0, 2.0])];
+    let optimal = |left| plan_streams(&week(hitter(1, [1.0; 4]), free.clone(), &rest, 1, Some(left))).unwrap().optimal;
+    assert!(optimal(3.0) && optimal(0.0) && !optimal(2.0));
+}
+
+#[test]
+fn whoever_holds_a_spot_is_counted_once_though_he_is_named_among_the_free() {
+    let holder = starter(1, [10.0, 10.0, 0.0, 0.0]);
+    let free = [hitter(3, [0.0, 6.0, 0.0, 0.0])];
+    let plan = |free: Vec<Streamer>| plan_streams(&week(holder.clone(), free, &[], 1, Some(2.0))).unwrap();
+    let twice = plan([&free[..], std::slice::from_ref(&holder)].concat());
+    assert_eq!((spot(&twice)[..2].to_vec(), twice.value), (vec![1, 1], 20.0));
+    assert_eq!(spot(&plan(free.to_vec())), spot(&twice));
+}
+
+#[test]
+fn a_start_that_all_but_never_happens_has_no_price() {
+    let mut holder = starter(1, [1.0, 1.0, 0.0, 0.0]);
+    holder.starts[1] = 1e-310;
+    let free = vec![hitter(3, [0.0, 0.0, 2.0, 0.0])];
+    let plan = plan_streams(&week(holder, free, &[], 1, Some(1.0))).unwrap();
+    assert!(plan.value >= 3.0, "{}", plan.value);
 }
 
 #[test]
