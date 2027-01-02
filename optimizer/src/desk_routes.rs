@@ -50,7 +50,14 @@ pub async fn market(
         return Err(Refusal::coded(StatusCode::BAD_REQUEST, &refused.message, Some(&refused.code)));
     }
     let players = req.pool.len();
-    respond(config, "desk_pool", players, move || pool::answer(&req)).await
+    // Only where players take turns does a day's worth come from it (`fantasy::week::worth`).
+    let sport = req.week.sport();
+    let model = sport.slots().split().then(|| Model::newest(&config, sport).ok()).flatten();
+    respond(config, "desk_pool", players, move || {
+        let source = model.as_ref().map(Model::source);
+        pool::answer(&req, source.as_deref())
+    })
+    .await
 }
 
 fn rostered(week: &Facts) -> usize {

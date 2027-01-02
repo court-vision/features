@@ -16,8 +16,8 @@ use sport::Sport;
 
 use crate::week::grid::{round1, DayTotal, Seat, SeatGroup, WeekGrid};
 use crate::week::source::{
-    avg_on, in_columns, DayGame, DayKind, GameStatus, MatchupCategory, PerSide, SourceOpponent, SourcePlayer, StatLine,
-    WeekSource,
+    in_columns, worth_on, DayGame, DayKind, GameStatus, MatchupCategory, PerSide, SourceOpponent, SourcePlayer,
+    StatLine, WeekSource,
 };
 
 /// One player in a day's duel.
@@ -134,6 +134,11 @@ fn sat_out(game: Option<&DayGame>, sport: Sport) -> bool {
     sport == Sport::Mlb && game.is_some_and(|g| g.status == GameStatus::Final && g.no_line())
 }
 
+/// He isn't expected to play in a game that isn't over: a pitcher between two starts.
+fn rests(game: Option<&DayGame>, kind: Option<usize>) -> bool {
+    game.is_some_and(|g| g.status != GameStatus::Final && !g.out && g.rests_in(kind))
+}
+
 /// His points that day: scored, else what he is expected to make when he has a game he isn't out of and
 /// has no box score from.
 fn points(game: Option<&DayGame>, avg: f64) -> Option<f64> {
@@ -150,15 +155,11 @@ fn game_on(games: &[Option<DayGame>], day: usize) -> Option<&DayGame> {
     games.get(day).and_then(Option::as_ref)
 }
 
-/// His game, with what is expected of him in his slot (`DayGame::expected_in`).
-fn in_slot(game: Option<&DayGame>, kind: Option<usize>) -> Option<DayGame> {
-    game.map(|g| DayGame { expected: g.expected_in(kind).cloned(), ..g.clone() })
-}
-
 /// `kind`: the kind of player his slot is for, if it is a starting one.
 fn your_fighter(p: &SourcePlayer, seat: &Seat, day: usize, kind: Option<usize>, sport: Sport) -> Fighter {
     let game = game_on(&p.games, day);
-    let sat = sat_out(game, sport);
+    let sat = sat_out(game, sport) || rests(game, kind);
+    let avg = worth_on(p, day, kind);
     let outgoing = seat.outgoing.unwrap_or(false);
     Fighter {
         id: p.id,
@@ -166,11 +167,11 @@ fn your_fighter(p: &SourcePlayer, seat: &Seat, day: usize, kind: Option<usize>, 
         team: p.team.clone(),
         nba_id: p.nba_id,
         injury: p.injury.clone(),
-        game: in_slot(game, kind),
+        game: game.map(|g| g.in_slot(kind)),
         counts: !outgoing && !sat && seat.cell.counts && game.is_some_and(|g| !g.out),
-        fpts: points(game, avg_on(p, day)).filter(|_| !sat),
+        fpts: points(game, avg).filter(|_| !sat),
         projected: !sat && scored(game).is_none(),
-        finish_fpts: finish(game, avg_on(p, day)),
+        finish_fpts: finish(game, avg).filter(|_| !sat),
         staged: seat.staged,
         incoming: seat.incoming,
         shifted: seat.shifted.unwrap_or(false),
@@ -178,20 +179,22 @@ fn your_fighter(p: &SourcePlayer, seat: &Seat, day: usize, kind: Option<usize>, 
     }
 }
 
-fn their_fighter(o: &SourceOpponent, day: usize, active: bool, kind: Option<usize>, sport: Sport) -> Fighter {
+/// `counts`: he is in a starting slot, and the league's limit on starts isn't used up by then.
+fn their_fighter(o: &SourceOpponent, day: usize, counts: bool, kind: Option<usize>, sport: Sport) -> Fighter {
     let game = game_on(&o.games, day);
-    let sat = sat_out(game, sport);
+    let sat = sat_out(game, sport) || rests(game, kind);
+    let avg = game.map_or(o.avg, |g| o.worth_in(g, kind));
     Fighter {
         id: o.id,
         name: o.name.clone(),
         team: o.team.clone(),
         nba_id: o.nba_id,
         injury: o.injury.clone(),
-        game: in_slot(game, kind),
-        counts: active && !sat && game.is_some_and(|g| !g.out),
-        fpts: points(game, o.avg).filter(|_| !sat),
+        game: game.map(|g| g.in_slot(kind)),
+        counts: counts && !sat && game.is_some_and(|g| !g.out),
+        fpts: points(game, avg).filter(|_| !sat),
         projected: !sat && scored(game).is_none(),
-        finish_fpts: finish(game, o.avg),
+        finish_fpts: finish(game, avg).filter(|_| !sat),
         staged: false,
         incoming: false,
         shifted: false,
@@ -277,6 +280,7 @@ fn duel_day(source: &WeekSource, grid: &WeekGrid, players: &HashMap<i64, &Source
     }
 
     let table = source.sport.slots();
+    let in_time = |o: &SourceOpponent, group| group == SeatGroup::Active && !grid.their_late.contains(&(o.id, day));
     let none = Vec::new();
     let seats = grid.lineups.seats.get(day).unwrap_or(&none);
     let mut rows: Vec<DuelRow> = Vec::with_capacity(grid.lineups.slots.len());
@@ -286,7 +290,7 @@ fn duel_day(source: &WeekSource, grid: &WeekGrid, players: &HashMap<i64, &Source
         let you = seat.and_then(|s| Some(your_fighter(players.get(&s.player_id)?, s, day, kind, source.sport)));
         let slot = slot_word(&def.slot);
         let opp = waiting.iter_mut().find(|(s, _)| *s == slot).and_then(|(_, list)| list.pop_front());
-        let opp = opp.map(|o| their_fighter(o, day, def.group == SeatGroup::Active, kind, source.sport));
+        let opp = opp.map(|o| their_fighter(o, day, in_time(o, def.group), kind, source.sport));
         rows.push(DuelRow { key: def.key.clone(), slot: def.slot.clone(), group: def.group, you, opp, edge: None });
     }
     // Opponents in slots your lineup has no row for: rows of their own, after yours.
@@ -294,7 +298,7 @@ fn duel_day(source: &WeekSource, grid: &WeekGrid, players: &HashMap<i64, &Source
         let group = group_of(slot);
         for o in list {
             let kind = table.starting(&o.slot).map(|s| table.player_kind(s));
-            let opp = Some(their_fighter(o, day, group == SeatGroup::Active, kind, source.sport));
+            let opp = Some(their_fighter(o, day, in_time(o, group), kind, source.sport));
             rows.push(DuelRow { key: format!("opp-{}", o.id), slot: slot.clone(), group, you: None, opp, edge: None });
         }
     }

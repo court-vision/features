@@ -1,7 +1,7 @@
 //! The Week desk's own math on small made-up weeks: the cases of the frontend's `week-autoslot`,
 //! `market`, `lanes`, `matchup-day`, `matchup-week` and `matchup-race` tests, which this replaces.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use fantasy::desk::{autoslot, duel, lanes, market, race};
 use fantasy::week::board::{LineupPlayer, LineupSlotDef, LineupState, Staged};
@@ -51,6 +51,9 @@ fn game(status: GameStatus, fpts: Option<f64>) -> DayGame {
         expected: None,
         expected_by: None,
         ruling: None,
+        holds: None,
+        starts: None,
+        rests: false,
     }
 }
 
@@ -104,6 +107,8 @@ fn source(today: Option<usize>, players: Vec<SourcePlayer>, opponents: Vec<Sourc
         categories: vec![],
         week_categories: None,
         so_far: None,
+        limit: None,
+        minimum: None,
     }
 }
 
@@ -142,6 +147,9 @@ fn grid(days: Vec<WeekDay>, seats: Vec<[Option<Seat>; 4]>) -> WeekGrid {
         now: PerSide { you: 0.0, opp: 0.0 },
         projected: PerSide { you: 0.0, opp: 0.0 },
         starts_left: PerSide { you: 0, opp: 0 },
+        limit: None,
+        minimum: None,
+        their_late: HashSet::new(),
     }
 }
 
@@ -931,7 +939,7 @@ mod open_spots_filled {
                 ..mine(i as i64 + 1, avg)
             };
             let players = [30.0, 20.0, 10.0].into_iter().enumerate().map(player).collect();
-            let out = after(&b, &best_day_staging(&b, &source(Some(0), players, vec![]), 1));
+            let out = after(&b, &best_day_staging(&b, &source(Some(0), players, vec![]), 1, &HashSet::new()));
             out.into_iter().filter(|&(_, slot)| slot != BE).map(|(id, _)| id).collect::<Vec<_>>()
         };
         // The best per game is priced low that night (a likely rest); without prices he starts.
@@ -950,7 +958,7 @@ mod open_spots_filled {
                 SourcePlayer { games: later(ruling), ..mine(1, 30.0) },
                 SourcePlayer { games: later(None), ..mine(2, 10.0) },
             ];
-            let out = after(&b, &best_day_staging(&b, &source(Some(0), players, vec![]), 1));
+            let out = after(&b, &best_day_staging(&b, &source(Some(0), players, vec![]), 1, &HashSet::new()));
             out.into_iter().find(|&(_, slot)| slot == G).map(|(id, _)| id)
         };
         let back = Ruling {

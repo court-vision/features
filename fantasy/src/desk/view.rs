@@ -221,10 +221,11 @@ pub struct MatchupView {
 pub fn view(req: &DeskRequest, model: Option<&dyn Source>) -> Result<DeskView, Refused> {
     let acted = req.act.iter().flat_map(Act::days);
     check_days(&req.week, req.choices.days().chain(acted).chain(req.look.add.and_then(|a| a.from)))?;
-    let mut desk = Desk::new(&req.week, &req.desk, req.choices.clone());
+    let mut desk = Desk::modeled(&req.week, &req.desk, req.choices.clone(), model);
+    // What each day holds for him, then the line that goes with it.
     let expected = model.and_then(|m| Expected::of(&desk.source, &req.desk.categories, m));
     if let Some(expected) = &expected {
-        expected.lay_over_week(&mut desk.source);
+        desk.source.each_games(|id, games| expected.lay_over(id, games));
     }
     let (desk, changed) = match &req.act {
         Some(act) => {
@@ -310,9 +311,11 @@ fn previewed(desk: &Desk, look: &Look, lanes: &[LaneDays]) -> Vec<Incoming> {
     };
     let Some(projection) = &lane.projection else { return Vec::new() };
     let (days, sport) = (&desk.source.days, desk.source.sport);
-    lane_stretches(lane, &shown.cells, days, |p, from| match desk.free_agent(p.player_id) {
-        Some(fa) => fa.on_grid(sport, days, &[], Some(from)),
-        None => projected_player(p, projection, sport, days),
+    lane_stretches(lane, &shown.cells, days, |p, from| {
+        desk.joining(match desk.free_agent(p.player_id) {
+            Some(fa) => fa.on_grid(sport, days, &[], Some(from)),
+            None => projected_player(p, projection, sport, days),
+        })
     })
 }
 

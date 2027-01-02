@@ -253,7 +253,7 @@ impl<'a> Past<'a> {
                 days.push(game.day);
             }
         }
-        let kinds: HashMap<i64, Vec<Kind>> = facts.players.iter().map(|p| (p.id, p.kinds().collect())).collect();
+        let kinds = facts.kinds();
         let mut did: HashMap<(i64, Kind), Vec<Did>> = HashMap::new();
         let mut counted: BTreeMap<(i16, usize), Line> = BTreeMap::new();
         for PlayerGame { player_id, game_id, team, line } in &facts.player_games {

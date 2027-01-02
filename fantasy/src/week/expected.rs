@@ -51,22 +51,12 @@ impl<'a> Expected<'a> {
         })
     }
 
-    /// Lays the lines over both rosters' games.
-    pub fn lay_over_week(&self, source: &mut WeekSource) {
-        for p in source.mine.iter_mut().chain(&mut source.arriving) {
-            self.lay_over(p.nba_id, &mut p.games);
-        }
-        for o in &mut source.opponents {
-            self.lay_over(o.nba_id, &mut o.games);
-        }
-    }
-
     /// Lays a player's lines over his games, a game a day: one for each kind of slot he is projected in. One the
     /// model doesn't know keeps none.
     pub fn lay_over(&self, nba_id: Option<i64>, games: &mut [Option<DayGame>]) {
         let Some(id) = nba_id else { return };
         for (game, day) in games.iter_mut().zip(&self.days) {
-            if let (Some(game), Some(day)) = (game, day) {
+            if let (Some(game), Some(day)) = (game.as_mut().filter(|g| g.status != GameStatus::Final), day) {
                 let lines: [_; KINDS] = std::array::from_fn(|kind| self.line_on(id, *day, game, kind));
                 game.expected = lines.iter().flatten().next().cloned();
                 game.expected_by = (game.expected.is_some() || self.model.knows(id, *day)).then_some(lines);
@@ -129,6 +119,11 @@ impl<'a> Expected<'a> {
             let left = self.scored.iter().filter_map(|key| Some((key.to_string(), left.stat(key)?))).collect();
             overlay(&categories, so_far, &left)
         };
+        // A side that is to end short of the league's minimum loses what it takes.
+        let forfeits =
+            source.minimum.as_ref().zip(grid.minimum.as_ref()).map_or_else(Forfeits::default, |(m, drawn)| {
+                Forfeits::of(self.sport, m, [drawn.to_come.you, drawn.to_come.opp])
+            });
         let (you, opp) = (ends(&you, &grid.you), ends(&opp, &grid.opp));
         let both = |c: &Category| {
             Some(WeekCategory {
@@ -138,7 +133,7 @@ impl<'a> Expected<'a> {
             })
         };
         Some(CategoryFinish {
-            record: compare(&categories, &you, &opp, Forfeits::default()),
+            record: compare(&categories, &you, &opp, forfeits),
             categories: categories.iter().filter_map(both).collect(),
         })
     }
@@ -163,12 +158,16 @@ impl<'a> Expected<'a> {
     }
 
     fn line_on(&self, id: i64, day: NaiveDate, game: &DayGame, kind: usize) -> Option<StatLine> {
-        if game.out || game.status == GameStatus::Final {
+        if game.out {
             return None;
         }
         let night = self.model.line_on(id, day, kind)?;
-        // A game under way is one he plays in.
-        let chance = if game.status == GameStatus::Live { 1.0 } else { night.chance };
+        let chance = match &game.holds {
+            Some(holds) => holds.night(Some(kind))?.chance,
+            // A game under way is one he plays in.
+            None if game.status == GameStatus::Live => 1.0,
+            None => night.chance,
+        };
         Some(self.box_score(&night.line, chance))
     }
 

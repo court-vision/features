@@ -157,12 +157,13 @@ pub fn apply(desk: &Desk, act: &Act) -> Acted {
             }
         }
         Act::Autoslot { days, today } => {
+            let filled: Option<Staged> = today.as_ref().map(|slots| slots.iter().copied().collect());
+            let kept = desk.starts_kept(days, filled.as_ref());
             let plan = plan_days(&desk.carry(), days, |day, b| {
                 if Some(day) != desk.today {
-                    return Some(best_day_staging(b, &desk.source, day));
+                    return Some(best_day_staging(b, &desk.source, day, &kept));
                 }
-                let filled: Staged = today.as_ref()?.iter().copied().collect();
-                Some(fill_open_spots(b, &normalize(b, &filled), idle_today))
+                Some(fill_open_spots(b, &normalize(b, filled.as_ref()?), idle_today))
             });
             (next.staged, next.held, changed) = (plan.staged, plan.held, plan.changed);
             // The best view shows no day's staging: a planned day is read as it will be set.

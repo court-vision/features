@@ -1,7 +1,7 @@
 //! The lineup rules, the week and the terminal's commands on a football league: ESPN's football slot
 //! ids, a week that is one lineup day, and box scores in football's own stats.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use fantasy::desk::autoslot::best_day_staging;
 use fantasy::desk::duel::{duel_days, week_bars, DuelDay};
@@ -468,7 +468,7 @@ mod the_week {
         let facts = this_week(players);
         let source = week(facts.clone()).source;
         let b = facts.boards.as_ref().unwrap()[0].as_ref().unwrap();
-        let after = |id| best_day_staging(b, &source, 0).get(&id).copied();
+        let after = |id| best_day_staging(b, &source, 0, &HashSet::new()).get(&id).copied();
         // Three backs and two spots of their own: one of them starts at FLEX, in the receiver's place.
         let backs: Vec<i64> = [2, 3, 11].into_iter().filter(|&id| after(id) == Some(FLEX)).collect();
         assert_eq!((backs.len(), after(7), after(13)), (1, Some(BE), None));
@@ -738,7 +738,7 @@ fn nobody_whose_game_has_begun_is_given_up_for_a_free_agent() {
     };
     let ask = PoolAsk::Drops { player: 90, day: None, from: None };
     let mut req = PoolRequest { week: this_week(players), pool: vec![back], ask, ..Default::default() };
-    let answer = pool::answer(&req).expect("an answer");
+    let answer = pool::answer(&req, None).expect("an answer");
     let offered: Vec<i64> = answer.drops.iter().filter_map(|gain| gain.drop).collect();
     assert!(!offered.is_empty() && !offered.contains(&8) && !offered.contains(&9), "{offered:?}");
 
@@ -747,12 +747,12 @@ fn nobody_whose_game_has_begun_is_given_up_for_a_free_agent() {
     let week = |answer: &pool::PoolAnswer| answer.rows[0].best.as_ref().map(|gain| gain.week);
     for (player, stays) in [(8, true), (9, true), (offered[0], false)] {
         req.ask = PoolAsk::Replace { player, from: None };
-        let gain = week(&pool::answer(&req).expect("an answer")).expect("a gain");
+        let gain = week(&pool::answer(&req, None).expect("an answer")).expect("a gain");
         assert_eq!(gain == 0.0, stays, "{player}: {gain}");
     }
     req.ask = PoolAsk::Drops { player: 90, day: None, from: None };
     req.choices.add = Some(AddPick { player: 90, drop: Some(8), ..AddPick::default() });
-    let drops = pool::answer(&req).expect("an answer").drops;
+    let drops = pool::answer(&req, None).expect("an answer").drops;
     let staged = drops.iter().find(|gain| gain.drop == Some(8)).expect("the one picked");
     assert_eq!(staged.week, 0.0);
 }

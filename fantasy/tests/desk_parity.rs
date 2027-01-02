@@ -153,7 +153,7 @@ fn the_market_matches_the_browsers() {
             let mut out = Vec::new();
             for a in c.asks {
                 req.ask = a.ask;
-                let got = serde_json::to_value(answer(&req).expect("an answer")).expect("json");
+                let got = serde_json::to_value(answer(&req, None).expect("an answer")).expect("json");
                 answers::diff(&format!("{:?}", a.ask), &a.answer, &got, &mut out);
             }
             out

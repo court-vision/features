@@ -690,7 +690,8 @@ request with `"sport": "mlb"` is priced from it.
 - **A build** (`state.rs`) walks this season and the two before it game by game, then prices every game to come, in
   under a second. `POST /v1/rerun` with `{"sport": "mlb"}` builds again; nothing here watches a clock. The part that keeps
   the newest state is `sport::pricing`, football's too.
-- **A hitter and a pitcher are two kinds of player**, and one who does both has a day of each. A day with two games has a
+- **A hitter and a pitcher are two kinds of player**, and one who does both has a day of each. His slots say which he is, and
+  so does what ESPN projects of him: it lists a few who changed trades under the old one. A day with two games has a
   chance of up to 2.
 
 Two questions, each with its own numbers:
@@ -1241,8 +1242,24 @@ ask; a press goes beside them as an `act`, and the answer carries the choices it
 | `POST /v1/desk` | `{week: <the facts of /v1/week>, desk: {now, finished, sample, free_agents, schedules, lanes, pickups, protected, adds, moves, history}, choices: {staged, held, drops, add, mode, view_day}, act: {do: move \| unmove \| clear \| row \| unrow \| rows \| autoslot \| drop \| undrop \| add \| sent \| reset, …} \| null, look: {add, lane, matchup, stats}}` | `choices`, `changed`, `source`, `grid`, `previewed`, `gains`, `moves` (day, player, places), `roster`, `tray`, `blocked`, `rows`, `lanes`, `adds`, `race`, `matchup`, `stats`, `addsFrom`, `firstTip` |
 | `POST /v1/desk/pool` | `{week, desk, choices, pool: [free agents], ask: {ask: week \| day \| drops \| replace, …}}` | `day`, `room`, `open`, `priced`, `rows` (best first: `worth`, `strip`, `best`), `drops` |
 
-Nothing here reads a clock or the engine's state. An ask that names a day the week doesn't have
-answers 422 `WEEK_BAD_ASK`. **Parity** (`fantasy/tests/desk_parity.rs`): random weeks with random
+In baseball the desk knows **who pitches** (`week/worth.rs`). A league there sends what it pays (`weights`, or its
+`categories`), and each player has what his model says of each day, where basketball's boards say one number a game:
+
+- A starter's day is worth his start times the chance that he makes it (`starts` on a cell, 0.9 and up once ESPN names
+  him). Under one in twenty it isn't his day: his cell `rests`, and a better use of the spot is free to take it.
+- Starts over the league's limit count for nothing: `best_use` says which are made, and the others are tagged `LIMIT`.
+  The grid carries where each side is headed (`limit`), and the innings a league asks for (`minimum`).
+- Autoslot fills each day with the best of who plays it, hitters and pitchers each in their own slots, and one who is both
+  in the slot where the lineup gets the most from it. Whoever is in the lineup stays unless the change adds 0.05: a dozen
+  hitters are worth about the same. A later day you set yourself stands as you left it when it saves a start for another.
+- What a pickup adds goes by the same days, on the desk, in the tray and in the market (`Desk::modeled`). How many games
+  he has left is still counted in games.
+
+Over a real week of 2026 (14 teams of a public league, July 1 to 5), those it called 50 to 80% likely to start did 65% of
+the time, those at 20 to 50% did 29%, and 2 of the 289 it had resting did.
+
+Nothing here reads a clock, and only who pitches is read from the engine's state. An ask that names a day the week doesn't
+have answers 422 `WEEK_BAD_ASK`. **Parity** (`fantasy/tests/desk_parity.rs`): random weeks with random
 choices, presses and searches, each answered by the browser's own functions (`fixtures/gen_desk.ts`).
 
 ```bash

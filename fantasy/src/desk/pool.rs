@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use sport::Source;
 
 use super::check_days;
 use super::choices::Choices;
@@ -80,7 +81,9 @@ pub struct PoolRow {
     pub best: Option<Gain>,
 }
 
-pub fn answer(req: &PoolRequest) -> Result<PoolAnswer, Refused> {
+/// The market. `model`: the sport's model as it stands, for what each day holds in a sport whose players take turns; the
+/// desk goes by the same.
+pub fn answer(req: &PoolRequest, model: Option<&dyn Source>) -> Result<PoolAnswer, Refused> {
     let asked = match req.ask {
         PoolAsk::Week => [None, None],
         PoolAsk::Day { day } => [Some(day), None],
@@ -88,7 +91,7 @@ pub fn answer(req: &PoolRequest) -> Result<PoolAnswer, Refused> {
         PoolAsk::Replace { from, .. } => [from, None],
     };
     check_days(&req.week, req.choices.days().chain(asked.into_iter().flatten()))?;
-    let desk = Desk::new(&req.week, &req.desk, req.choices.clone());
+    let desk = Desk::modeled(&req.week, &req.desk, req.choices.clone(), model);
     let grid = desk.base();
     let base = grid.finish();
     let open = open_spots(&grid);

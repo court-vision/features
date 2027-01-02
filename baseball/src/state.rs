@@ -133,6 +133,7 @@ pub fn build(facts: &Facts, now: DateTime<Utc>, c: &Coefficients) -> Option<Buil
         espn: espn.map(|(his, _)| his),
         named: said("PROBABLE"),
         scratched: said("NOTSTARTING"),
+        kinds: facts.kinds(),
         past,
         season,
         as_of,
@@ -184,6 +185,7 @@ struct Known<'a> {
     /// A game and who ESPN says starts it, and who it had said does and no longer.
     named: HashSet<(i64, i64)>,
     scratched: HashSet<(i64, i64)>,
+    kinds: HashMap<i64, Vec<Kind>>,
     past: Past<'a>,
     season: i16,
     as_of: NaiveDate,
@@ -197,7 +199,7 @@ impl Known<'_> {
         let named: Vec<Option<i64>> = games.iter().map(named).collect();
         let mut parts: Vec<Part> = Vec::new();
         for him in his {
-            parts.extend(him.kinds().filter_map(|kind| self.part(him, kind, team, games, &named)));
+            parts.extend(self.kinds[&him.id].iter().filter_map(|kind| self.part(him, *kind, team, games, &named)));
         }
         parts
     }

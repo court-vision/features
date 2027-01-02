@@ -281,6 +281,30 @@ fn the_days_starter_takes_the_spot_of_one_who_is_not_pitching() {
 }
 
 #[test]
+fn todays_starter_takes_the_spot_of_a_lesser_reliever() {
+    let relief = |value: f64, chance: f64| ByKind::default().and(PITCHER, game(value, chance));
+    let (closer, ace) = (RELIEVERS, 1);
+    let roles: &[i64] = &[P, SP, RP];
+    let bench = |players: &[(i64, ByKind)]| {
+        let engine = engine(players.iter().map(|(id, tonight)| (*id, vec![(0, *tonight)])).collect());
+        let seats = players.iter().enumerate();
+        let seats = seats.map(|(i, (id, _))| (*id, if i == 0 { P } else { BE }, roles, true)).collect::<Vec<_>>();
+        fill(&engine, &board(&seats, json!({"13": 1, "16": 3})))
+    };
+    let start = [("start", ace, BE, P), ("bench", closer, P, BE)];
+    assert_eq!(made(&bench(&[(closer, relief(4.0, 0.6)), (ace, relief(12.0, 0.96))])), start);
+    // the closer is worth more than a start that goes badly
+    assert!(bench(&[(closer, relief(8.0, 0.6)), (ace, relief(3.0, 0.96))]).moves.is_empty());
+    // nobody has said who starts: he may be up, and that is no reason to sit anyone
+    assert!(bench(&[(closer, relief(4.0, 0.6)), (ace, relief(12.0, 0.4))]).moves.is_empty());
+    // one reliever isn't started for another
+    assert!(bench(&[(closer, relief(4.0, 0.6)), (closer + 1, relief(9.0, 0.6))]).moves.is_empty());
+    // and who is hardly likely to pitch holds no spot of one who may
+    let starts = [("start", closer, BE, P), ("bench", ace, P, BE)];
+    assert_eq!(made(&bench(&[(ace, relief(12.0, 0.03)), (closer, relief(4.0, 0.6))])), starts);
+}
+
+#[test]
 fn a_starter_expected_to_cost_points_sits_and_leaves_his_spot_open() {
     let engine = engine(vec![(1, vec![(0, arm(-2.0))]), (2, vec![(0, arm(-1.0))]), (3, vec![(0, arm(6.0))])]);
     let starter: &[i64] = &[P, SP];

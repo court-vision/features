@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use sport::Sport;
 
 use crate::week::grid::{Incoming, Takes};
-use crate::week::source::{DayGame, DayKind, GameStatus, SourcePlayer, WeekDay};
+use crate::week::source::{DayGame, DayKind, SourcePlayer, WeekDay};
 
 /// A player in a lane.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, JsonSchema)]
@@ -249,23 +249,8 @@ pub fn projected_player(p: &LanePlayer, projection: &LaneProjection, sport: Spor
     let value =
         |date: &str| projection.days.iter().rev().find(|d| d.player.player_id == p.player_id && d.nba_date == date);
     let best = projection.days.iter().filter(|d| d.player.player_id == p.player_id).map(|d| d.value);
-    let game = |d: &WeekDay| {
-        value(&d.date).filter(|v| v.value > 0.0).map(|_| DayGame {
-            opp: None,
-            time: None,
-            date: None,
-            status: GameStatus::Scheduled,
-            fpts: None,
-            clock: None,
-            on_court: false,
-            remaining: 1.0,
-            out: false,
-            line: None,
-            expected: None,
-            expected_by: None,
-            ruling: None,
-        })
-    };
+    let game =
+        |d: &WeekDay| value(&d.date).filter(|v| v.value > 0.0).map(|_| DayGame::scheduled(None, None, None, false));
     SourcePlayer {
         id: p.player_id,
         name: p.name.clone(),

@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, HashMap};
 use chrono::NaiveDate;
 use fantasy::desk::duel::{Fighter, Leader, StatBar};
 use fantasy::desk::view::{view, DeskRequest, DeskView, MatchupView};
-use fantasy::price::{NightLine, Pricer, Scoring, Source};
+use fantasy::price::{ByKind, Night, NightLine, Pricer, Projected, Scoring, Source};
 use fantasy::week::grid::CellState;
 use fantasy::week::source::{PerSide, StatLine};
 use serde_json::{json, Value};
@@ -45,7 +45,7 @@ impl Source for Model {
         vec!["ab", "h", "hr", "outs", "er", "k"]
     }
     fn pricer(&self, _scoring: &Scoring) -> Box<dyn Pricer + '_> {
-        unreachable!("the desk's values come with the facts")
+        Box::new(Worth(self))
     }
     fn line_on(&self, player_id: i64, _day: NaiveDate, kind: usize) -> Option<NightLine> {
         let (line, chance) = self.0.get(&(player_id, kind))?;
@@ -53,6 +53,22 @@ impl Source for Model {
     }
     fn knows(&self, player_id: i64, _day: NaiveDate) -> bool {
         (BOTH..=THEIR_ARM).contains(&player_id)
+    }
+}
+
+struct Worth<'a>(&'a Model);
+
+impl Pricer for Worth<'_> {
+    /// The same every day: a point for a hit, four more when it is a home run; for an out, a strikeout and an earned
+    /// run what ESPN's own scoring gives.
+    fn player(&self, player_id: i64) -> Option<Projected<'_>> {
+        const POINTS: [(&str, f64); 5] = [("h", 1.0), ("hr", 4.0), ("outs", 1.0), ("k", 1.0), ("er", -2.0)];
+        let value = |line: &Of| POINTS.iter().map(|(stat, points)| points * line.get(stat).unwrap_or(&0.0)).sum();
+        let nights = [HITTER, PITCHER].into_iter().fold(ByKind::default(), |all, kind| {
+            let his = self.0 .0.get(&(player_id, kind));
+            his.map_or(all, |(line, chance)| all.and(kind, Night { value: value(line), chance: *chance }))
+        });
+        Some(Projected { team: None, on: Box::new(move |_| nights), per_game: 0.0 })
     }
 }
 

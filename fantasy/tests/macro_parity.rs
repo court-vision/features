@@ -37,8 +37,10 @@ fn the_macros_match_the_panes() {
     answers::check(
         "weeks",
         cases().into_iter().map(|c| {
-            let desk = Desk::new(&c.facts, &c.desk, Choices::default());
-            let ahead: Vec<bool> = (0..desk.source.days.len()).map(|d| schedulable(&desk, d)).collect();
+            let ahead: Vec<bool> = {
+                let desk = Desk::new(&c.facts, &c.desk, Choices::default());
+                (0..desk.source.days.len()).map(|d| schedulable(&desk, d)).collect()
+            };
             let mut req = MacroRequest { week: c.facts, desk: c.desk, pool: c.pool, ask: c.asks[0].ask.clone() };
             let mut out = Vec::new();
             for a in c.asks {

@@ -12,8 +12,13 @@ use serde::{Deserialize, Serialize};
 use sport::{Sport, KINDS};
 
 use super::board::{LineupPlayer, LineupState};
-use super::facts::{DailyMatchup, DailyTeam, DayEntry, Facts, Matchup, MatchupPlayer, Verdict, WeeklyMatchup};
+use super::facts::{
+    DailyMatchup, DailyTeam, DayEntry, Facts, Matchup, MatchupLimit, MatchupMinimum, MatchupPlayer, Verdict,
+    WeeklyMatchup,
+};
+use super::worth::Holds;
 use crate::categories::Base;
+use crate::limits::{Limit, Minimum};
 use crate::valuation::Category;
 
 /// Whether a day is over, today, or still to come.
@@ -37,12 +42,16 @@ pub struct WeekDay {
 }
 
 impl WeekDay {
+    /// The day it is, as a date.
+    pub fn on(&self) -> Option<NaiveDate> {
+        self.date.parse().ok()
+    }
+
     /// Whether a game on `date` (YYYY-MM-DD) is played by this day's lineup: on the day itself or, where
     /// a lineup covers a week, on any day of that week.
     pub fn covers(&self, date: &str, sport: Sport) -> bool {
-        let read = |d: &str| d.parse::<NaiveDate>().ok();
         let same_period = |(day, on)| sport.periods_between(day, on) == 0;
-        self.date == date || read(&self.date).zip(read(date)).is_some_and(same_period)
+        self.date == date || self.on().zip(date.parse().ok()).is_some_and(same_period)
     }
 }
 
@@ -216,11 +225,57 @@ pub struct DayGame {
     /// five. A lineup puts the one for his slot in `expected` (`expected_in`).
     #[serde(skip)]
     pub expected_by: Option<[Option<StatLine>; KINDS]>,
+    /// What it holds for him by the kind of slot he is in, in a sport where that isn't the same for every game
+    /// (`week::worth`). None: his board's price stands for it.
+    #[serde(skip)]
+    pub holds: Option<Holds>,
+    /// The chance that he starts it, for a pitcher in line to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub starts: Option<f64>,
+    /// His team plays, and he isn't expected to: a starting pitcher between two turns.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub rests: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ruling: Option<Ruling>,
 }
 
 impl DayGame {
+    /// Takes what it holds for him, as one on the bench.
+    pub fn hold(&mut self, holds: Option<Holds>) {
+        self.holds = holds;
+        (self.starts, self.rests) = (self.starts_in(None), self.rests_in(None));
+    }
+
+    /// What he is expected to add in a slot for a kind of player (none: on the bench, where he is worth the most). None
+    /// when it is his board's price that says so.
+    pub fn worth_in(&self, kind: Option<usize>) -> Option<f64> {
+        self.holds.map(|holds| holds.night(kind).map_or(0.0, |night| night.expected()))
+    }
+
+    /// Whether he isn't expected to play in a slot for a kind of player.
+    pub fn rests_in(&self, kind: Option<usize>) -> bool {
+        self.holds.is_some_and(|holds| holds.rests(kind))
+    }
+
+    /// The chance that he starts the game in a slot for a kind of player, before it has begun.
+    pub fn starts_in(&self, kind: Option<usize>) -> Option<f64> {
+        self.holds
+            .filter(|_| self.status == GameStatus::Scheduled)?
+            .start(kind)
+            .map(|part| crate::round(part.chance, 2))
+    }
+
+    /// The same game as one in a slot for a kind of player has it.
+    pub fn in_slot(&self, kind: Option<usize>) -> DayGame {
+        let expected = self.expected_in(kind).cloned();
+        DayGame { expected, starts: self.starts_in(kind), rests: self.rests_in(kind), ..self.clone() }
+    }
+
+    /// He has done something in it.
+    pub fn appeared(&self) -> bool {
+        self.line.as_ref().is_some_and(|line| !line.stats.is_empty() || line.min.is_some_and(|min| min > 0.0))
+    }
+
     /// What he is expected to record in a starting slot for a kind of player, and nothing else he does that day. With
     /// no kind, as on the bench: what he does first.
     pub fn expected_in(&self, kind: Option<usize>) -> Option<&StatLine> {
@@ -236,7 +291,7 @@ impl DayGame {
     }
 
     /// A game to come: whom it is against, its tip and its own date, when known.
-    fn scheduled(opp: Option<String>, time: Option<String>, date: Option<String>, out: bool) -> Self {
+    pub fn scheduled(opp: Option<String>, time: Option<String>, date: Option<String>, out: bool) -> Self {
         DayGame {
             opp,
             time,
@@ -250,6 +305,9 @@ impl DayGame {
             line: None,
             expected: None,
             expected_by: None,
+            holds: None,
+            starts: None,
+            rests: false,
             ruling: None,
         }
     }
@@ -280,10 +338,16 @@ pub struct SourcePlayer {
     pub games: Vec<Option<DayGame>>,
 }
 
-/// A player's projected points on a day: that day's own price where he has one, else his
-/// per-game figure.
+/// A player's projected points on a day: what the day holds for him, else that day's own price where he has one,
+/// else his per-game figure.
 pub fn avg_on(p: &SourcePlayer, day: usize) -> f64 {
-    price_on(p, day).unwrap_or(p.avg)
+    worth_on(p, day, None)
+}
+
+/// The same in a slot for a kind of player (none: the bench).
+pub fn worth_on(p: &SourcePlayer, day: usize, kind: Option<usize>) -> f64 {
+    let held = p.games.get(day).and_then(Option::as_ref).and_then(|g| g.worth_in(kind));
+    held.or_else(|| price_on(p, day)).unwrap_or(p.avg)
 }
 
 /// His own price on a day, where the engine has one.
@@ -294,7 +358,8 @@ fn price_on(p: &SourcePlayer, day: usize) -> Option<f64> {
 /// Whether he is expected to cost his team points on a day, so that an empty spot is worth more. A stored
 /// average never says so: it isn't about that day.
 pub fn costs_on(p: &SourcePlayer, day: usize) -> bool {
-    price_on(p, day).is_some_and(|price| price < 0.0)
+    let held = p.games.get(day).and_then(Option::as_ref).and_then(|g| g.worth_in(None));
+    held.or_else(|| price_on(p, day)).is_some_and(|price| price < 0.0)
 }
 
 /// One of the opponent's players over the week.
@@ -312,6 +377,13 @@ pub struct SourceOpponent {
     /// Today's lineup slot ("PG", "UT", "BE", "IR").
     pub slot: String,
     pub injury: Option<String>,
+}
+
+impl SourceOpponent {
+    /// What he is expected to add in a game of his in a slot for a kind of player.
+    pub fn worth_in(&self, game: &DayGame, kind: Option<usize>) -> f64 {
+        game.worth_in(kind).unwrap_or(self.avg)
+    }
 }
 
 /// A side's name and its score so far.
@@ -466,12 +538,29 @@ pub struct WeekSource {
     /// Both sides' totals behind those, once the matchup read has them.
     #[serde(skip)]
     pub so_far: Option<PerSide<Base>>,
+    /// The league's limit on a stat as each side has used it, and its minimum: a baseball league's starts and innings.
+    #[serde(skip)]
+    pub limit: Option<PerSide<Limit>>,
+    #[serde(skip)]
+    pub minimum: Option<Minimum>,
 }
 
 impl WeekSource {
+    /// Each player's games of the week, on both rosters, by his id in the sport's tables.
+    pub fn each_games(&mut self, mut with: impl FnMut(Option<i64>, &mut [Option<DayGame>])) {
+        self.mine.iter_mut().chain(&mut self.arriving).for_each(|p| with(p.nba_id, &mut p.games));
+        self.opponents.iter_mut().for_each(|o| with(o.nba_id, &mut o.games));
+    }
+
     /// Whether the week is won by categories.
     pub fn scores_categories(&self) -> bool {
         self.format == "categories" && !self.categories.is_empty()
+    }
+
+    /// The day what is used of a limit so far counts on: today, or the eve of a week to come.
+    pub fn used_on(&self) -> Option<NaiveDate> {
+        let today = self.today_index.and_then(|t| self.days.get(t)?.on());
+        today.or_else(|| self.days.first()?.on()?.pred_opt())
     }
 
     /// Takes what each of the league's rates is made of, which the matchup's own list leaves out.
@@ -888,48 +977,47 @@ pub fn source_from_facts(
         Some(game)
     };
 
+    let day_game =
+        |id: i64, side: Which, i: usize, live_row: Option<&MatchupPlayer>, injury: Option<&str>| -> Option<DayGame> {
+            let d = sorted[i];
+            let entry = entry_of(d, side, id);
+            if days[i].kind == DayKind::Today {
+                return today_game(id, entry, live_row, injury);
+            }
+            let e = entry?;
+            if e.is_past() {
+                if e.had_game != Some(true) {
+                    return None;
+                }
+                return Some(DayGame {
+                    status: GameStatus::Final,
+                    fpts: e.fpts,
+                    remaining: 0.0,
+                    line: past_line(e, threes),
+                    ..DayGame::scheduled(None, None, e.game_date.clone(), false)
+                });
+            }
+            if e.has_game != Some(true) {
+                return None;
+            }
+            Some(DayGame::scheduled(
+                e.opponent.clone(),
+                e.game_time_et.clone(),
+                e.game_date.clone(),
+                is_out_status(e.injury_status.as_deref()),
+            ))
+        };
     let games_for =
         |id: i64, side: Which, live_row: Option<&MatchupPlayer>, injury: Option<&str>| -> Vec<Option<DayGame>> {
-            sorted
-                .iter()
-                .enumerate()
-                .map(|(i, d)| {
-                    let entry = entry_of(d, side, id);
-                    if days[i].kind == DayKind::Today {
-                        return today_game(id, entry, live_row, injury);
-                    }
-                    let e = entry?;
-                    if e.is_past() {
-                        if e.had_game != Some(true) {
-                            return None;
-                        }
-                        return Some(DayGame {
-                            opp: None,
-                            time: None,
-                            date: e.game_date.clone(),
-                            status: GameStatus::Final,
-                            fpts: e.fpts,
-                            clock: None,
-                            on_court: false,
-                            remaining: 0.0,
-                            out: false,
-                            line: past_line(e, threes),
-                            expected: None,
-                            expected_by: None,
-                            ruling: None,
-                        });
-                    }
-                    if e.has_game != Some(true) {
-                        return None;
-                    }
-                    Some(DayGame::scheduled(
-                        e.opponent.clone(),
-                        e.game_time_et.clone(),
-                        e.game_date.clone(),
-                        is_out_status(e.injury_status.as_deref()),
-                    ))
-                })
-                .collect()
+            let on = |i: usize| {
+                let mut game = day_game(id, side, i, live_row, injury)?;
+                // What the asker says the day holds for him; else the sport's model is asked (`week::worth`).
+                if let Some(holds) = entry_of(sorted[i], side, id).map(|e| &e.holds).filter(|holds| !holds.is_empty()) {
+                    game.hold(Holds::said(holds, &game, sport));
+                }
+                Some(game)
+            };
+            (0..sorted.len()).map(on).collect()
         };
 
     let past_lineups = PerSide {
@@ -1221,6 +1309,8 @@ pub fn source_from_facts(
             let (you, opp) = (m.your_team.categories.clone(), m.opponent_team.categories.clone());
             Some(PerSide { you: you?, opp: opp? })
         }),
+        limit: rows.and_then(|m| m.limit.as_ref()).map(MatchupLimit::both_sides),
+        minimum: rows.and_then(|m| m.minimum.as_ref()).map(MatchupMinimum::both_sides),
         days,
     };
     with_verdicts(source, &facts.verdicts)
