@@ -1252,8 +1252,8 @@ In baseball the desk knows **who pitches** (`week/worth.rs`). A league there sen
 - Autoslot fills each day with the best of who plays it, hitters and pitchers each in their own slots. Whoever is in the
   lineup stays unless the change adds 0.05: a dozen hitters are worth about the same.
 
-Over a real week of 2026 (14 teams of a public league, July 1 to 5), those it called 50 to 80% likely to start did 66% of
-the time, those at 20 to 50% did 29%, and 2 of the 275 it had resting did.
+Over a real week of 2026 (14 teams of a public league, July 1 to 5), those it called 50 to 80% likely to start did 65% of
+the time, those at 20 to 50% did 29%, and 2 of the 289 it had resting did.
 
 Nothing here reads a clock, and only who pitches is read from the engine's state. An ask that names a day the week doesn't
 have answers 422 `WEEK_BAD_ASK`. **Parity** (`fantasy/tests/desk_parity.rs`): random weeks with random
