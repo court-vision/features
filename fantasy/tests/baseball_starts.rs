@@ -28,6 +28,8 @@ const THEIR_BAT: i64 = 11;
 const THEIR_ACE: i64 = 12;
 /// Who bats every day and pitches too; in a week only where a test adds him.
 const BOTH: i64 = 6;
+/// Who bats better than he does, in the same slot; in a week only where a test adds him.
+const SLUGGER: i64 = 7;
 
 /// Monday 7 June 2027, and today: Tuesday.
 const TODAY: usize = 1;
@@ -46,6 +48,7 @@ impl Turns {
         let turn = || (0..DAYS).find(|&d| on(d) == day).and_then(|d| self.0.get(&(id, d)));
         match id {
             BAT | THEIR_BAT => night(HITTER, 4.0, 0.5),
+            SLUGGER => night(HITTER, 8.0, 1.0),
             CLOSER => night(PITCHER, 4.0, 0.5),
             BOTH => {
                 let bats = night(HITTER, 6.0, 0.9);
@@ -75,7 +78,7 @@ impl Source for Turns {
     fn line_on(&self, id: i64, day: NaiveDate, kind: usize) -> Option<NightLine> {
         let night = self.day(id, day).in_kind(kind)?;
         let line = match id {
-            BAT | THEIR_BAT => [("h", 1.0), ("gs", 0.0)],
+            BAT | THEIR_BAT | SLUGGER => [("h", 1.0), ("gs", 0.0)],
             CLOSER => [("outs", 3.0), ("gs", 0.0)],
             BOTH if kind == HITTER => [("h", 1.0), ("gs", 0.0)],
             _ => [("outs", 18.0), ("gs", 1.0)],
@@ -435,6 +438,51 @@ fn one_who_pitches_and_bats_bats_where_the_pitchers_are_better() {
         .collect();
     assert_eq!(bats, [BOTH, BOTH]);
     assert_eq!((seat(3).value, seat(3).starts), (Some(5.4), None));
+}
+
+/// All of yours who only pitch on the bench, so a pitcher's slot is open on a day nobody of them pitches.
+const NOBODY_PITCHES: [(i64, i64); 4] = [(CLOSER, BE), (ACE, BE), (SECOND, BE), (THIRD, BE)];
+
+/// His start is on Wednesday, for `worth`, and a better hitter has the only slot he could bat in. He is in `slot`.
+fn crowded_out(slot: i64, worth: f64) -> (Value, Turns) {
+    let mut turns = turns();
+    turns.0.insert((BOTH, 2), (worth, 0.9));
+    let req = joined(week(&NOBODY_PITCHES), "your_team", BAT, SLUGGER, (BE, &[SS, BE]));
+    (joined(req, "your_team", BAT, BOTH, (slot, &[SS, P, BE])), turns)
+}
+
+#[test]
+fn a_bat_keeps_his_slot_when_an_open_one_is_filled() {
+    // Nobody but the closer pitches on Friday, and your shortstop has no game. He may have a spot for the looks of it,
+    // but not by sending the one who bats to a pitcher's.
+    let (mut req, turns) = (joined(week(&NOBODY_PITCHES), "your_team", BAT, BOTH, (BE, &[SS, P, BE])), turns());
+    req["week"]["week"]["days"][4]["your_team"]["roster"][0]["has_game"] = json!(false);
+    req["act"] = json!({"do": "autoslot", "days": [4]});
+    let desk = drawn_with(&req, &turns);
+    assert_eq!(cell(&desk, BOTH, 4).value, Some(5.4));
+    assert!(!pitching(&desk)[4 - TODAY].contains(&BOTH), "{:?}", pitching(&desk));
+}
+
+#[test]
+fn a_start_worth_less_than_his_bat_takes_nobodys_place_under_the_limit() {
+    let wednesday = |most: f64| {
+        let (req, turns) = crowded_out(BE, 5.0);
+        let mut req = limited(req, most, 3.0);
+        req["act"] = json!({"do": "autoslot", "days": [2, 3, 4, 5, 6]});
+        pitching(&drawn_with(&req, &turns))[2 - TODAY].clone()
+    };
+    // One start is left, which Sunday's ace needs. With starts to spare he pitches.
+    assert!(!wednesday(4.0).contains(&BOTH));
+    assert!(wednesday(12.0).contains(&BOTH));
+}
+
+#[test]
+fn one_whose_start_is_kept_doesnt_stay_where_he_would_make_it() {
+    let (req, turns) = crowded_out(P, 9.0);
+    let mut req = limited(req, 4.0, 3.0);
+    req["act"] = json!({"do": "autoslot", "days": [2, 3, 4, 5, 6]});
+    let days = pitching(&drawn_with(&req, &turns));
+    assert!(!days[2 - TODAY].contains(&BOTH) && days[6 - TODAY].contains(&ACE), "{days:?}");
 }
 
 #[test]

@@ -161,8 +161,9 @@ pub struct Turn {
 
 impl Turn {
     /// What a day's game has of one; none when it has begun or he is out of it. `seat`: the kind of player his slot in
-    /// that day's lineup is for, and there he makes it whatever comes. One who isn't lined up yet makes it only where
-    /// it adds something, in one of `slots` that is for who starts.
+    /// that day's lineup is for, and there he makes it whatever comes. One who isn't lined up yet makes it where it
+    /// adds something, in one of `slots` that is for who starts. One who adds more at bat may still make it on a day
+    /// the hitters' slots are full, so it stands at 0: made while there are starts to spare, and never for a better one.
     pub fn of(
         id: i64,
         day: usize,
@@ -177,10 +178,10 @@ impl Turn {
         let lined_up = seat.is_some();
         let night = holds.nights.in_kind(kind)?.expected();
         let instead = holds.nights.kinds().find(|(k, n)| *k != kind && n.expected() > 0.0);
-        let value = if lined_up { part.share * night } else { StartDay { part, instead }.gain(night) };
+        let value = if lined_up { part.share * night } else { StartDay { part, instead }.gain(night).max(0.0) };
         let start = Start { day: on, value, chance: part.chance, fixed: lined_up };
         let slots = slots.iter().copied().filter(|slot| sport.slots().player_kind(*slot) == kind).collect();
-        (lined_up || value >= 0.0).then(|| Turn { id, day, start, mostly: part.mostly(), slots })
+        (lined_up || night >= 0.0).then(|| Turn { id, day, start, mostly: part.mostly(), slots })
     }
 }
 

@@ -169,8 +169,8 @@ pub fn plan_days(
 ///
 /// Only `idle` players go in (no game that day, or out), so nobody who would score is moved. Everyone
 /// already in an active spot stays in one, shifting only when that opens a spot someone can take (a
-/// free spot he fits is used first); the healthy go in before the out, then the higher average. Locked
-/// players and IR never move.
+/// free spot he fits is used first), and one who plays only to a spot for the kind of player he is in now;
+/// the healthy go in before the out, then the higher average. Locked players and IR never move.
 pub fn fill_open_spots(board: &LineupState, staged: &Staged, idle: impl Fn(&LineupPlayer) -> bool) -> Staged {
     let slots = board.sport.slots();
     let mut room: Vec<(i64, i64)> = Vec::new();
@@ -191,8 +191,9 @@ pub fn fill_open_spots(board: &LineupState, staged: &Staged, idle: impl Fn(&Line
         if p.locked {
             continue;
         }
-        let takes: Vec<i64> =
-            p.eligible_slot_ids.iter().copied().filter(|x| room.iter().any(|(slot, _)| slot == x)).collect();
+        let free_to = |slot: i64| seat.is_none() || slots.player_kind(slot) == slots.player_kind(at) || idle(p);
+        let open = |x: &i64| room.iter().any(|(slot, _)| slot == x) && free_to(*x);
+        let takes: Vec<i64> = p.eligible_slot_ids.iter().copied().filter(open).collect();
         if seat.is_some() {
             starters.push((p.player_id, at));
         } else if at == slots.bench() && !takes.is_empty() && idle(p) {
@@ -335,8 +336,9 @@ pub fn best_day_staging(board: &LineupState, source: &WeekSource, day: usize, ke
             (p.player_id, his.unwrap_or_default())
         })
         .collect();
-    // Who would cost points, or whose start is kept.
-    let sits: HashSet<i64> = playing.iter().filter(|(_, c)| c.is_empty()).map(|(id, _)| *id).collect();
+    // Who would cost points, or whose start is kept: where he sits he would make it.
+    let waits = |id: &i64| kept.contains(&(*id, day));
+    let sits: HashSet<i64> = playing.iter().filter(|(id, c)| c.is_empty() || waits(id)).map(|(id, _)| *id).collect();
     let costs = |p: &LineupPlayer| sits.contains(&p.player_id);
     let (playing, as_what): (Vec<i64>, Vec<Vec<PlanCandidate>>) =
         playing.into_iter().filter(|(_, c)| !c.is_empty()).unzip();
