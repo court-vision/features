@@ -1210,7 +1210,7 @@ async fn the_terminal_s_writes_are_planned_on_the_week_as_espn_holds_it() {
     assert_eq!((&later["plan"]["scheduled"], &later["plan"]["games"]), (&json!(true), &json!(1)));
     // Everybody starting on Wednesday plays then, so he joins the bench.
     let who = |plan: &Value| (plan["choice"].clone(), plan["over"]["who"]["name"].clone(), plan["benched"].clone());
-    let scheduled = |start: bool| json!({"kind": "schedule", "add": 77, "drop": null, "day": 1, "scoring_period_id": 61, "start_over_idle": start});
+    let scheduled = |start: bool| json!({"kind": "schedule", "add": 77, "drop": null, "day": 1, "scoring_period_id": 61, "start_over_idle": start, "claim_on_waivers": false});
     assert_eq!(who(&later["plan"]), (json!(false), json!(null), json!(true)));
     assert_eq!(later["write"], scheduled(false));
 
@@ -1234,6 +1234,24 @@ async fn the_terminal_s_writes_are_planned_on_the_week_as_espn_holds_it() {
         assert_eq!(who(&planned["plan"]), (json!(true), json!("Luke Kornet"), json!(bench)));
         assert_eq!(planned["write"], scheduled(!bench));
     }
+
+    // On waivers until Wednesday: claimed for it from today's prompt, and only in a league that doesn't bid.
+    let mut held = agent.clone();
+    (held["acquisition_status"], held["waivers_until"]) = (json!("waivers"), json!("2026-12-23"));
+    let claim = |bids: bool| {
+        let body = json!({
+            "week": {"week": {"matchup_period": 10, "days": days}, "boards": [board, null], "today_day": 0},
+            "desk": {"now": "2026-12-22T12:00:00", "adds": {"per": "matchup", "bids": bids}},
+            "pool": [held],
+            "ask": {"team": "Paint Beasts", "op": {"kind": "add", "fa": 77, "claim": true}},
+        });
+        call(app(Some("t")), "POST", "/v1/terminal/plan", Some("t"), body)
+    };
+    let (_, claimed) = claim(false).await;
+    assert_eq!(claimed["plan"]["claim"], json!({"until": "Wed 12/23", "on": true}), "{claimed}");
+    assert_eq!((&claimed["write"]["day"], &claimed["write"]["claim_on_waivers"]), (&json!(1), &json!(true)));
+    let (_, bid) = claim(true).await;
+    assert_eq!(bid["error"], "this league bids for players on waivers, which Court Vision can't do yet");
 
     // The best lineup: today's as the lineup editor filled it, and every day's left.
     let mut wednesday = board.clone();

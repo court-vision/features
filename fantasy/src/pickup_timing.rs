@@ -72,6 +72,16 @@ pub fn pickup_timing(
     format!("Made at {eve}'s first tip-off")
 }
 
+/// When a pickup's waiver claim goes in, in words, from when the pickup would be made (`timing`, as `pickup_timing`
+/// says it) for a day that starts as his waivers end. The evening before's is the last one in time.
+pub fn claim_timing(timing: &str, day: usize, dow: &str) -> String {
+    let goes_in = match timing.strip_prefix("Made ").filter(|_| day > 0) {
+        Some(when) => format!("Claimed {when}"),
+        None => "Claimed the evening before".to_string(),
+    };
+    format!("{goes_in}; ESPN runs claims early {dow}")
+}
+
 /// Whether the board is that date's (around ESPN's rollover it can be the next one's) and nobody in the
 /// league plays on it.
 pub(crate) fn without_games(board: &LineupState, date: &str) -> bool {
@@ -118,6 +128,22 @@ mod tests {
             ..slate((!without.contains(&d.index)).then_some("19:00"))
         };
         days().into_iter().map(board).map(Some).collect()
+    }
+
+    #[test]
+    fn a_claim_goes_in_when_the_pickup_would_be_made_and_never_after_the_night_before() {
+        let claimed = |day, today, adds_from| {
+            let made = pickup_timing(&days(), &boards(&[2]), day, today, adds_from);
+            claim_timing(&made, day, &days()[day].dow)
+        };
+        assert_eq!(claimed(5, Some(1), None), "Claimed at Fri's first tip-off; ESPN runs claims early Sat");
+        assert_eq!(
+            claimed(3, Some(1), None),
+            "Claimed overnight into Wed, a day without games; ESPN runs claims early Thu"
+        );
+        let tipped = claimed(2, Some(1), Some(2));
+        assert_eq!(tipped, "Claimed right away: today's games have started; ESPN runs claims early Wed");
+        assert_eq!(claimed(0, None, None), "Claimed the evening before; ESPN runs claims early Mon");
     }
 
     #[test]

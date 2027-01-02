@@ -6,6 +6,7 @@ mod answers;
 
 use fantasy::desk::market::FreeAgent;
 use fantasy::desk::state::DeskFacts;
+use fantasy::terminal::pickups::Pickup;
 use fantasy::terminal::read::{answer, ReadRequest};
 use fantasy::week::facts::Facts;
 use fantasy::week::BAD_ASK;
@@ -338,6 +339,19 @@ fn pickups_say_when_and_why() {
         ["on the bench", "he was no longer available", "Roster is locked", "that day's games started first"]
     );
     assert_eq!(rows(&p, "/waiting")[0]["note"], "waiting: a new reason");
+
+    // One that claims him off waivers, from before the claim is in to how ESPN ran it.
+    let claims = |status: &str, reason: Option<&str>| Pickup { claim_on_waivers: true, ..gone(status, reason, None) };
+    req.pickups = vec![
+        claims("pending", None),
+        claims("pending", Some("claim_in")),
+        claims("executed", Some("claim_won")),
+        claims("skipped", Some("claim_lost")),
+    ];
+    let p = read(&req, json!({"what": "pickups"}));
+    let notes = |at: &str| rows(&p, at).iter().map(|r| r["note"].clone()).collect::<Vec<_>>();
+    assert_eq!(notes("/waiting"), ["claims him off waivers", "waiting: the claim is in, and ESPN runs it overnight"]);
+    assert_eq!(notes("/done"), ["won on a waiver claim, on the bench", "another team's claim got him"]);
 }
 
 // ---- any week ----

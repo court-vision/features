@@ -33,6 +33,9 @@ pub struct Acquisitions {
     pub season_limit: Option<i64>,
     #[serde(default)]
     pub season_used: i64,
+    /// A claim on a player on waivers names an amount of the league's budget. None when nobody said.
+    #[serde(default)]
+    pub bids: Option<bool>,
 }
 
 /// What the league's limit is counted over.
@@ -144,6 +147,7 @@ mod tests {
             matchup_used: 3,
             season_limit: None,
             season_used: 21,
+            bids: None,
         }
     }
 
