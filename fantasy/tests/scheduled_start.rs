@@ -73,7 +73,7 @@ impl Pickup<'_> {
     }
 
     fn plan(&self, bench: bool) -> Option<(plans::Plan, Write)> {
-        let op = PlanOp::Add { fa: self.fa.player_id, drop: Some(self.drop), bench };
+        let op = PlanOp::Add { fa: self.fa.player_id, drop: Some(self.drop), bench, claim: None };
         let ask = PlanAsk { team: "Paint Beasts".into(), day: Some(self.day), op, tz: None, today: None };
         let (week, desk, pool) = (self.case.facts.clone(), self.case.desk.clone(), self.case.pool.clone());
         let made = plans::answer(&PlanRequest { week, desk, pool, ask }).expect("an answer");

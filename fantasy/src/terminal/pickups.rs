@@ -35,6 +35,9 @@ pub struct Pickup {
     pub seated_slot: Option<String>,
     #[serde(default)]
     pub lane_id: Option<i64>,
+    /// He is claimed if he is still on waivers on the evening before.
+    #[serde(default)]
+    pub claim_on_waivers: bool,
 }
 
 /// A player of a stored pickup.
@@ -117,10 +120,13 @@ fn moment(at: DateTime<Utc>, read: &Read) -> String {
 fn note(p: &Pickup) -> Option<String> {
     let why = p.reason.as_deref().map(words);
     match p.status.as_str() {
-        "pending" => why.map(|w| format!("waiting: {w}")),
+        "pending" => {
+            why.map(|w| format!("waiting: {w}")).or_else(|| p.claim_on_waivers.then(|| "claims him off waivers".into()))
+        }
         "executed" => {
             let seat = p.seated_slot.as_ref().map_or("on the bench".to_string(), |s| format!("at {s}"));
             match p.reason.as_deref() {
+                Some("claim_won") => Some(format!("won on a waiver claim, {seat}")),
                 Some("drop_protected") => Some(format!("{seat}, nothing dropped: {}", words("drop_protected"))),
                 _ => Some(seat),
             }
@@ -162,6 +168,11 @@ fn words(reason: &str) -> String {
         "dime_not_allowed" => "the account no longer has Dime",
         "dime_not_acting" => "daily actions aren't at AI on this team any more",
         "dime_reserve" => "it would have used the add Dime keeps for you",
+        "claim_in" => "the claim is in, and ESPN runs it overnight",
+        "claim_unseen" => "ESPN hasn't said what became of the claim",
+        "claim_lost" => "another team's claim got him",
+        "claim_canceled" => "the claim was taken back on ESPN",
+        "claim_failed" => "ESPN didn't grant the claim",
         other => return other.replace('_', " "),
     };
     known.to_string()

@@ -548,14 +548,21 @@ mod two_weeks {
             games_remaining: 2,
             ..Default::default()
         };
-        let op = PlanOp::Add { fa: 90, drop: Some(13), bench: false };
+        let op = PlanOp::Add { fa: 90, drop: Some(13), bench: false, claim: None };
         let ask = PlanAsk { team: "Niners".into(), day: Some(1), op, tz: None, today: None };
         let req = PlanRequest { week: round(), desk: Default::default(), pool: vec![back], ask };
         let got = plans::answer(&req).expect("an answer");
         // The board's own period is 2.
         assert_eq!(
             got.write,
-            Some(Write::Schedule { add: 90, drop: Some(13), day: 1, scoring_period_id: 3, start_over_idle: true }),
+            Some(Write::Schedule {
+                add: 90,
+                drop: Some(13),
+                day: 1,
+                scoring_period_id: 3,
+                start_over_idle: true,
+                claim_on_waivers: false
+            }),
             "{got:?}"
         );
     }
@@ -576,7 +583,7 @@ mod two_weeks {
             ..Default::default()
         };
         let adding = |drop: i64| {
-            let op = PlanOp::Add { fa: 90, drop: Some(drop), bench: false };
+            let op = PlanOp::Add { fa: 90, drop: Some(drop), bench: false, claim: None };
             let ask = PlanAsk { team: "Niners".into(), day: None, op, tz: None, today: None };
             let req = PlanRequest {
                 week: this_week(players.clone()),

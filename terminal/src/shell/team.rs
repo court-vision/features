@@ -14,7 +14,7 @@ use super::data::{
     NightGamePlayer, NightGameState, NightRead, PickupRow, PickupsRead, RosterCell, RosterRead,
     RosterRow, SeatGroup, SideScore, TeamWeek, TodayMove, TodayRead, WeekTag, Who,
 };
-use super::paths::{day_name, fold, week_path, Choice, Place, ShellTeam};
+use super::paths::{day_name, fold, week_path, Choice, Place, ShellTeam, CLAIM};
 use super::print::{
     acc, bold, dim, down, err, live, mid, note, plain, tone, up, warn, Block, Doc, Seg, Table,
 };
@@ -977,11 +977,14 @@ fn adds_words(a: &Adds) -> Option<String> {
 }
 
 /// How the first of them is picked up, as it would be typed, with who goes for him: "add derrick
-/// white drop walker kessler picks him up".
+/// white drop walker kessler picks him up". On waivers he is claimed.
 fn how_to_add(cx: &Cx, f: &FreeAgentsRead) -> Option<String> {
     let first = f.rows.first()?;
     let day = f.day.as_ref().filter(|_| f.scheduled);
-    let step = step_to(cx, day, None).map(|s| format!("{s}, then "));
+    // ESPN takes no add of him now, only a claim: a pickup for the day his waivers end, from any folder.
+    let claimed = first.waivers && day.is_none();
+    let step = step_to(cx, day, None).filter(|_| !claimed);
+    let step = step.map(|s| format!("{s}, then "));
     let drop = first.drop.as_ref().or(f.drop.as_ref());
     let drop = drop.map(|d| format!(" drop {}", d.name.to_lowercase()));
     let add = format!(
@@ -992,6 +995,7 @@ fn how_to_add(cx: &Cx, f: &FreeAgentsRead) -> Option<String> {
     );
     Some(match (day, &f.adds_from) {
         (Some(_), _) => format!("{add} schedules it"),
+        _ if claimed => format!("{add} {CLAIM} claims him"),
         (_, Some(from)) => format!("{add} now counts from {}", weekday(from)),
         _ => format!("{add} picks him up"),
     })

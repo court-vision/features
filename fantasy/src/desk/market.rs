@@ -13,6 +13,7 @@
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
+use chrono::NaiveDate;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use sport::Sport;
@@ -38,6 +39,8 @@ pub struct FreeAgent {
     pub injury_status: Option<String>,
     /// "free_agent" or "waivers".
     pub acquisition_status: Option<String>,
+    /// The day his waivers end, where the provider says it. ESPN runs the claims as that day begins.
+    pub waivers_until: Option<NaiveDate>,
     pub avg_points_last_n: Option<f64>,
     pub avg_points_season: f64,
     /// The days left in the period he plays, by day index.

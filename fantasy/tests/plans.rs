@@ -219,6 +219,65 @@ fn ir_takes_an_injured_player_while_a_spot_is_open() {
     assert!(all.iter().all(|&n| n > 0), "{all:?}");
 }
 
+/// The week with its first free agent on waivers until a date, in a league that bids for them or doesn't.
+fn on_waivers(req: &PlanRequest, until: &str, bids: Option<bool>) -> Option<PlanRequest> {
+    let mut req = req.clone();
+    let until = until.parse().expect("a date");
+    let fa = req.pool.first_mut()?;
+    (fa.acquisition_status, fa.waivers_until) = (Some("waivers".into()), Some(until));
+    req.desk.adds.as_mut()?.bids = bids;
+    Some(req)
+}
+
+#[test]
+fn a_claim_is_for_the_day_his_waivers_end() {
+    let (mut claimed, mut next_day) = (0, 0);
+    for week in weeks() {
+        let desk = Desk::new(&week.week, &week.desk, Choices::default());
+        let days = desk.source.days.clone();
+        let (Some(today), Some(out)) = (desk.source.today_index, desk.source.mine.first()) else { continue };
+        let adds_from = desk.adds_from;
+        for until in days.iter().filter(|d| d.kind == DayKind::Future).map(|d| d.index) {
+            let Some(req) = on_waivers(&week, &days[until].date, Some(false)) else { continue };
+            let fa = req.pool[0].clone();
+            let add = |claim| PlanOp::Add { fa: fa.player_id, drop: Some(out.id), bench: false, claim };
+            let Ok((plan, write)) = made(&asked(&req, None, add(Some(true)))) else { continue };
+            // Whatever day the prompt is in, and also when an add made now would land on that day.
+            let Write::Schedule { day, claim_on_waivers, .. } = write else { panic!("a pickup: {write:?}") };
+            assert_eq!((day, claim_on_waivers), (until, true));
+            let claim = plan.claim.expect("the claim");
+            assert!(claim.on && claim.until.starts_with(&days[until].dow), "{claim:?}");
+            assert_eq!(plan.day.as_ref(), Some(&claim.until));
+            let timing = plan.timing.expect("when");
+            assert!(timing.starts_with("Claimed ") && timing.ends_with(&days[until].dow), "{timing}");
+            claimed += 1;
+            next_day += usize::from(adds_from == Some(until));
+
+            // Made now he is refused, and told of the claim only where the client can ask for one.
+            let hint = format!("{} is on waivers until {}: add --claim claims him", fa.name, claim.until);
+            assert_eq!(made(&asked(&req, None, add(Some(false)))).unwrap_err(), hint);
+            assert_eq!(made(&asked(&req, None, add(None))).unwrap_err(), format!("{} is on waivers.", fa.name));
+            // Scheduled for a later day without the claim, the plan says that he could be claimed.
+            if let Ok((plan, write)) = made(&asked(&req, Some(until), add(Some(false)))) {
+                assert!(matches!(write, Write::Schedule { claim_on_waivers: false, .. }), "{write:?}");
+                assert_eq!(plan.claim.map(|c| (c.until, c.on)), Some((claim.until.clone(), false)));
+                assert!(plan.timing.is_some_and(|t| t.starts_with("Made ")));
+            }
+            // A league that bids, one that wasn't read, a day already begun, and a player free to add.
+            let refused = |req: &PlanRequest| made(&asked(req, None, add(Some(true)))).unwrap_err();
+            let bids = refused(&on_waivers(&week, &days[until].date, Some(true)).unwrap());
+            assert_eq!(bids, "this league bids for players on waivers, which Court Vision can't do yet");
+            assert!(refused(&on_waivers(&week, &days[until].date, None).unwrap()).contains("couldn't be read"));
+            let begun = refused(&on_waivers(&week, &days[today].date, Some(false)).unwrap());
+            assert!(begun.ends_with("which isn't a day left in this week"), "{begun}");
+            let mut free = req.clone();
+            free.pool[0].acquisition_status = Some("free_agent".into());
+            assert_eq!(refused(&free), format!("{} isn't on waivers: add him without --claim", fa.name));
+        }
+    }
+    assert!(claimed > 5 && next_day > 0, "{claimed} claimed, {next_day} for the day after today's first tip");
+}
+
 #[test]
 fn cancel_calls_off_a_pickup_that_waits() {
     let mut req = weeks().remove(0);

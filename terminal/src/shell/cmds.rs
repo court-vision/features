@@ -227,7 +227,7 @@ pub(crate) const USAGE: [&str; 32] = [
     " <player> [-y | --dry]",
     " <player> [-y | --dry]",
     " <player> [-y | --dry]",
-    " <free agent> [drop <player>] [--bench] [-y | --dry]",
+    " <free agent> [drop <player>] [--bench] [--claim] [-y | --dry]",
     " <player> [-y | --dry]",
     " <player> [-y | --dry]",
     " <player> [-y | --dry]",

@@ -887,11 +887,14 @@ pub const WRITE_FLAGS: [(&str, &str); 3] = [
     ("--yes", "send without asking"),
 ];
 
-/// `add`'s own beside those: the box of the Week desk's tray, unticked.
-pub const ADD_FLAG: (&str, &str) = (
-    "--bench",
-    "scheduled: he joins your bench, nobody sits for him",
-);
+/// `add`'s own beside those, each a box of the Week desk's tray: who sits for him, unticked, and the
+/// waiver claim, ticked.
+pub const ADD_FLAGS: [(&str, &str); 2] = [
+    (BENCH, "scheduled: he joins your bench, nobody sits for him"),
+    (CLAIM, "on waivers: claims him for the day they end"),
+];
+pub const BENCH: &str = "--bench";
+pub const CLAIM: &str = "--claim";
 
 /// What `chmod` does to a player: whether he can be let go of. Its first word, before his name.
 pub(crate) const MODES: [(&str, &str); 2] = [
@@ -1312,7 +1315,7 @@ pub fn complete(c: &CompleteIn) -> Option<Completion> {
                 };
                 candidates.extend(flags(&WRITE_FLAGS, word));
                 if *kind == ArgKind::Add {
-                    candidates.extend(flags(&[ADD_FLAG], word));
+                    candidates.extend(flags(&ADD_FLAGS, word));
                 }
                 return listed(word_start, candidates);
             }

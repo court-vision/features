@@ -585,7 +585,7 @@ fn an_add_reads_the_free_agents() {
     t.host.answer("plan", |args| {
         assert_eq!(
             args["op"],
-            json!({ "kind": "add", "fa": 4395651, "drop": 4431678, "bench": false })
+            json!({ "kind": "add", "fa": 4395651, "drop": 4431678, "bench": false, "claim": false })
         );
         Err(Failure::new("you have no adds left this matchup"))
     });
@@ -640,8 +640,49 @@ fn a_scheduled_add_says_who_sits_and_a_flag_keeps_him_on_the_bench() {
     t.run("add coby --now");
     assert!(t
         .all()
-        .contains("add: no flag --now: the flags are --bench, -y, --yes and --dry"));
+        .contains("add: no flag --now: the flags are --bench, --claim, -y, --yes and --dry"));
     assert_eq!(t.host.calls_of("plan").len(), 3);
+}
+
+#[test]
+fn an_add_says_what_a_waiver_claim_costs_and_claims_only_with_its_flag() {
+    let mut t = term();
+    t.host.answer("plan", |args| {
+        let who =
+            |name: &str, id: i64| json!({ "who": { "name": name, "nbaId": null, "espnId": id } });
+        let drop = &args["op"]["drop"];
+        Ok(json!({ "plan": { "id": 9, "kind": "add", "team": "Paint Beasts", "day": "Thu 12/24", "scheduled": true,
+            "add": who("Coby White", 4395651), "games": 2, "gain": 12.5,
+            "drop": if drop.is_null() { json!(null) } else { who("Tyrese Maxey", 4431678) },
+            "claim": { "until": "Thu 12/24", "on": args["op"]["claim"] } } }))
+    });
+    let waits = "he's on waivers until Thu 12/24: a team that claims him gets him first";
+    let costs = "win him and your team goes to the back of the waiver order";
+    t.run("add coby --dry");
+    let all = t.all();
+    assert!(
+        all.contains(waits)
+            && all.contains("add --claim … claims him for Thu 12/24")
+            && !all.contains(costs),
+        "{all}"
+    );
+    t.run("clear").run("add coby --claim --dry");
+    let all = t.all();
+    assert!(
+        all.contains(costs) && !all.contains(waits) && !all.contains("… claims him"),
+        "{all}"
+    );
+    assert!(!all.contains("goes only if you win him"), "{all}");
+    t.run("clear").run("add coby drop maxey --claim --dry");
+    let all = t.all();
+    assert!(
+        all.contains("Tyrese Maxey goes only if you win him") && all.contains(costs),
+        "{all}"
+    );
+    t.run("drop maxey --claim");
+    assert!(t
+        .all()
+        .contains("drop: no flag --claim: the flags are -y, --yes and --dry"));
 }
 
 #[test]
@@ -2088,11 +2129,22 @@ fn the_free_agents_say_where_an_add_is_typed() {
     t.run("cd ../wed").run("fa");
     says(&mut t, "· add coby white drop tyrese maxey schedules it");
     // From a later day's folder an add would wait for that day: tonight's is made outside it.
-    t.host.answer("terminal", |_| Ok(free_agents_answer()));
+    t.host.answer("terminal", |_| {
+        let mut f = free_agents_answer();
+        f["rows"][0]["waivers"] = json!(false);
+        Ok(f)
+    });
     t.run("fa tue");
     says(
         &mut t,
         "· cd .., then add coby white drop tyrese maxey picks him up",
+    );
+    // On waivers he can only be claimed, which is for a day of its own.
+    t.host.answer("terminal", |_| Ok(free_agents_answer()));
+    t.run("fa tue");
+    says(
+        &mut t,
+        "· add coby white drop tyrese maxey --claim claims him",
     );
 }
 

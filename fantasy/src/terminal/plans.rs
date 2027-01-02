@@ -32,12 +32,12 @@ use crate::desk::view::schedulable;
 use crate::lineup_rules::{
     can_occupy, is_injured, locked_out, moves, occupants, slot_capacity, stage, targets, validate, Move, Role,
 };
-use crate::pickup_timing::pickup_timing;
+use crate::pickup_timing::{claim_timing, pickup_timing};
 use crate::roster_rules::{add_refusal, gone_after, write_blocked, Add, Named};
 use crate::week::board::{normalize, LineupPlayer, LineupState, Staged};
 use crate::week::facts::Facts;
 use crate::week::grid::week_roster;
-use crate::week::source::{DayKind, SourcePlayer};
+use crate::week::source::{DayKind, SourcePlayer, WeekDay};
 use crate::week::terminal::{date_label, shell_players, Who};
 use crate::week::BAD;
 use crate::Refused;
@@ -101,6 +101,10 @@ pub enum PlanOp {
         /// game.
         #[serde(default)]
         bench: bool,
+        /// Claim him off waivers: the pickup is for the day they end, whatever day was asked. None from a
+        /// client too old to ask for it, which isn't told that it could.
+        #[serde(default)]
+        claim: Option<bool>,
     },
     /// An injured player to an IR spot.
     Ir { p: i64 },
@@ -165,10 +169,22 @@ pub struct Plan {
     pub over: Option<PlanPlayer>,
     /// He joins the bench on his day, and nobody sits for him.
     pub benched: bool,
+    /// He is on waivers, and a scheduled pickup can claim him.
+    pub claim: Option<PlanClaim>,
     /// What it does to the week, as projected.
     pub gain: Option<f64>,
     /// Adds left this matchup before this one.
     pub adds_left: Option<i64>,
+}
+
+/// The waiver claim a scheduled pickup can put in.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+#[schemars(rename = "WritePlanClaim")]
+pub struct PlanClaim {
+    /// The day his waivers end, "Thu 12/24". ESPN runs the claims early that day.
+    pub until: String,
+    /// The pickup claims him. If not, it waits for him to clear, and a team that claims him gets him first.
+    pub on: bool,
 }
 
 /// One day's lineup in a plan for several.
@@ -225,8 +241,16 @@ pub enum Write {
     Transact { add: Option<i64>, drop: Option<i64>, scoring_period_id: i64, roster_version: String },
     /// A pickup for a later day, made before that day's games (`ScheduledPickupService.schedule`).
     /// `start_over_idle`: on a full lineup he starts over a starter with no game, which the plan has to have
-    /// said (`Plan::choice`).
-    Schedule { add: i64, drop: Option<i64>, day: usize, scoring_period_id: i64, start_over_idle: bool },
+    /// said (`Plan::choice`). `claim_on_waivers`: it puts in a waiver claim, which the plan has to have said
+    /// (`Plan::claim`).
+    Schedule {
+        add: i64,
+        drop: Option<i64>,
+        day: usize,
+        scoring_period_id: i64,
+        start_over_idle: bool,
+        claim_on_waivers: bool,
+    },
     /// A pickup still to be made, called off (`ScheduledPickupService.cancel`).
     #[schemars(extend("x-readers-first" = true))]
     Cancel { pickup: i64 },
@@ -284,7 +308,7 @@ impl<'d, 'a> Planner<'d, 'a> {
             &PlanOp::Swap { a, b } => self.lineup(|board| plan_swap(board, &self.named(a), &self.named(b))),
             &PlanOp::Start { p } => self.lineup(|board| plan_start(board, &self.named(p))),
             &PlanOp::Bench { p } => self.lineup(|board| plan_bench(board, &self.named(p))),
-            &PlanOp::Add { fa, drop, bench } => self.add(fa, drop, bench),
+            &PlanOp::Add { fa, drop, bench, claim } => self.add(fa, drop, bench, claim),
             &PlanOp::Drop { p } => self.drop(p),
             PlanOp::Set { moves } => self.lineup(|board| plan_set(board, moves, |id| self.named(id))),
             &PlanOp::Ir { p } => self.lineup(|board| plan_ir(board, &self.named(p))),
@@ -462,7 +486,7 @@ impl<'d, 'a> Planner<'d, 'a> {
 
     // ---- add and drop ----
 
-    fn add(&self, fa: i64, drop: Option<i64>, bench: bool) -> Planned {
+    fn add(&self, fa: i64, drop: Option<i64>, bench: bool, claim: Option<bool>) -> Planned {
         let desk = self.desk;
         let Some(f) = self.pool.iter().find(|f| f.player_id == fa) else {
             return Err(format!("{} isn't among the free agents read for this team", self.named(fa).name));
@@ -478,8 +502,14 @@ impl<'d, 'a> Planner<'d, 'a> {
                 Some(named)
             }
         };
-        // On a later day the prompt is in, it waits for that day; on the week or today it is made now.
-        let from = self.ask.day.filter(|&d| schedulable(desk, d));
+        let claimable = self.claim_day(f);
+        let claiming = claim == Some(true);
+        // On a later day the prompt is in, it waits for that day; on the week or today it is made now. A claim
+        // is for the day his waivers end.
+        let from = if claiming { Some(claimable.clone()?) } else { self.ask.day.filter(|&d| schedulable(desk, d)) };
+        if let (None, Some(false), Ok(day)) = (from, claim, &claimable) {
+            return Err(format!("{} is on waivers until {}: add --claim claims him", f.name, day_label(desk, *day)));
+        }
         let player = Named { id: f.player_id, name: f.name.clone() };
         let refusal = add_refusal(
             &Add {
@@ -502,7 +532,14 @@ impl<'d, 'a> Planner<'d, 'a> {
         let lands_dow = lands.and_then(|l| days.get(l)).map(|d| d.dow.clone());
         let leaving = out.as_ref().and_then(|o| roster.iter().copied().find(|p| p.id == o.id));
         let timing = match from {
-            Some(day) => pickup_timing(days, &desk.boards, day, desk.source.today_index, desk.adds_from),
+            Some(day) => {
+                let made = pickup_timing(days, &desk.boards, day, desk.source.today_index, desk.adds_from);
+                if claiming {
+                    claim_timing(&made, day, &days[day].dow)
+                } else {
+                    made
+                }
+            }
             None if desk.adds_from.is_some() => format!(
                 "Made now, counts from {}: today's games have started",
                 lands_dow.as_deref().unwrap_or("next week")
@@ -529,6 +566,7 @@ impl<'d, 'a> Planner<'d, 'a> {
             choice: seat.choice,
             over: sits.map(plan_player),
             benched: seat.benched,
+            claim: from.and(claimable.ok()).map(|until| PlanClaim { until: day_label(desk, until), on: claiming }),
             add: Some(PlanPlayer {
                 who: Who { name: f.name.clone(), nba_id: f.nba_player_id, espn_id: Some(f.player_id) },
                 team: (!team.is_empty()).then_some(team),
@@ -554,11 +592,41 @@ impl<'d, 'a> Planner<'d, 'a> {
                     day,
                     scoring_period_id,
                     start_over_idle: seat.choice && !bench,
+                    claim_on_waivers: claiming,
                 }
             }
             None => self.made_now(Some(f.player_id), drop)?,
         };
         Ok((plan, write))
+    }
+
+    /// The day a claim on him is for: the one his waivers end on, since ESPN runs the claims as it begins. Also
+    /// when an add made now would land on it, which he can't be. The sentence says why he can't be claimed.
+    fn claim_day(&self, f: &FreeAgent) -> Result<usize, String> {
+        let desk = self.desk;
+        if f.acquisition_status.as_deref() != Some("waivers") {
+            return Err(format!("{} isn't on waivers: add him without --claim", f.name));
+        }
+        // A bid is an amount, which nobody was asked for.
+        match desk.facts.adds.as_ref().and_then(|a| a.bids) {
+            Some(false) => {}
+            Some(true) => return Err("this league bids for players on waivers, which Court Vision can't do yet".into()),
+            None => {
+                return Err(match desk.espn_today() {
+                    Some(board) if !board.can_write => write_blocked(board.write_blocked_reason.as_deref()).into(),
+                    Some(_) => "your league's waiver rules couldn't be read just now: try again".into(),
+                    None => "a waiver claim needs an ESPN team".into(),
+                })
+            }
+        }
+        let Some(until) = f.waivers_until.map(|d| d.to_string()) else {
+            return Err(format!("ESPN doesn't say when {}'s waivers end", f.name));
+        };
+        let ahead = |d: &WeekDay| d.date == until && d.kind == DayKind::Future;
+        let day = desk.source.days.iter().position(ahead).filter(|&d| period_of(desk, d).is_some());
+        day.ok_or_else(|| {
+            format!("{}'s waivers end {}, which isn't a day left in this week", f.name, date_label(&until))
+        })
     }
 
     fn drop(&self, p: i64) -> Planned {
