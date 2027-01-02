@@ -1084,10 +1084,10 @@ mod the_market {
             }
         });
         let open = open_spots(&grid(days.clone(), seats.collect()));
-        assert_eq!(open, [0, 1, 1, 0, 1, 1, 1]);
+        assert_eq!(open.iter().map(Vec::len).collect::<Vec<_>>(), [0, 1, 1, 0, 1, 1, 1]);
         let fa = free_agent(&[1, 2, 3], None);
         assert_eq!(
-            strip(&fa, &days, &open, Some(2))[..5],
+            strip(&fa, &days, None, |d| !open[d].is_empty(), Some(2))[..5],
             [Strip::None, Strip::Past, Strip::Open, Strip::Busy, Strip::None]
         );
     }

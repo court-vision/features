@@ -22,7 +22,7 @@ use super::source::{
     avg_on, costs_on, in_columns, worth_on, DayGame, DayKind, GameStatus, MatchupCategory, PerSide, Ruling,
     SourceOpponent, SourcePlayer, StatLine, WeekDay, WeekSource,
 };
-use super::worth::{candidates, counted, plan_either, saved, Lined, Stands, Turn};
+use super::worth::{candidates, counted, plan_either, saved, Holds, Lined, Stands, Turn};
 
 /// How days ahead are lined up: as set on ESPN (carried forward) or the best fit for each day's games.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -551,7 +551,9 @@ fn seat_scheduled(input: SeatInput) -> HashSet<i64> {
     if !plays || costs_on(fa, day) {
         return HashSet::new();
     }
-    let fits = eligible_of(fa);
+    // In a sport of more than one kind of player, as one he is that day.
+    let as_one = |slot: &i64| game_on(fa, day).is_none_or(|g| !g.rests_in(Some(table.player_kind(*slot))));
+    let fits: Vec<i64> = eligible_of(fa).into_iter().filter(as_one).collect();
     let taken = |slot: i64| assign.values().filter(|s| **s == slot).count() as i64;
     let open = |slot: &i64| fits.contains(slot) && slots.iter().any(|s| s.slot_id == *slot && s.count > taken(*slot));
     if let Some(slot) = left.filter(open).or_else(|| slots.iter().map(|s| s.slot_id).filter(open).min()) {
@@ -565,7 +567,7 @@ fn seat_scheduled(input: SeatInput) -> HashSet<i64> {
     let player = |p: &SourcePlayer| {
         let game = game_on(p, day);
         let off = if ir_ids.contains(&p.id) { table.ir() } else { table.bench() };
-        DayPlayer {
+        let him = DayPlayer {
             player_id: p.id,
             nba_id: None,
             name: p.name.clone(),
@@ -579,9 +581,10 @@ fn seat_scheduled(input: SeatInput) -> HashSet<i64> {
             verdict: None,
             // Today's OUT tag says nothing of a later day: the price has his chance to play in it.
             value: avg_on(p, day),
-        }
+        };
+        (him, game.and_then(|g| g.holds))
     };
-    let players: Vec<DayPlayer> = there.chain(std::iter::once(fa)).map(player).collect();
+    let players: Vec<(DayPlayer, Option<Holds>)> = there.chain(std::iter::once(fa)).map(player).collect();
     let counts: Vec<(i64, i64)> = slots.iter().map(|s| (s.slot_id, s.count)).collect();
     let moves = off_the_bench(sport, &counts, &players, fa.id);
     assign.extend(moves.iter().copied());

@@ -55,7 +55,8 @@ fn largest_sum(a: &[f64], b: &[f64]) -> f64 {
 
 /// Players who may fill the same slots: `ids[start..end]`.
 struct Group {
-    slots: u16,
+    /// Each day.
+    slots: Vec<u16>,
     start: usize,
     end: usize,
 }
@@ -87,17 +88,17 @@ impl InPlay {
         // a spot's player stays even when he is struck out of every day: he is who the spot drops
         let mut ids: Vec<u16> =
             (0..p.players.len()).filter(|&j| j < p.spots || struck[j] != every_day).map(|j| j as u16).collect();
-        ids.sort_by_key(|&j| (p.players[j as usize].slots, j));
+        ids.sort_by(|&a, &b| (&p.players[a as usize].slots, a).cmp(&(&p.players[b as usize].slots, b)));
         let n = ids.len();
         let mut place = vec![NOBODY; p.players.len()];
         let mut groups: Vec<Group> = Vec::new();
         let mut group_of = Vec::with_capacity(n);
         for (i, &j) in ids.iter().enumerate() {
             place[j as usize] = i as u16;
-            let slots = p.players[j as usize].slots;
+            let slots = &p.players[j as usize].slots;
             match groups.last_mut() {
-                Some(group) if group.slots == slots => group.end = i + 1,
-                _ => groups.push(Group { slots, start: i, end: i + 1 }),
+                Some(group) if group.slots == *slots => group.end = i + 1,
+                _ => groups.push(Group { slots: slots.clone(), start: i, end: i + 1 }),
             }
             group_of.push(groups.len() - 1);
         }
@@ -525,7 +526,7 @@ impl Solver<'_> {
                 .map(|&(units, slots)| ((units * p.weight) as f64 - cheapest(seats, slots).0).max(0.0));
             t.fixed[d] += surplus.sum::<f64>() - self.days.rest[d].total as f64 * p.weight as f64;
             for (g, group) in play.groups.iter().enumerate() {
-                let seat = if group.slots == 0 { (0.0, 0) } else { cheapest(seats, group.slots) };
+                let seat = if group.slots[d] == 0 { (0.0, 0) } else { cheapest(seats, group.slots[d]) };
                 t.seat[d * play.groups.len() + g] = seat;
                 let row = d * n + group.start..d * n + group.end;
                 let known = play.starts[row.clone()].iter().zip(&charge[row.clone()]).zip(&play.hold[row.clone()]);
@@ -615,7 +616,7 @@ impl Solver<'_> {
                 prices.take(prices.player(d, i));
                 let g = play.group_of[i];
                 let (price, slot) = t.seat[d * play.groups.len() + g];
-                if play.groups[g].slots != 0 && play.starts[d * n + i] > price {
+                if play.groups[g].slots[d] != 0 && play.starts[d * n + i] > price {
                     prices.take(prices.seat(d, slot));
                 }
             }

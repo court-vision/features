@@ -38,8 +38,8 @@ use day::DayLineup;
 pub(crate) const MAX_SPOTS: usize = 8;
 /// The most days, one bit each.
 const MAX_DAYS: usize = 63;
-/// ESPN's active slots, 0 to 11 (`lineup::is_active`).
-pub(crate) const SLOTS: usize = 12;
+/// The most types of slot a lineup has here, 0 to 15 (`stream_plan::placed`).
+pub(crate) const SLOTS: usize = 16;
 /// The most adds shared out among the spots when they can run out.
 const MOST_ADDS: usize = 32;
 /// The most cells in the largest table, by player, day and adds left: 16 MB. A wide league's whole
@@ -67,8 +67,8 @@ pub(crate) type Held = [u16; MAX_SPOTS];
 pub(crate) struct Player {
     /// His units each day; 0 on a day he can't start.
     pub units: Vec<i64>,
-    /// The slots he may fill, of those the league has.
-    pub slots: u16,
+    /// The slots he may fill each day, of those the league has.
+    pub slots: Vec<u16>,
     /// The first day he can hold a spot.
     pub from: usize,
     /// The days he may not be added, and those he may not leave his spot, one bit each.
@@ -229,7 +229,7 @@ impl<'a> Days<'a> {
         let mut lineup = self.rest[day].clone();
         for j in held {
             let player = &self.p.players[j as usize];
-            lineup.add(player.units[day], player.slots);
+            lineup.add(player.units[day], player.slots[day]);
         }
         lineup
     }

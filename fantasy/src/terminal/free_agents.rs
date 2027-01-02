@@ -12,7 +12,7 @@ use sport::Sport;
 
 use super::read::{health, refuse, who, DayTag, Read, WeekTag};
 use crate::adds::MatchupAdds;
-use crate::desk::market::{open_spots, FreeAgent, Gain, TeamGame, RANKED};
+use crate::desk::market::{open_spots, FreeAgent, Gain, TeamGame, Turns, RANKED};
 use crate::desk::pool::{best_of, Drops};
 use crate::desk::view::{adds, schedulable};
 use crate::pickup_timing::one_day_target;
@@ -117,10 +117,14 @@ pub(super) fn free_agents(read: &Read, pool: &[FreeAgent], ask: &FreeAgentsAsk) 
         let gains = tried.iter().map(|&drop| Gain::of(&base, &desk.finish_with(&[desk.coming(fa, drop, from)]), drop));
         best_of(gains, day)
     };
+    // In a sport whose players take turns, his days are those he is expected to play, not his team's
+    let plays =
+        |fa: &FreeAgent, turns: Option<&Turns>, d: usize| fa.game_days.contains(&d) && turns.is_none_or(|t| t.plays(d));
+    let turns_of = |fa: &FreeAgent| Turns::of(&desk.coming(fa, None, from).player);
     let mut weighed: Vec<(&FreeAgent, Gain)> = pool
         .iter()
         .take(RANKED)
-        .filter(|fa| day.is_none_or(|d| fa.game_days.contains(&d)))
+        .filter(|fa| day.is_none_or(|d| plays(fa, turns_of(fa).as_ref(), d)))
         .filter(|fa| fits.is_empty() || fa.valid_positions.iter().any(|p| fits.contains(&p.as_str())))
         .filter(|fa| ask.status.is_none_or(|s| (s == Status::Waivers) == on_waivers(fa)))
         .filter_map(|fa| Some((fa, gain(fa)?)))
@@ -136,24 +140,29 @@ pub(super) fn free_agents(read: &Read, pool: &[FreeAgent], ask: &FreeAgentsAsk) 
     };
     let first = weighed.first().and_then(|(_, g)| g.drop);
     let same = weighed.iter().all(|(_, g)| g.drop == first);
-    let rows = weighed.iter().map(|(fa, g)| Row {
-        player: market_player(desk.source.sport, fa),
-        opp: day.and_then(|d| opponent(desk.facts.schedules.get(&fa.team)?, days.get(d)?, desk.source.sport)),
-        day: day.map(|d| g.by_day.get(d).copied().unwrap_or(0.0)),
-        week: g.week,
-        worth: round1(fa.worth(day, counts_from).value),
-        season: fa.avg_points_season,
-        plays: fa.game_days.iter().copied().filter(|d| counts_from.is_none_or(|f| *d >= f)).collect(),
-        health: health(fa.injury_status.as_deref()),
-        waivers: on_waivers(fa),
-        drop: if same { None } else { named(g.drop) },
+    let rows = weighed.iter().map(|(fa, g)| {
+        let him = desk.coming(fa, None, from).player;
+        let turns = Turns::of(&him);
+        let reached = |d: &usize| counts_from.is_none_or(|f| *d >= f) && plays(fa, turns.as_ref(), *d);
+        Row {
+            player: market_player(desk.source.sport, fa),
+            opp: day.and_then(|d| opponent(desk.facts.schedules.get(&fa.team)?, days.get(d)?, desk.source.sport)),
+            day: day.map(|d| g.by_day.get(d).copied().unwrap_or(0.0)),
+            week: g.week,
+            worth: round1(fa.worth_to(&him, turns.as_ref(), day, counts_from).value),
+            season: fa.avg_points_season,
+            plays: fa.game_days.iter().copied().filter(reached).collect(),
+            health: health(fa.injury_status.as_deref()),
+            waivers: on_waivers(fa),
+            drop: if same { None } else { named(g.drop) },
+        }
     });
     Ok(FreeAgents {
         week: read.week(),
         day: day.and_then(|d| read.day(d)),
         adds_from: desk.adds_from.and_then(|d| read.day(d)),
         scheduled: from.is_some(),
-        open: day.and_then(|d| open_spots(&grid).get(d).copied()),
+        open: day.and_then(|d| open_spots(&grid).get(d).map(Vec::len)),
         room,
         drop: if same { named(first) } else { None },
         adds: adds(desk, None),

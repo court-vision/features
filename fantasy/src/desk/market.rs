@@ -9,6 +9,10 @@
 //! The two sides of a move are priced on different windows. The free agent is worth each of his games
 //! left at that night's own price; the player given up is worth the rest of the season, because a drop
 //! cannot be taken back.
+//!
+//! In a sport whose players take turns (baseball's pitchers) a free agent's team plays every day and he doesn't. There
+//! the day's worth that the desk goes by (`week::worth`) says how often he is expected to play on the days a pickup
+//! reaches ([`Turns`]), and what he is worth is a game he plays: for a starting pitcher, a start.
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
@@ -18,8 +22,12 @@ use serde::{Deserialize, Serialize};
 use sport::Sport;
 
 use crate::week::board::LineupState;
+use crate::week::facts::DayHeld;
 use crate::week::grid::{round1, CellState, DayTotal, Finish, Incoming, SeatGroup, Takes, WeekGrid};
-use crate::week::source::{is_out_status, slots_from_positions, DayGame, DayKind, SourcePlayer, WeekDay, WeekSource};
+use crate::week::source::{
+    avg_on, is_out_status, slots_from_positions, DayGame, DayKind, SourcePlayer, WeekDay, WeekSource,
+};
+use crate::week::worth::Holds;
 
 /// How many of the pool a list ranks, one grid for each free agent and candidate drop: every one the
 /// backend reads, since a free agent about to break out can be the last of them.
@@ -45,6 +53,9 @@ pub struct FreeAgent {
     /// His expected points on each of `game_days`, where the engine prices him.
     pub live_values: Option<Vec<f64>>,
     pub games_remaining: i64,
+    /// What each of `game_days` holds for him, where the asker knows it better than the sport's model does.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub holds: Vec<Vec<DayHeld>>,
 }
 
 impl FreeAgent {
@@ -54,7 +65,18 @@ impl FreeAgent {
         Some(self.game_days.iter().copied().zip(values.iter().copied()).collect())
     }
 
-    /// What he is worth a game: on `day` when one is asked for and he is priced there, else across the
+    /// What he is worth a game: a game he plays where players take turns (`Turns`), else one of his team's.
+    pub fn worth_to(
+        &self,
+        player: &SourcePlayer,
+        turns: Option<&Turns>,
+        day: Option<usize>,
+        from: Option<usize>,
+    ) -> Worth {
+        turns.and_then(|t| t.worth(player, day)).unwrap_or_else(|| self.worth(day, from))
+    }
+
+    /// What he is worth a game of his team's: on `day` when one is asked for and he is priced there, else across the
     /// games left that a pickup reaches (`from`: the first day it counts). His recent average when the
     /// engine has no price for him there.
     pub fn worth(&self, day: Option<usize>, from: Option<usize>) -> Worth {
@@ -94,7 +116,10 @@ impl FreeAgent {
             }
             let opp = game.map(|g| format!("{} {}", if g.home { "vs" } else { "@" }, g.opponent));
             let date = game.and_then(TeamGame::day).filter(|on| *on != d.date).map(str::to_string);
-            Some(DayGame::scheduled(opp, None, date, out))
+            let mut game = DayGame::scheduled(opp, None, date, out);
+            let held = self.game_days.iter().position(|day| *day == d.index).and_then(|i| self.holds.get(i));
+            game.hold(held.and_then(|held| Holds::said(held, &game, sport)));
+            Some(game)
         };
         SourcePlayer {
             id: self.player_id,
@@ -142,6 +167,54 @@ pub struct Worth {
     pub value: f64,
     /// From the engine's prices (expected points), not his recent average.
     pub live: bool,
+}
+
+/// How often a free agent is expected to play on the days a pickup reaches, in a sport whose players take turns.
+#[derive(Clone, Debug, Serialize, PartialEq, JsonSchema)]
+#[schemars(rename = "FreeAgentTurns")]
+pub struct Turns {
+    /// The games he is expected to play.
+    pub games: f64,
+    /// The starts he is expected to make as a pitcher: as many as his games for one who only starts.
+    pub starts: f64,
+    /// The chance that he plays, day by day: 0 on a day that isn't his.
+    pub days: Vec<f64>,
+}
+
+impl Turns {
+    /// His, as the desk has his week (`Desk::coming`). None in a sport with one kind of player, and for one its model
+    /// doesn't know. A day of his it can't tell of isn't one he rests: the grid plays him in his team's game there, and
+    /// so does this.
+    pub fn of(player: &SourcePlayer) -> Option<Turns> {
+        let known = player.games.iter().flatten().any(|g| g.holds.is_some());
+        let open = |g: &Option<DayGame>| g.as_ref().filter(|g| !g.out).map(|g| g.holds);
+        let chance = |g| open(g).map_or(0.0, |holds| holds.map_or(1.0, |h| h.games(None)));
+        let days: Vec<f64> = player.games.iter().map(chance).collect();
+        let start = |g| open(g).flatten().and_then(|h| h.start(None));
+        let starts = player.games.iter().filter_map(start).map(|part| part.chance).fold(0.0, |all, c| all + c);
+        known.then(|| Turns { games: days.iter().fold(0.0, |all, c| all + c), starts, days })
+    }
+
+    /// Whether a day is one of his.
+    pub fn plays(&self, day: usize) -> bool {
+        self.days.get(day).is_some_and(|chance| *chance > 0.0)
+    }
+
+    /// Whether a day's open spot is one he can play in, as the kind of player the spot is for.
+    pub fn fits(player: &SourcePlayer, day: usize, slot: i64, sport: Sport) -> bool {
+        let game = player.games.get(day).and_then(Option::as_ref);
+        let plays = |g: &DayGame| !g.rests_in(Some(sport.slots().player_kind(slot)));
+        player.eligible.contains(&slot) && game.is_some_and(plays)
+    }
+
+    /// What he is worth a game he plays: on `day` when it is one of his, else over all of them. None when he has none.
+    fn worth(&self, player: &SourcePlayer, day: Option<usize>) -> Option<Worth> {
+        let his = |d: &usize| self.plays(*d) && day.is_none_or(|day| day == *d || !self.plays(day));
+        let (points, games) = (0..self.days.len())
+            .filter(his)
+            .fold((0.0, 0.0), |(points, games), d| (points + avg_on(player, d), games + self.days[d]));
+        (games > 0.0).then(|| Worth { value: points / games, live: true })
+    }
 }
 
 /// What a move does to your projected week: with one player given up, or none into an open spot.
@@ -229,20 +302,20 @@ pub fn ranking_drops(drops: &[i64], room: i64, priced: bool, held: &BTreeSet<i64
     drops.iter().map(|&id| Some(id)).chain(open).collect()
 }
 
-/// The active spots each day that no counted game fills: where a pickup's game counts without benching
-/// anyone. None on a day already played.
-pub fn open_spots(grid: &WeekGrid) -> Vec<usize> {
+/// The active spots each day that no counted game fills, by the slot each is: where a pickup's game counts without
+/// benching anyone. None on a day already played.
+pub fn open_spots(grid: &WeekGrid) -> Vec<Vec<i64>> {
     let day = |d: &WeekDay| {
         if d.kind == DayKind::Past {
-            return 0;
+            return Vec::new();
         }
         let seats = grid.lineups.seats.get(d.index);
-        let open = |i: &usize| {
-            let seat = seats.and_then(|s| s.get(*i)).and_then(Option::as_ref);
+        let open = |i: usize| {
+            let seat = seats.and_then(|s| s.get(i)).and_then(Option::as_ref);
             seat.is_none_or(|s| !s.cell.counts || s.cell.state == CellState::None)
         };
         let active = grid.lineups.slots.iter().enumerate().filter(|(_, s)| s.group == SeatGroup::Active);
-        active.map(|(i, _)| i).filter(open).count()
+        active.filter(|(i, _)| open(*i)).map(|(_, s)| s.slot_id).collect()
     };
     grid.days.iter().map(day).collect()
 }
@@ -259,14 +332,23 @@ pub enum Strip {
     Busy,
 }
 
-/// His week, a day at a time. `first_day`: the first day he would count.
-pub fn strip(fa: &FreeAgent, days: &[WeekDay], open: &[usize], first_day: Option<usize>) -> Vec<Strip> {
+/// His week, a day at a time. `lands`: whether a day has an open spot for his game. `first_day`: the first day he would
+/// count.
+pub fn strip(
+    fa: &FreeAgent,
+    days: &[WeekDay],
+    turns: Option<&Turns>,
+    lands: impl Fn(usize) -> bool,
+    first_day: Option<usize>,
+) -> Vec<Strip> {
     let day = |d: &WeekDay| {
         if !fa.game_days.contains(&d.index) {
             Strip::None
         } else if d.kind == DayKind::Past || first_day.is_some_and(|f| d.index < f) {
             Strip::Past
-        } else if open.get(d.index).is_some_and(|&n| n > 0) {
+        } else if turns.is_some_and(|t| !t.plays(d.index)) {
+            Strip::None
+        } else if lands(d.index) {
             Strip::Open
         } else {
             Strip::Busy

@@ -71,7 +71,8 @@ impl Solver<'_> {
             for (i, &j) in play.ids.iter().enumerate() {
                 let player = &p.players[j as usize];
                 let can = play.hold[d * n + i] == 0.0;
-                gains.push(if can { (lineup.gain(player.units[d], player.slots) * p.weight) as f64 } else { NEVER });
+                let gain = || (lineup.gain(player.units[d], player.slots[d]) * p.weight) as f64;
+                gains.push(if can { gain() } else { NEVER });
             }
             for (_, j) in others(d) {
                 if play.place[j as usize] != NOBODY {

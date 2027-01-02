@@ -79,6 +79,11 @@ impl Holds {
         Holds::of(nights, start, game, sport)
     }
 
+    /// His day as each kind of player he is.
+    pub(crate) fn nights(&self) -> ByKind {
+        self.nights
+    }
+
     /// His day in a slot for a kind of player; with no kind, as on the bench, in the one he is worth the most in. None
     /// when it isn't his.
     pub fn night(&self, kind: Option<usize>) -> Option<Night> {

@@ -10,7 +10,7 @@ use sport::Source;
 use super::check_days;
 use super::choices::Choices;
 use super::market::{
-    drop_candidates, drop_price, open_spots, ranking_drops, strip, FreeAgent, Gain, Strip, Worth, RANKED,
+    drop_candidates, drop_price, open_spots, ranking_drops, strip, FreeAgent, Gain, Strip, Turns, Worth, RANKED,
 };
 use super::state::{anchor, Desk, DeskFacts};
 use crate::pickup_timing::one_day_target;
@@ -63,6 +63,10 @@ pub struct PoolAnswer {
     pub room: i64,
     /// Each day's active spots no game fills.
     pub open: Vec<usize>,
+    /// The same by the kind of player a spot is for, in a sport with more than one: baseball's hitters, then its
+    /// pitchers.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub open_by_kind: Vec<Vec<usize>>,
     /// The roster is priced over the rest of the season, so a row assumes the cheapest player to lose.
     pub priced: bool,
     /// Best first.
@@ -76,6 +80,9 @@ pub struct PoolAnswer {
 pub struct PoolRow {
     pub player: i64,
     pub worth: Worth,
+    /// How often he is expected to play, in a sport whose players take turns. `worth` is then a game he plays.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub turns: Option<Turns>,
     pub strip: Vec<Strip>,
     /// What he does to the week, and who leaves for him.
     pub best: Option<Gain>,
@@ -99,11 +106,20 @@ pub fn answer(req: &PoolRequest, model: Option<&dyn Source>) -> Result<PoolAnswe
     let gain = |fa: &FreeAgent, drop: Option<i64>, from: Option<usize>| {
         Gain::of(&base, &desk.finish_with(&[desk.coming(fa, drop, from)]), drop)
     };
-    let row = |fa: &FreeAgent, day: Option<usize>, from: Option<usize>, best: Option<Gain>| PoolRow {
-        player: fa.player_id,
-        worth: fa.worth(day, from),
-        strip: strip(fa, days, &open, from),
-        best,
+    let row = |fa: &FreeAgent, day: Option<usize>, from: Option<usize>, best: Option<Gain>| {
+        let him = desk.coming(fa, None, from).player;
+        let turns = Turns::of(&him);
+        let lands = |day: usize| {
+            let spots = open.get(day).map(Vec::as_slice).unwrap_or_default();
+            spots.iter().any(|slot| turns.is_none() || Turns::fits(&him, day, *slot, desk.source.sport))
+        };
+        PoolRow {
+            player: fa.player_id,
+            worth: fa.worth_to(&him, turns.as_ref(), day, from),
+            strip: strip(fa, days, turns.as_ref(), lands, from),
+            turns,
+            best,
+        }
     };
     let picks = Drops::of(&desk);
     let mut out = PoolAnswer { room: desk.room(), priced: picks.priced, ..PoolAnswer::default() };
@@ -116,6 +132,9 @@ pub fn answer(req: &PoolRequest, model: Option<&dyn Source>) -> Result<PoolAnswe
             let best = |fa: &FreeAgent| best_of(tried.iter().map(|&drop| gain(fa, drop, None)), out.day);
             let pool = req.pool.iter().take(RANKED);
             out.rows = pool.map(|fa| row(fa, out.day, desk.adds_from, best(fa))).collect();
+            // whoever has no game that day is no pickup for it
+            let plays = |r: &PoolRow| r.turns.as_ref().zip(out.day).is_none_or(|(turns, day)| turns.plays(day));
+            out.rows.retain(plays);
             sort_rows(&mut out.rows, out.day);
         }
         PoolAsk::Drops { player, day, from } => {
@@ -138,7 +157,12 @@ pub fn answer(req: &PoolRequest, model: Option<&dyn Source>) -> Result<PoolAnswe
             sort_rows(&mut out.rows, None);
         }
     }
-    out.open = open;
+    let table = desk.source.sport.slots();
+    if table.split() {
+        let of_kind = |day: &Vec<i64>, kind| day.iter().filter(|slot| table.player_kind(**slot) == kind).count();
+        out.open_by_kind = open.iter().map(|day| (0..table.kinds()).map(|kind| of_kind(day, kind)).collect()).collect();
+    }
+    out.open = open.iter().map(Vec::len).collect();
     Ok(out)
 }
 

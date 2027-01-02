@@ -19,8 +19,9 @@ use std::collections::{HashMap, HashSet};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use sport::Sport;
 
-use crate::lineup::{best_lineup_value, seat_list, slot_mask, DayPlayer, EPS};
+use crate::lineup::{best_lineup_value, is_active, seat_list, slot_mask, DayPlayer, EPS};
 use crate::stream_plan::{
     plan_streams_by, Plan, PlanError, PlanRequest, RestPlayer, Solvers, Streamer, MAX_SEATS, MAX_VALUE, TIME_LIMIT_S,
 };
@@ -211,7 +212,7 @@ pub fn check(req: &LineRequest) -> Result<(), PlanError> {
     if req.slot_counts.iter().map(|&(s, _)| s).collect::<HashSet<_>>().len() != req.slot_counts.len() {
         return err("a slot can be listed only once");
     }
-    let seats = req.slot_counts.iter().filter(|&&(s, n)| crate::lineup::is_active(s) && n > 0);
+    let seats = req.slot_counts.iter().filter(|&&(s, n)| is_active(s) && n > 0);
     if seats.fold(0i64, |total, &(_, n)| total.saturating_add(n)) > MAX_SEATS {
         return Err(PlanError(format!("a lineup can have at most {MAX_SEATS} seats")));
     }
@@ -272,6 +273,9 @@ fn holders(who: &[&LinePlayer], days: std::ops::Range<usize>) -> Vec<Streamer> {
             position: None,
             no_add: vec![],
             kept: vec![],
+            starts: vec![],
+            kinds: vec![],
+            by_day: vec![],
         })
         .collect()
 }
@@ -338,7 +342,12 @@ impl Matchup {
                 rest.iter()
                     .map(|&i| {
                         let p = &req.players[i];
-                        RestPlayer { player_id: p.player_id, value: p.values[d], eligible: p.eligible.clone() }
+                        RestPlayer {
+                            player_id: p.player_id,
+                            value: p.values[d],
+                            eligible: p.eligible.clone(),
+                            starts: 0.0,
+                        }
                     })
                     .collect()
             })
@@ -355,8 +364,10 @@ impl Matchup {
             holders: holders(&self.players(req, &self.order[..k]), self.days.clone()),
             candidates: pool,
             rest_by_day: self.rest_by_day(req, &self.rest_of(k)),
+            sport: Sport::Nba,
             slot_counts: req.slot_counts.clone(),
             adds,
+            starts_left: None,
             day_limits: None,
             rehold_after: req.rehold_after,
             position_room: None,
@@ -415,7 +426,8 @@ fn per_game(points: f64, games: f64) -> Option<f64> {
 pub fn start(req: &LineRequest, m: usize) -> Stage {
     let LineMatchup { start, end, adds } = req.matchups[m];
     let days = start..end;
-    let seats = seat_list(&req.slot_counts);
+    let scoring: Vec<(i64, i64)> = req.slot_counts.iter().copied().filter(|&(s, _)| is_active(s)).collect();
+    let seats = seat_list(&scoring);
     let worth = worth_to_lineup(req, days.clone(), &seats);
     let active: Vec<usize> = (0..req.players.len()).filter(|&i| !req.players[i].on_ir).collect();
     let who: Vec<&LinePlayer> = active.iter().map(|&i| &req.players[i]).collect();
@@ -456,6 +468,9 @@ pub fn start(req: &LineRequest, m: usize) -> Stage {
             position: None,
             no_add: vec![],
             kept: vec![],
+            starts: vec![],
+            kinds: vec![],
+            by_day: vec![],
         });
     }
     if mu.pool.is_empty() {

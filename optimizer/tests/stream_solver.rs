@@ -2,7 +2,8 @@
 //! HiGHS to be quick, random enough to meet the corners the recorded calls don't. Both must be proven
 //! best, level on points, adds and adds today, and break no rule.
 
-use optimizer::stream_plan::{plan_streams_by, Plan, PlanRequest, RestPlayer, Solvers, Streamer, UNIT};
+use optimizer::stream_plan::{plan_streams, plan_streams_by, Plan, PlanRequest, RestPlayer, Solvers, Streamer, UNIT};
+use sport::Sport;
 
 /// The same numbers on every run (xorshift).
 struct Random(u64);
@@ -41,6 +42,9 @@ fn made_up(r: &mut Random) -> PlanRequest {
             position: Some(position),
             no_add: if r.one_in(5) { some_days(r) } else { vec![] },
             kept: if holds && r.one_in(5) { some_days(r) } else { vec![] },
+            starts: vec![],
+            kinds: vec![],
+            by_day: vec![],
         }
     };
     let holders: Vec<Streamer> = (0..spots).map(|_| player(r, true)).collect();
@@ -50,6 +54,7 @@ fn made_up(r: &mut Random) -> PlanRequest {
         player_id: 1000 + id,
         value: if r.one_in(2) { 0.0 } else { (15 + r.below(30)) as f64 },
         eligible: SLOTS[r.below(5) as usize].to_vec(),
+        starts: 0.0,
     };
     let rest_by_day = (0..days).map(|_| (0..6).map(|id| rest(r, id)).collect()).collect();
     let day_limits = r.one_in(3).then(|| (0..days).map(|_| (!r.one_in(3)).then(|| r.below(3))).collect());
@@ -61,8 +66,10 @@ fn made_up(r: &mut Random) -> PlanRequest {
         holders,
         candidates,
         rest_by_day,
+        sport: Sport::Nba,
         slot_counts: vec![(0, 1), (1, 1), (2, 1), (4, 1), (5, 1), (6, 1), (11, 2), (12, 4)],
         adds: (!r.one_in(5)).then(|| r.below(8)),
+        starts_left: None,
         day_limits,
         rehold_after: 1 + r.below(5),
         position_room,
@@ -131,12 +138,10 @@ fn check(req: &PlanRequest, plan: &Plan) -> Result<(), String> {
     Ok(())
 }
 
-#[test]
-fn our_solver_is_level_with_highs_under_every_rule() {
-    let mut random = Random(20_261_224);
+fn level_with_highs(cases: usize, mut make: impl FnMut() -> PlanRequest) {
     let (mut planned, mut gave_up) = (0, 0);
-    for case in 0..400 {
-        let req = made_up(&mut random);
+    for case in 0..cases {
+        let req = make();
         let ours = plan_streams_by(&req, Solvers::Ours).unwrap();
         let highs = plan_streams_by(&req, Solvers::Highs).unwrap();
         assert!(highs.optimal, "case {case}: HiGHS didn't prove its plan");
@@ -151,6 +156,52 @@ fn our_solver_is_level_with_highs_under_every_rule() {
     }
     eprintln!("{planned} proven, {gave_up} given up");
     assert!(gave_up <= 4, "our solver gave up on {gave_up} small plans");
+}
+
+#[test]
+fn our_solver_is_level_with_highs_under_every_rule() {
+    let mut random = Random(20_261_224);
+    level_with_highs(400, || made_up(&mut random));
+}
+
+const UTIL: i64 = 12;
+const P: i64 = 13;
+
+/// The same in baseball: some hit, some pitch, and some are the one on a day and the other on the next.
+fn made_up_baseball(r: &mut Random) -> PlanRequest {
+    let mut req = made_up(r);
+    let days = req.rest_by_day.len();
+    let slots = |position: i64| [&[UTIL, P][..], &[UTIL, P], &[UTIL], &[UTIL], &[P]][position as usize].to_vec();
+    for p in req.holders.iter_mut().chain(&mut req.candidates) {
+        p.eligible = slots(p.position.unwrap());
+        p.kinds = (0..days).map(|_| (!r.one_in(4)).then(|| r.below(2))).collect();
+    }
+    req.rest_by_day.iter_mut().flatten().for_each(|p| p.eligible = slots(2 + r.below(3)));
+    PlanRequest { sport: Sport::Mlb, slot_counts: vec![(UTIL, 3), (P, 2)], ..req }
+}
+
+#[test]
+fn it_is_level_too_where_a_player_is_another_kind_on_another_day() {
+    let mut random = Random(20_270_102);
+    level_with_highs(200, || made_up_baseball(&mut random));
+}
+
+#[test]
+fn one_who_pitches_that_day_doesnt_take_a_hitters_slot() {
+    // A better pitcher has the only slot for one, and a poor hitter the only one for a hitter.
+    let rest = |player_id, value, slot| RestPlayer { player_id, value, eligible: vec![slot], starts: 0.0 };
+    let mut random = Random(1);
+    let mut spot = |kinds: Vec<Option<i64>>| {
+        let mut req = made_up_baseball(&mut random);
+        let him =
+            Streamer { player_id: 1, values: vec![20.0; 2], eligible: vec![UTIL, P], kinds, ..req.holders.remove(0) };
+        let rest = vec![rest(10, 30.0, P), rest(11, 5.0, UTIL)];
+        req = PlanRequest { holders: vec![him], candidates: vec![], rest_by_day: vec![rest; 2], ..req };
+        (req.slot_counts, req.position_room, req.day_limits) = (vec![(UTIL, 1), (P, 1)], None, None);
+        plan_streams(&req).unwrap().day_values
+    };
+    assert_eq!(spot(vec![Some(1), Some(0)]), [0.0, 15.0]);
+    assert_eq!(spot(vec![]), [15.0, 15.0]);
 }
 
 #[test]
