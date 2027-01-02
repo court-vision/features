@@ -5,7 +5,7 @@
 
 use serde_json::{json, Value};
 
-use super::paths::{fold, ArgKind, ADD_FLAG, CALLED, DESK_DIRS, MACROS, WRITE_FLAGS};
+use super::paths::{fold, ArgKind, ADD_FLAGS, CALLED, DESK_DIRS, MACROS, WRITE_FLAGS};
 use super::{cmds, files, pipe, plays, unix};
 
 /// Everything the docs take from the shell.
@@ -76,7 +76,7 @@ fn command(home: &str, name: &str, kind: ArgKind, usage: &str, about: &str) -> V
         _ => &[],
     };
     let flags = match writes {
-        true if kind == ArgKind::Add => [&WRITE_FLAGS[..], &[ADD_FLAG]].concat(),
+        true if kind == ArgKind::Add => [&WRITE_FLAGS[..], &ADD_FLAGS[..]].concat(),
         true => WRITE_FLAGS.to_vec(),
         false => flags.to_vec(),
     };

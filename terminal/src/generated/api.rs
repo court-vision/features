@@ -487,6 +487,20 @@ reads! { GamePlay {
     player_id, players, points, position, team, words
 } }
 
+/// The one move an ask comes down to, which the user may let Dime send itself when the ask runs.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AiAskMove {
+    /// The user lets Dime send it; until then it waits for them as a chip, unless `automatic`.
+    pub approved: bool,
+    /// Dime may send it unapproved as well: the automation it counts under is at AI on the team.
+    pub automatic: bool,
+    /// The day it is for (YYYY-MM-DD).
+    pub date: String,
+    /// The move in plain words, e.g. 'Add Kel'el Ware, drop Jalen Green, for Fri 1/1'.
+    pub summary: String,
+}
+reads! { AiAskMove { approved, automatic, date, summary } }
+
 /// One check-in: a turn Dime started itself, about one fantasy day.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct AiCheckinSummary {
@@ -632,6 +646,8 @@ pub struct AiAskBlock {
     pub due_at: String,
     /// Unique within its turn, e.g. 'a1'.
     pub id: String,
+    /// The move it comes down to, when the user named one.
+    pub r#move: Option<AiAskMove>,
     /// Why it closed without running: user (cancelled), late (missed), budget, not_allowed or off
     /// (skipped; off: Dime was switched off on the server at its time), start_failed.
     pub reason: Option<String>,
@@ -641,7 +657,8 @@ pub struct AiAskBlock {
     pub what: String,
 }
 reads! { AiAskBlock {
-    ask_id, checkin_id, conversation_id, due_at, id, reason, state, team_id, what
+    ask_id, checkin_id, conversation_id, due_at, id, r#move = "move", reason, state, team_id,
+    what
 } }
 
 /// A bar or line chart the server built from the agent's tool results; the model never types its
@@ -1706,6 +1723,11 @@ pub struct OpAdd {
     /// out, it reads as true.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bench: Option<bool>,
+    /// Claim him off waivers: a pickup for the day they end, whose plan says what a won claim
+    /// costs. False: not, and the answer says where he could be claimed. A `cv` too old to ask for
+    /// it leaves it out.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub claim: Option<bool>,
     /// Who leaves for him; null: an open spot.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub drop: Option<i64>,
@@ -1825,6 +1847,8 @@ pub struct KeptWritePlan {
     pub over: Option<features::WritePlanPlayer>,
     /// He joins the bench on his day, and nobody sits for him.
     pub benched: bool,
+    /// He is on waivers, and a scheduled pickup can claim him.
+    pub claim: Option<features::WritePlanClaim>,
     /// What it does to the week, as projected.
     pub gain: Option<f64>,
     /// Adds left this matchup before this one.
@@ -1835,7 +1859,7 @@ pub struct KeptWritePlan {
 }
 reads! { KeptWritePlan {
     kind, team, day, moves, days, carries, add, games, lands, drop, timing, leaves, scheduled,
-    choice, over, benched, gain, adds_left = "addsLeft", id
+    choice, over, benched, claim, gain, adds_left = "addsLeft", id
 } }
 
 /// A roster lock's plan, kept for its send.
@@ -2244,6 +2268,8 @@ reads! { TeamScheduleData { remaining_games, schedule, team, team_name, total_ga
 pub struct ScheduleGame {
     /// Whether this game is a back-to-back.
     pub back_to_back: bool,
+    /// The NBA Cup final, which is in no team's record.
+    pub cup_final: bool,
     /// Game date (YYYY-MM-DD).
     pub date: String,
     /// Whether this is a home game.
@@ -2260,7 +2286,8 @@ pub struct ScheduleGame {
     pub team_score: Option<i64>,
 }
 reads! { ScheduleGame {
-    back_to_back, date, home, opponent, opponent_def_rating, opponent_score, status, team_score
+    back_to_back, cup_final, date, home, opponent, opponent_def_rating, opponent_score, status,
+    team_score
 } }
 
 /// The contract has no name for this.
@@ -2383,6 +2410,10 @@ pub mod features {
         Out,
         #[serde(rename = "dnp")]
         Dnp,
+        /// His team plays and he isn't expected to: a starting pitcher between two turns. Said only of
+        /// a sport whose players take turns.
+        #[serde(rename = "rests")]
+        Rests,
         /// What this build doesn't know, or nothing.
         #[default]
         #[serde(other)]
@@ -2614,10 +2645,13 @@ pub mod features {
         pub headline: bool,
         /// A projection, not a result.
         pub projected: bool,
+        /// The sides with no number in it, which is sent as a 0: an ERA before the first out. Nobody
+        /// leads it. Left out where both have one.
+        pub without: Option<FlagPerSide>,
     }
     reads! { StatBar {
         key, label, you, opp, lower_is_better = "lowerIsBetter", is_rate = "isRate", leader,
-        headline, projected
+        headline, projected, without
     } }
 
     /// Who a macro names, or why it names nobody: `picks` with `about`, or `error` alone.
@@ -2963,4 +2997,15 @@ pub mod features {
         pub avg: Option<f64>,
     }
     reads! { WritePlanPlayer { who, team, ros, avg } }
+
+    /// The waiver claim a scheduled pickup can put in.
+    #[derive(Debug, Clone, Default, PartialEq)]
+    pub struct WritePlanClaim {
+        /// The day his waivers end, "Thu 12/24". ESPN runs the claims early that day.
+        pub until: String,
+        /// The pickup claims him. If not, it waits for him to clear, and a team that claims him gets
+        /// him first.
+        pub on: bool,
+    }
+    reads! { WritePlanClaim { until, on } }
 }

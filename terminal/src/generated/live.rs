@@ -97,12 +97,15 @@ pub struct LiveSheetLine {
     pub fg3a: i64,
     pub ftm: i64,
     pub fta: i64,
+    /// on the court when the box score was last read: never at a break, before the tip or once the
+    /// game is over.
+    pub on_court: Option<bool>,
     /// when the line was written, which every run does: UTC, written without an offset.
     pub last_updated: Option<String>,
 }
 reads! { LiveSheetLine {
     player_id, espn_id, player_name, game_id, game_date, game_status, period, game_clock, fpts,
-    pts, reb, ast, stl, blk, tov, min, fgm, fga, fg3m, fg3a, ftm, fta, last_updated
+    pts, reb, ast, stl, blk, tov, min, fgm, fga, fg3m, fg3a, ftm, fta, on_court, last_updated
 } }
 
 /// a player in the NBA's numbering (nba.players.id).
