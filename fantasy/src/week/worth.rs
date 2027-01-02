@@ -91,9 +91,14 @@ impl Holds {
         !in_it && self.night(kind).is_none()
     }
 
-    /// The kind of player he is worth the most as, on a day of his.
-    pub fn kind(&self) -> Option<usize> {
-        self.nights.best().map(|(kind, _)| kind)
+    /// What he may be lined up as, the kind he is worth the most as first. `saved`: he doesn't make the start he could
+    /// that day (`saved`). Empty when he rests or would cost his side points.
+    pub fn as_what(&self, saved: bool) -> Vec<(usize, Night)> {
+        let starts = self.start.filter(|(_, part)| saved && part.mostly()).map(|(kind, _)| kind);
+        let his = |(kind, night): &(usize, Night)| Some(*kind) != starts && night.expected() >= 0.0;
+        let mut kinds: Vec<(usize, Night)> = self.nights.kinds().filter(his).collect();
+        kinds.sort_by(|a, b| b.1.expected().total_cmp(&a.1.expected()));
+        kinds
     }
 
     /// The games he is expected to play there.
@@ -279,18 +284,13 @@ pub fn candidates(
         let plays = !costs_on(p, day);
         return plays.then(|| PlanCandidate { id: p.id, avg: avg_on(p, day), eligible }).into_iter().collect();
     };
-    let starts = holds.start.filter(|(_, part)| stands.saved && part.mostly()).map(|(kind, _)| kind);
-    let kinds = holds.nights.kinds().filter(|(kind, night)| Some(*kind) != starts && night.expected() >= 0.0);
     let table = sport.slots();
     let stays = if stands.starts { SWAP } else { 0.0 };
-    let mut out: Vec<PlanCandidate> = kinds
-        .map(|(kind, night)| {
-            let eligible = eligible.iter().copied().filter(|slot| table.player_kind(*slot) == kind).collect();
-            PlanCandidate { id: p.id, avg: night.expected() + stays, eligible }
-        })
-        .collect();
-    out.sort_by(|a, b| b.avg.total_cmp(&a.avg));
-    out
+    let as_one = |(kind, night): (usize, Night)| {
+        let eligible = eligible.iter().copied().filter(|slot| table.player_kind(*slot) == kind).collect();
+        PlanCandidate { id: p.id, avg: night.expected() + stays, eligible }
+    };
+    holds.as_what(stands.saved).into_iter().map(as_one).collect()
 }
 
 /// Of those who are two kinds of player on a day, how many are tried as either. Baseball has one or two in all.

@@ -1381,27 +1381,32 @@ fn build(input: &GridInput, part: Part) -> WeekGrid {
         .collect();
     let their_lineup = |day: usize, kept: &HashSet<(i64, usize)>| -> Vec<(&SourceOpponent, Option<usize>)> {
         let lined_up = || source.opponents.iter().filter(|o| o.active).map(|o| (o, their_kind(o)));
-        let plays = |o: &SourceOpponent, kind: Option<usize>| {
-            their_game(o, day).is_some_and(|g| !g.out && !g.rests_in(kind)) && !kept.contains(&(o.id, day))
-        };
         if kind(day) == DayKind::Today {
             return lined_up().collect();
         }
         if as_set {
+            let plays = |o, kind| their_game(o, day).is_some_and(|g| !g.out && !g.rests_in(kind));
             return lined_up().filter(|(o, kind)| plays(o, *kind)).collect();
         }
-        let worth = |o: &SourceOpponent| their_game(o, day).map_or(0.0, |g| o.worth_in(g, None));
-        let mut healthy: Vec<&SourceOpponent> = source.opponents.iter().filter(|o| plays(o, None)).collect();
-        healthy.sort_by(|a, b| worth(b).partial_cmp(&worth(a)).unwrap_or(Ordering::Equal));
-        let mut left = spots.clone();
-        let seat = |o: &'_ SourceOpponent| {
-            let kind = their_game(o, day).and_then(|g| g.holds?.kind()).or_else(|| their_kind(o));
-            let spot = left.get_mut(kind.unwrap_or(0))?;
-            *spot -= 1;
-            (*spot >= 0).then_some(kind)
+        // What each may be seated as, and what he adds as it: the most first.
+        type Could = Vec<(Option<usize>, f64)>;
+        let could = |o: &SourceOpponent| -> Could {
+            let Some(g) = their_game(o, day).filter(|g| !g.out) else { return Vec::new() };
+            let Some(holds) = g.holds else { return vec![(their_kind(o), o.avg)] };
+            let kinds = holds.as_what(kept.contains(&(o.id, day))).into_iter();
+            kinds.map(|(kind, night)| (Some(kind), night.expected())).collect()
         };
-        let seats: Vec<Option<Option<usize>>> = healthy.iter().copied().map(seat).collect();
-        healthy.into_iter().zip(seats).filter_map(|(o, seat)| Some((o, seat?))).collect()
+        let mut healthy: Vec<(&SourceOpponent, Could)> =
+            source.opponents.iter().map(|o| (o, could(o))).filter(|(_, could)| !could.is_empty()).collect();
+        healthy.sort_by(|(_, a), (_, b)| b[0].1.partial_cmp(&a[0].1).unwrap_or(Ordering::Equal));
+        let mut left = spots.clone();
+        let mut seat = |could: &Could| {
+            could.iter().map(|(kind, _)| *kind).find(|kind| {
+                let spot = left.get_mut(kind.unwrap_or(0)).filter(|spot| **spot > 0);
+                spot.map(|spot| *spot -= 1).is_some()
+            })
+        };
+        healthy.into_iter().filter_map(|(o, could)| Some((o, seat(&could)?))).collect()
     };
     let their_turns = |lined_up: bool, kept: &HashSet<(i64, usize)>| -> Vec<Turn> {
         let spots: Vec<i64> = slots.iter().map(|s| s.slot_id).collect();

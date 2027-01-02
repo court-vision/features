@@ -396,6 +396,22 @@ fn the_opponents_starts_are_made_in_pitchers_slots_alone() {
 }
 
 #[test]
+fn the_opponents_bats_on_the_day_his_start_is_kept() {
+    // One start in the week, and Saturday's is the better one: on Wednesday he bats.
+    let turns = Turns(HashMap::from([((BOTH, 2), (10.0, 0.9)), ((THEIR_ACE, 5), (18.0, 1.0))]));
+    let ahead = |most: f64| {
+        let req = joined(week(&AS_SET), "opponent_team", THEIR_BAT, BOTH, (BE, &[SS, P, BE]));
+        let mut req = limited(req, most, 0.0);
+        req["choices"] = json!({"mode": "best"});
+        let desk = drawn_with(&req, &turns);
+        [2, 5].map(|day| desk.grid.opp[day].projected.unwrap())
+    };
+    assert_eq!(ahead(1.0), [5.4, 18.0 + 5.4]);
+    // With starts to spare he makes it, and the other one bats.
+    assert_eq!(ahead(3.0), [9.0 + 2.0, 18.0 + 5.4]);
+}
+
+#[test]
 fn a_day_you_set_yourself_stands_as_you_left_it() {
     // One start is left after today's. Sunday's ace would be the best of them, but you have sat him.
     let req = |sunday: Value| {
