@@ -661,7 +661,9 @@ fn an_add_says_what_a_waiver_claim_costs_and_claims_only_with_its_flag() {
     t.run("add coby --dry");
     let all = t.all();
     assert!(
-        all.contains(waits) && all.contains("add --claim … claims him") && !all.contains(costs),
+        all.contains(waits)
+            && all.contains("add --claim … claims him for Thu 12/24")
+            && !all.contains(costs),
         "{all}"
     );
     t.run("clear").run("add coby --claim --dry");
@@ -2127,11 +2129,22 @@ fn the_free_agents_say_where_an_add_is_typed() {
     t.run("cd ../wed").run("fa");
     says(&mut t, "· add coby white drop tyrese maxey schedules it");
     // From a later day's folder an add would wait for that day: tonight's is made outside it.
-    t.host.answer("terminal", |_| Ok(free_agents_answer()));
+    t.host.answer("terminal", |_| {
+        let mut f = free_agents_answer();
+        f["rows"][0]["waivers"] = json!(false);
+        Ok(f)
+    });
     t.run("fa tue");
     says(
         &mut t,
         "· cd .., then add coby white drop tyrese maxey picks him up",
+    );
+    // On waivers he can only be claimed, which is for a day of its own.
+    t.host.answer("terminal", |_| Ok(free_agents_answer()));
+    t.run("fa tue");
+    says(
+        &mut t,
+        "· add coby white drop tyrese maxey --claim claims him",
     );
 }
 

@@ -439,8 +439,8 @@ async fn write(cx: &Cx, cmd: &str, words: &[String], spot: Option<&str>) {
                 "add {BENCH} … puts him on your bench instead"
             )));
         }
-        if p.claim.as_ref().is_some_and(|c| !c.on) {
-            doc.push(note(format!("add {CLAIM} … claims him")));
+        if let Some(c) = p.claim.as_ref().filter(|c| !c.on) {
+            doc.push(note(format!("add {CLAIM} … claims him for {}", c.until)));
         }
     }
     cx.land(doc);
@@ -451,7 +451,8 @@ async fn write(cx: &Cx, cmd: &str, words: &[String], spot: Option<&str>) {
 /// asking and `--dry` sends nothing; a line run on its own, with nobody to ask, sends nothing. A
 /// plan not sent is let go of. False when the answer was ⌃C.
 async fn confirm(cx: &Cx, team: &ShellTeam, plan: &Plan, flags: &Flags) -> bool {
-    // A pickup called off and the roster lock are between you and Court Vision: ESPN has neither.
+    // A pickup called off and the roster lock are between you and Court Vision: ESPN has neither, but for a
+    // waiver claim that is in, and the send says that it is taken back.
     let (ask, done) = match plan.kind() {
         "cancel" => ("  Call it off? ", "✓ done"),
         "protect" => ("  Protect him? ", "✓ done"),
