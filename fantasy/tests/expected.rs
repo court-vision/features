@@ -8,8 +8,10 @@ use chrono::NaiveDate;
 use engine::model::{Line, LINE_KEYS};
 use fantasy::categories::Record;
 use fantasy::desk::view::{view, DeskRequest, DeskView};
-use fantasy::price::{NightLine, Pricer, Scoring, Source};
+use fantasy::price::{ByKind, Night, NightLine, Pricer, Projected, Scoring, Source};
+use fantasy::week::grid::GridCell;
 use fantasy::week::source::{DayGame, StatLine};
+use fantasy::week::{self, WeekRequest};
 use serde_json::{json, Value};
 
 const WEMBY: i64 = 1;
@@ -40,14 +42,25 @@ impl Source for Engine {
     fn stats(&self) -> Vec<&'static str> {
         basketball::stats()
     }
-    fn pricer(&self, _scoring: &Scoring) -> Box<dyn Pricer + '_> {
-        unreachable!("the desk's values come with the facts")
+    fn pricer(&self, scoring: &Scoring) -> Box<dyn Pricer + '_> {
+        Box::new(Paid(self, scoring.clone()))
     }
     fn line_on(&self, player_id: i64, _day: NaiveDate, _kind: usize) -> Option<NightLine> {
         let (line, chance) = self.0.get(&player_id)?;
         let mut line = stat_line(line);
         line.insert(MINUTES, 30.0);
         Some(NightLine { line, chance: *chance })
+    }
+}
+
+struct Paid<'a>(&'a Engine, Scoring);
+
+impl Pricer for Paid<'_> {
+    fn player(&self, id: i64) -> Option<Projected<'_>> {
+        let (line, chance) = self.0 .0.get(&id)?;
+        let value = stat_line(line).iter().map(|(stat, x)| self.1.weight(stat, None) * x).sum();
+        let night = ByKind::only(Night { value, chance: *chance });
+        Some(Projected { team: None, on: Box::new(move |_| night), per_game: value })
     }
 }
 
@@ -151,6 +164,10 @@ fn game(desk: &DeskView, id: i64, day: usize) -> &DayGame {
     desk.source.mine.iter().find(|p| p.id == id).unwrap().games[day].as_ref().unwrap()
 }
 
+fn cell(desk: &DeskView, id: i64, day: usize) -> &GridCell {
+    &desk.grid.rows.iter().find(|r| r.player_id == Some(id)).unwrap().cells[day]
+}
+
 /// Points, rebounds, field goals made and tried, minutes.
 fn five(line: &StatLine) -> [f64; 5] {
     [line.pts, line.reb, line.fgm, line.fga, line.min.unwrap()]
@@ -162,10 +179,11 @@ fn ends(desk: &DeskView) -> BTreeMap<&str, (f64, f64)> {
 }
 
 #[test]
-fn a_game_to_come_has_his_line_times_the_chance_he_plays() {
+fn a_game_to_come_has_his_line_if_he_plays_and_the_chance_he_does() {
     let desk = drawn(&request(), Some(&engine()));
     assert_eq!(five(game(&desk, WEMBY, 3).expected.as_ref().unwrap()), [24.0, 10.0, 9.0, 18.0, 30.0]);
-    assert_eq!(five(game(&desk, GUARD, 3).expected.as_ref().unwrap()), [10.0, 2.0, 3.0, 7.5, 15.0]);
+    assert_eq!(five(game(&desk, GUARD, 3).expected.as_ref().unwrap()), [20.0, 4.0, 6.0, 15.0, 30.0]);
+    assert_eq!((game(&desk, WEMBY, 3).chance, game(&desk, GUARD, 3).chance), (Some(1.0), Some(0.5)));
     // Of what a box score has no column for, only what the league scores.
     let more = &game(&desk, WEMBY, 3).expected.as_ref().unwrap().stats;
     assert_eq!(more.iter().map(|(k, x)| (k.as_str(), *x)).collect::<Vec<_>>(), [("fg3a", 5.0)]);
@@ -175,7 +193,7 @@ fn a_game_to_come_has_his_line_times_the_chance_he_plays() {
     hurt["week"]["week"]["days"][3]["your_team"]["roster"][0]["injury_status"] = json!("OUT");
     let hurt = drawn(&hurt, Some(&engine()));
     let (thursday, saturday) = (game(&hurt, WEMBY, 3), game(&hurt, WEMBY, 5));
-    assert!(thursday.out && thursday.expected.is_none());
+    assert!(thursday.out && thursday.expected.is_none() && thursday.chance.is_none());
     assert!(!saturday.out && saturday.expected.is_some());
 }
 
@@ -215,7 +233,9 @@ fn a_staged_move_moves_the_finish() {
     req["choices"] = json!({"staged": {"3": {"1": BE, "2": G}}});
     req["look"] = json!({"matchup": true});
     let desk = drawn(&req, Some(&engine()));
+    // Each game at the guard's 50%, on the day and in the week, though his own row shows all of it.
     assert_eq!(ends(&desk)["pts"], (310.0, 346.0));
+    assert_eq!(five(cell(&desk, GUARD, 3).expected.as_ref().unwrap()), [20.0, 4.0, 6.0, 15.0, 30.0]);
     // The week as ESPN holds it stays where it was, and a day ahead has bars of what is expected.
     let matchup = desk.matchup.unwrap();
     assert_eq!(matchup.finish.unwrap().record.wins, 3);
@@ -395,9 +415,127 @@ fn nothing_is_said_without_the_model_or_in_a_points_league() {
         desk
     };
     let off = bare(drawn(&request(), None));
+    assert!(!serde_json::to_string(&off).unwrap().contains("ifPlays"));
     assert!(off.grid.you[3].line.is_none() && off.grid.you[0].line.is_some());
     let mut points = request();
     points["week"]["matchup"]["scoring_format"] = json!("points");
     let points = bare(drawn(&points, Some(&engine())));
     assert!(points.grid.you.iter().all(|d| d.line.is_none() && d.led.is_none()));
+}
+
+/// The same week in a league that pays a point for a point and for a rebound, where each board has a player's price
+/// for its day: Wembanyama 34, and the guard his 24 at 50%.
+fn in_points() -> Value {
+    let mut req = request();
+    req["week"]["matchup"]["scoring_format"] = json!("points");
+    req["desk"] = json!({"weights": {"pts": 1.0, "reb": 1.0}});
+    for board in req["week"]["boards"].as_array_mut().unwrap() {
+        board["players"][0]["live_night"] = json!(34.0);
+        board["players"][1]["live_night"] = json!(12.0);
+    }
+    req
+}
+
+#[test]
+fn a_points_league_has_his_points_if_he_plays_beside_what_the_lineup_counts() {
+    let desk = drawn(&in_points(), Some(&engine()));
+    let of = |c: &GridCell| (c.value, c.chance, c.if_plays);
+    assert_eq!(of(cell(&desk, WEMBY, 3)), (Some(34.0), Some(1.0), Some(34.0)));
+    assert_eq!(of(cell(&desk, GUARD, 3)), (Some(12.0), Some(0.5), Some(24.0)));
+    // A game that is over says neither, and nobody's price of it changed what the lineup is worth.
+    assert_eq!(of(cell(&desk, WEMBY, 0)), (Some(40.0), None, None));
+    let plain = drawn(&in_points(), None);
+    assert_eq!(desk.grid.projected.you, plain.grid.projected.you);
+    assert_eq!((desk.gains, &desk.moves), (plain.gains, &plain.moves));
+    // Without the league's weights nobody can say it.
+    let mut unpaid = in_points();
+    unpaid["desk"] = json!({});
+    assert_eq!(of(cell(&drawn(&unpaid, Some(&engine())), GUARD, 3)), (Some(12.0), None, None));
+}
+
+#[test]
+fn a_previewed_player_has_his_odds_in_the_week_asked_by_itself() {
+    let facts = in_points()["week"].clone();
+    let joins = |nba_id: i64| {
+        let game = json!({"opp": "vs LAL", "status": "scheduled", "remaining": 1.0, "out": false});
+        let games: Vec<Value> = (0..7).map(|day| if day == 5 { game.clone() } else { Value::Null }).collect();
+        json!({"id": 9, "nbaId": nba_id, "name": "Free Agent", "team": "LAL", "eligible": [G, UT], "avg": 20.0,
+               "games": games})
+    };
+    let of = |nba_id: i64| {
+        let ask = json!({"incoming": [{"player": joins(nba_id), "replaces": GUARD, "from": 4}]});
+        let req = json!({"facts": facts, "ask": ask, "weights": {"pts": 1.0, "reb": 1.0}});
+        let req: WeekRequest = serde_json::from_value(req).expect("a request");
+        let grid = week::answer(&req, Some(&engine())).expect("a week").grid;
+        let cell = &grid.rows.iter().find(|r| r.player_id == Some(9)).expect("his row").cells[5];
+        (cell.chance, cell.if_plays)
+    };
+    assert_eq!(of(nba(GUARD)), (Some(0.5), Some(24.0)));
+    assert_eq!(of(999), (None, None));
+}
+
+#[test]
+fn a_line_sent_back_counts_at_the_chance_beside_it() {
+    let desk = drawn(&request(), Some(&engine()));
+    let sent = serde_json::to_value(game(&desk, GUARD, 3)).unwrap();
+    let back: DayGame = serde_json::from_value(sent).expect("the same game");
+    assert_eq!(back.likely(None).map(|(line, chance)| (line.pts, chance)), Some((20.0, 0.5)));
+}
+
+#[test]
+fn the_opponents_games_count_at_the_chance_they_are_played() {
+    let mut req = in_points();
+    req["look"] = json!({"matchup": true});
+    let wing = |chance: f64| {
+        let mut engine = engine();
+        engine.0.get_mut(&nba(WING)).unwrap().1 = chance;
+        drawn(&req, Some(&engine))
+    };
+    // His 24 on Thursday and on Saturday, not the 60 a game his season says.
+    let sure = wing(1.0);
+    assert_eq!(sure.grid.opp[3].projected, Some(24.0));
+    let doubtful = wing(0.25);
+    assert_eq!(doubtful.grid.opp[3].projected, Some(6.0));
+    assert_eq!(sure.grid.projected.opp - doubtful.grid.projected.opp, 36.0);
+    let days = &doubtful.matchup.as_ref().unwrap().days;
+    let his = days[3].rows.iter().find_map(|r| r.opp.as_ref()).unwrap();
+    let game = his.game.as_ref().unwrap();
+    assert_eq!((his.fpts, game.chance, game.if_plays), (Some(6.0), Some(0.25), Some(24.0)));
+    // One the model doesn't know keeps his season's price.
+    let mut stranger = engine();
+    stranger.0.remove(&nba(WING));
+    assert_eq!(drawn(&req, Some(&stranger)).grid.opp[3].projected, Some(60.0));
+}
+
+#[test]
+fn a_game_he_is_in_is_one_he_plays() {
+    let live = |min: f64, verdict: Option<&str>| {
+        let mut req = in_points();
+        req["choices"] = json!({"staged": {"2": {"1": BE, "2": G}}});
+        for side in ["your_team", "opponent_team"] {
+            let roster = req["week"]["matchup"][side]["roster"].as_array_mut().unwrap();
+            for p in roster.iter_mut().filter(|p| p["player_id"] != json!(WEMBY)) {
+                p["live"] = json!({"live_fpts": 10.0, "live_pts": 10.0, "live_min": min, "game_status": 2, "period": 3,
+                                   "game_clock": "0:00"});
+            }
+        }
+        req["week"]["matchup"]["game_date"] = json!("2026-12-16");
+        req["week"]["live"] = req["week"]["matchup"].clone();
+        for day in ["your_team", "opponent_team"] {
+            for e in req["week"]["week"]["days"][TODAY][day]["roster"].as_array_mut().unwrap() {
+                e["had_game"] = json!(true);
+            }
+        }
+        if let Some(verdict) = verdict {
+            req["week"]["verdicts"] =
+                json!([{"nba_player_id": nba(GUARD), "game_date": "2026-12-16", "verdict": verdict}]);
+        }
+        let desk = drawn(&req, Some(&engine()));
+        (desk.grid.you[TODAY].projected, desk.grid.opp[TODAY].projected)
+    };
+    // A quarter left: the 10 he has with a quarter of his 24, where he was 50% to play before it began.
+    assert_eq!(live(20.0, None), (Some(16.0), Some(16.0)));
+    // Who hasn't been in it may never be, and who left it hurt won't be back.
+    assert_eq!(live(0.0, None).0, Some(13.0));
+    assert_eq!(live(20.0, Some("out")).0, Some(13.0));
 }

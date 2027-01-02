@@ -9,6 +9,7 @@
 use chrono_tz::Tz;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use sport::Source;
 
 use super::free_agents::{self, FreeAgents, FreeAgentsAsk};
 use super::games::{self, NbaGame, Night};
@@ -86,7 +87,8 @@ pub enum ReadAnswer {
     Pickups(Box<Pickups>),
 }
 
-pub fn answer(req: &ReadRequest) -> Result<ReadAnswer, Refused> {
+/// `model`: the sport's model as it stands, for what the opponent's games to come are worth, as the desk has them.
+pub fn answer(req: &ReadRequest, model: Option<&dyn Source>) -> Result<ReadAnswer, Refused> {
     let tz = req.tz.as_deref().and_then(|t| t.parse().ok()).unwrap_or(chrono_tz::America::New_York);
     let day = match &req.ask {
         ReadAsk::Matchup { day } => *day,
@@ -94,7 +96,7 @@ pub fn answer(req: &ReadRequest) -> Result<ReadAnswer, Refused> {
         _ => None,
     };
     check_days(&req.week, day)?;
-    let desk = Desk::new(&req.week, &req.desk, Choices::default());
+    let desk = Desk::modeled(&req.week, &req.desk, Choices::default(), model);
     let read = Read { desk: &desk, tz };
     Ok(match &req.ask {
         ReadAsk::Matchup { day } => ReadAnswer::Matchup(Box::new(matchup::matchup(&read, *day))),

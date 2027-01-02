@@ -7,6 +7,7 @@ use chrono::NaiveDate;
 use fantasy::desk::pool::{answer, PoolRequest};
 use fantasy::desk::view::{view, DeskRequest, DeskView};
 use fantasy::price::{ByKind, Night, NightLine, Pricer, Projected, Scoring, Source};
+use fantasy::terminal::read::{self, ReadRequest};
 use fantasy::week::grid::{CellState, CellTag, GridCell};
 use fantasy::week::source::PerSide;
 use serde_json::{json, Value};
@@ -426,6 +427,24 @@ fn a_day_you_set_yourself_stands_as_you_left_it() {
     let sat = json!({ACE.to_string(): BE, CLOSER.to_string(): P, SECOND.to_string(): P});
     let days = pitching(&drawn(&req(sat)));
     assert!(!days[5].contains(&ACE) && !days[2].contains(&SECOND) && days[4].contains(&THIRD), "{days:?}");
+}
+
+#[test]
+fn the_terminals_roster_has_the_opponents_two_way_player_as_his_slot_does() {
+    let turns = Turns(HashMap::from([((BOTH, 2), (20.0, 0.9))]));
+    let on_wednesday = |(slot, name): (i64, &str)| {
+        let mut req = joined(week(&AS_SET), "opponent_team", THEIR_BAT, BOTH, (slot, &[SS, P, BE]));
+        let roster = req["week"]["live"]["opponent_team"]["roster"].as_array_mut().unwrap();
+        roster.last_mut().unwrap()["lineup_slot"] = json!(name);
+        req["ask"] = json!({"what": "roster", "them": true});
+        let req: ReadRequest = serde_json::from_value(req).expect("a request");
+        let said = serde_json::to_value(read::answer(&req, Some(&turns)).expect("an answer")).unwrap();
+        let rows = said["rows"].as_array().unwrap();
+        rows.iter().find(|r| r["player"]["espnId"] == BOTH).expect("his row")["days"][2]["points"].clone()
+    };
+    // His bat in a hitter's slot, and on the bench what he is worth the most as.
+    let points = [(SS, "SS"), (P, "P"), (BE, "BE")].map(on_wednesday);
+    assert_eq!(points, [json!(5.4), json!(18.0), json!(18.0)]);
 }
 
 /// A week with one more of yours, who bats and pitches, on the bench. He may start on Thursday.

@@ -1242,6 +1242,14 @@ ask; a press goes beside them as an `act`, and the answer carries the choices it
 | `POST /v1/desk` | `{week: <the facts of /v1/week>, desk: {now, finished, sample, free_agents, schedules, lanes, pickups, protected, adds, moves, history}, choices: {staged, held, drops, add, mode, view_day}, act: {do: move \| unmove \| clear \| row \| unrow \| rows \| autoslot \| drop \| undrop \| add \| sent \| reset, …} \| null, look: {add, lane, matchup, stats}}` | `choices`, `changed`, `source`, `grid`, `previewed`, `gains`, `moves` (day, player, places), `roster`, `tray`, `blocked`, `rows`, `lanes`, `adds`, `race`, `matchup`, `stats`, `addsFrom`, `firstTip` |
 | `POST /v1/desk/pool` | `{week, desk, choices, pool: [free agents], ask: {ask: week \| day \| drops \| replace, …}}` | `day`, `room`, `open`, `priced`, `rows` (best first: `worth`, `strip`, `best`), `drops` |
 
+**Two numbers for a game to come** (`week/worth.rs`). A league that sends what it pays (`weights`, or its `categories`) has
+the sport's model asked of every game left on both sides, and each says the chance that he plays it (`chance`) beside his
+points if he does (`ifPlays`, on a cell and on a matchup's `game`; in a category league `expected` is his line if he plays).
+That is what a player's own row is for. What adds up or compares goes by the two together, as before: `value`, `fpts`, a
+day's and the week's totals, every gain, autoslot. Your players count at their boards' prices, and the opponent's, who are on
+no board of ours, at the model's own, so both sides count chances alike. Once he is in a game, he plays it: what is left of it
+counts whole. Without the model there are only the boards' prices.
+
 In baseball the desk knows **who pitches** (`week/worth.rs`). A league there sends what it pays (`weights`, or its
 `categories`), and each player has what his model says of each day, where basketball's boards say one number a game:
 
@@ -1258,7 +1266,7 @@ In baseball the desk knows **who pitches** (`week/worth.rs`). A league there sen
 Over a real week of 2026 (14 teams of a public league, July 1 to 5), those it called 50 to 80% likely to start did 65% of
 the time, those at 20 to 50% did 29%, and 2 of the 289 it had resting did.
 
-Nothing here reads a clock, and only who pitches is read from the engine's state. An ask that names a day the week doesn't
+Nothing here reads a clock, and only what the days hold is read from the engine's state. An ask that names a day the week doesn't
 have answers 422 `WEEK_BAD_ASK`. **Parity** (`fantasy/tests/desk_parity.rs`): random weeks with random
 choices, presses and searches, each answered by the browser's own functions (`fixtures/gen_desk.ts`).
 

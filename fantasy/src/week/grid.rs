@@ -138,11 +138,16 @@ pub struct GridCell {
     pub state: CellState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub line: Option<StatLine>,
-    /// A category league, a game to come: what he is expected to record in it.
+    /// A category league, a game to come: what he is expected to record in it if he plays.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected: Option<StatLine>,
-    /// Points (final / live) or the projection (upcoming).
+    /// Points (final / live) or the projection (upcoming) at his chance to play, as the totals count it.
     pub value: Option<f64>,
+    /// A game to come: the chance that he plays it, and his points if he does (`DayGame::odds_in`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chance: Option<f64>,
+    #[serde(default, rename = "ifPlays", skip_serializing_if = "Option::is_none")]
+    pub if_plays: Option<f64>,
     pub opp: Option<String>,
     /// Tip time ("19:30" ET) or the game clock.
     pub note: Option<String>,
@@ -168,6 +173,8 @@ impl GridCell {
             line: None,
             expected: None,
             value: None,
+            chance: None,
+            if_plays: None,
             opp: None,
             note: None,
             on_court: false,
@@ -643,8 +650,8 @@ fn lines_of<'a>(games: impl Iterator<Item = InSlot<'a>>, sport: Sport) -> Option
         }
         begun |= g.status != GameStatus::Scheduled || g.line.is_some();
         to_play |= g.status != GameStatus::Final;
-        if let Some(expected) = g.expected_in(kind) {
-            left.add(expected, g.remaining * share);
+        if let Some((expected, chance)) = g.likely(kind) {
+            left.add(expected, g.remaining * share * chance);
         }
         known |= g.expected.is_some() || g.expected_by.is_some();
     }
@@ -1063,9 +1070,13 @@ fn build(input: &GridInput, part: Part) -> WeekGrid {
             if part == Part::Totals {
                 return seen;
             }
+            let odds = (state == CellState::Upcoming).then(|| g.odds_in(kind_on(p.id, d.index)));
+            let (chance, if_plays) = odds.unwrap_or_default();
             GridCell {
                 line: g.line.clone(),
                 expected: g.expected_in(kind_on(p.id, d.index)).filter(|_| state == CellState::Upcoming).cloned(),
+                chance,
+                if_plays,
                 opp: g.opp.clone(),
                 note: g.time.clone(),
                 date: Some(g.date.as_ref().unwrap_or(&d.date).clone()),
@@ -1392,7 +1403,7 @@ fn build(input: &GridInput, part: Part) -> WeekGrid {
         type Could = Vec<(Option<usize>, f64)>;
         let could = |o: &SourceOpponent| -> Could {
             let Some(g) = their_game(o, day).filter(|g| !g.out) else { return Vec::new() };
-            let Some(holds) = g.holds else { return vec![(their_kind(o), o.avg)] };
+            let Some(holds) = g.holds else { return vec![(their_kind(o), o.worth_in(g, their_kind(o)))] };
             let kinds = holds.as_what(kept.contains(&(o.id, day))).into_iter();
             kinds.map(|(kind, night)| (Some(kind), night.expected())).collect()
         };

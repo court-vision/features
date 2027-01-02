@@ -1,18 +1,20 @@
-//! What each day of the week holds for a player in the slots of each kind, where a sport's players don't all play
-//! whenever their team does.
+//! What each day of the week holds for a player, by his sport's model, which is asked of every game to come of both
+//! sides.
 //!
-//! A basketball player has a game whenever his team has, and his board says what it is worth. A baseball team plays
-//! every day and a starting pitcher pitches one in five, one who hits too is worth something else in a hitter's slot,
-//! and the opponent's players are on no board of ours. So there the sport's model is asked of every game to come, for
-//! both sides, and each carries its answer (`Holds`): what he adds in a slot of each kind, and how likely it is that
-//! he starts it.
+//! A basketball player has a game whenever his team has, and his board says what it is worth to a lineup: his points if
+//! he plays at the chance that he does. His row shows the two apart, which only the model can say, and the opponent's
+//! players are on no board of ours, so what a game of theirs is worth is the model's own word (`DayGame::priced`). None
+//! of it changes what your lineups are planned by.
+//!
+//! Where a sport's players don't all play whenever their team does, the model is what the days go by. A baseball team
+//! plays every day and a starting pitcher pitches one in five, and one who hits too is worth something else in a
+//! hitter's slot. So there each game carries what he adds in a slot of each kind, and how likely it is that he starts
+//! it (`Holds`).
 //!
 //! - A day he is hardly likely to pitch on isn't his (`HIS`): he rests, and adds nothing to it.
 //! - A league's limit on starts is laid over a side's week (`counted`): each start in its lineups has the chance that
 //!   it still counts when its day comes, and a lineup planned for it leaves out the ones that are better kept for
 //!   others (`saved`).
-//!
-//! In a sport with one kind of player nothing here is laid over anything.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -85,6 +87,11 @@ impl Holds {
         kind.map_or_else(|| self.nights.night(), |kind| self.nights.in_kind(kind))
     }
 
+    /// The kind of slot he is worth the most in; None when the day isn't his.
+    pub fn best(&self) -> Option<usize> {
+        self.nights.best().map(|(kind, _)| kind)
+    }
+
     /// Whether he isn't expected to play there, and hasn't.
     pub fn rests(&self, kind: Option<usize>) -> bool {
         let in_it = kind.map_or_else(|| self.seen.contains(&true), |kind| self.seen[kind]);
@@ -120,15 +127,14 @@ pub struct DayWorth<'a> {
 }
 
 impl<'a> DayWorth<'a> {
-    /// None in a sport with one kind of player, or for a league whose scoring isn't said.
+    /// None for a league whose scoring isn't said.
     pub fn of(
         source: &WeekSource,
         scoring: impl FnOnce() -> Option<Scoring>,
         model: &'a dyn Source,
     ) -> Option<DayWorth<'a>> {
-        let scoring = source.sport.slots().split().then(scoring)??;
-        let days = source.days.iter().map(|d| d.on()).collect();
-        Some(DayWorth { prices: Prices::under(model, &scoring), sport: source.sport, days })
+        let prices = Prices::under(model, &scoring()?);
+        Some(DayWorth { prices, sport: source.sport, days: source.days.iter().map(|d| d.on()).collect() })
     }
 
     /// What the days still to play hold for a player, a game a day. One the model doesn't know, and one the asker has
@@ -137,6 +143,11 @@ impl<'a> DayWorth<'a> {
         let Some((id, his)) = id.zip(self.prices.player(id)) else { return };
         for (game, day) in games.iter_mut().zip(&self.days) {
             let (Some(game), Some(day)) = (game, *day) else { continue };
+            if !self.sport.slots().split() {
+                let asked = game.status != GameStatus::Final && day >= self.prices.source.known_from();
+                game.priced(asked.then(|| (his.on)(day).night()).flatten());
+                continue;
+            }
             if game.holds.is_some() || !self.prices.source.knows(id, day) {
                 continue;
             }

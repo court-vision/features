@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use chrono::NaiveDate;
 use schemars::{json_schema, JsonSchema, Schema, SchemaGenerator};
 use serde::{Deserialize, Serialize};
-use sport::{Sport, KINDS};
+use sport::{Night, Sport, KINDS};
 
 use super::board::{LineupPlayer, LineupState};
 use super::facts::{
@@ -217,18 +217,28 @@ pub struct DayGame {
     pub out: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub line: Option<StatLine>,
-    /// A category league, a game that isn't over: what he is expected to record in all of it (`week::expected`).
+    /// A category league, a game that isn't over: what he is expected to record in all of it if he plays
+    /// (`week::expected`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected: Option<StatLine>,
     /// The same by the kind of player a slot is for (`Slots::player_kind`), once the sport's model was asked and has
     /// that day of his: nothing for a kind is a slot he adds nothing in. Baseball has hitters who pitch, one day in
     /// five. A lineup puts the one for his slot in `expected` (`expected_in`).
     #[serde(skip)]
-    pub expected_by: Option<[Option<StatLine>; KINDS]>,
+    pub expected_by: Option<[Option<Likely>; KINDS]>,
     /// What it holds for him by the kind of slot he is in, in a sport where that isn't the same for every game
     /// (`week::worth`). None: his board's price stands for it.
     #[serde(skip)]
     pub holds: Option<Holds>,
+    /// The sport's model's word on it in every other sport (`week::worth`). None: it wasn't asked, or doesn't know him.
+    #[serde(skip)]
+    pub night: Option<Night>,
+    /// A game to come: the chance that he plays it, and his points if he does. What a total counts him for is the two
+    /// together. Left out when nobody asked the sport's model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chance: Option<f64>,
+    #[serde(default, rename = "ifPlays", skip_serializing_if = "Option::is_none")]
+    pub if_plays: Option<f64>,
     /// The chance that he starts it, for a pitcher in line to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub starts: Option<f64>,
@@ -239,11 +249,49 @@ pub struct DayGame {
     pub ruling: Option<Ruling>,
 }
 
+/// What he is expected to record in a game if he plays it, and the chance that he does.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Likely {
+    pub line: StatLine,
+    pub chance: f64,
+}
+
 impl DayGame {
     /// Takes what it holds for him, as one on the bench.
     pub fn hold(&mut self, holds: Option<Holds>) {
         self.holds = holds;
         (self.starts, self.rests) = (self.starts_in(None), self.rests_in(None));
+        self.say_odds(None);
+    }
+
+    /// Takes the sport's model's word on it, where every game of his team's is his.
+    pub fn priced(&mut self, night: Option<Night>) {
+        self.night = night;
+        self.say_odds(None);
+    }
+
+    fn say_odds(&mut self, kind: Option<usize>) {
+        (self.chance, self.if_plays) = self.odds_in(kind);
+    }
+
+    /// The chance that he plays it in a slot for a kind of player, before it has begun, and his points there if he does.
+    /// Of two games on one day: that he plays at all, and his points in as many as he is expected to play.
+    pub fn odds_in(&self, kind: Option<usize>) -> (Option<f64>, Option<f64>) {
+        let to_come = self.status == GameStatus::Scheduled && !self.out;
+        let night = self.holds.map_or(self.night, |holds| holds.night(kind)).filter(|_| to_come);
+        let round = |x: f64| crate::round(x, 2);
+        let points = night.map(|n| round(n.value * n.chance.max(1.0)));
+        let chance =
+            night.map(|n| n.chance).or_else(|| self.likely(kind).filter(|_| to_come).map(|(_, chance)| chance));
+        (chance.map(|chance| round(chance.min(1.0))), points)
+    }
+
+    /// His points in all of a game under way that he is in, by the sport's model: he plays it, whatever was said before.
+    /// None when he has left it hurt.
+    fn in_it(&self) -> Option<f64> {
+        let hurt = self.out || self.ruling.as_ref().is_some_and(|r| r.verdict == "out");
+        let on = self.status == GameStatus::Live && self.appeared() && !hurt;
+        self.night.filter(|_| on).map(|n| n.value * n.chance.max(1.0))
     }
 
     /// What he is expected to add in a slot for a kind of player (none: on the bench, where he is worth the most). None
@@ -268,7 +316,9 @@ impl DayGame {
     /// The same game as one in a slot for a kind of player has it.
     pub fn in_slot(&self, kind: Option<usize>) -> DayGame {
         let expected = self.expected_in(kind).cloned();
-        DayGame { expected, starts: self.starts_in(kind), rests: self.rests_in(kind), ..self.clone() }
+        let mut out = DayGame { expected, starts: self.starts_in(kind), rests: self.rests_in(kind), ..self.clone() };
+        out.say_odds(kind);
+        out
     }
 
     /// He has done something in it.
@@ -276,13 +326,22 @@ impl DayGame {
         self.line.as_ref().is_some_and(|line| !line.stats.is_empty() || line.min.is_some_and(|min| min > 0.0))
     }
 
-    /// What he is expected to record in a starting slot for a kind of player, and nothing else he does that day. With
-    /// no kind, as on the bench: what he does first.
+    /// What he is expected to record in a starting slot for a kind of player if he plays, and nothing else he does that
+    /// day. With no kind, as on the bench: as what he is worth the most, which is how his odds go (`odds_in`).
     pub fn expected_in(&self, kind: Option<usize>) -> Option<&StatLine> {
+        self.likely(kind).map(|(line, _)| line)
+    }
+
+    /// The same with the chance that he plays, which is what a total counts it at.
+    pub fn likely(&self, kind: Option<usize>) -> Option<(&StatLine, f64)> {
+        let best = || self.holds.and_then(|holds| holds.best());
         match (&self.expected_by, kind) {
             (Some(by), Some(kind)) => by[kind].as_ref(),
-            _ => self.expected.as_ref(),
+            (Some(by), None) => best().and_then(|kind| by[kind].as_ref()).or_else(|| by.iter().flatten().next()),
+            // what came with the request is all there is to go by
+            (None, _) => return self.expected.as_ref().map(|line| (line, self.chance.unwrap_or(1.0))),
         }
+        .map(|likely| (&likely.line, likely.chance))
     }
 
     /// Nothing was recorded of him: once the day is over, he didn't play in it.
@@ -306,6 +365,9 @@ impl DayGame {
             expected: None,
             expected_by: None,
             holds: None,
+            night: None,
+            chance: None,
+            if_plays: None,
             starts: None,
             rests: false,
             ruling: None,
@@ -338,15 +400,16 @@ pub struct SourcePlayer {
     pub games: Vec<Option<DayGame>>,
 }
 
-/// A player's projected points on a day: what the day holds for him, else that day's own price where he has one,
-/// else his per-game figure.
+/// A player's projected points on a day, at his chance to play: what the day holds for him, else that day's own price
+/// where he has one, else his per-game figure.
 pub fn avg_on(p: &SourcePlayer, day: usize) -> f64 {
     worth_on(p, day, None)
 }
 
 /// The same in a slot for a kind of player (none: the bench).
 pub fn worth_on(p: &SourcePlayer, day: usize, kind: Option<usize>) -> f64 {
-    let held = p.games.get(day).and_then(Option::as_ref).and_then(|g| g.worth_in(kind));
+    let game = p.games.get(day).and_then(Option::as_ref);
+    let held = game.and_then(|g| g.worth_in(kind).or_else(|| g.in_it()));
     held.or_else(|| price_on(p, day)).unwrap_or(p.avg)
 }
 
@@ -380,9 +443,11 @@ pub struct SourceOpponent {
 }
 
 impl SourceOpponent {
-    /// What he is expected to add in a game of his in a slot for a kind of player.
+    /// What he is expected to add in a game of his in a slot for a kind of player. He is on no board of ours, so the
+    /// price of the day is the sport's model's own.
     pub fn worth_in(&self, game: &DayGame, kind: Option<usize>) -> f64 {
-        game.worth_in(kind).unwrap_or(self.avg)
+        let night = || game.in_it().or_else(|| game.night.map(|n| crate::round(n.expected(), 2)));
+        game.worth_in(kind).or_else(night).unwrap_or(self.avg)
     }
 }
 

@@ -23,7 +23,7 @@ fn the_week_matches_the_desk() {
     answers::check(
         "weeks",
         cases.iter_mut().map(|case| {
-            let mut got = serde_json::to_value(answer(&case.request).expect("answer")).expect("json");
+            let mut got = serde_json::to_value(answer(&case.request, None).expect("answer")).expect("json");
             answers::no_added_up_box_scores(&mut got);
             let staged = !case.request.ask.staged.is_empty();
             [&mut got, &mut case.expected]
@@ -41,7 +41,7 @@ fn the_week_matches_the_desk() {
 fn the_grid_marks_who_is_on_the_court() {
     let cases: Vec<Case> = answers::one("week_parity.json.gz");
     let on_court = |request: &WeekRequest| -> Vec<(Option<i64>, usize, CellState)> {
-        let grid = answer(request).expect("answer").grid;
+        let grid = answer(request, None).expect("answer").grid;
         let marked = |row: &GridRow| {
             let cells = row.cells.iter().enumerate().filter(|(_, cell)| cell.on_court);
             cells.map(|(day, cell)| (row.player_id, day, cell.state)).collect::<Vec<_>>()
@@ -51,7 +51,7 @@ fn the_grid_marks_who_is_on_the_court() {
     let (mut request, player, day) = cases
         .into_iter()
         .find_map(|Case { request, .. }| {
-            let grid = answer(&request).expect("answer").grid;
+            let grid = answer(&request, None).expect("answer").grid;
             grid.rows.iter().find_map(|row| {
                 let day = row.cells.iter().position(|cell| cell.state == CellState::Live && cell.note.is_some())?;
                 Some((request.clone(), row.player_id, day))

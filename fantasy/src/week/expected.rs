@@ -2,8 +2,9 @@
 //!
 //! A points league's week adds up its players' prices, and a price there is points. In a category league it is
 //! his value over all the league's categories (`scoring::category_scoring`): it says who helps more and adds up
-//! to nothing. So there each game to come carries the line the sport's model expects of him, times the chance he
-//! plays, as his price has it, and what a day or the week comes to is those lines added up.
+//! to nothing. So there each game to come carries the line the sport's model expects of him if he plays, which is what
+//! his row shows, and the chance that he does. What a day or the week comes to is those lines added up, each at its
+//! chance, as his price has it.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -13,7 +14,7 @@ use serde::Serialize;
 use sport::{Source, Sport, KINDS};
 
 use super::grid::{DayTotal, WeekGrid};
-use super::source::{in_columns, DayGame, DayKind, GameStatus, StatLine, WeekCategory, WeekSource};
+use super::source::{in_columns, DayGame, DayKind, GameStatus, Likely, StatLine, WeekCategory, WeekSource};
 use crate::categories::{compare, overlay, Base, Forfeits, Record};
 use crate::round;
 use crate::valuation::Category;
@@ -58,8 +59,9 @@ impl<'a> Expected<'a> {
         for (game, day) in games.iter_mut().zip(&self.days) {
             if let (Some(game), Some(day)) = (game.as_mut().filter(|g| g.status != GameStatus::Final), day) {
                 let lines: [_; KINDS] = std::array::from_fn(|kind| self.line_on(id, *day, game, kind));
-                game.expected = lines.iter().flatten().next().cloned();
-                game.expected_by = (game.expected.is_some() || self.model.knows(id, *day)).then_some(lines);
+                let known = lines.iter().any(Option::is_some) || self.model.knows(id, *day);
+                game.expected_by = known.then_some(lines);
+                game.expected = game.expected_in(None).filter(|_| known).cloned();
             }
         }
     }
@@ -157,7 +159,7 @@ impl<'a> Expected<'a> {
         Base { totals, raw: Some(raw) }
     }
 
-    fn line_on(&self, id: i64, day: NaiveDate, game: &DayGame, kind: usize) -> Option<StatLine> {
+    fn line_on(&self, id: i64, day: NaiveDate, game: &DayGame, kind: usize) -> Option<Likely> {
         if game.out {
             return None;
         }
@@ -168,7 +170,8 @@ impl<'a> Expected<'a> {
             None if game.status == GameStatus::Live => 1.0,
             None => night.chance,
         };
-        Some(self.box_score(&night.line, chance))
+        // Of two games on one day, all he is expected to record if he plays at all.
+        Some(Likely { line: self.box_score(&night.line, chance.max(1.0)), chance: chance.min(1.0) })
     }
 
     /// A share of the model's line as a box score has it. Of a stat basketball's box score has no column for (a

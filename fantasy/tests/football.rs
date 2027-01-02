@@ -135,7 +135,7 @@ fn this_week(players: Vec<LineupPlayer>) -> Facts {
 }
 
 fn week(facts: Facts) -> WeekAnswer {
-    answer(&WeekRequest { facts, ..Default::default() }).expect("an answer")
+    answer(&WeekRequest { facts, ..Default::default() }, None).expect("an answer")
 }
 
 fn row(grid: &WeekGrid, id: i64) -> (&str, bool, Option<CellTag>, f64) {
@@ -372,7 +372,7 @@ mod the_week {
         let live = Matchup { your_team, game_date: Some(SUNDAY.into()), ..Default::default() };
         let facts = Facts { live: Some(live), ..this_week(players) };
         let terminal = Some(TerminalAsk { team_name: "Niners".into(), ..Default::default() });
-        let got = answer(&WeekRequest { facts, terminal, ..Default::default() }).expect("an answer");
+        let got = answer(&WeekRequest { facts, terminal, ..Default::default() }, None).expect("an answer");
 
         let (back, receiver, waiting) = (cell(&got, 2), cell(&got, 4), cell(&got, 5));
         assert_eq!((back.state, back.value), (CellState::Final, Some(18.1)));
@@ -496,7 +496,7 @@ mod the_week {
             let incoming = vec![Incoming { player, replaces: 13, from: None, until: None, takes: Takes::Best }];
             let ask = WeekAsk { incoming, ..Default::default() };
             let req = WeekRequest { facts: this_week(roster()), ask, ..Default::default() };
-            answer(&req).expect("an answer").grid.projected.you - 106.0
+            answer(&req, None).expect("an answer").grid.projected.you - 106.0
         };
         assert_eq!(with(fa(90, &["RB"])), 5.0, "the receiver at FLEX sits");
         assert_eq!(with(fa(92, &["K"])), 10.0, "the kicker sits");
@@ -686,7 +686,7 @@ fn the_terminal_reads_both_rosters_in_footballs_order() {
     let facts = Facts { live: Some(Matchup { opponent_team, ..Default::default() }), ..this_week(roster()) };
     let rows = |them: bool| {
         let req = ReadRequest { week: facts.clone(), ask: ReadAsk::Roster { them }, ..Default::default() };
-        let ReadAnswer::Roster(read) = read::answer(&req).expect("an answer") else { panic!("a roster") };
+        let ReadAnswer::Roster(read) = read::answer(&req, None).expect("an answer") else { panic!("a roster") };
         read.rows
     };
     let slots: Vec<String> = rows(true).into_iter().map(|r| r.slot).collect();
@@ -708,7 +708,7 @@ fn a_weeks_games_say_the_day_each_is_on() {
     let read = |date: &str, games: Vec<NbaGame>| {
         let ask = ReadAsk::Games { date: date.into() };
         let req = ReadRequest { week: this_week(roster()), ask, games, ..Default::default() };
-        let ReadAnswer::Games(night) = read::answer(&req).expect("an answer") else { panic!("games") };
+        let ReadAnswer::Games(night) = read::answer(&req, None).expect("an answer") else { panic!("games") };
         let day = night.day.map(|d| d.index);
         (day, night.games.iter().map(|g| (g.when.clone(), g.you.len())).collect::<Vec<_>>())
     };

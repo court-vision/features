@@ -18,12 +18,12 @@ fn sample() -> ReadRequest {
 
 fn read(req: &ReadRequest, ask: Value) -> Value {
     let req = ReadRequest { ask: serde_json::from_value(ask).expect("an ask"), ..req.clone() };
-    serde_json::to_value(answer(&req).expect("an answer")).expect("json")
+    serde_json::to_value(answer(&req, None).expect("an answer")).expect("json")
 }
 
 fn refused(req: &ReadRequest, ask: Value) -> String {
     let req = ReadRequest { ask: serde_json::from_value(ask).expect("an ask"), ..req.clone() };
-    let refused = answer(&req).expect_err("refused");
+    let refused = answer(&req, None).expect_err("refused");
     assert_eq!(refused.code, BAD_ASK);
     refused.message
 }
@@ -368,7 +368,7 @@ fn every_ask_of_any_week_holds_together() {
             }
             let ask = json!({"what": "free_agents", "day": day, "n": 50});
             let asked = ReadRequest { ask: serde_json::from_value(ask).expect("an ask"), ..req.clone() };
-            match answer(&asked) {
+            match answer(&asked, None) {
                 Ok(f) => {
                     let f = serde_json::to_value(f).expect("json");
                     lists += 1;

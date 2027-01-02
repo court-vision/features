@@ -52,6 +52,9 @@ fn game(status: GameStatus, fpts: Option<f64>) -> DayGame {
         expected_by: None,
         ruling: None,
         holds: None,
+        night: None,
+        chance: None,
+        if_plays: None,
         starts: None,
         rests: false,
     }

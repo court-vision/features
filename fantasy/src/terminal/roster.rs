@@ -195,8 +195,10 @@ fn theirs(read: &Read) -> Vec<Row> {
         .iter()
         .flat_map(|d| d.rows.iter().filter_map(|r| r.opp.as_ref()).filter(|f| f.counts).map(|f| (d.day, f.id)))
         .collect();
+    let table = source.sport.slots();
     let row = |(slot, o): (String, &SourceOpponent)| {
         let group = group_of(&slot);
+        let kind = table.starting(&o.slot).map(|s| table.player_kind(s));
         let cell = |(d, g): (usize, &Option<DayGame>)| {
             let g = g.as_ref()?;
             let state = match g.status {
@@ -208,7 +210,7 @@ fn theirs(read: &Read) -> Vec<Row> {
             };
             let opp = Some(opp_short(g.opp.as_deref())).filter(|o| !o.is_empty());
             let points = match state {
-                CellState::Upcoming => Some(o.avg),
+                CellState::Upcoming => Some(o.worth_in(g, kind)),
                 CellState::Final | CellState::Live => g.fpts,
                 _ => None,
             };

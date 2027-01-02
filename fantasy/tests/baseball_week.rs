@@ -206,13 +206,29 @@ fn bar<'a>(bars: &'a [StatBar], key: &str) -> &'a StatBar {
 fn one_who_hits_and_pitches_has_the_line_of_his_slot() {
     let bat = vec![("ab", 4.0), ("h", 1.2), ("hr", 0.3)];
     let arm = vec![("er", 2.0), ("k", 7.0), ("outs", 18.0)];
-    for (slot, own) in [(UTIL, &bat), (P, &arm), (BE, &bat)] {
+    // On the bench: that of what he is worth the most as.
+    for (slot, own) in [(UTIL, &bat), (P, &arm), (BE, &arm)] {
         let desk = drawn(&request(slot));
         for day in [TODAY, 2] {
             let (cell, beside) = expected(&desk, day);
             assert_eq!((&stats(&cell), &stats(&beside)), (own, own), "slot {slot}, day {day}");
         }
     }
+}
+
+#[test]
+fn on_the_bench_his_line_and_his_odds_are_of_the_same_kind() {
+    let benched = |bats: f64, pitches: f64| {
+        let mut model = model();
+        model.0.get_mut(&(BOTH, HITTER)).unwrap().1 = bats;
+        model.0.get_mut(&(BOTH, PITCHER)).unwrap().1 = pitches;
+        let desk = drawn_by(&model, &request(BE));
+        let seat = desk.grid.lineups.seats[2].iter().flatten().find(|s| s.player_id == BOTH).unwrap().cell.clone();
+        (seat.expected.unwrap().stats.contains_key("outs"), seat.chance, seat.if_plays)
+    };
+    // 21 on the mound at 50%, and 2.4 with the bat at 90%; then hardly a start at all.
+    assert_eq!(benched(0.9, 0.5), (true, Some(0.5), Some(21.0)));
+    assert_eq!(benched(0.9, 0.06), (false, Some(0.9), Some(2.4)));
 }
 
 #[test]

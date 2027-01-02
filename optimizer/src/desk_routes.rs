@@ -32,7 +32,7 @@ pub async fn desk(
         return Err(Refusal::coded(StatusCode::BAD_REQUEST, &refused.message, Some(&refused.code)));
     }
     let players = rostered(&req.week);
-    // Only a category league's desk reads it, and one drawn without it is short of its stat lines alone.
+    // One drawn without it is short of a category league's stat lines, and of each player's points if he plays.
     let model = Model::newest(&config, req.week.sport()).ok();
     respond(config, "desk", players, move || {
         let source = model.as_ref().map(Model::source);
